@@ -118,7 +118,12 @@ describe('FarmLockStore', () => {
   it('says a farm isn\'t answering rather than that a device doesn\'t exist', async () => {
     const down = new FarmLockStore([new FarmClient({ name: 'local', url: 'http://local', token: 't', fetcher: (async () => { throw new Error('ECONNREFUSED') }) as typeof fetch })])
     await down.ready()
-    await expect(down.lock({ paneId: '%1', sessionName: 'x', request: 'pixel', task: 't' })).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/local device farm isn't answering/) })
+    await expect(down.lock({ paneId: '%1', sessionName: 'x', request: 'pixel', task: 't' })).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/local device farm hasn't been read yet/) })
+    // Every write waits for a complete mirror, not just lock: "you hold nothing" would strand the farm's entries.
+    await expect(down.release({ paneId: '%1', sessionName: 'x' })).rejects.toMatchObject({ status: 503 })
+    await expect(down.withdraw('%1', 'q1')).rejects.toMatchObject({ status: 503 })
+    expect(down.loading()).toBe(true)
+    expect(await down.sweep({ paneExists: () => false, pidAlive: () => false })).toEqual({ expired: [], ended: [], dropped: [] })
   })
 
   it('uses this daemon\'s own session prefix, and doesn\'t announce an offer again after a restart', async () => {
@@ -135,5 +140,17 @@ describe('FarmLockStore', () => {
     second.onOffered((entries) => offers.push(...entries.map((offer) => offer.id)))
     await second.ready()
     expect(offers).toEqual(['q1'])
+  })
+
+  it('counts a write as in flight until the mirror shows its result', async () => {
+    const { store, local } = await setup()
+    local.replies['/api/lock'] = { status: 'held', holder: holder('commando', 'cmd:%9', 'pixel'), resource: { id: 'pixel', name: 'Pixel 5', kind: 'android' } }
+    const counts: number[] = []
+    const originalRefresh = FarmClient.prototype.refresh
+    const client = (store as unknown as { clients: FarmClient[] }).clients[0]
+    client.refresh = async function () { counts.push(store.pending); return originalRefresh.call(this) }
+    await store.lock({ paneId: '%9', sessionName: 'x', request: 'pixel', task: 't' })
+    expect(counts).toEqual([1])
+    expect(store.pending).toBe(0)
   })
 })

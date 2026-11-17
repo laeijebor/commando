@@ -133,6 +133,15 @@ export class FarmLockStore implements DeviceLockStore {
     for (const client of clients) client.onUpdate(() => this.updated())
   }
 
+  /** Until every farm has been read at least once, the mirror is incomplete: reads look empty and writes would guess. */
+  loading(): boolean { return this.clients.some((client) => !client.changes) }
+
+  /** Writes wait for a complete mirror: "you hold nothing" from a half-read farm would leave its entries stranded. */
+  private requireLoaded(): void {
+    const unread = this.clients.find((client) => !client.changes)
+    if (unread) throw new DeviceLockError(503, `The ${unread.name} device farm hasn't been read yet${unread.error ? ` (${unread.error})` : ''}; try again shortly`)
+  }
+
   /** Writes still on their way to a farm. */
   get pending(): number { return this.inFlight }
 
@@ -214,59 +223,59 @@ export class FarmLockStore implements DeviceLockStore {
   // ---- Changes, over HTTP ----
 
   async lock(input: Record<string, unknown>): Promise<LockResult> {
+    this.requireLoaded()
     const request = String(input.request ?? '')
     const client = this.clientForRequest(request)
     const owner = input as unknown as LockOwner
-    const result = await this.track(() => client.request<FarmResult>('POST', '/api/lock', { ...farmOwner(owner, client, this.prefix), request, task: input.task,
-      ...(input.estimateMs !== undefined ? { estimateMs: input.estimateMs } : {}), ...(input.mode === 'wait' ? { mode: 'wait' } : {}) }))
-    await this.settle(client)
+    const result = await this.write<FarmResult>(client, '/api/lock', { ...farmOwner(owner, client, this.prefix), request, task: input.task,
+      ...(input.estimateMs !== undefined ? { estimateMs: input.estimateMs } : {}), ...(input.mode === 'wait' ? { mode: 'wait' } : {}) })
     return this.toResult(result, client)
   }
 
   async claim(ownerInput: LockOwner | Record<string, unknown>, resourceId?: string): Promise<LockResult> {
+    this.requireLoaded()
     const owner = ownerInput as LockOwner
     const client = (resourceId ? this.clientOf(resourceId) : undefined) ?? this.clientWithOfferFor(owner) ?? this.clients[0]
     const pending = this.snapshot().queue.find((entry) => sameOwner(entry, owner) && entry.offer)
-    const result = await this.track(() => client.request<FarmResult>('POST', '/api/claim', { ...farmOwner(owner, client, this.prefix), ...(resourceId ? { request: resourceId } : {}) }))
     if (pending) this.removedByUs.add(pending.id)
-    await this.settle(client)
+    const result = await this.write<FarmResult>(client, '/api/claim', { ...farmOwner(owner, client, this.prefix), ...(resourceId ? { request: resourceId } : {}) })
     return this.toResult(result, client)
   }
 
   async release(ownerInput: LockOwner | Record<string, unknown>, resourceId?: string): Promise<DeviceHolder[]> {
+    this.requireLoaded()
     const owner = ownerInput as LockOwner
     const targets = resourceId ? [this.clientOf(resourceId) ?? this.clients[0]] : this.clientsHolding(owner)
     if (!targets.length) throw new DeviceLockError(404, resourceId ? `You don't hold ${resourceId}` : 'You hold no device locks')
     const released: DeviceHolder[] = []
     for (const client of targets) {
-      const result = await client.request<{ released: FarmHolder[] }>('POST', '/api/release', { ...farmOwner(owner, client, this.prefix), ...(resourceId ? { request: resourceId } : {}) })
+      const result = await this.write<{ released: FarmHolder[] }>(client, '/api/release', { ...farmOwner(owner, client, this.prefix), ...(resourceId ? { request: resourceId } : {}) })
       released.push(...result.released.map((holder) => this.toHolder(holder, client)))
-      await this.settle(client)
     }
     return released
   }
 
   async cancel(ownerInput: LockOwner | Record<string, unknown>, request?: string): Promise<QueueEntry[]> {
+    this.requireLoaded()
     const owner = ownerInput as LockOwner
     const mine = this.snapshot().queue.filter((entry) => sameOwner(entry, owner) && (!request || entry.request === request || entry.resourceIds.includes(request)))
     if (!mine.length) throw new DeviceLockError(404, request ? `You are not queued for ${request}` : 'You are not queued for any device')
     const cancelled: QueueEntry[] = []
     for (const client of new Set(mine.map((entry) => this.clientOfEntry(entry.id)!))) {
       for (const entry of mine) this.removedByUs.add(entry.id)
-      const result = await client.request<{ cancelled: FarmQueueEntry[] }>('POST', '/api/cancel', { ...farmOwner(owner, client, this.prefix), ...(request ? { request } : {}) })
+      const result = await this.write<{ cancelled: FarmQueueEntry[] }>(client, '/api/cancel', { ...farmOwner(owner, client, this.prefix), ...(request ? { request } : {}) })
       cancelled.push(...result.cancelled.map((entry) => this.toEntry(entry, client)))
-      await this.settle(client)
     }
     return cancelled
   }
 
   async withdraw(paneId: string, entryId: string): Promise<'cancelled' | 'released' | 'gone'> {
+    this.requireLoaded()
     const client = this.clientOfEntry(entryId) ?? this.clients.find((candidate) => candidate.changes?.snapshot.holders.some((holder) => holder.entryId === entryId))
     const ours = this.entry(entryId) ?? this.snapshot().holders.find((holder) => holder.entryId === entryId)
     if (!client || !ours || ours.paneId !== paneId) return 'gone'
     this.removedByUs.add(entryId)
-    const result = await client.request<{ result: 'cancelled' | 'released' | 'gone' }>('POST', '/api/withdraw', { entryId })
-    await this.settle(client)
+    const result = await this.write<{ result: 'cancelled' | 'released' | 'gone' }>(client, '/api/withdraw', { entryId })
     return result.result
   }
 
@@ -275,6 +284,8 @@ export class FarmLockStore implements DeviceLockStore {
    * farm otherwise ends idle holds), and reports offers the farm let lapse since the last sweep.
    */
   async sweep(context: SweepContext): Promise<SweepEvents> {
+    // Nothing to judge until the farms have been read (and the keep-alive slot isn't spent on an empty list).
+    if (this.loading()) return { expired: [], ended: [], dropped: [] }
     const alive = (owner: LockOwner) => context.paneExists(owner.paneId) && (owner.pid === undefined || context.pidAlive(owner.pid))
     const snapshot = this.snapshot()
     const ended: SweepEvents['ended'] = [], dropped: QueueEntry[] = []
@@ -335,10 +346,19 @@ export class FarmLockStore implements DeviceLockStore {
   // ---- Helpers ----
 
   private async admin<T = Record<string, unknown>>(client: FarmClient | undefined, path: string, body: unknown): Promise<T> {
+    this.requireLoaded()
     if (!client) throw new DeviceLockError(404, 'That request is no longer queued')
-    const result = await client.request<T>('POST', path, body)
-    await this.settle(client)
-    return result
+    return this.write<T>(client, path, body)
+  }
+
+  /**
+   * Sends a change and refreshes that farm's mirror, counting it as in flight until both are done: until the mirror
+   * shows the result, a switch away from the farm mustn't conclude that nothing is held or queued.
+   */
+  private write<T>(client: FarmClient, path: string, body: unknown): Promise<T> {
+    return this.track(async () => {
+      try { return await client.request<T>('POST', path, body) } finally { await this.settle(client) }
+    })
   }
 
   /** Refreshes a farm's mirror after a change, so what Commando reads next includes it. */
@@ -367,7 +387,8 @@ export class FarmLockStore implements DeviceLockStore {
     }
     this.previousOffers = offers
     let changed = fresh.length > 0
-    for (const id of [...this.messages.keys()]) if (!offers.has(id)) { this.messages.delete(id); changed = true }
+    // An offer isn't over just because its farm hasn't been read yet; keep its message so it can still be withdrawn.
+    if (!this.loading()) for (const id of [...this.messages.keys()]) if (!offers.has(id)) { this.messages.delete(id); changed = true }
     if (changed) this.save()
     this.emit()
     if (fresh.length) for (const listener of this.offerListeners) listener(fresh)
