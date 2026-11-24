@@ -9,10 +9,13 @@ import {
   CHAT_PERMISSION_MODES,
   chatPermissionModes,
   isChatLaunchProvider,
+  isValidCloudRef,
+  isValidCloudRepo,
   defaultWorktreePath,
   EMPTY_PANE_OPTION,
   SESSION_AGENT_EXECUTABLES,
   sessionAgentArgv,
+  type SessionAgentCloudLaunch,
   type SessionAgentLaunch,
   type CreateTmuxPaneRequest,
   type CreateTmuxSessionRequest,
@@ -152,10 +155,31 @@ export async function resolveAgentExecutable(command: string, env: LaunchEnviron
   throw new Error(`Cannot start ${command}: executable not found on the daemon PATH. Install the CLI on the daemon host.`)
 }
 
+function validatedCloudLaunch(value: unknown, provider: string): SessionAgentCloudLaunch | undefined {
+  if (value === undefined) return undefined
+  if (provider !== 'cursor-chat') throw new Error('Only a Cursor chat can run on Cursor cloud')
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('cloud must be an object')
+  const { repo, ref, autoCreatePr } = value as { repo?: unknown; ref?: unknown; autoCreatePr?: unknown }
+  if (repo !== undefined && !isValidCloudRepo(repo)) {
+    throw new Error('cloud.repo must be a valid git repository URL or owner/repo')
+  }
+  if (ref !== undefined && !isValidCloudRef(ref)) {
+    throw new Error('cloud.ref must be a valid branch or ref name')
+  }
+  if (autoCreatePr !== undefined && typeof autoCreatePr !== 'boolean') {
+    throw new Error('cloud.autoCreatePr must be a boolean')
+  }
+  return {
+    ...(repo !== undefined ? { repo } : {}),
+    ...(ref !== undefined ? { ref } : {}),
+    ...(autoCreatePr !== undefined ? { autoCreatePr } : {}),
+  }
+}
+
 function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agent must be an object')
-  const { provider, prompt, configDir, permissionMode, readableDir, resume, fullAccess, model, fast, images } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown }
+  const { provider, prompt, configDir, permissionMode, readableDir, resume, fullAccess, model, fast, images, cloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown; cloud?: unknown }
   if (typeof provider !== 'string' || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) {
     throw new Error('Unsupported session agent provider')
   }
@@ -176,6 +200,7 @@ function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (resume !== undefined && !isChatLaunchProvider(provider) && provider !== 'cursor' && provider !== 'opencode') throw new Error('This provider cannot resume a conversation')
   if (resume !== undefined && !isChatConversationSessionId(resume)) throw new Error('Invalid conversation id to resume')
   if (fullAccess !== undefined && (fullAccess !== true || provider !== 'muse-chat' || permissionMode !== 'bypassPermissions')) throw new Error('Only a Muse chat in bypassPermissions can ask for full access')
+  const validatedCloud = validatedCloudLaunch(cloud, provider)
   const chatName = provider === 'deepseek-chat' ? 'DeepSeek' : provider === 'codex-chat' ? 'Codex' : provider === 'muse-chat' ? 'Muse' : provider === 'cursor-chat' ? 'Cursor' : 'Claude'
   if (chatName !== 'Claude' && configDir !== undefined) throw new Error(`${chatName} chat does not accept a Claude profile`)
   if (chatName !== 'Claude' && chatName !== 'Cursor' && readableDir !== undefined) throw new Error(`${chatName} chat does not accept a readable folder`)
@@ -201,6 +226,7 @@ function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     ...(typeof readableDir === 'string' ? { readableDir } : {}),
     ...(typeof resume === 'string' ? { resume } : {}),
     ...(fullAccess === true ? { fullAccess: true as const } : {}),
+    ...(validatedCloud ? { cloud: validatedCloud } : {}),
   }
 }
 

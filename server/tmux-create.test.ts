@@ -1236,4 +1236,38 @@ describe('Cursor chat creation', () => {
     await expect(new TmuxCreator(run, []).createSession({ name: 'test', agent: { provider: 'cursor-chat', ...settings } } as never)).rejects.toThrow(/Cursor/)
     expect(run).not.toHaveBeenCalled()
   })
+  it('accepts validated cloud options and emits --cloud flags before --prompt', async () => {
+    const run = runner()
+    await new TmuxCreator(run, [], undefined, undefined, {}).createSession({
+      name: 'cursor-cloud',
+      cwd: '/tmp',
+      agent: {
+        provider: 'cursor-chat',
+        cloud: { repo: 'acme/widget', ref: 'main', autoCreatePr: true },
+        prompt: 'Fix the failing test',
+      },
+    })
+    expect(run.mock.calls[0][0].at(-1)).toBe(agentLaunchPaneCommand([
+      COMMANDO_AGENT_LAUNCHER, 'cursor', '--permission-mode', 'bypassPermissions',
+      '--cloud', '--cloud-repo', 'acme/widget', '--cloud-ref', 'main', '--auto-create-pr',
+      '--prompt', 'Fix the failing test',
+    ], undefined, {}))
+  })
+  it.each(['claude-chat', 'codex-chat', 'cursor', 'muse-chat'] as const)('rejects cloud launch on %s before running tmux', async (provider) => {
+    const run = runner()
+    await expect(new TmuxCreator(run, []).createSession({ name: 'test', agent: { provider, cloud: {} } } as never)).rejects.toThrow(/Cursor chat/)
+    expect(run).not.toHaveBeenCalled()
+  })
+  it.each([
+    { cloud: 'yes', pattern: /cloud must be an object/ },
+    { cloud: { repo: 'file:///etc/passwd' }, pattern: /cloud\.repo/ },
+    { cloud: { repo: 'acme/repo\nbad' }, pattern: /cloud\.repo/ },
+    { cloud: { ref: '--upload-pack=evil' }, pattern: /cloud\.ref/ },
+    { cloud: { ref: 'main..evil' }, pattern: /cloud\.ref/ },
+    { cloud: { autoCreatePr: 'true' }, pattern: /cloud\.autoCreatePr/ },
+  ])('rejects invalid cloud setting %j before running tmux', async ({ cloud, pattern }) => {
+    const run = runner()
+    await expect(new TmuxCreator(run, []).createSession({ name: 'test', agent: { provider: 'cursor-chat', cloud } } as never)).rejects.toThrow(pattern)
+    expect(run).not.toHaveBeenCalled()
+  })
 })

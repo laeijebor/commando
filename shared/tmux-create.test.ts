@@ -145,6 +145,37 @@ describe('Cursor chat launch arguments', () => {
     expect(sessionAgentArgv({ provider: 'cursor-chat', permissionMode: 'auto', resume: 'agent-12345678-0000', prompt: '--model injected\nhello' }))
       .toEqual(['commando-agent', 'cursor', '--permission-mode', 'auto', '--resume', 'agent-12345678-0000', '--prompt', '--model injected\nhello'])
   })
+  it('emits cloud flags before --resume and --prompt only for cursor-chat', () => {
+    expect(sessionAgentArgv({
+      provider: 'cursor-chat',
+      cloud: { repo: 'acme/widget', ref: 'main', autoCreatePr: true },
+      resume: 'bc-12345678-0000',
+      prompt: '--cloud-repo injected',
+    })).toEqual([
+      'commando-agent', 'cursor', '--permission-mode', 'bypassPermissions',
+      '--cloud', '--cloud-repo', 'acme/widget', '--cloud-ref', 'main', '--auto-create-pr',
+      '--resume', 'bc-12345678-0000', '--prompt', '--cloud-repo injected',
+    ])
+    expect(sessionAgentArgv({ provider: 'cursor-chat', cloud: {} }))
+      .toEqual(['commando-agent', 'cursor', '--permission-mode', 'bypassPermissions', '--cloud'])
+    expect(sessionAgentArgv({ provider: 'claude-chat', cloud: { autoCreatePr: true } }))
+      .toEqual(['commando-agent', 'claude', '--permission-mode', 'default'])
+  })
+  it('validates cloud repo and ref strings', async () => {
+    const { isValidCloudRepo, isValidCloudRef } = await import('./tmux-create.js')
+    for (const valid of ['acme/widget', 'https://github.com/acme/widget.git', 'ssh://git@github.com/acme/widget.git', 'git@github.com:acme/widget.git']) {
+      expect(isValidCloudRepo(valid)).toBe(true)
+    }
+    for (const bad of ['', 'acme', '../evil', 'acme/..', '-flag/repo', 'javascript:alert(1)', 'file:///etc/passwd', 'https://github.com/acme/repo\nfoo', 'https://github.com/acme/repo bad', `https://github.com/${'a'.repeat(512)}`]) {
+      expect(isValidCloudRepo(bad)).toBe(false)
+    }
+    for (const valid of ['main', 'feature/cloud-agents', 'release-1.2.3', 'v1.0.0+build']) {
+      expect(isValidCloudRef(valid)).toBe(true)
+    }
+    for (const bad of ['', '-flag', '/leading', 'trailing/', 'a..b', 'a//b', 'a@{0}', 'branch.lock', 'bad branch', 'bad\nbranch', 'a'.repeat(257)]) {
+      expect(isValidCloudRef(bad)).toBe(false)
+    }
+  })
 })
 
 
