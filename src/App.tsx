@@ -147,7 +147,7 @@ import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './P
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey, isChatConversationSessionId } from '../shared/chat-conversations'
+import { chatConversationKey } from '../shared/chat-conversations'
 import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
@@ -171,6 +171,7 @@ import type { PrQuickLookTab } from './PrQuickLook'
 import { cachedPanePrs, refreshPanePrs } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
+import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
 import { TilesView } from './TilesView'
 import { TileVisibilityContext, createTileVisibility } from './tileVisibility'
@@ -184,6 +185,7 @@ import { HudPinnedNote } from './HudPinnedNote'
 import { PaneWorklog } from './PaneWorklog'
 import { ChatPane, type ChatFlowServices } from './chat/ChatPane'
 import type { ChatHandoffTarget } from './chat/ComposerControls'
+import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
 import { paneAsks } from './chat/sessionAsks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
 import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
@@ -439,6 +441,7 @@ type TerminalPaneProps = {
   onChatHandoff?: (target: ChatHandoffTarget) => Promise<void>
   onChatRestart?: () => void
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
   chatServices?: ChatInputServices
   chatFlow?: ChatFlowServices
@@ -542,6 +545,7 @@ export function TerminalPaneCard({
   onChatHandoff,
   onChatRestart,
   onChatOpenPr,
+  cloudCheckout,
   onChatDismissPrs,
   chatServices,
   chatFlow,
@@ -856,6 +860,7 @@ export function TerminalPaneCard({
             {...(onChatHandoff ? { onHandoff: onChatHandoff } : {})}
             {...(onChatRestart ? { onRestart: onChatRestart } : {})}
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
+            {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
@@ -2988,6 +2993,7 @@ function HostApp() {
     return () => { cancelled = true }
   }, [simulatorTabKey, connected, token])
   const cloudTasksApi = useMemo(() => createCloudTasksApi(token, daemonFetch), [token])
+  const cursorCloudAgents = useMemo(() => new CursorCloudAgentsStore(createCursorCloudAgentsApi(token, daemonFetch)), [token])
   const webPanesApi = createWebPanesApi(token, daemonFetch)
 
   const renameSelectedSession = async () => {
@@ -4723,6 +4729,12 @@ function HostApp() {
                             onChatHandoff={(target) => handoffChat(pane.id, target)}
                             onChatRestart={() => restartChat(pane.id)}
                             onChatOpenPr={(repo, number, tab) => { void revealPrTab(pane.id, repo, number, tab) }}
+                            cloudCheckout={{
+                              startSession: tmuxCreateApi.startSession,
+                              creations: sessionCreations,
+                              onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
+                              dismissCreation: tmuxCreateApi.dismissSessionCreation,
+                            }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
@@ -4921,31 +4933,17 @@ function HostApp() {
           {area === 'cloud' ? (
             <CloudTasksSection
               api={cloudTasksApi}
+              cursorAgents={cursorCloudAgents}
+              onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
               selectedTaskId={selectedCloudTaskId}
               onSelectTask={setSelectedCloudTaskId}
               onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {
-                if (agent.provider === 'cursor') {
-                  const imported = await cloudTasksApi.importDiscovered({
-                    provider: agent.provider,
-                    id: agent.id,
-                    title: agent.title,
-                    ...(agent.cwd ? { cwd: agent.cwd } : {}),
-                    ...(agent.url ? { url: agent.url } : {}),
-                  })
-                  if (imported.kind === 'chat' && isChatConversationSessionId(imported.launch.resume)) {
-                    const cwd = imported.launch.cwd ?? paneMap.get(effectivePaneId ?? '')?.path ?? snapshot?.panes[0]?.path
-                    const slug = imported.launch.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
-                    const name = slug || `cursor-${imported.launch.resume.slice(0, 8)}`
-                    const created = await tmuxCreateApi.createSession({
-                      name,
-                      autoName: true,
-                      ...(cwd ? { cwd } : {}),
-                      agent: { provider: 'cursor-chat', permissionMode: 'bypassPermissions', resume: imported.launch.resume },
-                    })
-                    setArea('workspace')
-                    setPendingPaneFocus({ paneId: created.created.paneId })
-                    return
-                  }
+                // Cursor cloud agents open as cloud chats in a local checkout of their repo.
+                if (agent.provider === 'cursor' && agent.id.startsWith('bc-')) {
+                  const paneId = await cursorCloudAgents.open(agent.id)
+                  setArea('workspace')
+                  setPendingPaneFocus({ paneId, waitForCreation: true })
+                  return
                 }
                 if (isSafeExternalUrl(agent.url)) {
                   window.open(agent.url, '_blank', 'noopener,noreferrer')
