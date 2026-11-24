@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentOptions, AgentUsage, ModelListItem, RunResult, SDKUserMessage, SendOptions, SteerAckOutcome } from '@cursor/sdk'
+import type { AgentOptions, AgentUsage, ModelListItem, RunResult, SDKAgentInfo, SDKUserMessage, SendOptions, SteerAckOutcome } from '@cursor/sdk'
 import { MAX_CHAT_IMAGES, MAX_CHAT_ITEMS, MAX_QUEUED_MESSAGES, parseChatSessionInfo } from '../../../shared/agent-chat.js'
 import type { AgentSessionSpec } from '../session.js'
-import { CURSOR_SETTING_SOURCES, CursorChatSession, cursorImageMime, cursorModels, cursorModelSelection, cursorPermissions, isCursorAuthError } from './session.js'
+import { CURSOR_SETTING_SOURCES, CursorChatSession, cursorImageMime, cursorModels, cursorModelSelection, cursorPermissions, isCursorAuthError, normalizeCloudRepoUrl } from './session.js'
 import type { CursorMcpCli, CursorMcpLoginProcess } from './mcp.js'
 import type { CursorAgent, CursorHistory, CursorRun, CursorSdk } from './sdk.js'
 
@@ -36,8 +36,10 @@ class FakeRun implements CursorRun {
   wait = vi.fn(() => this.done.promise)
   cancel = vi.fn(async () => { this.finish('cancelled') })
   steer = vi.fn(async (_text: string): Promise<SteerAckOutcome> => 'complete_delivered')
-  finish(status: RunResult['status'] = 'finished', error?: RunResult['error'], usage?: RunResult['usage']) {
-    this.done.resolve({ id: 'run', status, error, ...(usage ? { usage } : {}) })
+  finish(status: RunResult['status'] = 'finished', error?: RunResult['error'], extra?: RunResult['usage'] | RunResult['git']) {
+    const git = extra && 'branches' in extra ? extra : undefined
+    const usage = extra && !('branches' in extra) ? extra : undefined
+    this.done.resolve({ id: 'run', status, error, ...(usage ? { usage } : {}), ...(git ? { git } : {}) })
   }
 }
 class FakeSdk implements CursorSdk {
@@ -65,12 +67,23 @@ class FakeSdk implements CursorSdk {
   listModels = vi.fn(async () => models)
   create = vi.fn(async (_options: AgentOptions) => this.agent)
   resume = vi.fn(async (_id: string, _options: AgentOptions) => this.agent)
-  history = vi.fn(async (_id: string, _cwd: string): Promise<CursorHistory> => ({ turns: [], skipped: 0 }))
+  history = vi.fn(async (_id: string, _cwd: string, _runtime?: 'local' | 'cloud'): Promise<CursorHistory> => ({ turns: [], skipped: 0 }))
+  getAgent = vi.fn(async (agentId: string): Promise<SDKAgentInfo> => ({
+    agentId,
+    name: 'Cloud Agent',
+    summary: '',
+    lastModified: Date.now(),
+    runtime: 'cloud',
+  }))
   delta(update: unknown, index = this.sends.length - 1) { this.sends[index].options.onDelta?.({ update: update as Parameters<NonNullable<SendOptions['onDelta']>>[0]['update'] }) }
 }
-function harness(spec: Partial<AgentSessionSpec> = {}, mcpCli: CursorMcpCli | null = null) {
+function harness(
+  spec: Partial<AgentSessionSpec> = {},
+  mcpCli: CursorMcpCli | null = null,
+  resolveRepoUrl?: (cwd: string) => Promise<string | undefined>,
+) {
   const sdk = new FakeSdk()
-  const session = new CursorChatSession({ paneId: '%3', cwd: '/tmp', permissionMode: 'bypassPermissions', env: {}, ...spec }, sdk, mcpCli)
+  const session = new CursorChatSession({ paneId: '%3', cwd: '/tmp', permissionMode: 'bypassPermissions', env: {}, ...spec }, sdk, mcpCli, resolveRepoUrl)
   return { session, sdk }
 }
 async function running(spec: Partial<AgentSessionSpec> = {}) {
@@ -1008,5 +1021,163 @@ describe('CursorChatSession', () => {
     expect(session.snapshot().session.sessionUsage).toMatchObject({ inputTokens: 300, outputTokens: 100, totalTokens: 400 })
     expect(session.snapshot().session.sessionUsage?.chargedCents).toBeUndefined()
     session.close()
+  })
+
+  describe('Cursor cloud runtime', () => {
+    it('normalizes shorthand, SSH, and HTTPS git repository URLs', () => {
+      expect(normalizeCloudRepoUrl('acme/widget')).toBe('https://github.com/acme/widget')
+      expect(normalizeCloudRepoUrl('git@github.com:acme/widget.git')).toBe('https://github.com/acme/widget')
+      expect(normalizeCloudRepoUrl('ssh://git@github.com/acme/widget.git')).toBe('https://github.com/acme/widget')
+      expect(normalizeCloudRepoUrl('https://github.com/acme/widget.git')).toBe('https://github.com/acme/widget')
+    })
+
+    it('creates a cloud agent without local options or disallowedTools and extracts PR/branch metadata', async () => {
+      const { session, sdk } = harness({
+        cloud: { repo: 'acme/widget', ref: 'main', autoCreatePr: true },
+      })
+      sdk.agent = { ...sdk.agent, agentId: 'bc-cloud-123' }
+      await session.start()
+      expect(session.snapshot().session.runtime).toBe('cloud')
+      expect(session.snapshot().session.cloud).toEqual({
+        repo: 'https://github.com/acme/widget',
+        ref: 'main',
+        autoCreatePr: true,
+      })
+      expect(parseChatSessionInfo(session.snapshot().session)?.cloud).toEqual({
+        repo: 'https://github.com/acme/widget',
+        ref: 'main',
+        autoCreatePr: true,
+      })
+
+      session.send('Fix tests'); await tick()
+      expect(sdk.create).toHaveBeenCalledTimes(1)
+      const createOpts = sdk.create.mock.calls[0][0]
+      expect(createOpts.local).toBeUndefined()
+      expect(createOpts.disallowedTools).toBeUndefined()
+      expect(createOpts.cloud).toEqual({
+        repos: [{ url: 'https://github.com/acme/widget', startingRef: 'main' }],
+        autoCreatePR: true,
+      })
+
+      // Streams deltas and captures branch + PR URL when the run finishes.
+      sdk.delta({ type: 'text-delta', text: 'Opening a PR now.' })
+      expect(session.snapshot().items.some((item) => item.kind === 'assistant_message' && item.text === 'Opening a PR now.')).toBe(true)
+      sdk.runs[0].finish('finished', undefined, {
+        branches: [{
+          repoUrl: 'https://github.com/acme/widget',
+          branch: 'cursor/fix-tests',
+          prUrl: 'https://github.com/acme/widget/pull/99',
+        }],
+      })
+      await tick()
+      expect(session.snapshot().session.cloud).toEqual({
+        repo: 'https://github.com/acme/widget',
+        ref: 'main',
+        branch: 'cursor/fix-tests',
+        prUrl: 'https://github.com/acme/widget/pull/99',
+        autoCreatePr: true,
+      })
+      session.close()
+    })
+
+    it('falls back to resolving the local git origin URL when cloud.repo is omitted', async () => {
+      const resolveOrigin = vi.fn(async () => 'git@github.com:acme/from-git.git')
+      const { session, sdk } = harness({ cloud: { autoCreatePr: true } }, null, resolveOrigin)
+      await session.start()
+      expect(resolveOrigin).toHaveBeenCalledWith('/tmp')
+      expect(session.snapshot().session.cloud).toEqual({
+        repo: 'https://github.com/acme/from-git',
+        autoCreatePr: true,
+      })
+      session.send('Run in cloud'); await tick()
+      expect(sdk.create.mock.calls[0][0].cloud).toEqual({
+        repos: [{ url: 'https://github.com/acme/from-git' }],
+        autoCreatePR: true,
+      })
+      session.close()
+    })
+
+    it('resumes a cloud agent via cloud history and getAgent metadata', async () => {
+      const { session, sdk } = harness({
+        resume: 'bc-existing',
+        cloud: {},
+      }, null, async () => undefined)
+      sdk.agent = { ...sdk.agent, agentId: 'bc-existing' }
+      sdk.getAgent.mockResolvedValue({
+        agentId: 'bc-existing',
+        name: 'Cloud Refactor',
+        summary: '',
+        lastModified: Date.now(),
+        runtime: 'cloud',
+        repos: ['https://github.com/acme/widget.git'],
+      })
+      sdk.history.mockResolvedValue({
+        skipped: 0,
+        turns: [{ type: 'agentConversationTurn', turn: { userMessage: { text: 'Earlier' }, steps: [{ type: 'assistantMessage', message: { text: 'Done' } }] } }],
+        cloud: {
+          repo: 'https://github.com/acme/widget',
+          branch: 'cursor/refactor',
+          prUrl: 'https://github.com/acme/widget/pull/7',
+        },
+      })
+      await session.start()
+      expect(sdk.resume).toHaveBeenCalledWith('bc-existing', expect.objectContaining({ cloud: {} }))
+      expect(sdk.resume.mock.calls[0][1].local).toBeUndefined()
+      expect(sdk.history).toHaveBeenCalledWith('bc-existing', '/tmp', 'cloud')
+      expect(session.snapshot().session.title).toBe('Cloud Refactor')
+      expect(session.snapshot().session.cloud).toEqual({
+        repo: 'https://github.com/acme/widget',
+        branch: 'cursor/refactor',
+        prUrl: 'https://github.com/acme/widget/pull/7',
+      })
+      expect(session.snapshot().items).toMatchObject([
+        { kind: 'user_message', text: 'Earlier' },
+        { kind: 'assistant_message', text: 'Done' },
+      ])
+      session.close()
+    })
+
+    it('skips local sandbox restarts and MCP management, supports follow-up, interrupt, model switch, and /clear', async () => {
+      const { session, sdk } = harness({ cloud: { repo: 'acme/widget', ref: 'main', autoCreatePr: true } })
+      const restart = vi.fn()
+      session.on('restart', restart)
+      await session.start()
+
+      // Local MCP management is cleanly disabled in cloud mode.
+      expect(await session.mcp({ action: 'status' })).toEqual({
+        servers: [],
+        error: 'Local MCP management is not available in Cursor cloud chats.',
+      })
+
+      // First turn + interrupt.
+      session.send('Turn one'); await tick()
+      await session.interrupt()
+      expect(sdk.runs[0].cancel).toHaveBeenCalledTimes(1)
+
+      // Model/effort/fast + permission mode switching work without requesting a sandbox restart.
+      await session.configure({ model: 'test-model', effort: 'high', fast: true, permissionMode: 'default' })
+      expect(restart).not.toHaveBeenCalled()
+      session.send('Turn two'); await tick()
+      expect(sdk.sends).toHaveLength(2)
+      expect(sdk.sends[1].options.model).toEqual({
+        id: 'test-model',
+        params: [{ id: 'reasoning_effort', value: 'high' }, { id: 'fast', value: 'true' }],
+      })
+      sdk.runs[1].finish('finished', undefined, {
+        branches: [{ repoUrl: 'https://github.com/acme/widget', branch: 'cursor/t2', prUrl: 'https://github.com/acme/widget/pull/12' }],
+      })
+      await tick()
+      expect(session.snapshot().session.cloud?.prUrl).toBe('https://github.com/acme/widget/pull/12')
+
+      // /clear resets sessionId and dynamic PR/branch while keeping launch cloud config.
+      session.send('/clear')
+      expect(session.snapshot().session.sessionId).toBeUndefined()
+      expect(session.snapshot().session.cloud).toEqual({
+        repo: 'https://github.com/acme/widget',
+        ref: 'main',
+        autoCreatePr: true,
+      })
+      session.close()
+    })
   })
 })

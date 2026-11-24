@@ -1094,3 +1094,75 @@ it.each(['local', 'hub'])('creates a DeepSeek chat with permissions scoped to %s
   expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toMatchObject({ 'deepseek:*': { permissionMode: 'default' } })
   if (host !== 'local') expect(window.localStorage.getItem(CHAT_LAUNCH_STORAGE_KEY)).toBeNull()
 })
+
+describe('Cursor cloud launch controls', () => {
+  const createAck = (input: CreateTmuxSessionRequest): TmuxCreateResponse => ({
+    created,
+    ...(input.agent ? { agentLaunch: { version: 1, provider: input.agent.provider, paneId: created.paneId, mode: 'interactive-pty', state: 'initiated' } } : {}),
+  })
+
+  it('offers Local vs Cursor cloud toggle and Auto-create PR only when Cursor chat is selected', async () => {
+    const onCreateSession = vi.fn(async (input: CreateTmuxSessionRequest) => createAck(input))
+    render(<TmuxCreateControls variant="dialog" onCreateSession={onCreateSession} />)
+    expect(screen.queryByTestId('cursor-cloud-controls')).toBeNull()
+
+    chooseAgent('cursor-chat')
+    const cloudControls = screen.getByTestId('cursor-cloud-controls')
+    const localBtn = within(cloudControls).getByRole('button', { name: 'Local' })
+    const cloudBtn = within(cloudControls).getByRole('button', { name: 'Cursor cloud' })
+    expect(localBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(cloudBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByLabelText('Auto-create PR')).toBeNull()
+
+    // Default Local launch omits cloud.
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'local-cursor' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(onCreateSession).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'local-cursor',
+      agent: { provider: 'cursor-chat', permissionMode: 'bypassPermissions' },
+    })))
+    expect(onCreateSession.mock.calls[0]![0].agent?.cloud).toBeUndefined()
+
+    // Switching to Cursor cloud shows Auto-create PR and sends cloud: {} when unchecked.
+    fireEvent.click(cloudBtn)
+    expect(cloudBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(localBtn).toHaveAttribute('aria-pressed', 'false')
+    const autoPrCheckbox = screen.getByLabelText('Auto-create PR')
+    expect(autoPrCheckbox).not.toBeChecked()
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'cloud-basic' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(onCreateSession).toHaveBeenCalledTimes(2))
+    expect(onCreateSession.mock.calls[1]![0].agent).toEqual({
+      provider: 'cursor-chat',
+      permissionMode: 'bypassPermissions',
+      cloud: {},
+    })
+
+    // Checking Auto-create PR sends cloud: { autoCreatePr: true }.
+    fireEvent.click(screen.getByRole('button', { name: 'Cursor cloud' }))
+    fireEvent.click(screen.getByLabelText('Auto-create PR'))
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'cloud-pr' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(onCreateSession).toHaveBeenCalledTimes(3))
+    expect(onCreateSession.mock.calls[2]![0].agent).toEqual({
+      provider: 'cursor-chat',
+      permissionMode: 'bypassPermissions',
+      cloud: { autoCreatePr: true },
+    })
+  })
+
+  it('hides cloud controls and omits cloud when switching away from Cursor chat', async () => {
+    const onCreateSession = vi.fn(async (input: CreateTmuxSessionRequest) => createAck(input))
+    render(<TmuxCreateControls variant="dialog" onCreateSession={onCreateSession} />)
+    chooseAgent('cursor-chat')
+    fireEvent.click(screen.getByRole('button', { name: 'Cursor cloud' }))
+    fireEvent.click(screen.getByLabelText('Auto-create PR'))
+
+    chooseAgent('claude-chat')
+    expect(screen.queryByTestId('cursor-cloud-controls')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'claude-local' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(onCreateSession).toHaveBeenCalledOnce())
+    expect(onCreateSession.mock.calls[0]![0].agent?.cloud).toBeUndefined()
+  })
+})

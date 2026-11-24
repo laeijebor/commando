@@ -483,3 +483,68 @@ describe('Commander chat inbox slot', () => {
     expect(screen.queryByTestId('agents-inbox')).toBeNull()
   })
 })
+
+describe('Cursor Cloud banner', () => {
+  it('stays hidden for local sessions', () => {
+    renderPane(chat({ session: { ...chat().session, provider: 'cursor' } }))
+    expect(screen.queryByTestId('cursor-cloud-banner')).toBeNull()
+  })
+
+  it('shows Cursor Cloud pill, repo, ref/branch and Auto-PR badge before a PR exists', () => {
+    renderPane(chat({
+      session: {
+        ...chat().session,
+        provider: 'cursor',
+        runtime: 'cloud',
+        cloud: { repo: 'https://github.com/acme/widget', ref: 'main', autoCreatePr: true },
+      },
+    }))
+    const banner = screen.getByTestId('cursor-cloud-banner')
+    expect(banner).toHaveTextContent('Cursor Cloud')
+    expect(banner).toHaveTextContent('acme/widget')
+    expect(banner).toHaveTextContent('main')
+    expect(banner).toHaveTextContent('Auto-PR')
+    expect(within(banner).queryByRole('link', { name: 'Open PR' })).toBeNull()
+  })
+
+  it('shows branch and a safe clickable Open PR link when prUrl is present', () => {
+    renderPane(chat({
+      session: {
+        ...chat().session,
+        provider: 'cursor',
+        runtime: 'cloud',
+        cloud: {
+          repo: 'https://github.com/acme/widget.git',
+          ref: 'main',
+          branch: 'cursor/fix-tests',
+          prUrl: 'https://github.com/acme/widget/pull/99',
+          url: 'https://cursor.com/agents/bc-123',
+          autoCreatePr: true,
+        },
+      },
+    }))
+    const banner = screen.getByTestId('cursor-cloud-banner')
+    expect(banner).toHaveTextContent('acme/widget')
+    expect(banner).toHaveTextContent('cursor/fix-tests')
+    expect(banner).not.toHaveTextContent('Auto-PR')
+    const prLink = within(banner).getByRole('link', { name: 'Open PR' })
+    expect(prLink).toHaveAttribute('href', 'https://github.com/acme/widget/pull/99')
+    expect(prLink).toHaveAttribute('target', '_blank')
+    expect(prLink).toHaveAttribute('rel', 'noopener noreferrer')
+    const cursorLink = within(banner).getByRole('link', { name: 'Open in Cursor' })
+    expect(cursorLink).toHaveAttribute('href', 'https://cursor.com/agents/bc-123')
+  })
+
+  it('ignores non-https PR URLs', () => {
+    renderPane(chat({
+      session: {
+        ...chat().session,
+        provider: 'cursor',
+        runtime: 'cloud',
+        cloud: { repo: 'acme/widget', prUrl: 'javascript:alert(1)' },
+      },
+    }))
+    const banner = screen.getByTestId('cursor-cloud-banner')
+    expect(within(banner).queryByRole('link', { name: 'Open PR' })).toBeNull()
+  })
+})

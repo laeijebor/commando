@@ -1,11 +1,13 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import type { AgentOptions, ModelListItem, ModelSelection, SDKImage, SettingSource } from '@cursor/sdk'
+import { promisify } from 'node:util'
+import type { AgentOptions, CloudAgentOptions, ModelListItem, ModelSelection, SDKImage, SettingSource } from '@cursor/sdk'
 import {
   AGENT_HOST_PROTOCOL_VERSION, MAX_CHAT_IMAGES, MAX_QUEUED_MESSAGES, takeQueueBatch, attachmentNote, isChatEffort, isChatVideoId, isModelValue,
-  type ChatAnswer, type ChatCommand, type ChatEffort, type ChatFileSearchResult, type ChatImageRef, type ChatItem,
+  type ChatAnswer, type ChatCloudInfo, type ChatCommand, type ChatEffort, type ChatFileSearchResult, type ChatImageRef, type ChatItem,
   type ChatModelOption, type ChatQueueAction, type ChatQueuedMessage, type ChatSendOptions, type ChatSessionInfo,
   type ChatSessionPermissionMode, type ChatSettingsChange, type ChatSubagentTranscript, type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
@@ -16,10 +18,67 @@ import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CURSOR_BUILTIN_COMMANDS, discoverCursorCommands } from './commands.js'
 import { CursorItemMapper, parseCursorTranscriptJsonl, record, string } from './items.js'
 import { CursorMcpController, cursorDataDir, type CursorMcpCli } from './mcp.js'
-import { loadCursorSdk, type CursorAgent, type CursorRun, type CursorSdk } from './sdk.js'
+import { extractCloudGit, loadCursorSdk, type CursorAgent, type CursorRun, type CursorSdk } from './sdk.js'
 import { CursorUsageTracker } from './usage.js'
 
+const execFileAsync = promisify(execFile)
 const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
+const OWNER_REPO_SHORTHAND = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/
+const SCP_GIT_URL = /^git@([A-Za-z0-9.-]+):(.+)$/
+
+/** Converts `owner/repo` or SSH git remotes into an HTTPS repository URL for Cursor Cloud Agents. */
+export function normalizeCloudRepoUrl(repo: string): string {
+  const trimmed = repo.trim()
+  if (!trimmed) return trimmed
+  const shorthand = OWNER_REPO_SHORTHAND.exec(trimmed)
+  if (shorthand) return `https://github.com/${shorthand[1]}/${shorthand[2].replace(/\.git$/, '')}`
+  const scp = SCP_GIT_URL.exec(trimmed)
+  if (scp) return `https://${scp[1]}/${scp[2].replace(/^\/+/, '').replace(/\.git$/, '')}`
+  try {
+    const parsed = new URL(trimmed)
+    const pathname = parsed.pathname.replace(/\.git$/, '')
+    if (parsed.protocol === 'ssh:') return `https://${parsed.hostname}${pathname}`
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return `${parsed.protocol}//${parsed.host}${pathname}`
+  } catch {
+    // Keep non-URL values untouched.
+  }
+  return trimmed
+}
+
+/** Reads `git remote get-url origin` from `cwd` as a normalized HTTPS URL, or undefined outside a git repo. */
+export async function resolveGitOriginUrl(cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { timeout: 3_000 })
+    const raw = stdout.trim()
+    return raw ? normalizeCloudRepoUrl(raw) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function mergeCloudInfo(current: ChatCloudInfo | undefined, patch: ChatCloudInfo | undefined): ChatCloudInfo | undefined {
+  if (!patch) return current
+  const next: ChatCloudInfo = { ...current }
+  if (patch.repo) next.repo = normalizeCloudRepoUrl(patch.repo)
+  if (patch.ref) next.ref = patch.ref
+  if (patch.branch) next.branch = patch.branch
+  if (patch.prUrl) next.prUrl = patch.prUrl
+  if (patch.url) next.url = patch.url
+  if (patch.autoCreatePr !== undefined) next.autoCreatePr = patch.autoCreatePr
+  return Object.keys(next).length ? next : undefined
+}
+
+function cloudInfoFromAgent(value: unknown): ChatCloudInfo | undefined {
+  const entry = record(value)
+  const repos = Array.isArray(entry.repos) ? entry.repos.filter((item): item is string => typeof item === 'string' && Boolean(item)) : []
+  const info: ChatCloudInfo = {
+    ...(repos[0] ? { repo: normalizeCloudRepoUrl(repos[0]) } : {}),
+    ...(string(entry.branch) ? { branch: string(entry.branch) } : {}),
+    ...(string(entry.prUrl) ? { prUrl: string(entry.prUrl) } : {}),
+    ...(string(entry.url) ? { url: string(entry.url) } : {}),
+  }
+  return Object.keys(info).length ? info : undefined
+}
 
 function isWithinDir(candidate: string, root: string): boolean {
   const rel = relative(root, candidate)
@@ -113,6 +172,9 @@ export class CursorChatSession implements ChatProviderSession {
   private startPromise?: Promise<void>
   private loginController?: AbortController
   private loginFinishing = false
+  private readonly isCloud: boolean
+  private resolvedCloudRepo?: string
+  private readonly resolveRepoUrl: (cwd: string) => Promise<string | undefined>
   private readonly apiKey?: string
   private historyLoaded = false
   private readyToSend = false
@@ -131,8 +193,16 @@ export class CursorChatSession implements ChatProviderSession {
   private interrupting = false
   private initialSent = false
 
-  constructor(private readonly spec: AgentSessionSpec, sdk?: CursorSdk, mcpCli?: CursorMcpCli | null) {
+  constructor(
+    private readonly spec: AgentSessionSpec,
+    sdk?: CursorSdk,
+    mcpCli?: CursorMcpCli | null,
+    resolveRepoUrl: (cwd: string) => Promise<string | undefined> = resolveGitOriginUrl,
+  ) {
     cursorPermissions(spec.permissionMode, spec.prePlanPermissionMode)
+    this.isCloud = Boolean(spec.cloud)
+    this.resolvedCloudRepo = spec.cloud?.repo ? normalizeCloudRepoUrl(spec.cloud.repo) : undefined
+    this.resolveRepoUrl = resolveRepoUrl
     this.apiKey = spec.env.CURSOR_API_KEY
     this.sdk = sdk
     this.files = new WorkspaceFileIndex(spec.cwd)
@@ -145,13 +215,29 @@ export class CursorChatSession implements ChatProviderSession {
         onAuthChanged: (server) => this.handleMcpAuthChanged(server),
       },
     })
+    const initialCloud = this.initialCloudInfo()
     this.info = {
       paneId: spec.paneId, provider: 'cursor', cwd: spec.cwd, status: 'starting', models: [],
       hostPid: process.pid, hostVersion: AGENT_HOST_PROTOCOL_VERSION, bypassAllowed: true,
       permissionMode: spec.permissionMode, selectedModel: spec.model, effort: spec.effort, fast: spec.fast,
       prePlanPermissionMode: spec.prePlanPermissionMode, hostBuild: spec.hostBuild, resumeCommand: spec.resumeCommand,
+      ...(this.isCloud ? { runtime: 'cloud' as const } : {}),
+      ...(initialCloud ? { cloud: initialCloud } : {}),
       ...(spec.resume ? { sessionId: spec.resume } : {}),
     }
+  }
+  private initialCloudInfo(): ChatCloudInfo | undefined {
+    if (!this.isCloud) return undefined
+    return mergeCloudInfo(undefined, {
+      ...(this.resolvedCloudRepo ? { repo: this.resolvedCloudRepo } : {}),
+      ...(this.spec.cloud?.ref ? { ref: this.spec.cloud.ref } : {}),
+      ...(this.spec.cloud?.autoCreatePr ? { autoCreatePr: true } : {}),
+    })
+  }
+  private updateCloud(patch: ChatCloudInfo | undefined): void {
+    if (!this.isCloud || !patch) return
+    const next = mergeCloudInfo(this.info.cloud, patch)
+    if (next) this.update({ cloud: next })
   }
   get paneId(): string { return this.spec.paneId }
   get commands(): ChatCommand[] { return this.commandList }
@@ -219,7 +305,19 @@ export class CursorChatSession implements ChatProviderSession {
     if (!option) throw new Error('Cursor has no available model')
     return cursorModelSelection(option, this.info.effort, this.info.fast)
   }
+  private cloudOptions(): CloudAgentOptions {
+    const repo = this.resolvedCloudRepo
+    const ref = this.spec.cloud?.ref
+    return {
+      ...(repo ? { repos: [{ url: repo, ...(ref ? { startingRef: ref } : {}) }] } : {}),
+      ...(this.spec.cloud?.autoCreatePr ? { autoCreatePR: true } : {}),
+    }
+  }
   private agentOptions(): AgentOptions {
+    if (this.isCloud) {
+      // Cloud runs reject local options and disallowedTools at the SDK layer.
+      return { model: this.model(), cloud: this.cloudOptions() }
+    }
     const dirs = this.spec.readableDirectories?.length
       ? [...new Set([this.spec.cwd, ...this.spec.readableDirectories])]
       : undefined
@@ -236,22 +334,42 @@ export class CursorChatSession implements ChatProviderSession {
     }
   }
   private async ready(): Promise<void> {
+    if (this.isCloud && !this.resolvedCloudRepo) {
+      const origin = await this.resolveRepoUrl(this.spec.cwd).catch(() => undefined)
+      if (this.closing) return
+      if (origin) {
+        this.resolvedCloudRepo = normalizeCloudRepoUrl(origin)
+        this.updateCloud({ repo: this.resolvedCloudRepo })
+      }
+    }
     await this.reloadModels()
     if (this.closing) return
     const id = this.info.sessionId
     if (id) {
-      this.executorStarted = true
+      if (!this.isCloud) this.executorStarted = true
       const agent = await this.sdk!.resume(id, this.agentOptions())
       if (this.closing) { agent.close(); return }
       this.agent = agent
       this.update({ sessionId: agent.agentId })
+      if (this.isCloud) {
+        this.updateCloud(cloudInfoFromAgent(agent))
+        const details = await this.sdk!.getAgent?.(agent.agentId).catch(() => undefined)
+        if (this.closing) return
+        if (details) {
+          this.updateCloud(cloudInfoFromAgent(details))
+          if (!this.info.title && details.name) this.update({ title: details.name.slice(0, 80) })
+        }
+      }
     }
     this.stale = false
     if (this.spec.resume && !this.historyLoaded) {
       this.historyLoaded = true
       try {
-        const history = await this.sdk!.history(this.agent!.agentId, this.spec.cwd)
+        const history = this.isCloud
+          ? await this.sdk!.history(this.agent!.agentId, this.spec.cwd, 'cloud')
+          : await this.sdk!.history(this.agent!.agentId, this.spec.cwd)
         if (this.closing) return
+        if (this.isCloud) this.updateCloud(history.cloud)
         history.turns.forEach((turn) => this.mapper.replay(turn))
         this.emitItems(this.mapper.list())
         if (history.skipped) this.emitItems(this.mapper.notice('info', `${history.skipped} earlier Cursor turns couldn't be loaded.`))
@@ -337,7 +455,7 @@ export class CursorChatSession implements ChatProviderSession {
     this.usage.reset()
     this.usageGeneration++
     this.setQueue([])
-    this.update({ sessionId: undefined, title: undefined, error: undefined, sessionUsage: undefined })
+    this.update({ sessionId: undefined, title: undefined, error: undefined, sessionUsage: undefined, ...(this.isCloud ? { cloud: this.initialCloudInfo() } : {}) })
     this.mapper.clear()
     const notice = this.mapper.notice('info', 'Context cleared: Cursor starts a new conversation from here')
     this.emitItems(notice, true)
@@ -392,6 +510,7 @@ export class CursorChatSession implements ChatProviderSession {
       if (!this.spec.images) throw new Error('Chat images are unavailable')
       // A video is a file Cursor opens with its own tools.
       if (isChatVideoId(image.id)) {
+        if (this.isCloud) throw new Error('Cursor cloud chats do not support local video attachments')
         notes.push(attachmentNote(image.name ?? image.id, await this.spec.images.stage(image.id, this.attachmentFolder), 'video'))
         continue
       }
@@ -403,8 +522,8 @@ export class CursorChatSession implements ChatProviderSession {
     if (this.closing) return
     const agentOptions = this.agentOptions()
     const model = agentOptions.model!
-    const sandboxed = agentOptions.local!.sandboxOptions!.enabled
-    if (sandboxed && this.ranUnsandboxed) {
+    const sandboxed = !this.isCloud && Boolean(agentOptions.local?.sandboxOptions?.enabled)
+    if (!this.isCloud && sandboxed && this.ranUnsandboxed) {
       this.listeners.restart.forEach((listener) => listener())
       throw new Error("Cursor's sandbox can't turn on until this chat restarts; it restarts when idle, then send this again (or switch to Full access)")
     }
@@ -414,12 +533,13 @@ export class CursorChatSession implements ChatProviderSession {
       const id = this.info.sessionId
       this.agent?.close()
       this.agent = undefined
-      this.executorStarted = true
+      if (!this.isCloud) this.executorStarted = true
       const agent = id ? await this.sdk!.resume(id, agentOptions) : await this.sdk!.create({ ...agentOptions, name: text.trim().slice(0, 80) })
       if (this.closing) { agent.close(); return }
       this.agent = agent
       this.stale = false
       this.update({ sessionId: agent.agentId })
+      if (this.isCloud) this.updateCloud(cloudInfoFromAgent(agent))
     }
     const turnNumber = ++this.turnCounter
     const turnId = `turn-${turnNumber}`
@@ -427,7 +547,7 @@ export class CursorChatSession implements ChatProviderSession {
     this.mapper.begin(turnId)
     this.usage.beginRun()
     this.emitItems(this.mapper.expectUser(text, images))
-    if (!sandboxed) this.ranUnsandboxed = true
+    if (!this.isCloud && !sandboxed) this.ranUnsandboxed = true
     const run = await agent.send({ text: [text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
       model, mode: this.info.permissionMode === 'plan' ? 'plan' : 'agent',
       onDelta: ({ update }) => {
@@ -441,6 +561,7 @@ export class CursorChatSession implements ChatProviderSession {
     })
     if (this.closing) { await run.cancel().catch(() => {}); return }
     this.active = { run, agent, turnNumber, turnId, text, images }
+    if (this.isCloud) this.updateCloud(extractCloudGit(run.git))
     this.update({ status: 'running', model: model.id, ...(!this.info.title && text ? { title: text.slice(0, 80) } : {}) })
     void this.wait(this.active)
   }
@@ -451,6 +572,7 @@ export class CursorChatSession implements ChatProviderSession {
       if (this.closing) return
       const sessionUsage = this.usage.finishRun(result.usage)
       if (sessionUsage) this.update({ sessionUsage })
+      if (this.isCloud) this.updateCloud(extractCloudGit(result.git) ?? extractCloudGit(active.run.git))
       this.emitItems(this.mapper.settle(active.turnId, result.status === 'finished' ? 'completed' : result.status === 'cancelled' ? 'interrupted' : 'failed'))
       if (result.status === 'finished') completed = true
       if (result.status === 'error') {
@@ -544,10 +666,10 @@ export class CursorChatSession implements ChatProviderSession {
       : mode ? undefined : this.info.prePlanPermissionMode
     if (mode) cursorPermissions(mode, prePlan)
     const permissionChanged = mode && (mode !== this.info.permissionMode || prePlan !== this.info.prePlanPermissionMode)
-    const needsRestart = permissionChanged && this.ranUnsandboxed && cursorPermissions(mode, prePlan).sandboxOptions.enabled
+    const needsRestart = !this.isCloud && permissionChanged && this.ranUnsandboxed && cursorPermissions(mode, prePlan).sandboxOptions.enabled
     // The restart would drop the running turn's queue, so it waits for a quiet chat.
     if (needsRestart && (this.active || this.queue.length)) throw new Error("Cursor restarts the chat to turn its sandbox on; switch once this turn has finished and nothing is queued")
-    if (permissionChanged) this.stale = true
+    if (!this.isCloud && permissionChanged) this.stale = true
     const effort = change.effort ?? (this.info.effort && model?.efforts?.includes(this.info.effort) ? this.info.effort : undefined)
     const fast = (change.fast ?? this.info.fast) && model?.supportsFast ? true : undefined
     this.update({ ...(change.model ? { selectedModel: change.model } : {}), effort, fast, ...(mode ? { permissionMode: mode, prePlanPermissionMode: prePlan } : {}) })
@@ -558,14 +680,17 @@ export class CursorChatSession implements ChatProviderSession {
   }
   hostNotice(level: 'info' | 'error', text: string): void { this.emitItems(this.mapper.notice(level, text)) }
   searchFiles(query: string): Promise<ChatFileSearchResult> { return this.files.search(query) }
-  mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.mcpController.handle(request) }
+  mcp(request: ChatMcpRequest): Promise<ChatMcpResult> {
+    if (this.isCloud) return Promise.resolve({ servers: [], error: 'Local MCP management is not available in Cursor cloud chats.' })
+    return this.mcpController.handle(request)
+  }
   private async reloadMcp(): Promise<void> {
-    if (this.closing || !this.agent) return
+    if (this.closing || this.isCloud || !this.agent) return
     if (this.agent.reload) await this.agent.reload()
     else this.stale = true
   }
   private handleMcpAuthChanged(server: string): void {
-    if (this.closing) return
+    if (this.closing || this.isCloud) return
     if (!this.executorStarted) return
     this.emitItems(this.mapper.notice('info', this.busy
       ? `MCP credentials updated for ${server}. Restarting this Cursor chat once it is idle so it picks them up.`

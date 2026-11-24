@@ -90,4 +90,57 @@ describe('provider restart requests', () => {
     emit('restart')
     expect(state.execFile).toHaveBeenCalledTimes(2)
   })
+  it('preserves Cursor cloud flags across restarts', async () => {
+    process.argv = [
+      'node', fileURLToPath(new URL('./main.ts', import.meta.url)), 'cursor',
+      '--cloud', '--cloud-repo', 'acme/widget', '--cloud-ref', 'main', '--auto-create-pr',
+      '--resume', 'bc-12345678', '--permission-mode', 'bypassPermissions',
+    ]
+    state.info = { ...state.info, sessionId: 'bc-12345678', permissionMode: 'bypassPermissions' }
+    await import('./main.js')
+    await vi.waitFor(() => expect(state.listeners.has('restart')).toBe(true))
+    emit('restart')
+    const [, args] = state.execFile.mock.calls[0]
+    expect(args.at(-1)).toContain('--cloud --cloud-repo acme/widget --cloud-ref main --auto-create-pr')
+    expect(args.at(-1)).toContain('--resume bc-12345678')
+  })
+})
+
+describe('Cursor cloud CLI flags', () => {
+  it('parses cloud flags and keeps them in sessionFlags, withSessionSettings, and chatResumeCommand', async () => {
+    const { parseHostArgs, sessionFlags, withSessionSettings, chatResumeCommand } = await import('./main.js')
+    const parsed = parseHostArgs([
+      'cursor', '--cloud', '--cloud-repo', 'acme/widget', '--cloud-ref', 'release/v1', '--auto-create-pr', '--prompt', '--cloud-repo ignored',
+    ], {})
+    expect(typeof parsed).toBe('object')
+    if (typeof parsed === 'string') return
+    expect(parsed.cloud).toEqual({ repo: 'acme/widget', ref: 'release/v1', autoCreatePr: true })
+    expect(parsed.prompt).toBe('--cloud-repo ignored')
+    const updated = withSessionSettings(parsed, { ...state.info, selectedModel: 'sonnet-4.6', permissionMode: 'plan' })
+    expect(updated.cloud).toEqual({ repo: 'acme/widget', ref: 'release/v1', autoCreatePr: true })
+    expect(sessionFlags(updated)).toContain('--cloud')
+    expect(chatResumeCommand('/c/commando-agent', updated))
+      .toContain('--cloud --cloud-repo acme/widget --cloud-ref release/v1 --auto-create-pr')
+  })
+
+  it.each([
+    ['claude', '--cloud'],
+    ['codex', '--cloud'],
+    ['muse', '--cloud-repo', 'acme/widget'],
+    ['deepseek', '--cloud-ref', 'main'],
+    ['claude', '--auto-create-pr'],
+  ])('rejects cloud flags on non-cursor provider (%s %s)', async (...argv) => {
+    const { parseHostArgs } = await import('./main.js')
+    expect(typeof parseHostArgs(argv, {})).toBe('string')
+    expect(parseHostArgs(argv, {})).toContain('only for cursor')
+  })
+
+  it.each([
+    ['cursor', '--cloud-repo', 'file:///etc/passwd'],
+    ['cursor', '--cloud-ref', 'bad..ref'],
+  ])('rejects invalid cloud flag values (%j)', async (...argv) => {
+    const { parseHostArgs } = await import('./main.js')
+    expect(typeof parseHostArgs(argv, {})).toBe('string')
+    expect(parseHostArgs(argv, {})).toContain('Invalid cloud')
+  })
 })
