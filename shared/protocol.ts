@@ -6,6 +6,7 @@ import type { ExternalAgentRun, ChatAnswer, ChatCommand, ChatFileSearchResult, C
 import type { ChatStashEntry } from './chat-stash.js'
 import type { ChatMcpRequest, ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
+import type { ReportBackTaskSnapshot } from './report-back.js'
 
 export type AgentProvider = 'claude' | 'codex' | 'opencode' | 'cursor' | 'muse' | 'deepseek' | 'unknown'
 
@@ -879,6 +880,8 @@ export type ServerMessage =
   | { type: 'diff_filters'; filters: DiffFilters }
   /** Answers one client's `chat_mcp`. */
   | ({ type: 'chat_mcp_result'; paneId: string; requestId: string } & ChatMcpResult)
+  /** Report-back MCP: a remote task's status, updates, pending question, or replies changed. */
+  | { type: 'report_back_updated'; task: ReportBackTaskSnapshot }
   | { type: 'error'; code: string; message: string; requestId?: string }
 
 export const MAX_PASTE_BYTES = 256 * 1024
