@@ -153,7 +153,8 @@ import { createPaneManagementApi, type PaneManagementApiClient } from './paneMan
 import { PANE_MARK_PRESETS } from './paneMarks'
 import { createWebPanesApi } from './webPanesApi'
 import { WebPaneCard } from './WebPaneCard'
-import { SidePanel, type PanePanelData } from './SidePanel'
+import { SidePanel, tabLabel, type PanePanelData } from './SidePanel'
+import { MAX_WEB_PANES } from '../shared/protocol'
 import { CommanderPeekTabs } from './CommanderPeekTabs'
 import { activePanelTab, builtinPanelTab, openedPanelTabs, effectiveFocusedPane, NARROW_PANEL_QUERY, isNarrowPanel, isBuiltinTab, panelTabKey, panelTabs, prTabSignature, resolveActivePanelTab, type BuiltinPanelTab, type PanelTab } from './sidePanelState'
 import { parsePrPanelKey, prPanelKey, type BuiltinPanelKey, neighbouringTab } from '../shared/web-pane-placement'
@@ -170,6 +171,9 @@ import { cachedPanePrs, refreshPanePrs } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
 import { PanesView } from './PanesView'
+import { TilesView } from './TilesView'
+import { TileVisibilityContext, createTileVisibility } from './tileVisibility'
+import { usePageVisible } from './usePoll'
 import type { PaneClosePlan } from './panesList'
 import { PaneGitStats } from './PaneGitStats'
 import { PanePathMenu } from './PanePathMenu'
@@ -1139,6 +1143,10 @@ export function App() {
 function HostApp() {
   const { activeHost, local, hostName, hosts, daemonFetch, path, switchHost } = useHost()
   const desktopWindowActive = useDesktopWindowActivity()
+  // Tiles rendered visibly here, reported so the Tiles list knows when each was last on screen.
+  const [shownTiles, setShownTiles] = useState('')
+  const tileVisibility = useMemo(() => createTileVisibility((tileIds) => setShownTiles([...tileIds].sort().join('\u0000'))), [])
+  const pageVisible = usePageVisible()
   const [narrowPanel, setNarrowPanel] = useState(() => isNarrowPanel(window.matchMedia(NARROW_PANEL_QUERY)))
   const [openDrawers, setOpenDrawers] = useState<Record<string, boolean>>({})
   useEffect(() => {
@@ -1469,6 +1477,7 @@ function HostApp() {
   }, [])
 
   const [area, setArea] = useState<CommandoArea>('workspace')
+  const [panesMode, setPanesMode] = useState<'tiles' | 'panes'>('tiles')
   const [selectedCloudTaskId, setSelectedCloudTaskId] = useState<string | null>(null)
   const [notesMounted, setNotesMounted] = useState(false)
   const paneRefs = useRef(new Map<string, HTMLElement>())
@@ -2041,6 +2050,13 @@ function HostApp() {
     if (!connected || !unseenViewedPaneKey) return
     send({ type: 'mark_panes_seen', paneIds: unseenViewedPaneKey.split('\u0000').slice(0, 64) })
   }, [connected, unseenViewedPaneKey, send])
+
+  // A hidden page shows nothing; sent again on reconnect, since the daemon forgets a closed socket's tiles.
+  useEffect(() => {
+    if (!connected) return
+    const tileIds = pageVisible && shownTiles ? shownTiles.split('\u0000').slice(0, MAX_WEB_PANES) : []
+    send({ type: 'tiles_on_screen', tileIds })
+  }, [connected, pageVisible, shownTiles, send])
 
   useEffect(() => {
     if (!connected || !selectedSessionId) return
@@ -3197,14 +3213,18 @@ function HostApp() {
     for (const { tab, signature } of closing) void dismissPanePrTab(tab, signature, tab.key === activeKey ? next : undefined)
   }
 
-  const closeWebPane = async (webPaneId: string) => {
+  /**
+   * `selectNext` picks the next tab from the side panel's tab set, which only a shown workspace
+   * keeps current; the Tiles list turns it off and the daemon selects the neighbour itself.
+   */
+  const closeWebPane = async (webPaneId: string, onError: (message: string) => void = setPaneActionError, selectNext = true) => {
     setPaneActionError('')
     if (activeSimulatorTileId === webPaneId) setActiveSimulatorTileId(null)
     const closing = webPanes.find((pane) => pane.id === webPaneId)
     const combined = closing ? panelTabSets.current.get(closing.anchorPaneId) ?? [] : []
     const selected = closing ? panelActiveTabs[closing.anchorPaneId] ?? activePanelTab(panelTabs(webPanes, closing.anchorPaneId))?.id : undefined
     let selection: Promise<void> | undefined
-    if (selected === webPaneId) {
+    if (selectNext && selected === webPaneId) {
       const next = resolveActivePanelTab(combined.filter((tab) => tab.id !== webPaneId), selected, combined)
       if (next) selection = selectPanelTab(next)
     }
@@ -3222,7 +3242,7 @@ function HostApp() {
       await selection
       await webPanesApi.close(webPaneId, webPaneTitles[webPaneId])
     } catch (cause) {
-      setPaneActionError(cause instanceof Error ? cause.message : 'Unable to close web pane')
+      onError(cause instanceof Error ? cause.message : 'Unable to close web pane')
     } finally {
       closingPanelTabs.current.delete(webPaneId)
     }
@@ -3443,6 +3463,21 @@ function HostApp() {
     }
   }
 
+  const tileListLabel = useCallback(
+    (tile: WebPane) => tabLabel(tile, webPaneTitles[tile.id], tile.content?.kind === 'simulator' ? simulatorNames[tile.content.udid] : undefined),
+    [webPaneTitles, simulatorNames],
+  )
+  /** Shows a tile from the Tiles list where it lives: split beside its pane, or selected in its side panel. */
+  const openTileFromList = (tileId: string) => {
+    const tile = webPanes.find((pane) => pane.id === tileId)
+    if (!tile) return
+    jumpToPane(tile.anchorPaneId)
+    if (tile.dock !== 'split') revealWebPaneTab(tileId)
+  }
+  const panesSwitcher = <div className="panes-switch" role="group" aria-label="List">
+    <button type="button" aria-pressed={panesMode === 'tiles'} onClick={() => setPanesMode('tiles')}>Tiles<small>{webPanes.length}</small></button>
+    <button type="button" aria-pressed={panesMode === 'panes'} onClick={() => setPanesMode('panes')}>Panes<small>{snapshot?.panes.length ?? 0}</small></button>
+  </div>
   const paneListAuxiliaryIds = useMemo(
     () => auxiliarySessionIds(snapshot?.sessions ?? [], snapshot?.panes ?? [], commanderState.sessionId),
     [snapshot?.sessions, snapshot?.panes, commanderState.sessionId],
@@ -4082,6 +4117,7 @@ function HostApp() {
   }
 
   return (
+    <TileVisibilityContext.Provider value={tileVisibility}>
     <ChatStashContext.Provider value={chatStash}>
     <PlanUsageContext.Provider value={planUsageByProfile}>
     <div
@@ -4246,8 +4282,8 @@ function HostApp() {
             </button>
             <button type="button" className={area === 'panes' ? 'active' : ''} aria-current={area === 'panes' ? 'page' : undefined} onClick={() => { setArea('panes'); setLeftPanelOpen(false) }}>
               <Rows3 aria-hidden="true" />
-              <span>Panes</span>
-              <span className="nav-count">{snapshot?.panes.length ?? 0}</span>
+              <span>Panes &amp; tiles</span>
+              <span className="nav-count" title={`${webPanes.length} of ${MAX_WEB_PANES} tiles open`}>{webPanes.length}/{MAX_WEB_PANES}</span>
             </button>
             <button type="button" className={area === 'cloud' ? 'active' : ''} aria-current={area === 'cloud' ? 'page' : undefined} onClick={() => { setArea('cloud'); setLeftPanelOpen(false) }}>
               <Cloud aria-hidden="true" />
@@ -4288,7 +4324,7 @@ function HostApp() {
                 Resume all ({failedResumeCount})
               </button>
             ) : null}
-            <button type="button" className="tree-heading-panes" onClick={() => { setArea('panes'); setLeftPanelOpen(false) }} title="List every pane">{snapshot?.panes.length ?? 0} panes</button>
+            <button type="button" className="tree-heading-panes" onClick={() => { setPanesMode('panes'); setArea('panes'); setLeftPanelOpen(false) }} title="List every pane">{snapshot?.panes.length ?? 0} panes</button>
           </div>
           <div className="session-tree" hidden={!local && connection.phase !== 'live'}>
             <SessionTree
@@ -4825,7 +4861,20 @@ function HostApp() {
                 commander={{ ...(commanderState.configDir ? { configDir: commanderState.configDir } : {}), open: Boolean(commanderState.sessionId), onSwitch: switchCommanderProfile }} />
             </Suspense>
           ) : null}
-          {area === 'panes' ? (
+          {area === 'panes' && panesMode === 'tiles' ? (
+            <TilesView
+              tiles={webPanes}
+              sessions={snapshot?.sessions ?? []}
+              panes={snapshot?.panes ?? []}
+              label={tileListLabel}
+              api={paneManagementApi}
+              connected={connected}
+              onOpen={openTileFromList}
+              onClose={async (tileIds, onError) => { for (const tileId of tileIds) await closeWebPane(tileId, onError, false) }}
+              switcher={panesSwitcher}
+            />
+          ) : null}
+          {area === 'panes' && panesMode === 'panes' ? (
             <PanesView
               sessions={snapshot?.sessions ?? []}
               windows={snapshot?.windows ?? []}
@@ -4838,6 +4887,7 @@ function HostApp() {
               connected={connected}
               onOpen={(paneId) => jumpToPane(paneId)}
               onClose={closePaneList}
+              switcher={panesSwitcher}
             />
           ) : null}
           {area === 'cloud' ? <CloudTasksSection api={cloudTasksApi} selectedTaskId={selectedCloudTaskId} onSelectTask={setSelectedCloudTaskId} /> : null}
@@ -5077,5 +5127,6 @@ function HostApp() {
     </div>
     </PlanUsageContext.Provider>
     </ChatStashContext.Provider>
+    </TileVisibilityContext.Provider>
   )
 }

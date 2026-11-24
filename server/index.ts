@@ -168,6 +168,7 @@ import {
 import { PaneMarkStore } from './pane-marks.js'
 import { PaneSeen } from './pane-seen.js'
 import { PaneViews } from './pane-views.js'
+import { TileViews } from './tile-views.js'
 import { PaneActivity } from './pane-activity.js'
 import { tmuxSocketStateSuffix } from './tmux-socket-scope.js'
 import { AgentInteractionBroker } from './agent-interaction-broker.js'
@@ -224,6 +225,8 @@ type ClientState = {
   socket: WebSocket
   subscribedPaneIds: Set<string>
   statusPaneIds: Set<string>
+  /** Tiles the client reports showing now. */
+  tilesOnScreen: Set<string>
   paneStreams: Map<string, PaneStreamState>
   lastStatus: Map<string, string>
   inputLimiter: TokenBucketRateLimiter
@@ -687,6 +690,12 @@ async function main(): Promise<void> {
    * broadcasts the new list.
    */
   let publishedClosedTabOwners = ''
+  const tileViews = new TileViews(join(homedir(), '.commando', `tile-views${tmuxSocketStateSuffix()}.json`))
+  /** Called when a client reports its tiles or goes, and when tiles change, so a closed tile goes off screen. */
+  const refreshTileViews = (): void => {
+    const live = new Set(webPanes.list().map((pane) => pane.id))
+    tileViews.update(new Set([...clients].flatMap((client) => [...client.tilesOnScreen]).filter((id) => live.has(id))))
+  }
   const publishWebPanes = (): void => {
     const streamable = new Set(
       webPanes
@@ -697,6 +706,9 @@ async function main(): Promise<void> {
     chromiumEngine.syncTiles(streamable)
     webTileRelay.dropStale(streamable)
     const liveIds = new Set(webPanes.list().map((pane) => pane.id))
+    refreshTileViews()
+    // Parked tiles come back with the same id, so they keep their times.
+    tileViews.retain(new Set([...liveIds, ...webPanes.retainedIds()]))
     webPaneFeedback.retain(liveIds)
     webPanePending.retain(liveIds)
     canvasThreads.retain(new Set([...liveIds, ...webPanes.retainedIds()]))
@@ -1967,7 +1979,7 @@ async function main(): Promise<void> {
       const viewedAt: Record<string, number> = { ...paneSeen.snapshot() }
       for (const [paneId, at] of Object.entries(paneViews.snapshot())) viewedAt[paneId] = Math.max(viewedAt[paneId] ?? 0, at)
       const viewing = new Set([...clients].flatMap((client) => [...client.subscribedPaneIds]))
-      return { viewedAt, viewing: [...viewing].filter(paneExists) }
+      return { viewedAt, viewing: [...viewing].filter(paneExists), tiles: tileViews.snapshot() }
     },
   })
   const portManagement = new PortManagementApi({
@@ -2521,6 +2533,11 @@ async function main(): Promise<void> {
 
   const handleClientMessage = (client: ClientState, message: ParsedClientMessage): void => {
     switch (message.type) {
+      case 'tiles_on_screen': {
+        client.tilesOnScreen = new Set(message.tileIds)
+        refreshTileViews()
+        break
+      }
       case 'mark_panes_seen': {
         const changed = paneSeen.mark(message.paneIds.filter(paneExists))
         if (Object.keys(changed).length > 0) broadcast({ type: 'pane_seen', seen: changed })
@@ -3051,6 +3068,7 @@ async function main(): Promise<void> {
       socket,
       subscribedPaneIds: new Set(),
       statusPaneIds: new Set(),
+      tilesOnScreen: new Set(),
       paneStreams: new Map(),
       lastStatus: new Map(),
       inputLimiter: new TokenBucketRateLimiter(),
@@ -3123,6 +3141,7 @@ async function main(): Promise<void> {
     const removeClient = (): void => {
       if (!clients.delete(client)) return
       paneViews.record([...client.subscribedPaneIds].filter(paneExists))
+      refreshTileViews()
       client.releaseInteractions?.()
       client.releaseInteractions = null
       client.releaseUsage?.()
@@ -3464,6 +3483,7 @@ async function main(): Promise<void> {
     paneActivity.flush()
     paneSeen.flush()
     paneViews.flush()
+    tileViews.flush()
     stopRunningGit()
     hostsHealth.stop()
     hostsProxy.close()
