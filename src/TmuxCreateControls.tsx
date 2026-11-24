@@ -1,6 +1,6 @@
 import { useHost } from './HostContext'
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
-import { ChevronRight, GitBranch, Paperclip } from 'lucide-react'
+import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { ChevronRight, Cloud, GitBranch, Paperclip } from 'lucide-react'
 import {
   chatPermissionModes,
   isChatLaunchProvider,
@@ -227,6 +227,68 @@ function firstLine(text: string): string {
   return text.trim().split('\n', 1)[0] ?? ''
 }
 
+function CursorCloudControls({
+  cloud,
+  autoCreatePr,
+  disabled,
+  onCloudChange,
+  onAutoCreatePrChange,
+}: {
+  cloud: boolean
+  autoCreatePr: boolean
+  disabled: boolean
+  onCloudChange: (cloud: boolean) => void
+  onAutoCreatePrChange: (autoCreatePr: boolean) => void
+}) {
+  const labelId = useId()
+  return (
+    <div className="tmux-create__cloud" data-testid="cursor-cloud-controls">
+      <div className="tmux-create__cloud-row">
+        <span className="tmux-create__cloud-label" id={labelId}>
+          <Cloud aria-hidden="true" />
+          Run on
+        </span>
+        <div
+          className="tmux-create__cloud-toggle"
+          role="group"
+          aria-labelledby={labelId}
+        >
+          <button
+            type="button"
+            className={!cloud ? 'is-active' : undefined}
+            aria-pressed={!cloud}
+            disabled={disabled}
+            onClick={() => onCloudChange(false)}
+          >
+            Local
+          </button>
+          <button
+            type="button"
+            className={cloud ? 'is-active' : undefined}
+            aria-pressed={cloud}
+            disabled={disabled}
+            onClick={() => onCloudChange(true)}
+          >
+            Cursor cloud
+          </button>
+        </div>
+      </div>
+      {cloud ? (
+        <label className="tmux-create__toggle tmux-create__cloud-pr">
+          <input
+            type="checkbox"
+            name="autoCreatePr"
+            checked={autoCreatePr}
+            disabled={disabled}
+            onChange={(event) => onAutoCreatePrChange(event.target.checked)}
+          />
+          Auto-create PR
+        </label>
+      ) : null}
+    </div>
+  )
+}
+
 export function TmuxCreateControls({
   token = '',
   disabled = false,
@@ -284,6 +346,8 @@ export function TmuxCreateControls({
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   const [modelPick, setModelPick] = useState<{ key: string; value: string } | null>(null)
   const [fastPick, setFastPick] = useState(false)
+  const [cursorCloud, setCursorCloud] = useState(false)
+  const [cursorAutoCreatePr, setCursorAutoCreatePr] = useState(false)
   const [namingInfo, setNamingInfo] = useState<SessionNamingResponse | null>(null)
   /** Set while a model names the session; pressing create again skips the wait. */
   const namingRef = useRef<AbortController | null>(null)
@@ -467,6 +531,8 @@ export function TmuxCreateControls({
     setWorktreeEnabled(true)
     setPrepareEnabled(true)
     setOpeningPrompt('')
+    setCursorCloud(false)
+    setCursorAutoCreatePr(false)
     setBranchEdited(false)
     setWorktreePath(null)
     setWorkspaceChoice(null)
@@ -571,6 +637,8 @@ export function TmuxCreateControls({
     setOpeningPrompt('')
     attachments.clear()
     setFastPick(false)
+    setCursorCloud(false)
+    setCursorAutoCreatePr(false)
     setBranch('')
     setBranchEdited(false)
     setWorktreePath(null)
@@ -647,6 +715,7 @@ export function TmuxCreateControls({
           ...(isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat' ? chatLaunchPermission(agentProvider, chatLaunch.permissionMode) : {}),
           ...(agentProvider === 'claude-chat' ? { permissionMode: chatLaunch.permissionMode } : {}),
           ...(usesClaudeProfile(agentProvider) && claudeConfigDir ? { configDir: claudeConfigDir } : {}),
+          ...(agentProvider === 'cursor-chat' && cursorCloud ? { cloud: { ...(cursorAutoCreatePr ? { autoCreatePr: true } : {}) } } : {}),
         }
         if (isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat') saveChatLaunch(repoKey, { permissionMode: chatLaunch.permissionMode }, agentProvider, host)
         if (usesClaudeProfile(agentProvider)) {
@@ -1067,6 +1136,15 @@ export function TmuxCreateControls({
           />
         </label>
         {promptBox}
+        {agentProvider === 'cursor-chat' ? (
+          <CursorCloudControls
+            cloud={cursorCloud}
+            autoCreatePr={cursorAutoCreatePr}
+            disabled={unavailable}
+            onCloudChange={setCursorCloud}
+            onAutoCreatePrChange={setCursorAutoCreatePr}
+          />
+        ) : null}
         {workspace}
 
         {error && (
