@@ -1,11 +1,14 @@
-import type { AgentMessage, AgentOptions, ConversationTurn, GetAgentMessagesOptions, ListResult, ListRunsOptions, ModelListItem, Run, RunResult, SDKUserMessage, SendOptions, SteerAckOutcome } from '@cursor/sdk'
-import { MAX_CHAT_ITEMS } from '../../../shared/agent-chat.js'
+import type { AgentMessage, AgentOptions, ConversationTurn, GetAgentMessagesOptions, ListResult, ListRunsOptions, ModelListItem, Run, RunResult, SDKAgentInfo, SDKUserMessage, SendOptions, SteerAckOutcome } from '@cursor/sdk'
+import { MAX_CHAT_ITEMS, type ChatCloudInfo, type ChatRuntime } from '../../../shared/agent-chat.js'
 import { CursorItemMapper, list, record, string } from './items.js'
+
+export type CursorRunGit = RunResult['git']
 
 export interface CursorRun {
   wait(): Promise<RunResult>
   cancel(): Promise<void>
   steer?(text: string): Promise<SteerAckOutcome>
+  readonly git?: CursorRunGit
 }
 export interface CursorAgent {
   readonly agentId: string
@@ -16,8 +19,9 @@ export interface CursorAgent {
 export interface CursorHistory {
   turns: ConversationTurn[]
   skipped: number
+  cloud?: ChatCloudInfo
 }
-type HistoryRun = Pick<Run, 'createdAt' | 'conversation'> & Partial<Pick<Run, 'status'>>
+type HistoryRun = Pick<Run, 'createdAt' | 'conversation'> & Partial<Pick<Run, 'status' | 'git'>>
 /** Only the SDK operations the chat uses; tests never load the real SDK. */
 export interface CursorSdk {
   authStatus(): Promise<{ status: 'logged-in' | 'logged-out'; email?: string }>
@@ -25,7 +29,20 @@ export interface CursorSdk {
   listModels(): Promise<ModelListItem[]>
   create(options: AgentOptions): Promise<CursorAgent>
   resume(agentId: string, options: AgentOptions): Promise<CursorAgent>
-  history(agentId: string, cwd: string): Promise<CursorHistory>
+  history(agentId: string, cwd: string, runtime?: ChatRuntime): Promise<CursorHistory>
+  getAgent?(agentId: string): Promise<SDKAgentInfo>
+}
+
+/** Extracts repo, branch, and PR URL from the first git branch reported by a Cursor run. */
+export function extractCloudGit(git: CursorRunGit): ChatCloudInfo | undefined {
+  const first = git?.branches?.[0]
+  if (!first) return undefined
+  const info: ChatCloudInfo = {
+    ...(first.repoUrl ? { repo: first.repoUrl } : {}),
+    ...(first.branch ? { branch: first.branch } : {}),
+    ...(first.prUrl ? { prUrl: first.prUrl } : {}),
+  }
+  return Object.keys(info).length ? info : undefined
 }
 
 /** A message's turn is a protobuf oneof (`{ turn: { case, value } }`); its JSON form is `{ agentConversationTurn }`. */
@@ -38,6 +55,7 @@ export async function cursorHistory(
   listRuns: (agentId: string, options: ListRunsOptions) => Promise<ListResult<HistoryRun>>,
   agentId: string, cwd: string, log?: (message: string) => void,
   listMessages?: (agentId: string, options: GetAgentMessagesOptions) => Promise<Pick<AgentMessage, 'type' | 'uuid' | 'message'>[]>,
+  runtime: ChatRuntime = 'local',
 ): Promise<CursorHistory> {
   const runs: HistoryRun[] = []
   const turns: ConversationTurn[] = []
@@ -46,8 +64,11 @@ export async function cursorHistory(
   let cursor: string | undefined
   const seen = new Set<string>()
   do {
-    // Local run pages are oldest first with no sort option; collect metadata before reading conversations.
-    const page = await listRuns(agentId, { runtime: 'local', cwd, limit: 100, ...(cursor ? { cursor } : {}) })
+    // Run pages are oldest first with no sort option; collect metadata before reading conversations.
+    const options: ListRunsOptions = runtime === 'cloud'
+      ? { runtime: 'cloud', limit: 100, ...(cursor ? { cursor } : {}) }
+      : { runtime: 'local', cwd, limit: 100, ...(cursor ? { cursor } : {}) }
+    const page = await listRuns(agentId, options)
     runs.push(...page.items)
     cursor = page.nextCursor
     if (cursor && seen.has(cursor)) throw new Error('Cursor repeated a history cursor')
@@ -60,7 +81,7 @@ export async function cursorHistory(
   // than its message). A steer can fold the opening turn into the steered one, leaving the
   // opening prompt step-less and on its own. Anything that doesn't line up stops the backfill.
   let prompts: { text?: string; steps: number }[] | undefined
-  if (listMessages) {
+  if (runtime === 'local' && listMessages) {
     try {
       // One call: the local store rebuilds the whole conversation for every page it serves.
       const indexed = (await listMessages(agentId, { runtime: 'local', cwd })).flatMap((entry) => {
@@ -76,7 +97,9 @@ export async function cursorHistory(
   }
   const stopBackfill = (reason: string) => { if (prompts) log?.(`Cursor history prompts stop here: ${reason}`); prompts = undefined }
   const ordered = runs.map((run, index) => ({ run, index })).sort((a, b) => (b.run.createdAt ?? 0) - (a.run.createdAt ?? 0) || b.index - a.index)
+  let cloud: ChatCloudInfo | undefined
   for (const { run } of ordered) {
+    if (!cloud) cloud = extractCloudGit(run.git)
     let conversation: ConversationTurn[]
     try { conversation = await run.conversation() }
     catch (error) {
@@ -108,7 +131,7 @@ export async function cursorHistory(
     }
     if (counter.list().length >= MAX_CHAT_ITEMS) break
   }
-  return { turns: turns.reverse(), skipped }
+  return { turns: turns.reverse(), skipped, ...(cloud ? { cloud } : {}) }
 }
 
 export async function loadCursorSdk(log?: (message: string) => void): Promise<CursorSdk> {
@@ -122,6 +145,14 @@ export async function loadCursorSdk(log?: (message: string) => void): Promise<Cu
     listModels: () => Cursor.models.list(),
     create: (options) => Agent.create(options),
     resume: (agentId, options) => Agent.resume(agentId, options),
-    history: (agentId, cwd) => cursorHistory((id, options) => Agent.listRuns(id, options), agentId, cwd, log, (id, options) => Agent.messages.list(id, options)),
+    getAgent: (agentId) => Agent.get(agentId),
+    history: (agentId, cwd, runtime = 'local') => cursorHistory(
+      (id, options) => Agent.listRuns(id, options),
+      agentId,
+      cwd,
+      log,
+      runtime === 'local' ? (id, options) => Agent.messages.list(id, options) : undefined,
+      runtime,
+    ),
   }
 }
