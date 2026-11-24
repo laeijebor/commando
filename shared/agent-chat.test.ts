@@ -340,40 +340,6 @@ describe('chat login', () => {
   })
 })
 
-describe('chat runtime and cloud metadata', () => {
-  it('preserves validated runtime and cloud metadata on ChatSessionInfo', () => {
-    const cloud = {
-      repo: 'https://github.com/acme/widget',
-      ref: 'main',
-      branch: 'cursor/fix-123',
-      prUrl: 'https://github.com/acme/widget/pull/42',
-      url: 'https://cursor.com/agents?id=bc-123',
-      autoCreatePr: true,
-    }
-    const parsed = parseChatSessionInfo({ ...session, provider: 'cursor', runtime: 'cloud', cloud })
-    expect(parsed?.runtime).toBe('cloud')
-    expect(parsed?.cloud).toEqual(cloud)
-  })
-
-  it('drops invalid runtime values, unsafe cloud URLs, and control characters', () => {
-    const parsed = parseChatSessionInfo({
-      ...session,
-      provider: 'cursor',
-      runtime: 'remote',
-      cloud: {
-        repo: 'acme/widget\nrm -rf',
-        ref: 'main',
-        branch: 'feat/ok',
-        prUrl: 'javascript:alert(1)',
-        url: 'http://cursor.com/insecure',
-        autoCreatePr: 'yes',
-      },
-    })
-    expect(parsed?.runtime).toBeUndefined()
-    expect(parsed?.cloud).toEqual({ ref: 'main', branch: 'feat/ok' })
-  })
-})
-
 describe('steering the whole queue', () => {
   it('parses steer_all without an id, and batches queued messages up to the image limit', () => {
     expect(parseChatQueueAction({ action: 'steer_all' })).toEqual({ action: 'steer_all' })

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationTurn } from '@cursor/sdk'
 import { MAX_CHAT_ITEMS } from '../../../shared/agent-chat.js'
-import { cursorHistory, extractCloudGit } from './sdk.js'
+import { cursorHistory } from './sdk.js'
 import { CursorItemMapper } from './items.js'
 
 const turn = (text: string): ConversationTurn => ({ type: 'agentConversationTurn', turn: { userMessage: { text }, steps: [] } })
@@ -109,36 +109,5 @@ describe('cursorHistory', () => {
     const log = vi.fn()
     expect(await cursorHistory(runs([reply('Reply')]), 'agent', '/w', log, async () => { throw new Error('messages unavailable') })).toEqual({ turns: [reply('Reply')], skipped: 0 })
     expect(log).toHaveBeenCalledWith("Couldn't load Cursor user messages: messages unavailable")
-  })
-  it('reads cloud run history without cwd or local listMessages and extracts latest git PR metadata', async () => {
-    const read = vi.fn(async (_id: string, options: { cursor?: string }) => options.cursor ? {
-      items: [{
-        createdAt: 2,
-        git: { branches: [{ repoUrl: 'https://github.com/acme/widget', branch: 'cursor/fix', prUrl: 'https://github.com/acme/widget/pull/42' }] },
-        conversation: async () => [steered('Follow up', 'Opened PR')],
-      }],
-    } : {
-      items: [{
-        createdAt: 1,
-        git: { branches: [{ repoUrl: 'https://github.com/acme/widget', branch: 'cursor/old' }] },
-        conversation: async () => [steered('Start', 'Working')],
-      }],
-      nextCursor: 'page-2',
-    })
-    const messages = vi.fn()
-    const result = await cursorHistory(read, 'bc-123', '/unused', undefined, messages, 'cloud')
-    expect(messages).not.toHaveBeenCalled()
-    expect(read.mock.calls).toEqual([
-      ['bc-123', { runtime: 'cloud', limit: 100 }],
-      ['bc-123', { runtime: 'cloud', limit: 100, cursor: 'page-2' }],
-    ])
-    expect(users(result.turns)).toEqual(['Start', '> Working', 'Follow up', '> Opened PR'])
-    expect(result.cloud).toEqual({
-      repo: 'https://github.com/acme/widget',
-      branch: 'cursor/fix',
-      prUrl: 'https://github.com/acme/widget/pull/42',
-    })
-    expect(extractCloudGit(undefined)).toBeUndefined()
-    expect(extractCloudGit({ branches: [] })).toBeUndefined()
   })
 })

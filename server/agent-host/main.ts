@@ -8,7 +8,7 @@ import { AGENT_HOST_WS_PATH, MAX_CHAT_IMAGES, isChatAttachmentId, type ChatImage
 import { shellQuote } from '../agent-resume-command.js'
 import { ChatImageStore } from '../chat-images.js'
 import { isChatPlanDir } from '../chat-plans-dir.js'
-import { isValidCloudRef, isValidCloudRepo, parseChatImageArg, type SessionAgentCloudLaunch } from '../../shared/tmux-create.js'
+import { parseChatImageArg } from '../../shared/tmux-create.js'
 import { agentHostBuild } from './build.js'
 import { AgentHost } from './host.js'
 import { createChatProviderSession } from './factory.js'
@@ -32,10 +32,6 @@ Options:
   --fast                           Fast mode, on a model that offers it
   --yolo                           Muse only: with --permission-mode bypassPermissions, full access
                                    (no prompts, no sandbox); without it Muse approves everything sandboxed
-  --cloud                          Cursor only: run on Cursor Cloud Agents instead of the local runtime
-  --cloud-repo REPO                Cursor cloud only: repository URL or owner/repo (defaults to git origin)
-  --cloud-ref REF                  Cursor cloud only: starting git branch or ref
-  --auto-create-pr                 Cursor cloud only: open a pull request automatically
   --permission-mode MODE           default | acceptEdits | plan | auto | dontAsk | bypassPermissions
   --pre-plan-permission-mode MODE  In plan mode: the mode Implement returns to
   --dangerously-skip-permissions   Same as --permission-mode bypassPermissions
@@ -76,8 +72,6 @@ export interface HostArgs {
   fromClaudeCode?: boolean
   /** Muse only: run without Muse's sandbox. An explicit flag, so commands from before it existed stay sandboxed. */
   yolo?: boolean
-  /** Cursor only: run on Cursor Cloud Agents. */
-  cloud?: SessionAgentCloudLaunch
 }
 
 export function parseHostArgs(argv: string[], env: Record<string, string | undefined>): HostArgs | string {
@@ -125,28 +119,6 @@ export function parseHostArgs(argv: string[], env: Record<string, string | undef
         case '--yolo':
           if (provider !== 'muse') return `--yolo is only for muse\n\n${USAGE}`
           args.yolo = true
-          break
-        case '--cloud':
-          if (provider !== 'cursor') return `--cloud is only for cursor\n\n${USAGE}`
-          args.cloud ??= {}
-          break
-        case '--cloud-repo': {
-          if (provider !== 'cursor') return `--cloud-repo is only for cursor\n\n${USAGE}`
-          const repo = needValue()
-          if (!isValidCloudRepo(repo)) return `Invalid cloud repo: ${repo}\n\n${USAGE}`
-          args.cloud = { ...args.cloud, repo }
-          break
-        }
-        case '--cloud-ref': {
-          if (provider !== 'cursor') return `--cloud-ref is only for cursor\n\n${USAGE}`
-          const ref = needValue()
-          if (!isValidCloudRef(ref)) return `Invalid cloud ref: ${ref}\n\n${USAGE}`
-          args.cloud = { ...args.cloud, ref }
-          break
-        }
-        case '--auto-create-pr':
-          if (provider !== 'cursor') return `--auto-create-pr is only for cursor\n\n${USAGE}`
-          args.cloud = { ...args.cloud, autoCreatePr: true }
           break
         case '--dangerously-skip-permissions': args.permissionMode = 'bypassPermissions'; args.bypassAllowed = true; break
         case '--allow-dangerously-skip-permissions': args.bypassAllowed = true; break
@@ -206,12 +178,6 @@ export function sessionFlags(args: HostArgs): string[] {
     ...(args.effort ? ['--effort', args.effort] : []),
     ...(args.fast ? ['--fast'] : []),
     ...(args.yolo ? ['--yolo'] : []),
-    ...(args.cloud ? [
-      '--cloud',
-      ...(args.cloud.repo ? ['--cloud-repo', args.cloud.repo] : []),
-      ...(args.cloud.ref ? ['--cloud-ref', args.cloud.ref] : []),
-      ...(args.cloud.autoCreatePr ? ['--auto-create-pr'] : []),
-    ] : []),
     '--permission-mode', args.permissionMode,
     ...(args.bypassAllowed && args.permissionMode !== 'bypassPermissions' ? ['--allow-dangerously-skip-permissions'] : []),
     ...(args.claudePath ? ['--claude-path', args.claudePath] : []),
@@ -333,7 +299,6 @@ async function main(): Promise<void> {
       ...(parsed.effort ? { effort: parsed.effort } : {}),
       ...(parsed.fast ? { fast: true } : {}),
       ...(parsed.yolo ? { fullAccess: true } : {}),
-      ...(parsed.cloud ? { cloud: parsed.cloud } : {}),
       ...(parsed.bypassAllowed ? { bypassAllowed: true } : {}),
       ...(parsed.claudePath ? { claudePath: parsed.claudePath } : {}),
       ...(parsed.prompt ? { initialPrompt: parsed.prompt } : {}),

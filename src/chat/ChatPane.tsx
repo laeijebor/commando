@@ -2,14 +2,13 @@ import type { CommanderState } from '../../shared/commander'
 import { AgentsInbox, type AgentsInboxProps } from './AgentsInbox'
 import { CommanderSplit, type CommanderPeek } from './CommanderReadingPane'
 import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Bot, Cloud, ExternalLink, GitBranch, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
+import { Bot, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
   hostTakesTurnFlow,
   planImplementationPrompt,
   type ExternalAgentRun,
   type ChatAnswer,
   type ChatClaudeCodeSwitch,
-  type ChatCloudInfo,
   type ChatImageRef,
   type ChatItem,
   type ChatModelOption,
@@ -406,9 +405,6 @@ function ChatColumn({
           </Button>
         </div>
       ) : null}
-      {chat.session.runtime === 'cloud' ? (
-        <CursorCloudBanner cloud={chat.session.cloud} />
-      ) : null}
       {chat.session.status === 'error' && chat.session.error ? (
         <div className="border-b border-border px-3 py-1.5 text-xs text-destructive" role="alert">{chat.session.error}</div>
       ) : null}
@@ -493,87 +489,6 @@ function ChatColumn({
         {...(composerInsert ? { insert: composerInsert } : {})}
       />
     </section>
-  )
-}
-
-function shortCloudRepo(repo: string): string {
-  try {
-    const parsed = new URL(repo)
-    const path = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '')
-    if (!path) return repo
-    return parsed.hostname === 'github.com' ? path : `${parsed.hostname}/${path}`
-  } catch {
-    return repo.replace(/\.git$/, '')
-  }
-}
-
-function safeHttpsUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined
-  try {
-    return new URL(url).protocol === 'https:' ? url : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function CursorCloudBanner({ cloud }: { cloud?: ChatCloudInfo }) {
-  const repoLabel = cloud?.repo ? shortCloudRepo(cloud.repo) : undefined
-  const branchLabel = cloud?.branch ?? cloud?.ref
-  const prUrl = safeHttpsUrl(cloud?.prUrl)
-  const agentUrl = safeHttpsUrl(cloud?.url)
-  return (
-    <div
-      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
-      role="region"
-      aria-label="Cursor Cloud"
-      data-testid="cursor-cloud-banner"
-    >
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-2xs font-semibold text-primary">
-        <Cloud className="size-3 shrink-0" aria-hidden="true" />
-        Cursor Cloud
-      </span>
-      {repoLabel ? (
-        <span className="min-w-0 truncate font-mono text-secondary-label" title={cloud?.repo}>
-          {repoLabel}
-        </span>
-      ) : null}
-      {branchLabel ? (
-        <span className="inline-flex min-w-0 items-center gap-1 font-mono text-muted-foreground" title={branchLabel}>
-          <GitBranch className="size-3 shrink-0 text-icon-muted" aria-hidden="true" />
-          <span className="truncate">{branchLabel}</span>
-        </span>
-      ) : null}
-      {!prUrl && cloud?.autoCreatePr ? (
-        <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
-          Auto-PR
-        </span>
-      ) : null}
-      {prUrl || agentUrl ? (
-        <span className="ml-auto flex shrink-0 items-center gap-2">
-          {agentUrl && agentUrl !== prUrl ? (
-            <a
-              className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
-              href={agentUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Open in Cursor
-            </a>
-          ) : null}
-          {prUrl ? (
-            <a
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary px-2 py-0.5 font-medium text-primary hover:underline"
-              href={prUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <ExternalLink className="size-3" aria-hidden="true" />
-              Open PR
-            </a>
-          ) : null}
-        </span>
-      ) : null}
-    </div>
   )
 }
 

@@ -34,47 +34,6 @@ export function chatLaunchProvider(provider: ChatProvider): ChatLaunchProvider {
   return provider === 'deepseek' ? 'deepseek-chat' : provider === 'codex' ? 'codex-chat' : provider === 'muse' ? 'muse-chat' : provider === 'cursor' ? 'cursor-chat' : 'claude-chat'
 }
 export type ChatPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions' | 'auto'
-
-/** Cursor chat only: run on Cursor Cloud Agents instead of the local runtime. */
-export type SessionAgentCloudLaunch = {
-  repo?: string
-  ref?: string
-  autoCreatePr?: boolean
-}
-
-const CLOUD_CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/u
-const CLOUD_OWNER_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
-const CLOUD_SSH_REPO = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9_./-]+$/
-const CLOUD_REF = /^[A-Za-z0-9._/@+-]+$/
-
-/** Safe git URL (`https://`, `http://`, `ssh://`, `git@host:path`) or `owner/repo` shorthand. */
-export function isValidCloudRepo(value: unknown): value is string {
-  if (typeof value !== 'string' || !value || value.length > 512) return false
-  if (CLOUD_CONTROL_CHAR.test(value) || /\s/.test(value) || value.startsWith('-')) return false
-  if (CLOUD_OWNER_REPO.test(value)) {
-    const [owner, repo] = value.split('/')
-    return owner !== '.' && owner !== '..' && repo !== '.' && repo !== '..'
-  }
-  if (CLOUD_SSH_REPO.test(value)) {
-    return !value.includes('..')
-  }
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') return false
-    return Boolean(parsed.hostname) && parsed.pathname.length > 1 && !parsed.pathname.includes('..')
-  } catch {
-    return false
-  }
-}
-
-/** Safe git branch or ref name, bounded and free of control chars and CLI option prefixes. */
-export function isValidCloudRef(value: unknown): value is string {
-  if (typeof value !== 'string' || !value || value.length > 256) return false
-  if (CLOUD_CONTROL_CHAR.test(value) || !CLOUD_REF.test(value)) return false
-  if (value.startsWith('-') || value.startsWith('/') || value.endsWith('/') || value.endsWith('.') || value.endsWith('.lock')) return false
-  return !value.includes('..') && !value.includes('//') && !value.includes('@{')
-}
-
 export type SessionAgentLaunch = {
   provider: SessionAgentProvider
   prompt?: string
@@ -97,8 +56,6 @@ export type SessionAgentLaunch = {
    * because clients from before full access sent a bare bypassPermissions to mean the sandboxed mode.
    */
   fullAccess?: true
-  /** cursor-chat only: run on Cursor Cloud Agents. */
-  cloud?: SessionAgentCloudLaunch
 }
 
 /** A chat launch's permission fields; Muse's bypassPermissions is marked as full access. */
@@ -196,12 +153,6 @@ export function sessionAgentArgv(launch: SessionAgentLaunch): string[] {
       ...((launch.provider === 'claude-chat' || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),
       // Muse full access must be named: a bare bypassPermissions from before it existed stays sandboxed.
       ...(launch.provider === 'muse-chat' && launch.permissionMode === 'bypassPermissions' && launch.fullAccess === true ? ['--yolo'] : []),
-      ...(launch.provider === 'cursor-chat' && launch.cloud ? [
-        '--cloud',
-        ...(launch.cloud.repo ? ['--cloud-repo', launch.cloud.repo] : []),
-        ...(launch.cloud.ref ? ['--cloud-ref', launch.cloud.ref] : []),
-        ...(launch.cloud.autoCreatePr ? ['--auto-create-pr'] : []),
-      ] : []),
       ...(launch.resume ? ['--resume', launch.resume] : []),
       ...(launch.images ?? []).flatMap((image) => ['--image', chatImageArg(image)]),
       // Last: the host reads everything after --prompt as prompt text.

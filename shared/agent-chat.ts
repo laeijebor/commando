@@ -509,23 +509,8 @@ export interface ChatLogin {
   url?: string
 }
 
-export type ChatRuntime = 'local' | 'cloud'
-
-export interface ChatCloudInfo {
-  repo?: string
-  ref?: string
-  branch?: string
-  prUrl?: string
-  url?: string
-  autoCreatePr?: boolean
-}
-
 export interface ChatSessionInfo {
   login?: ChatLogin
-  /** Where the session executes; omitted means local. */
-  runtime?: ChatRuntime
-  /** Cursor Cloud Agents metadata (repo, ref, branch, PR link, agent URL). */
-  cloud?: ChatCloudInfo
   /** tmux pane id (`%N`) the session belongs to. */
   paneId: string
   provider: ChatProvider
@@ -1142,40 +1127,12 @@ export function parseChatItem(value: unknown): ChatItem | null {
   }
 }
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/u
-
-function parseHttpsUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 2048 || CONTROL_CHARS.test(value)) return undefined
-  try {
-    return new URL(value).protocol === 'https:' ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function parseCloudText(value: unknown, max: number): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max || CONTROL_CHARS.test(trimmed)) return undefined
-  return trimmed
-}
-
-function parseChatCloudInfo(value: unknown): ChatCloudInfo | undefined {
-  if (!isRecord(value)) return undefined
-  const cloud = withOptional({} as ChatCloudInfo, {
-    repo: parseCloudText(value.repo, 512),
-    ref: parseCloudText(value.ref, 256),
-    branch: parseCloudText(value.branch, 256),
-    prUrl: parseHttpsUrl(value.prUrl),
-    url: parseHttpsUrl(value.url),
-    autoCreatePr: typeof value.autoCreatePr === 'boolean' ? value.autoCreatePr : undefined,
-  })
-  return Object.keys(cloud).length ? cloud : undefined
-}
-
 function parseChatLogin(value: unknown): ChatLogin | undefined {
   if (!isRecord(value) || (value.state !== 'required' && value.state !== 'pending')) return undefined
-  const url = parseHttpsUrl(value.url)
+  let url: string | undefined
+  if (typeof value.url === 'string' && value.url.length <= 2048) {
+    try { if (new URL(value.url).protocol === 'https:') url = value.url } catch { /* Drop invalid URLs. */ }
+  }
   return { state: value.state, ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 500) } : {}), ...(url ? { url } : {}) }
 }
 
@@ -1189,8 +1146,6 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
   }
   if (value.selectedModel !== undefined && !isModelValue(value.selectedModel)) return null
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
-  const runtime = value.runtime === 'local' || value.runtime === 'cloud' ? value.runtime : undefined
-  const cloud = parseChatCloudInfo(value.cloud)
   const login = parseChatLogin(value.login)
   const models = parseChatModelOptions(value.models)
   const contextUsage = parseContextUsage(value.contextUsage)
@@ -1217,8 +1172,6 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(value.fast === true ? { fast: true } : {}),
     ...(value.bypassAllowed === true ? { bypassAllowed: true } : {}),
     ...(typeof value.sandboxed === 'boolean' ? { sandboxed: value.sandboxed } : {}),
-    ...(runtime ? { runtime } : {}),
-    ...(cloud ? { cloud } : {}),
     ...(login ? { login } : {}),
     ...(models ? { models } : {}),
     ...(contextUsage ? { contextUsage } : {}),

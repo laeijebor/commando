@@ -35,7 +35,6 @@ import { ClaudeItemMapper, notedAttachmentPaths, planFromInput, questionsFromInp
 import { WorkspaceFileIndex } from './file-index.js'
 import { runClaudeMcp, type ClaudeMcpHandle } from './claude-mcp.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../shared/chat-mcp.js'
-import type { SessionAgentCloudLaunch } from '../../shared/tmux-create.js'
 import { shellQuote } from '../agent-resume-command.js'
 import { commanderAllowedTools } from '../commander-tools.js'
 import { DEEPSEEK_MODELS, DEEPSEEK_RUNTIME_ENV } from './deepseek.js'
@@ -78,8 +77,6 @@ export interface AgentSessionSpec {
   returnedFromClaudeCode?: boolean
   /** Muse only: bypassPermissions runs without Muse's sandbox (`commando-agent muse --yolo`). */
   fullAccess?: boolean
-  /** Cursor only: run on Cursor Cloud Agents instead of the local SDK runtime. */
-  cloud?: SessionAgentCloudLaunch
 }
 
 /** The chat image store as a session uses it (see server/chat-images.ts). */
