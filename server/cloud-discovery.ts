@@ -520,8 +520,8 @@ export class CloudDiscoveryService {
 
   constructor(options: CloudDiscoveryServiceOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS
+    // Cursor cloud agents have their own Cloud area section (cursor-cloud-agents.ts), so they aren't listed twice here.
     this.adapters = options.adapters ?? [
-      new CursorCloudDiscoveryAdapter(),
       new CodexCloudDiscoveryAdapter({ timeoutMs: this.timeoutMs }),
       new ClaudeAgentsDiscoveryAdapter({ timeoutMs: this.timeoutMs }),
     ]

@@ -173,7 +173,7 @@ export function CloudDiscoveredSection({
           ) : (
             <p className="cloud-hint">
               {discovering
-                ? 'Checking Cursor, Codex, and Claude…'
+                ? 'Checking Codex and Claude…'
                 : trackedCount > 0
                   ? `${trackedCount} external agent${trackedCount === 1 ? '' : 's'} already tracked.`
                   : 'No untracked agents found.'}
