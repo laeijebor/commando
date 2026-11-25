@@ -1,3 +1,5 @@
+import { asideEnv, asideInstructions } from '../aside-brief.js'
+import { AsideTimeline } from '../aside-timeline.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -109,6 +111,7 @@ export class CursorChatSession implements ChatProviderSession {
   private readonly mapper = new CursorItemMapper()
   private readonly usage = new CursorUsageTracker()
   private usageGeneration = 0
+  private readonly asideTimeline: AsideTimeline
   /** The folder attached videos are copied to; Cursor's agent id isn't known before its first run. */
   private readonly attachmentFolder = randomUUID()
   private readonly files: WorkspaceFileIndex
@@ -138,6 +141,7 @@ export class CursorChatSession implements ChatProviderSession {
   private initialSent = false
 
   constructor(private readonly spec: AgentSessionSpec, sdk?: CursorSdk, mcpCli?: CursorMcpCli | null) {
+    this.asideTimeline = new AsideTimeline(spec.aside)
     if (spec.cursorCloud) cloudPermissions(spec.permissionMode, spec.prePlanPermissionMode)
     else cursorPermissions(spec.permissionMode, spec.prePlanPermissionMode)
     this.apiKey = spec.env.CURSOR_API_KEY
@@ -145,7 +149,8 @@ export class CursorChatSession implements ChatProviderSession {
     this.files = new WorkspaceFileIndex(spec.cwd)
     this.mcpController = spec.cursorCloud ? undefined : new CursorMcpController({
       cwd: spec.cwd,
-      env: spec.env,
+      // The SDK forwards no per-agent env to local tool execution, so Cursor aside hook isolation is advisory.
+      env: spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env,
       ...(mcpCli !== undefined ? { cli: mcpCli } : {}),
       callbacks: {
         reloadAgent: () => this.reloadMcp(),
@@ -153,6 +158,7 @@ export class CursorChatSession implements ChatProviderSession {
       },
     })
     this.info = {
+      ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId, provider: 'cursor', cwd: spec.cwd, status: 'starting', models: [],
       hostPid: process.pid, hostVersion: AGENT_HOST_PROTOCOL_VERSION, bypassAllowed: true,
       permissionMode: spec.permissionMode, selectedModel: spec.model, effort: spec.effort, fast: spec.fast,
@@ -166,7 +172,7 @@ export class CursorChatSession implements ChatProviderSession {
   get busy(): boolean { return Boolean(this.active || this.sending || this.queue.length || this.loginController || this.info.status === 'starting') }
   get queued(): ChatQueuedMessage[] { return [...this.queue] }
   on<K extends keyof ChatProviderSessionEvents>(event: K, listener: ChatProviderSessionEvents[K]): void { this.listeners[event].push(listener) }
-  private emitItems(items: ChatItem[], replace?: true): void { if (!this.closing && (items.length || replace)) this.listeners.items.forEach((listener) => listener(items, replace)) }
+  private emitItems(items: ChatItem[], replace?: true): void { items = this.asideTimeline.updates(items, Boolean(replace)); if (!this.closing && (items.length || replace)) this.listeners.items.forEach((listener) => listener(items, replace)) }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
   private async refreshCommands(): Promise<void> {
     const read = ++this.commandsRead
@@ -179,7 +185,7 @@ export class CursorChatSession implements ChatProviderSession {
       // Discovery is best-effort and must never block startup.
     }
   }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.mapper.list() } }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) } }
   private agentId(id: string): void { this.update({ sessionId: id, ...(this.info.cloud ? { cloud: { ...this.info.cloud, webUrl: `https://cursor.com/agents/${id}` } } : {}) }) }
   private cloudGit(git?: CursorGitBranch): void { if (this.info.cloud && git) this.update({ cloud: { ...this.info.cloud, branch: git.branch ?? this.info.cloud.branch, prUrl: git.prUrl ?? this.info.cloud.prUrl } }) }
   setResumeCommand(command: string): void { if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
@@ -190,6 +196,7 @@ export class CursorChatSession implements ChatProviderSession {
   }
   start(): Promise<void> { return this.startPromise ??= this.initialize() }
   private async initialize(): Promise<void> {
+    this.emitItems([])
     try {
       this.sdk ??= await loadCursorSdk((message) => this.spec.log?.(this.safeError(message)))
       if (this.closing) return
@@ -516,7 +523,7 @@ export class CursorChatSession implements ChatProviderSession {
     this.usage.beginRun()
     this.emitItems(this.mapper.expectUser(text, images))
     if (!this.spec.cursorCloud && !sandboxed) this.ranUnsandboxed = true
-    const run = await agent.send({ text: [text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
+    const run = await agent.send({ text: [...(this.spec.aside ? [asideInstructions(this.spec.aside.mode)] : []), text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
       model, mode: this.info.permissionMode === 'plan' ? 'plan' : 'agent',
       onDelta: ({ update }) => {
         if (this.closing) return
