@@ -241,7 +241,8 @@ export class CursorChatSession implements ChatProviderSession {
     const dirs = this.spec.readableDirectories?.length
       ? [...new Set([this.spec.cwd, ...this.spec.readableDirectories])]
       : undefined
-    // Local runs silently refuse askQuestion; the agent should ask in plain text instead.
+    // Local runs refuse askQuestion and fail closed on tools needing approval;
+    // there is no host approval callback. This also keeps ephemeral asides non-interactive.
     return {
       model: this.model(),
       disallowedTools: ['askQuestion'],
