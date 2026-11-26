@@ -523,7 +523,7 @@ export class CursorChatSession implements ChatProviderSession {
     this.usage.beginRun()
     this.emitItems(this.mapper.expectUser(text, images))
     if (!this.spec.cursorCloud && !sandboxed) this.ranUnsandboxed = true
-    const run = await agent.send({ text: [...(this.spec.aside ? [asideInstructions(this.spec.aside.mode)] : []), text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
+    const run = await agent.send({ text: [...(this.spec.aside ? [asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral)] : []), text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
       model, mode: this.info.permissionMode === 'plan' ? 'plan' : 'agent',
       onDelta: ({ update }) => {
         if (this.closing) return
