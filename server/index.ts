@@ -662,6 +662,7 @@ async function main(): Promise<void> {
   )
   const readOnlyPane = (pane: WebPane | undefined) => isReadOnlyArtifactPane(pane, (id) => redlineArtifacts.isReadOnly(id))
   const chromiumEngine = new ChromiumEngine({
+    boardCapture: { daemonOrigins: [...networkAccess.trustedOrigins, authBaseURL], daemonPorts: [port] },
     classify: (url) => webPanes.classify(url),
     onExternalNavigation: (webPaneId, navigatedUrl) => {
       if (readOnlyPane(webPanes.get(webPaneId))) return
@@ -712,7 +713,7 @@ async function main(): Promise<void> {
     onRead: undefined as ((targetId: string) => void) | undefined,
   }
   const boards = new BoardStore(boardOptions)
-  const boardThumbCache = new BoardThumbCache({ root: defaultBoardThumbsPath(port), origin: `http://127.0.0.1:${port}`, capture: (url, w, h) => chromiumEngine.screenshot(url, w, h), capturePage: (url, w, h) => chromiumEngine.screenshotPage(url, w, h) })
+  const boardThumbCache = new BoardThumbCache({ root: defaultBoardThumbsPath(port), origin: `http://127.0.0.1:${port}`, capture: (url, w, h) => chromiumEngine.screenshot(url, w, h), capturePage: (url, w, h, destination) => chromiumEngine.screenshotPage(url, w, h, destination) })
   const boardPreviewQueue = new BoardPreviewQueue(boardOptions.onError)
   const boardLinkPreviews = new BoardLinkPreviews({ store: boards, thumbs: boardThumbCache, statePath: defaultBoardLinkPreviewsPath(port) })
   const boardThumbWorker = new BoardThumbWorker(boards, boardThumbCache, boardPreviewQueue, boardLinkPreviews)
