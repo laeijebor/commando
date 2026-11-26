@@ -1,5 +1,7 @@
 import { asideEnv, asideInstructions } from '../aside-brief.js'
 import { AsideTimeline } from '../aside-timeline.js'
+import { normaliseGithubUrl } from '../../git-cursor-cloud.js'
+import { isCursorEnvironmentName } from '../../../shared/cursor-cloud-agents.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -123,6 +125,7 @@ export class CursorChatSession implements ChatProviderSession {
   private loginController?: AbortController
   private loginFinishing = false
   private readonly apiKey?: string
+  private cloudMetadataLoaded = false
   private historyLoaded = false
   private readyToSend = false
   private ranUnsandboxed = false
@@ -237,7 +240,16 @@ export class CursorChatSession implements ChatProviderSession {
     return cursorModelSelection(option, this.info.effort, this.info.fast)
   }
   private agentOptions(resume = false): AgentOptions {
-    if (this.spec.cursorCloud) return { model: this.model(), ...(!resume ? { cloud: { repos: [{ url: this.spec.cursorCloud.repoUrl, startingRef: this.spec.cursorCloud.startingRef }], autoCreatePR: true, metadata: { commando: 'chat' } } } : {}) }
+    if (this.spec.cursorCloud) {
+      const { environment, repoUrl, startingRef } = this.spec.cursorCloud
+      return {
+        model: this.model(),
+        ...(!resume ? { cloud: {
+          ...(environment ? { env: { type: 'cloud' as const, name: environment } } : { repos: [{ url: repoUrl, startingRef }] }),
+          autoCreatePR: true, metadata: { commando: 'chat' },
+        } } : {}),
+      }
+    }
     const dirs = this.spec.readableDirectories?.length
       ? [...new Set([this.spec.cwd, ...this.spec.readableDirectories])]
       : undefined
@@ -254,6 +266,17 @@ export class CursorChatSession implements ChatProviderSession {
       },
     }
   }
+  private async loadCloudMetadata(): Promise<void> {
+    if (!this.info.cloud || !this.agent || this.cloudMetadataLoaded) return
+    this.cloudMetadataLoaded = true
+    try {
+      const details = await this.sdk!.get(this.agent.agentId)
+      if (this.closing) return
+      const environment = isCursorEnvironmentName(details.env?.name) ? details.env.name : this.info.cloud.environment
+      const repoUrl = environment && details.repos?.[0] ? normaliseGithubUrl(details.repos[0]) : undefined
+      this.update({ cloud: { ...this.info.cloud, ...(environment ? { environment } : {}), ...(repoUrl ? { repoUrl } : {}) } })
+    } catch { /* Cloud metadata is optional; keep the chat usable. */ }
+  }
   private async ready(): Promise<void> {
     await this.reloadModels()
     if (this.closing) return
@@ -265,6 +288,8 @@ export class CursorChatSession implements ChatProviderSession {
       this.agent = agent
       this.agentId(agent.agentId)
     }
+    if (id) void this.loadCloudMetadata()
+    if (this.closing) return
     this.stale = false
     if (this.spec.resume && !this.historyLoaded) {
       this.historyLoaded = true
@@ -516,6 +541,7 @@ export class CursorChatSession implements ChatProviderSession {
       this.agent = agent
       this.stale = false
       this.agentId(agent.agentId)
+      if (this.info.cloud?.environment) void this.loadCloudMetadata()
     }
     const turnNumber = ++this.turnCounter
     const turnId = `turn-${turnNumber}`
