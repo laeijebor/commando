@@ -54,6 +54,22 @@ export class RedlineArtifactRegistry {
     this.load()
   }
 
+  /**
+   * The id of a live registration of `dir`, registering it only when there is
+   * none. Unlike `register`, an existing registration keeps its age, so
+   * reading a transcript (chat-reply-embeds.ts) never outranks the tabs that
+   * actually show an artifact.
+   */
+  ensure(dir: string): { id: string } {
+    let real: string | undefined
+    try { real = typeof dir === 'string' && isAbsolute(dir) ? realpathSync(dir) : undefined } catch { real = undefined }
+    const cutoff = this.now() - REDLINE_ARTIFACT_TTL_MS
+    if (real) {
+      for (const [id, entry] of this.entries) if (entry.dir === real && entry.registeredAt >= cutoff) return { id }
+    }
+    return this.register(dir)
+  }
+
   register(dir: string): { id: string } {
     if (typeof dir !== 'string' || !isAbsolute(dir)) {
       throw new RedlineArtifactError(400, 'dir must be an absolute path')

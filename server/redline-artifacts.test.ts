@@ -136,6 +136,26 @@ describe('RedlineArtifactRegistry', () => {
     expect(persisted.artifacts.map((artifact) => artifact.id)).not.toContain(ids[1])
   })
 
+  it('ensure reuses a live registration without refreshing it, and registers a missing one', () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), 'redline-state-')), 'artifacts.json')
+    let clock = 1_000
+    const registry = new RedlineArtifactRegistry({ statePath, now: () => clock })
+    const dir = realpathSync(artifactDir())
+    const { id } = registry.register(dir)
+    const written = readFileSync(statePath, 'utf8')
+    clock += 60_000
+    expect(registry.ensure(dir)).toEqual({ id })
+    expect(readFileSync(statePath, 'utf8')).toBe(written)
+    // Still the original age: it lapses a TTL after its registration, then ensure registers it again.
+    clock = 1_000 + REDLINE_ARTIFACT_TTL_MS + 1
+    expect(registry.directory(id)).toBeNull()
+    const fresh = registry.ensure(dir)
+    expect(registry.directory(fresh.id)).toBe(dir)
+    const other = realpathSync(artifactDir())
+    expect(registry.directory(registry.ensure(other).id)).toBe(other)
+    expect(() => registry.ensure('relative/dir')).toThrow(RedlineArtifactError)
+  })
+
   it('unregister frees the id', () => {
     const registry = new RedlineArtifactRegistry()
     const { id } = registry.register(realpathSync(artifactDir()))
