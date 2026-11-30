@@ -224,7 +224,7 @@ const savedAttachments = (refs: ChatImageRef[]): Attachment[] => refs.map((ref, 
 export type ChatDraft = { text: string; images: ChatImageRef[] }
 
 /** Text for the composer from outside it; `answersAsk` names the ask it starts a reply to. */
-export type ComposerInsert = { id: number; text: string; answersAsk?: string }
+export type ComposerInsert = { id: number; text: string; answersAsk?: string[] }
 
 /**
  * Carried drafts this page already put in a composer, with how many of their
@@ -554,12 +554,12 @@ export function ChatComposer({
   useEffect(() => { setActiveKey(null) }, [trigger?.kind, trigger?.rangeStart, trigger?.query])
 
   // A reply started from an ask answers it, as long as the draft still starts with its prefix.
-  const replyingTo = useRef<{ key: string; prefix: string } | null>(null)
+  const replyingTo = useRef<{ keys: string[]; prefix: string } | null>(null)
   const lastInsert = useRef(insert?.id)
   useEffect(() => {
     if (!insert || insert.id === lastInsert.current) return
     lastInsert.current = insert.id
-    replyingTo.current = insert.answersAsk ? { key: insert.answersAsk, prefix: insert.text.trim() } : null
+    replyingTo.current = insert.answersAsk?.length ? { keys: insert.answersAsk, prefix: insert.text.trim() } : null
     pendingCaret.current = insert.text.length
     setDraft((current) => [insert.text, current.trim()].filter(Boolean).join('\n\n'))
   }, [insert])
@@ -834,7 +834,7 @@ export function ChatComposer({
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
     const reply = replyingTo.current
     replyingTo.current = null
-    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.key } : {}
+    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.keys.length === 1 ? reply.keys[0]! : reply.keys } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
       : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }

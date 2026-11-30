@@ -38,9 +38,9 @@ import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
-import { AskTray } from './AskTray'
+import { AskTray, type AskAnswer } from './AskTray'
 import { askAnchors, askMarkerCounts } from './sessionAsks'
-import { askAnswerText } from '../../shared/session-asks'
+import { askAnswerText, askAnswersText } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
@@ -532,8 +532,9 @@ function ChatColumn({
   const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
   const asksDisabled = !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
     || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
-  const answerAsk = (ask: SessionAsk, option: string) => {
-    onSend(askAnswerText(ask, option), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
+  const answerAsks = (answers: readonly AskAnswer[]) => {
+    const keys = answers.map(({ ask }) => ask.key)
+    onSend(askAnswersText(answers), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
   }
   // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
   // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
@@ -544,9 +545,11 @@ function ChatColumn({
   const queuedTexts = chat.session.queue
   const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
   // An answer goes to the main agent, never to a subagent picked for a relay.
-  const replyToAsk = (ask: SessionAsk) => {
+  // Answers already picked in the tray come along, above the line being written.
+  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[]) => {
     setRelay(undefined)
-    setComposerInsert((current) => ({ id: (current?.id ?? 0) + 1, text: askAnswerText(ask, ''), answersAsk: ask.key }))
+    const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, '')].join('\n')
+    setComposerInsert((current) => ({ id: (current?.id ?? 0) + 1, text, answersAsk: [...picked.map(({ ask: other }) => other.key), ask.key] }))
   }
   const jumpToAsk = (ask: SessionAsk) => {
     const itemId = anchors.get(ask.key)
@@ -700,7 +703,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsk} onReply={replyToAsk} onJump={jumpToAsk} />
+      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}
