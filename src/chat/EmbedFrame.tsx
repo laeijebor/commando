@@ -245,7 +245,6 @@ function scaled(frame: ChatReplyEmbedFrame, box?: { width: number; height: numbe
 
 function CanvasStage({ frame, bridge, onEscape, review }: { frame: ChatReplyEmbedFrame; bridge?: EmbedBridge; onEscape: () => void; review: InlineReview }) {
   const stage = useRef<HTMLSpanElement>(null)
-  const screen = useCallback(() => stage.current?.querySelector('.chat-embed-canvas-screen'), [])
   const [box, setBox] = useState<{ width: number; height: number }>()
   useLayoutEffect(() => {
     const node = stage.current
@@ -266,7 +265,7 @@ function CanvasStage({ frame, bridge, onEscape, review }: { frame: ChatReplyEmbe
         </span>
       ) : null}
       {/* Beside the screen rather than in it, so a note's composer isn't clipped to a small frame. */}
-      {size && review.available ? <ReviewLayer review={review} content={screen} label={frame.title} /> : null}
+      {size && review.available ? <ReviewLayer review={review} content=".chat-embed-canvas-screen" label={frame.title} /> : null}
     </span>
   )
 }

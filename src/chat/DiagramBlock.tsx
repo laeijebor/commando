@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, use, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Code, Copy, FolderOpen, LoaderCircle, Maximize2, PanelTop, Workflow } from 'lucide-react'
 import { chatImageUrl, type ChatReplyDiagram, type ChatReplyDiagramError } from '../../shared/agent-chat'
 import { prDiagramCaption, prDiagramHash } from '../../shared/pr-diagram'
@@ -85,9 +85,6 @@ export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error
   const picture = !error && Boolean(imageUrl || svg)
   const sourceShown = Boolean(source) && (showSource || !picture)
   const review = useInlineReview(picture && !sourceShown ? reviewTarget : undefined)
-  const pictureRef = useRef<HTMLElement>(null)
-  // Pins sit on the drawing itself (an image, or Mermaid's SVG), not the padding around it.
-  const drawing = useCallback(() => pictureRef.current?.querySelector('img, svg') ?? pictureRef.current, [])
 
   // A viewer opened from markup holds a blob URL until it closes.
   useEffect(() => () => { if (viewer?.src.startsWith('blob:')) URL.revokeObjectURL(viewer.src) }, [viewer])
@@ -157,9 +154,10 @@ export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error
       {sourceShown ? (
         inline ? <span className="chat-block-source"><code>{source}</code></span> : <pre className="chat-block-source"><code>{source}</code></pre>
       ) : picture ? (
-        <Part ref={(node: HTMLElement | null) => { pictureRef.current = node }} className="chat-block-picture" onClick={expand} style={{ cursor: 'zoom-in' }}>
+        <Part className="chat-block-picture" onClick={expand} style={{ cursor: 'zoom-in' }}>
           {children}
-          {review.available ? <ReviewLayer review={review} content={drawing} label={title} /> : null}
+          {/* Pins sit on the drawing itself (an image, or Mermaid's SVG), not the padding around it. */}
+          {review.available ? <ReviewLayer review={review} content="img, svg" label={title} /> : null}
         </Part>
       ) : null}
       <ImageViewer image={viewer} onClose={() => setViewer(null)} />
