@@ -30,6 +30,7 @@ import { ImageViewer, type ViewableImage } from './ImageViewer'
 import { chatImageUri } from './images'
 import { VideoTile } from './VideoTile'
 import { Markdown } from './Markdown'
+import { RenderBoundary } from './RenderBoundary'
 import { AnswerPositionsContext, NO_POSITIONS, stableAnswerPositions } from './replyContext'
 import { SubagentGroup, useNow, type SubagentTask } from './Subagents'
 import { ChatEventCard } from './TileEventCard'
@@ -252,6 +253,7 @@ function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_mes
   }, [notice])
   return (
     <View style={styles.assistant}>
+      <RenderBoundary fallback={<Text selectable style={[styles.replyFallback, { color: theme.textSoft }]}>{item.text}</Text>} resetKey={item.text} what="A reply">
       <Markdown
         text={item.text}
         images={item.images}
@@ -265,6 +267,7 @@ function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_mes
         answerable={answerable}
         notify={setNotice}
       />
+      </RenderBoundary>
       {notice ? <Text accessibilityLiveRegion="polite" accessibilityRole="text" style={[styles.replyNotice, { color: theme.muted }]} testID="chat-reply-notice">{notice}</Text> : null}
     </View>
   )
@@ -661,6 +664,7 @@ const styles = StyleSheet.create({
   image: { width: 72, height: 72, borderRadius: 10, borderWidth: 1 },
   assistant: { paddingBottom: 24 },
   replyNotice: { fontSize: 12, marginTop: 6 },
+  replyFallback: { fontSize: 15, lineHeight: 21 },
   notice: { flexDirection: 'row', gap: 6, paddingBottom: 10 },
   noticeIcon: { marginTop: 2 },
   noticeText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
