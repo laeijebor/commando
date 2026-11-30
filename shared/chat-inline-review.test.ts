@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { formatReviewMessage, nearText, parseReviewMessage, pinPoint, reviewHeader, settledReviews } from './chat-inline-review.js'
+import {
+  canvasFrameTarget, formatReviewMessage, mermaidTarget, nearText, ownedReviewTexts, parseReviewMessage, pinPoint, prDiagramTarget,
+  replyReviewHeaders, reviewHeader, reviewOwners, settledReviews,
+} from './chat-inline-review.js'
+import { sha256Hex } from './pr-diagram.js'
 
 const target = { name: 'Accounts.html', source: '.redline/settings/Accounts.html' }
 const header = reviewHeader(target)
@@ -92,5 +96,60 @@ describe('settled reviews', () => {
 
   it('finds a review a host joined with other queued messages', () => {
     expect(settledReviews(header, [`Also rename the tab\n\n${first}`]).map((entry) => entry.text)).toEqual([first])
+  })
+})
+
+describe('review targets', () => {
+  const flowchart = 'flowchart LR\n  A --> B'
+  const tag = (source: string) => sha256Hex(source.trim()).slice(0, 4)
+
+  it('tags generated diagrams with their source, so two untitled ones differ', () => {
+    expect(reviewHeader(mermaidTarget(flowchart))).toBe(`Comments on Flowchart (mermaid flowchart · ${tag(flowchart)}):`)
+    expect(reviewHeader(mermaidTarget('flowchart LR\n  A --> C'))).not.toBe(reviewHeader(mermaidTarget(flowchart)))
+    expect(mermaidTarget('---\ntitle: Login flow\n---\nsequenceDiagram\n  A->>B: hi').name).toBe('Login flow')
+    const pr = JSON.stringify({ type: 'pipeline', title: 'Archive pipeline' })
+    expect(reviewHeader(prDiagramTarget(pr))).toBe(`Comments on Archive pipeline (pr-diagram pipeline · ${tag(pr)}):`)
+    expect(prDiagramTarget('{}').name).toBe('Diagram')
+  })
+
+  it('names a canvas frame by board, frame and its file in the folder', () => {
+    expect(canvasFrameTarget({ src: '.canvas/settings/', url: '/redline/artifacts/x/', title: 'Settings' }, { id: 't', title: 'Teal', url: '/redline/artifacts/x/My%20Teal.html' }))
+      .toEqual({ name: 'Settings › Teal', source: '.canvas/settings/My Teal.html' })
+  })
+
+  it('finds every commentable block of a reply', () => {
+    const headers = replyReviewHeaders({
+      text: ['Intro', '```mermaid', flowchart, '```', '', '~~~pr-diagram', '{"title":"P"}', '~~~', '```ts', 'const x = 1', '```'].join('\n'),
+      images: [{ src: '.pr/a.svg', id: 'x.svg' }, { src: 'gone.svg', error: 'missing' }],
+      embeds: [
+        { src: 'm/A.html', kind: 'html', path: '/w/m/A.html', url: '/redline/artifacts/x/A.html' },
+        { src: 'm/B.html', kind: 'html', error: 'missing' },
+        { src: '.canvas/s', kind: 'canvas', url: '/redline/artifacts/y/', title: 'S', frames: [{ id: 'a', title: 'One', url: '/redline/artifacts/y/one.html' }] },
+      ],
+    })
+    expect(headers).toEqual([
+      'Comments on A.html (m/A.html):',
+      'Comments on S › One (.canvas/s/one.html):',
+      'Comments on a.svg (.pr/a.svg):',
+      reviewHeader(mermaidTarget(flowchart)),
+      reviewHeader(prDiagramTarget('{"title":"P"}')),
+    ])
+  })
+})
+
+describe('which copy of a block owns a review', () => {
+  const owners = reviewOwners([{ order: 5, headers: [header] }, { order: 1, headers: [header, header] }, { order: 3, headers: ['Comments on other:'] }])
+  const messages = [{ text: 'round one', order: 2 }, { text: 'round two', order: 6 }]
+
+  it('lists each header’s replies in timeline order', () => {
+    expect(owners.get(header)).toEqual([1, 5])
+  })
+
+  it('gives each message to the latest copy before it, and queued ones to the newest copy', () => {
+    expect(ownedReviewTexts(header, 1, messages, ['queued'], owners)).toEqual(['round one'])
+    expect(ownedReviewTexts(header, 5, messages, ['queued'], owners)).toEqual(['round two', 'queued'])
+    // A block the map doesn't know (written in a way the scan missed) keeps every later message.
+    expect(ownedReviewTexts('Comments on unknown:', 1, messages, [], owners)).toEqual(['round one', 'round two'])
+    expect(ownedReviewTexts(header, undefined, messages, ['queued'], owners)).toEqual(['queued'])
   })
 })

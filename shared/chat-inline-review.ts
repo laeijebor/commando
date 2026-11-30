@@ -11,6 +11,9 @@
  * what the page reported under the pin, never the user's words, and the
  * message says so.
  */
+import type { ChatReplyEmbed, ChatReplyEmbedFrame, ChatReplyImage } from './agent-chat.js'
+import { mermaidKind, mermaidTitle } from './mermaid-caption.js'
+import { prDiagramCaption, sha256Hex } from './pr-diagram.js'
 
 /** What the comments are on: a name, and the file path, URL or diagram kind it came from. */
 export type ReviewTarget = { name: string; source?: string }
@@ -94,4 +97,78 @@ export function settledReviews(header: string, texts: readonly string[]): { text
     }
   }
   return found
+}
+
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path
+/** A few hex digits of a generated diagram's source, so two untitled diagrams of one kind get different headers. */
+const sourceTag = (source: string) => sha256Hex(source.trim()).slice(0, 4)
+
+/** An HTML mock-up: its file name, and its path as the agent wrote it. */
+export function htmlEmbedTarget(embed: Pick<ChatReplyEmbed, 'src' | 'path'>): ReviewTarget {
+  return { name: fileName(embed.path ?? embed.src), source: embed.src }
+}
+
+/** One frame of a canvas board: the board and frame titles, and the frame's file in the canvas folder. */
+export function canvasFrameTarget(embed: Pick<ChatReplyEmbed, 'src' | 'url' | 'title'>, frame: ChatReplyEmbedFrame): ReviewTarget {
+  const file = embed.url && frame.url.startsWith(embed.url) ? frame.url.slice(embed.url.length) : ''
+  let decoded = file
+  try { decoded = decodeURIComponent(file) } catch { /* keep it encoded */ }
+  return { name: `${embed.title || 'Canvas'} › ${frame.title}`, source: decoded ? `${embed.src.replace(/\/+$/, '')}/${decoded}` : embed.src }
+}
+
+/** An image (an SVG or a diagram PNG) the reply shows from a file. */
+export function imageTarget(src: string): ReviewTarget {
+  return { name: fileName(src), source: src }
+}
+
+/** A ```mermaid fence: its title or kind, and the kind with a tag of its source. */
+export function mermaidTarget(source: string): ReviewTarget {
+  const kind = mermaidKind(source)
+  return { name: mermaidTitle(source) ?? kind, source: `mermaid ${kind.toLowerCase()} · ${sourceTag(source)}` }
+}
+
+/** A ```pr-diagram fence: its title, and its type with a tag of its source. */
+export function prDiagramTarget(source: string): ReviewTarget {
+  const caption = prDiagramCaption(source)
+  return { name: caption.title ?? 'Diagram', source: `${caption.type ? `pr-diagram ${caption.type}` : 'pr-diagram'} · ${sourceTag(source)}` }
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*(mermaid|pr-diagram)[ \t]*\n([\s\S]*?)\n {0,3}\1[`~]*[ \t]*$/gm
+
+/** The headers of every block in an assistant reply that takes comments. */
+export function replyReviewHeaders(item: { text: string; images?: readonly ChatReplyImage[]; embeds?: readonly ChatReplyEmbed[] }): string[] {
+  const headers: string[] = []
+  for (const embed of item.embeds ?? []) {
+    if (embed.error || !embed.url) continue
+    if (embed.kind === 'html') headers.push(reviewHeader(htmlEmbedTarget(embed)))
+    else for (const frame of embed.frames ?? []) headers.push(reviewHeader(canvasFrameTarget(embed, frame)))
+  }
+  for (const image of item.images ?? []) if ('id' in image) headers.push(reviewHeader(imageTarget(image.src)))
+  for (const match of item.text.matchAll(FENCE)) {
+    headers.push(reviewHeader(match[2] === 'mermaid' ? mermaidTarget(match[3]) : prDiagramTarget(match[3])))
+  }
+  return headers
+}
+
+/** Where each header's blocks are: the timeline positions of the replies that show it, in order. */
+export type ReviewOwners = ReadonlyMap<string, readonly number[]>
+
+export function reviewOwners(replies: readonly { order: number; headers: readonly string[] }[]): ReviewOwners {
+  const owners = new Map<string, number[]>()
+  for (const reply of [...replies].sort((a, b) => a.order - b.order)) {
+    for (const header of new Set(reply.headers)) owners.set(header, [...(owners.get(header) ?? []), reply.order])
+  }
+  return owners
+}
+
+/**
+ * The texts a block's comments can be in: user messages after its reply and
+ * before the next reply that shows the same block (that copy owns later
+ * rounds), then queued messages when no later copy exists.
+ */
+export function ownedReviewTexts(header: string, replyOrder: number | undefined, userMessages: readonly { text: string; order: number }[], queued: readonly string[], owners: ReviewOwners): readonly string[] {
+  if (replyOrder === undefined) return queued
+  const next = owners.get(header)?.find((order) => order > replyOrder) ?? Infinity
+  const texts = userMessages.filter((message) => message.order > replyOrder && message.order < next).map((message) => message.text)
+  return next === Infinity ? [...texts, ...queued] : texts
 }

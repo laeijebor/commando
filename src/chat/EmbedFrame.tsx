@@ -7,7 +7,7 @@ import { ChatBlock, useTransientStatus, type ChatBlockAction } from './ChatBlock
 import { readCanvasFrameInput } from '../canvasFrameBridge'
 import { ResourceChip, resourceDirectory } from './ResourceChip'
 import { ReviewLayer, useInlineReview, type InlineReview, type ReviewLocate } from './InlineReview'
-import { nearText } from '../../shared/chat-inline-review'
+import { canvasFrameTarget, htmlEmbedTarget, nearText } from '../../shared/chat-inline-review'
 
 /**
  * Where a host for interactive frames (MCP Apps, later) talks to the page.
@@ -63,14 +63,6 @@ function frameTextAt(frame: HTMLIFrameElement | null | undefined, x: number, y: 
     window.addEventListener('message', receive)
     target.postMessage({ source: 'commando-chat', type: 'hit-test', requestId, x, y }, '*')
   })
-}
-
-/** A frame's source as the agent wrote it: the canvas folder and the frame's file within it. */
-function canvasFrameSource(embed: ChatReplyEmbed, frame: ChatReplyEmbedFrame): string {
-  const file = embed.url && frame.url.startsWith(embed.url) ? frame.url.slice(embed.url.length) : ''
-  let decoded = file
-  try { decoded = decodeURIComponent(file) } catch { /* keep it encoded */ }
-  return decoded ? `${embed.src.replace(/\/+$/, '')}/${decoded}` : embed.src
 }
 
 /**
@@ -185,7 +177,7 @@ function HtmlEmbed({ embed, alt, cwd, onAction, bridge }: Props & { url: string 
   useMaximisedOverlay(anchor, maximised)
   const interactive = live || maximised
   const locate = useCallback<ReviewLocate>((x, y) => frameTextAt(anchor.current?.querySelector<HTMLIFrameElement>('.chat-embed-stage > iframe'), x, y), [])
-  const review = useInlineReview({ name: fileName(embed.path ?? embed.src), source: embed.src }, locate)
+  const review = useInlineReview(htmlEmbedTarget(embed), locate)
 
   // A click back in the chat ends the live session, so the frame stops taking the wheel.
   useEffect(() => {
@@ -284,7 +276,7 @@ function CanvasEmbed({ embed, alt, onAction, bridge }: Props & { url: string }) 
   const maximise = (id: string) => setSelected(id)
   // Comments go on one frame at a time, so they start from the maximised view; a new frame starts afresh.
   const locate = useCallback<ReviewLocate>((x, y) => frameTextAt(anchor.current?.querySelector<HTMLIFrameElement>('.chat-embed-canvas-screen > iframe'), x, y), [])
-  const review = useInlineReview(current ? { name: `${title} › ${current.title}`, source: canvasFrameSource(embed, current) } : undefined, locate)
+  const review = useInlineReview(current ? canvasFrameTarget(embed, current) : undefined, locate)
   const { cancel } = review
   const cancelReview = useRef(cancel)
   useLayoutEffect(() => { cancelReview.current = cancel })

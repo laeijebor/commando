@@ -7,7 +7,7 @@ import type { ResourceActionHandler } from '../paneManagementApi'
 import { ChatBlock, useTransientStatus, type ChatBlockAction } from './ChatBlock'
 import { ImageViewer, type ViewableImage } from './ChatImages'
 import { ReviewLayer, useInlineReview } from './InlineReview'
-import type { ReviewTarget } from '../../shared/chat-inline-review'
+import { prDiagramTarget, type ReviewTarget } from '../../shared/chat-inline-review'
 
 /** A local file a diagram was read from, which it can reveal or open as a tile. */
 export type DiagramFile = { path: string; onAction?: ResourceActionHandler }
@@ -200,7 +200,7 @@ export function PrDiagramFence({ source, fallback }: { source: string; fallback:
   if (!local) return <div><small className="chat-diagram-note">Diagrams show on this Mac only for now</small>{fallback}</div>
   const title = caption.title ?? 'Diagram'
   const detail = caption.type ? `pr-diagram ${caption.type}` : 'pr-diagram'
-  const review = { name: title, source: detail }
+  const review = prDiagramTarget(source)
   if ('error' in diagram) {
     const error = [DIAGRAM_ERRORS[diagram.error], diagram.message].filter(Boolean).join(':\n')
     return <DiagramBlock title={title} detail={detail} source={source} error={error} />
