@@ -119,6 +119,7 @@ import { useChatPaneMeasurement } from './chatPaneMeasurement'
 import { TerminalPaneRenderer, type TerminalRendererKind } from './TerminalPaneRenderer'
 import { PaneShellTab } from './PaneShellTab'
 import { LinearSection } from './LinearSection'
+import { lookUpLinearIssue } from './linearApi'
 import { PrsSection } from './PrsSection'
 import { GitDiffView } from './GitDiffView'
 import { ResizablePaneLayout } from './ResizablePaneLayout'
@@ -2934,6 +2935,7 @@ function HostApp() {
         pullRequests: () => openPullRequestsForPane(latestChatDeps.current.prsApi, parseAsideKey(paneId)?.paneId ?? paneId),
         uploadImage: (image) => uploadChatImage(latestChatDeps.current.token, image, daemonFetch),
         uploadVideo: (file, signal) => uploadChatVideo(latestChatDeps.current.token, file, signal, daemonFetch),
+        linearIssue: (url) => lookUpLinearIssue(latestChatDeps.current.token, url, daemonFetch),
       }
       chatServiceCache.current.set(paneId, services)
     }
@@ -3185,6 +3187,10 @@ function HostApp() {
     }
   }
 
+  const openAsks = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
+    const asks = paneAsks(paneBriefs[pane.id], pane)
+    return asks.length ? [[pane.id, asks]] : []
+  })), [paneBriefs, snapshot?.panes])
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
     return local && brief?.simulator && (!brief.targetId || brief.targetId === pane.targetId) ? [[pane.id, brief.simulator]] : []
@@ -4416,6 +4422,7 @@ function HostApp() {
               panes={snapshot?.panes ?? []}
               displayedPaneIds={allVisiblePaneIds}
               statuses={agentStatuses}
+              asks={openAsks}
               agentChatRequests={agentChatRequests}
               marks={paneMarks}
               seen={paneSeen}

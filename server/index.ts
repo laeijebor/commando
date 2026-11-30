@@ -92,7 +92,8 @@ import { handleLinearApi } from './linear-api.js'
 import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
 import { handlePrsApi } from './prs-api.js'
-import { PanePrRecords, defaultPanePrRecordsPath } from './pane-pr-records.js'
+import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
+import type { PrImpactReport } from './pane-pr-impacts.js'
 import { CloudTaskStore } from './cloud-task-store.js'
 import { CloudTaskService } from './cloud-task-service.js'
 import { CloudDiscoveryService } from './cloud-discovery.js'
@@ -161,6 +162,8 @@ import { agentHostBuild } from './agent-host/build.js'
 import { ChatImageStore, handleChatImage, handleChatImageUpload, handleChatVideoUpload } from './chat-images.js'
 import { ChatReplyResources } from './chat-reply-resources.js'
 import { ChatReplyImages } from './chat-reply-images.js'
+import { ChatReplyDiagrams } from './chat-reply-diagrams.js'
+import { ChatReplyEmbeds } from './chat-reply-embeds.js'
 import { ChatStashStore, defaultChatStashPath, handleChatStashApi } from './chat-stash.js'
 import { asideSessionIds, isMainChatKey, PersistedAsideSessions } from './chat-main-key.js'
 import { AGENT_HOST_WS_PATH, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
@@ -194,6 +197,7 @@ import { answerAgentRequest, IdempotencyKeyMemory } from './agent-request-answer
 import { CompanionHub } from './companion.js'
 import { captureRenderedCompanionOutput } from './companion-output.js'
 import { ProviderUsageService } from './provider-usage.js'
+import { ClaudePlanUsage } from './claude-plan-usage.js'
 import { handleUsageApi } from './usage-api.js'
 import { ExpoPushSender } from './expo-push.js'
 import { PushApi } from './push-api.js'
@@ -714,10 +718,12 @@ async function main(): Promise<void> {
 
   const redlineArtifacts = new RedlineArtifactRegistry({ readOnlyRoot: defaultBoardSnapshotsPath(port), statePath: defaultRedlineArtifactStatePath(port), retainedIds: [...boards.artifactIds(), ...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? [])] })
   boardOptions.artifacts = redlineArtifacts
-  /** Keeps artifact registrations alive while a live, parked or closed tab points at them. */
+  /** The registrations inline reply embeds show; set once the embed resolver exists (below). */
+  let embedArtifactIds = (): readonly string[] => []
+  /** Keeps artifact registrations alive while a live, parked or closed tab, a board or a chat reply points at them. */
   const retainTabArtifacts = (): void => {
     boards.prune()
-    redlineArtifacts.retain([...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []), ...boards.artifactIds()])
+    redlineArtifacts.retain([...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []), ...boards.artifactIds(), ...embedArtifactIds()])
   }
   /**
    * Single funnel for web-pane changes: closes engine targets and tile
@@ -1133,6 +1139,22 @@ async function main(): Promise<void> {
   const chatImages = new ChatImageStore(undefined, (message) => console.warn(`[chat-images] ${message}`))
   const replyResources = new ChatReplyResources(undefined, (message) => console.warn(`[chat-resources] ${message}`))
   const replyImages = new ChatReplyImages(chatImages, undefined, (message) => console.warn(`[chat-images] ${message}`))
+  // A new embed is retained as it registers; the shared retain set catches up shortly after, once per burst.
+  let embedRetainTimer: ReturnType<typeof setTimeout> | undefined
+  const replyEmbeds = new ChatReplyEmbeds({
+    artifacts: redlineArtifacts,
+    log: (message) => console.warn(`[chat-embeds] ${message}`),
+    onRetainedChange: () => {
+      if (embedRetainTimer) return
+      embedRetainTimer = setTimeout(() => {
+        embedRetainTimer = undefined
+        try { retainTabArtifacts() } catch (error) { console.warn('[chat-embeds] Could not retain embed registrations', error) }
+      }, 1000)
+      embedRetainTimer.unref?.()
+    },
+  })
+  embedArtifactIds = () => replyEmbeds.retainedIds()
+  const replyDiagrams = new ChatReplyDiagrams(chatImages, { log: (message) => console.warn(`[chat-diagrams] ${message}`) })
   // A turn can launch a background run and finish between two external-run polls, so report it as it happens.
   let noteChatBusy: ((paneId: string) => void) | undefined
   const modelCatalog = new ModelCatalog()
@@ -1141,8 +1163,29 @@ async function main(): Promise<void> {
     imagePath: (image) => chatImages.path(image.id),
     fingerprint: (model) => loginFingerprint(model),
   })
+  // One plan-limits reading per Claude login for all its chats (the endpoint is rate limited per account).
+  const claudePlanUsage = new ClaudePlanUsage({
+    logins: () => agentHosts.claudeLogins(),
+    deliver: (configDir, usage) => agentHosts.deliverPlanUsage(configDir, usage),
+    log: (message) => console.warn(`[commando] ${message}`),
+  })
+  claudePlanUsage.start()
+  const recordCreatedPullRequests = (paneId: string, refs: PanePrRef[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (!targetId) return
+    try { for (const ref of refs) boards.capturePr(targetId, ref, sessionBriefs.get(paneId)?.agentSession) }
+    catch (error) { boardOptions.onError(error) }
+    void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
+  }
+  const recordImpactedPullRequests = (paneId: string, reports: PrImpactReport[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (targetId) void prs.recordPaneImpacts(targetId, reports).then(() => prs.listPanePullRequests(targetId)).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
+  }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
+    planUsage: claudePlanUsage,
     currentHostBuild,
     paneExists,
     targetIdFor: (paneId) => paneForId(paneId)?.targetId,
@@ -1171,7 +1214,9 @@ async function main(): Promise<void> {
     log: (message) => console.log(message),
     handoffs: chatHandoffs,
     replyResources: (items, cwd) => replyResources.attach(items, cwd),
-    replyImages: (items, cwd) => replyImages.attach(items, cwd),
+    // HTML mock-ups and canvas boards use image syntax too, so they resolve with the images.
+    replyImages: async (items, cwd) => replyEmbeds.attach(await replyImages.attach(items, cwd), cwd),
+    replyDiagrams: (items, cwd, wait) => replyDiagrams.attach(items, cwd, wait),
     onHandoffsChange: () => publishChatHandoffs(),
   })
   const prAutofix = new PrAutofixWatcher(new PrAutofixStore(), {
@@ -1253,7 +1298,7 @@ async function main(): Promise<void> {
       return
     }
     if (answersAsk && isMainChatKey(message.paneId)) {
-      const brief = await sessionBriefs.answerAsk(message.paneId, answersAsk)
+      const brief = await sessionBriefs.answerAsks(message.paneId, typeof answersAsk === 'string' ? [answersAsk] : answersAsk)
       if (brief) void publishSessionBrief(brief)
     }
   }
@@ -2064,7 +2109,8 @@ async function main(): Promise<void> {
     paneTargetId: (paneId) => paneForId(paneId)?.targetId,
     screenshots: paneScreenshots,
     artifacts: redlineArtifacts,
-    openResourceTile: (paneId, url) => webPanesApi.open({ url: `http://127.0.0.1:${port}${url}`, anchor: paneId, engine: 'webkit' }, 'owner').pane.id,
+    onDeckReplaced: (artifactId) => canvasWatch.replaced(artifactId),
+    openResourceTile: (paneId, url, content, engine = 'webkit') => webPanesApi.open({ url: `http://127.0.0.1:${port}${url}`, anchor: paneId, ...(content ? { engine: 'webkit', content } : { engine }) }, 'owner').pane.id,
     setPaneMark: (targetId, input) => paneMarks.set(targetId, input),
     acknowledgePaneMark: (targetId) => paneMarks.acknowledge(targetId),
     clearPaneMark: (targetId) => paneMarks.remove(targetId),
@@ -2095,7 +2141,12 @@ async function main(): Promise<void> {
       await refreshSnapshot()
     },
   })
-  const providerUsage = new ProviderUsageService()
+  // The Island shows the default profile's Claude usage, from the same per-login reading.
+  const providerUsage = new ProviderUsageService({
+    readClaude: async () => claudePlanUsage.providerUsage(
+      defaultClaudeProfile(await agentProfilePreferences.claudeProfiles({ includeHidden: false }))?.configDir,
+    ),
+  })
   const pushDevices = new PushDeviceRegistry()
   await pushDevices.load().catch((error: unknown) => {
     console.error('[commando] failed to load persisted push devices', error)
@@ -2169,21 +2220,12 @@ async function main(): Promise<void> {
     paneExists,
     paneCommand: (paneId) => paneForId(paneId)?.command,
     onChange: publishAgentStatusChange,
-    onPullRequestsCreated: (paneId, refs) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) {
-        try { for (const ref of refs) boards.capturePr(targetId, ref, sessionBriefs.get(paneId)?.agentSession) }
-        catch (error) { boardOptions.onError(error) }
-      }
-      if (targetId) void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
-    },
-    onPullRequestsImpacted: (paneId, reports) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) void prs.recordPaneImpacts(targetId, reports).then(() => prs.listPanePullRequests(targetId)).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
-    },
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
     interactions,
     chatAsideSession: (paneId, sessionId) => agentHosts.isAsideSession(paneId, sessionId),
     chatOwnsPane: (paneId) => agentHosts.owns(paneId),
+    chatProvider: (paneId) => agentHosts.providerFor(paneId),
     verifyCursorAssociation: verifyCursorHookAssociation,
     cursorForeground: cursorForegroundIsCurrent,
   })
@@ -3686,6 +3728,7 @@ async function main(): Promise<void> {
     for (const socket of agentHostWebSocketServer.clients) socket.terminate()
     companion?.close()
     boardChanges.stop()
+    claudePlanUsage.stop()
     boardThumbWorker.stop()
     turnBriefs.stop()
     commanderRelays.stop()

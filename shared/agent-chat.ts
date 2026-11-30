@@ -7,9 +7,9 @@
 
 import { parseChatMcpRequest, parseChatMcpResult, type ChatMcpRequest, type ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
-import { ASK_KEY } from './session-asks.js'
+import { ASK_KEY, MAX_ASKS } from './session-asks.js'
 
-export const AGENT_HOST_PROTOCOL_VERSION = 10
+export const AGENT_HOST_PROTOCOL_VERSION = 11
 /**
  * Hosts from this version accept `configure` and report their picker state.
  * Older hosts keep running after a merge until restarted, so check before
@@ -64,6 +64,15 @@ export const CHAT_ASIDES_HOST_VERSION = 10
 
 export function hostTakesAsides(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_ASIDES_HOST_VERSION
+}
+/**
+ * Hosts from this version take their plan limits from the daemon (`plan_usage`),
+ * which reads them once per Claude login, instead of asking Claude themselves.
+ */
+export const CHAT_PLAN_USAGE_HOST_VERSION = 11
+
+export function hostTakesPlanUsage(session: { hostVersion: number }): boolean {
+  return session.hostVersion >= CHAT_PLAN_USAGE_HOST_VERSION
 }
 
 export type ChatAsideMode = 'read-only' | 'inherit'
@@ -312,6 +321,9 @@ export function chatImageContentType(id: string): string {
   return id.endsWith('.svg.png') ? 'image/png' : chatImageType(id)
 }
 
+/** A slides deck a reply resource resolves to: `folder` holds deck.html, and `manifest` is the page to present. */
+export type ChatReplyDeck = { folder: string; manifest: string; title: string; slides: number; first?: string }
+
 /** Local files and folders explicitly referenced by an assistant reply. */
 export type ChatReplyResource = { ref: string; path: string; missing: true } | {
   ref: string
@@ -321,6 +333,7 @@ export type ChatReplyResource = { ref: string; path: string; missing: true } | {
   mtimeMs?: number
   entries?: number
   line?: number
+  deck?: ChatReplyDeck
 }
 
 /** Why a reply image isn't shown: no file there, one the daemon can't read, not an image, or the store failed. */
@@ -331,11 +344,55 @@ export type ChatReplyImageError = 'missing' | 'unreadable' | 'unsupported' | 'to
  * `src` is the address exactly as the Markdown parser reads it, so the
  * renderer can match it; the daemon stores the file and gives it an id.
  */
-export type ChatReplyImage = { src: string; id: string } | {
+export type ChatReplyImage = {
+  src: string
+  id: string
+  /** The file the daemon stored, so the renderer can reveal or tile it. */
+  path?: string
+} | {
   src: string
   error: ChatReplyImageError
   /** The file the daemon looked for, when `src` is relative or `~/`. */
   path?: string
+}
+
+/** Why a ```pr-diagram fence has no picture: see `ChatReplyDiagram`. */
+export type ChatReplyDiagramError = 'invalid' | 'too_large' | 'timeout' | 'failed' | 'renderer_missing'
+
+/**
+ * A ```pr-diagram fence the daemon rendered, attached under `prDiagramHash`
+ * of its source (shared/pr-diagram.ts). `id` is the stored SVG; `message`
+ * says what the renderer reported for an invalid document.
+ */
+export type ChatReplyDiagram = { hash: string; id: string } | {
+  hash: string
+  error: ChatReplyDiagramError
+  message?: string
+}
+
+/** Why a reply's HTML mock-up or canvas shows as a chip instead of a frame. */
+export type ChatReplyEmbedError = 'missing' | 'not-embeddable' | 'invalid'
+
+/** A frame of a canvas embed: its artifact URL and size in world pixels, for the thumbnail strip. */
+export type ChatReplyEmbedFrame = { id: string; title: string; url: string; w?: number; h?: number }
+
+/**
+ * An HTML mock-up or canvas board an agent shows in its reply with image
+ * syntax, `![Accounts](.canvas/settings/Accounts.html)`. `src` is the address
+ * as the Markdown parser reads it; `url` is where the daemon serves it from
+ * its artifact registry, only when the file passes the tile safety rules
+ * (server/artifact-folders.ts). Anything else carries `error` and shows as a chip.
+ */
+export type ChatReplyEmbed = {
+  src: string
+  kind: 'html' | 'canvas'
+  /** The file or canvas folder on this machine, for tile and chip actions. */
+  path?: string
+  url?: string
+  /** A canvas's manifest title. */
+  title?: string
+  frames?: ChatReplyEmbedFrame[]
+  error?: ChatReplyEmbedError
 }
 
 function decodedAddress(value: string): string {
@@ -354,6 +411,13 @@ export function findChatReplyImage(images: readonly ChatReplyImage[] | undefined
   if (!images?.length) return undefined
   const wanted = decodedAddress(src)
   return images.find((image) => image.src === src || decodedAddress(image.src) === wanted)
+}
+
+/** The reply embed a rendered `<img>` means; addresses compare decoded, as for images. */
+export function findChatReplyEmbed(embeds: readonly ChatReplyEmbed[] | undefined, src: string): ChatReplyEmbed | undefined {
+  if (!embeds?.length) return undefined
+  const wanted = decodedAddress(src)
+  return embeds.find((embed) => embed.src === src || decodedAddress(embed.src) === wanted)
 }
 
 /** An image in a message or tool result, stored by the daemon or host. */
@@ -456,9 +520,13 @@ export type ChatItem = ChatItemBase & (
       /** Local images the reply shows with Markdown; added by the daemon. */
       images?: ChatReplyImage[]
       resources?: ChatReplyResource[]
+      /** Rendered ```pr-diagram fences; added by the daemon. */
+      diagrams?: ChatReplyDiagram[]
+      /** HTML mock-ups and canvas boards the reply shows inline; added by the daemon. */
+      embeds?: ChatReplyEmbed[]
     }
   | { kind: 'reasoning'; text: string }
-  | { kind: 'command'; toolUseId: string; command: string; description?: string; output?: string; isError?: boolean }
+  | { kind: 'command'; toolUseId: string; command: string; cwd?: string; description?: string; output?: string; isError?: boolean }
   | {
       kind: 'file_change'
       toolUseId: string
@@ -764,8 +832,8 @@ export interface ChatSendOptions {
   /** Switch to this permission mode first (Implement leaves plan mode). */
   permissionMode?: ChatSessionPermissionMode
   relayTo?: { agentId: string; label: string }
-  /** The message answers the pane's open ask with this key; the daemon closes it once sent. */
-  answersAsk?: string
+  /** The message answers the pane's open asks with these keys (or this key); the daemon closes them once sent. */
+  answersAsk?: string | string[]
 }
 
 export type ChatQueueAction =
@@ -820,6 +888,8 @@ export type DaemonToHostMessage =
   | { type: 'switch'; paneId: string; action: ChatSwitchAction; requestId: string }
   /** Answers `handoff`: false when the daemon couldn't keep it, and the switch is off. */
   | { type: 'handoff_saved'; paneId: string; ok: boolean; error?: string }
+  /** The plan limits of the chat's Claude login, read by the daemon for every chat on it. */
+  | { type: 'plan_usage'; paneId: string; usage: ChatPlanUsage }
 
 // ---- validation (host and client input both cross a trust boundary) ----
 
@@ -1029,6 +1099,16 @@ function optionalImages(value: unknown): ChatImageRef[] | undefined {
   return refs?.length ? refs : undefined
 }
 
+function parseChatReplyDeck(value: unknown): ChatReplyDeck | undefined {
+  if (!isRecord(value)) return undefined
+  const { folder, manifest, title, slides, first } = value
+  if (typeof folder !== 'string' || !folder.startsWith('/') || folder.length > 4096 || /[\u0000-\u001f\u007f-\u009f]/u.test(folder) ||
+    typeof manifest !== 'string' || !/^[^/\\\u0000-\u001f]{1,250}\.html$/.test(manifest) || manifest.startsWith('.') ||
+    typeof title !== 'string' || !title || title.length > 200 ||
+    typeof slides !== 'number' || !Number.isSafeInteger(slides) || slides < 1 || slides > 10_000) return undefined
+  return withOptional({ folder, manifest, title, slides }, { first: typeof first === 'string' && first && first.length <= 200 ? first : undefined })
+}
+
 function parseChatReplyResources(value: unknown): ChatReplyResource[] | undefined {
   if (!Array.isArray(value)) return undefined
   const resources = value.slice(0, 50).flatMap((resource): ChatReplyResource[] => {
@@ -1046,6 +1126,7 @@ function parseChatReplyResources(value: unknown): ChatReplyResource[] | undefine
     return [withOptional({ ...base, kind: resource.kind }, {
       size: resource.size as number | undefined, mtimeMs: resource.mtimeMs as number | undefined,
       entries: resource.entries as number | undefined, line: resource.line as number | undefined,
+      deck: parseChatReplyDeck(resource.deck),
     })]
   })
   return resources.length ? resources : undefined
@@ -1058,12 +1139,72 @@ function parseChatReplyImages(value: unknown): ChatReplyImage[] | undefined {
   if (!Array.isArray(value)) return undefined
   const images = value.slice(0, MAX_ITEM_IMAGES).flatMap((image): ChatReplyImage[] => {
     if (!isRecord(image) || typeof image.src !== 'string' || !image.src || image.src.length > 4096) return []
-    if (isChatReplyImageId(image.id)) return [{ src: image.src, id: image.id }]
+    if (isChatReplyImageId(image.id)) {
+      const path = typeof image.path === 'string' && image.path.startsWith('/') && image.path.length <= 4096 && !/[\u0000-\u001f\u007f-\u009f]/u.test(image.path) ? image.path : undefined
+      return [withOptional({ src: image.src, id: image.id }, { path })]
+    }
     if (!REPLY_IMAGE_ERRORS.includes(image.error as ChatReplyImageError)) return []
     const path = typeof image.path === 'string' && image.path && image.path.length <= 4096 && image.path !== image.src ? image.path : undefined
     return [withOptional({ src: image.src, error: image.error as ChatReplyImageError }, { path })]
   })
   return images.length ? images : undefined
+}
+
+const REPLY_DIAGRAM_ERRORS: readonly ChatReplyDiagramError[] = ['invalid', 'too_large', 'timeout', 'failed', 'renderer_missing']
+const MAX_REPLY_DIAGRAMS = 10
+
+/** A reply's rendered diagrams; one that doesn't parse is dropped, and its fence shows as code. */
+export function parseChatReplyDiagrams(value: unknown): ChatReplyDiagram[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const diagrams = value.slice(0, MAX_REPLY_DIAGRAMS).flatMap((diagram): ChatReplyDiagram[] => {
+    if (!isRecord(diagram) || typeof diagram.hash !== 'string' || !/^[0-9a-f]{64}$/.test(diagram.hash)) return []
+    if (isChatReplyImageId(diagram.id) && diagram.id.endsWith('.svg')) return [{ hash: diagram.hash, id: diagram.id }]
+    if (!REPLY_DIAGRAM_ERRORS.includes(diagram.error as ChatReplyDiagramError)) return []
+    const message = typeof diagram.message === 'string' && diagram.message.trim() ? diagram.message.slice(0, 2000) : undefined
+    return [withOptional({ hash: diagram.hash, error: diagram.error as ChatReplyDiagramError }, { message })]
+  })
+  return diagrams.length ? diagrams : undefined
+}
+
+const REPLY_EMBED_ERRORS: readonly ChatReplyEmbedError[] = ['missing', 'not-embeddable', 'invalid']
+export const MAX_REPLY_EMBEDS = 10
+const MAX_EMBED_FRAMES = 50
+/** Only the daemon's own artifact routes: an embed never points a frame anywhere else. */
+const ARTIFACT_URL = /^\/redline\/artifacts\/[0-9a-f]{16}\/[^\s\\?#]*$/
+/** An artifact URL a browser resolves to itself: no `.` or `..` segment, however it is encoded. */
+function embedUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 4096 || !ARTIFACT_URL.test(value)) return false
+  return value.split('/').every((part) => {
+    let decoded: string
+    try { decoded = decodeURIComponent(part) } catch { return false }
+    return decoded !== '.' && decoded !== '..' && !decoded.includes('/') && !decoded.includes('\\')
+  })
+}
+const embedSize = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100_000 ? value : undefined
+
+/** A reply's embeds; one that doesn't parse is dropped, and the reply shows its address instead. */
+export function parseChatReplyEmbeds(value: unknown): ChatReplyEmbed[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const embeds = value.slice(0, MAX_REPLY_EMBEDS).flatMap((embed): ChatReplyEmbed[] => {
+    if (!isRecord(embed) || typeof embed.src !== 'string' || !embed.src || embed.src.length > 4096) return []
+    if (embed.kind !== 'html' && embed.kind !== 'canvas') return []
+    const path = typeof embed.path === 'string' && embed.path.startsWith('/') && embed.path.length <= 4096 && !/[\u0000-\u001f\u007f-\u009f]/u.test(embed.path) ? embed.path : undefined
+    const base = withOptional({ src: embed.src, kind: embed.kind } as ChatReplyEmbed, { path })
+    if (embed.error !== undefined) {
+      if (!REPLY_EMBED_ERRORS.includes(embed.error as ChatReplyEmbedError)) return []
+      return [{ ...base, error: embed.error as ChatReplyEmbedError }]
+    }
+    if (!embedUrl(embed.url)) return []
+    const title = typeof embed.title === 'string' && embed.title.trim() ? embed.title.slice(0, 200) : undefined
+    if (embed.kind === 'html') return [withOptional({ ...base, url: embed.url }, { title })]
+    const frames = (Array.isArray(embed.frames) ? embed.frames : []).slice(0, MAX_EMBED_FRAMES).flatMap((frame): ChatReplyEmbedFrame[] => {
+      if (!isRecord(frame) || typeof frame.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(frame.id) ||
+        typeof frame.title !== 'string' || !embedUrl(frame.url)) return []
+      return [withOptional({ id: frame.id, title: frame.title.slice(0, 200), url: frame.url } as ChatReplyEmbedFrame, { w: embedSize(frame.w), h: embedSize(frame.h) })]
+    })
+    return [withOptional({ ...base, url: embed.url, frames }, { title })]
+  })
+  return embeds.length ? embeds : undefined
 }
 
 const COMMAND_NAME = /^[\w][\w:.@-]{0,127}$/
@@ -1109,13 +1250,20 @@ function parseRelayTarget(value: unknown): { agentId: string; label: string } | 
   return { agentId: value.agentId, label: value.label.replace(/[\r\n"]/g, ' ').slice(0, RELAY_LABEL_MAX) }
 }
 
+const isAskKey = (value: unknown): value is string => typeof value === 'string' && ASK_KEY.test(value)
+
+function isAskKeys(value: unknown): value is string | string[] {
+  if (!Array.isArray(value)) return isAskKey(value)
+  return value.length > 0 && value.length <= MAX_ASKS && value.every(isAskKey) && new Set(value).size === value.length
+}
+
 /** The optional delivery fields of a send; null when one is malformed. */
 export function parseChatSendOptions(value: Record<string, unknown>): ChatSendOptions | null {
   if (value.delivery !== undefined && value.delivery !== 'queue' && value.delivery !== 'steer') return null
   if (value.permissionMode !== undefined && !isChatPermissionMode(value.permissionMode)) return null
   const relayTo = parseRelayTarget(value.relayTo)
   if (relayTo === null) return null
-  if (value.answersAsk !== undefined && (typeof value.answersAsk !== 'string' || !ASK_KEY.test(value.answersAsk))) return null
+  if (value.answersAsk !== undefined && !isAskKeys(value.answersAsk)) return null
   return withOptional({} as ChatSendOptions, { delivery: value.delivery, permissionMode: value.permissionMode, relayTo, answersAsk: value.answersAsk })
 }
 
@@ -1193,14 +1341,14 @@ export function parseChatItem(value: unknown): ChatItem | null {
         : null
     case 'assistant_message':
       return typeof value.text === 'string'
-        ? withOptional({ ...base, kind: 'assistant_message' as const, text: value.text.slice(0, MAX_TEXT) }, { images: parseChatReplyImages(value.images), resources: parseChatReplyResources(value.resources) })
+        ? withOptional({ ...base, kind: 'assistant_message' as const, text: value.text.slice(0, MAX_TEXT) }, { images: parseChatReplyImages(value.images), resources: parseChatReplyResources(value.resources), diagrams: parseChatReplyDiagrams(value.diagrams), embeds: parseChatReplyEmbeds(value.embeds) })
         : null
     case 'reasoning':
       return typeof value.text === 'string' ? { ...base, kind: value.kind, text: value.text.slice(0, MAX_TEXT) } : null
     case 'command':
       if (!shortString(value.toolUseId) || typeof value.command !== 'string') return null
       return withOptional({ ...base, kind: 'command' as const, toolUseId: value.toolUseId, command: value.command.slice(0, 16_384) }, {
-        description: optionalText(value.description, 2000), output: optionalText(value.output), isError,
+        cwd: optionalText(value.cwd, 4096), description: optionalText(value.description, 2000), output: optionalText(value.output), isError,
       })
     case 'file_change':
       if (!shortString(value.toolUseId) || typeof value.path !== 'string' || typeof value.toolName !== 'string') return null
@@ -1456,6 +1604,10 @@ export function parseDaemonMessage(value: unknown): DaemonToHostMessage | null {
       return isChatKey(value.paneId) && typeof value.ok === 'boolean'
         ? withOptional({ type: 'handoff_saved' as const, paneId: value.paneId, ok: value.ok }, { error: optionalText(value.error, 1000) })
         : null
+    case 'plan_usage': {
+      const usage = parsePlanUsage(value.usage)
+      return isChatKey(value.paneId) && usage ? { type: 'plan_usage', paneId: value.paneId, usage } : null
+    }
     case 'answer': {
       const answer = parseChatAnswer(value.answer)
       return isChatKey(value.paneId) && shortString(value.chatRequestId) && answer && shortString(value.requestId)

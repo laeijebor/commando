@@ -57,6 +57,7 @@ import { filterPullRequests, pullRequestText, useTriggerState, type PullRequestO
 import { StashMenu } from './StashMenu'
 import { useNow } from './Subagents'
 import { shortPath, type PlanItem } from '../../shared/chat-timeline'
+import type { LinearChipIssue } from '../../shared/rich-links'
 import { Button } from './ui/button'
 import { useComposerStash, type StashedDraft } from './useComposerStash'
 import { CHAT_SEND_REFUSAL_MS, loadDraft, saveDraft } from './draftStore'
@@ -70,6 +71,8 @@ export interface ChatInputServices {
   uploadImage: (image: PreparedImage) => Promise<ChatImageRef>
   /** Uploads a video as it is; absent where the app can't. */
   uploadVideo?: (file: File, signal?: AbortSignal) => Promise<ChatImageRef>
+  /** The Linear issue a reply links to, for its chip; absent where the app can't look one up. */
+  linearIssue?: (url: string) => Promise<LinearChipIssue | null>
 }
 
 /** Sends the daemon refused, named by the request ids `onSend` returned. */
@@ -221,7 +224,9 @@ const savedAttachments = (refs: ChatImageRef[]): Attachment[] => refs.map((ref, 
 export type ChatDraft = { text: string; images: ChatImageRef[] }
 
 /** Text for the composer from outside it; `answersAsk` names the ask it starts a reply to. */
-export type ComposerInsert = { id: number; text: string; answersAsk?: string }
+export type ComposerInsert = { id: number; text: string; answersAsk?: readonly ComposerAskLine[] }
+/** An ask the inserted text answers, closed on send if a draft line still starts with `prefix`. */
+export type ComposerAskLine = { key: string; prefix: string }
 
 /**
  * Carried drafts this page already put in a composer, with how many of their
@@ -550,13 +555,14 @@ export function ChatComposer({
 
   useEffect(() => { setActiveKey(null) }, [trigger?.kind, trigger?.rangeStart, trigger?.query])
 
-  // A reply started from an ask answers it, as long as the draft still starts with its prefix.
-  const replyingTo = useRef<{ key: string; prefix: string } | null>(null)
+  // Asks a reply started from the tray answers: each one whose line is still in the draft when
+  // it's sent, however many replies were started or lines edited.
+  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
   const lastInsert = useRef(insert?.id)
   useEffect(() => {
     if (!insert || insert.id === lastInsert.current) return
     lastInsert.current = insert.id
-    replyingTo.current = insert.answersAsk ? { key: insert.answersAsk, prefix: insert.text.trim() } : null
+    if (insert.answersAsk?.length) replyingTo.current = new Map([...replyingTo.current, ...insert.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
     pendingCaret.current = insert.text.length
     setDraft((current) => [insert.text, current.trim()].filter(Boolean).join('\n\n'))
   }, [insert])
@@ -829,9 +835,17 @@ export function ChatComposer({
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
     const typedText = draft.trim()
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
-    const reply = replyingTo.current
-    replyingTo.current = null
-    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.key } : {}
+    // A line starts with the ask's prefix; the prefix itself may span lines (questions can hold
+    // newlines), and indenting or CRLF line ends don't matter.
+    const lineText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
+    const draftLines = lineText(typedText)
+    const startsALine = (prefix: string) => {
+      const line = lineText(prefix)
+      return draftLines.startsWith(line) || draftLines.includes(`\n${line}`)
+    }
+    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => startsALine(prefix) ? [key] : [])
+    replyingTo.current = new Map()
+    const answersAsk = answered.length ? { answersAsk: answered.length === 1 ? answered[0]! : answered } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
       : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }

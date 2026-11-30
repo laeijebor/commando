@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, ChevronRight, ExternalLink } from 'lucide-react'
 import type { SessionAsk } from '../../shared/protocol'
 import { relativeTime } from '../relativeTime'
@@ -6,6 +6,9 @@ import { cn } from './cn'
 import { Button } from './ui/button'
 
 const SENT_RETRY_MS = 15_000
+
+/** An option picked for an ask, waiting to be sent with the others. */
+export type AskAnswer = { ask: SessionAsk; answer: string }
 
 export type AskTrayProps = {
   asks: readonly SessionAsk[]
@@ -15,28 +18,39 @@ export type AskTrayProps = {
   anchored: ReadonlySet<string>
   /** Bumped to open the tray, e.g. from an inline marker. */
   openSignal?: number
-  /** Sends the option as the answer. */
-  onAnswer: (ask: SessionAsk, option: string) => void
-  /** Starts a free-text answer in the composer. */
-  onReply: (ask: SessionAsk) => void
+  /** Sends every picked answer as one message. */
+  onAnswer: (answers: readonly AskAnswer[]) => void
+  /** Starts a free-text answer to `ask` (after its own pick, if any) in the composer, below the other answers picked so far. */
+  onReply: (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => void
   onJump: (ask: SessionAsk) => void
 }
 
 /**
  * Pinned above the composer: every question the agent is waiting on, until it is answered or
- * the agent resolves it. Collapsed, it's one line with the count and the first question.
+ * the agent resolves it. It opens whenever a new question arrives; collapsed, it's one line with
+ * the count and the first question. Options are picked per question and sent together.
  */
 export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
+  // Picked options by ask key, until they are sent.
+  const [picked, setPicked] = useState<ReadonlyMap<string, string>>(new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
   // A refused send leaves the ask open, so its options come back after a while.
   const [sent, setSent] = useState<ReadonlyMap<string, string>>(new Map())
+  const known = useRef<ReadonlySet<string>>(new Set(asks.map((ask) => ask.key)))
   useEffect(() => { if (openSignal) setOpen(true) }, [openSignal])
   useEffect(() => {
+    if (asks.some((ask) => !known.current.has(ask.key))) setOpen(true)
+    known.current = new Set(asks.map((ask) => ask.key))
+    const keep = (current: ReadonlyMap<string, string>) => {
+      // An ask that closed or was raised again without the option drops its answer.
+      const kept = [...current].filter(([key, answer]) => asks.some((ask) => ask.key === key && ask.options.includes(answer)))
+      return kept.length === current.size ? current : new Map(kept)
+    }
+    setPicked(keep)
     setSent((current) => {
-      const keys = new Set(asks.map((ask) => ask.key))
-      const kept = [...current].filter(([key]) => keys.has(key))
+      const kept = [...current].filter(([key]) => asks.some((ask) => ask.key === key))
       return kept.length === current.size ? current : new Map(kept)
     })
   }, [asks])
@@ -44,16 +58,46 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   const waiting = asks.filter((ask) => !sent.has(ask.key))
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
-  const answer = (ask: SessionAsk, option: string) => {
-    onAnswer(ask, option)
-    setSent((current) => new Map(current).set(ask.key, option))
-    window.setTimeout(() => setSent((current) => {
-      if (current.get(ask.key) !== option) return current
+  const choices: AskAnswer[] = waiting.flatMap((ask) => {
+    const answer = picked.get(ask.key)
+    return answer === undefined ? [] : [{ ask, answer }]
+  })
+  const pick = (ask: SessionAsk, option: string) => setPicked((current) => {
+    const next = new Map(current)
+    if (next.get(ask.key) === option) next.delete(ask.key)
+    else next.set(ask.key, option)
+    return next
+  })
+  const unpick = (keys: readonly string[]) => setPicked((current) => {
+    const next = new Map(current)
+    for (const key of keys) next.delete(key)
+    return next
+  })
+  const send = () => {
+    if (!choices.length) return
+    onAnswer(choices)
+    unpick(choices.map(({ ask }) => ask.key))
+    setSent((current) => {
       const next = new Map(current)
-      next.delete(ask.key)
+      for (const { ask, answer } of choices) next.set(ask.key, answer)
+      return next
+    })
+    // A send that never closed its asks gives the picks back, so one Send retries them all.
+    window.setTimeout(() => setSent((current) => {
+      const stale = choices.filter(({ ask, answer }) => current.get(ask.key) === answer)
+      if (!stale.length) return current
+      setPicked((picks) => new Map([...picks, ...stale.map(({ ask, answer }) => [ask.key, answer] as const)]))
+      const next = new Map(current)
+      for (const { ask } of stale) next.delete(ask.key)
       return next
     }), SENT_RETRY_MS)
   }
+  const reply = (ask: SessionAsk) => {
+    const others = choices.filter((choice) => choice.ask.key !== ask.key)
+    onReply(ask, others, picked.get(ask.key))
+    unpick([ask.key, ...others.map((choice) => choice.ask.key)])
+  }
+  const sendLabel = choices.length > 1 ? `Send ${choices.length} answers` : 'Send answer'
   return (
     <div className="chat-ask-tray" data-testid="ask-tray">
       <div className={cn('chat-ask-panel', open && 'open')}>
@@ -66,46 +110,64 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
           <span className="shrink-0 text-2xs text-muted-foreground">asked {relativeTime(first.askedAt, now).replace('Just now', 'just now')}</span>
         </button>
         {open ? (
-          <ul className="chat-ask-list" aria-label="Questions waiting on you">
-            {asks.map((ask) => {
-              const answered = sent.get(ask.key)
-              const showWhy = whyOpen.has(ask.key)
-              return (
-                <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
-                  <h4>{ask.question}</h4>
-                  {ask.context ? <p className="chat-ask-context">{ask.context}</p> : null}
-                  {ask.why && showWhy ? <p className="chat-ask-why">{ask.why}</p> : null}
-                  {answered !== undefined ? (
-                    <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
-                  ) : (
-                    <div className="chat-ask-options">
-                      {ask.options.map((option, index) => (
-                        <Button key={option} size="xs" variant={index === ask.recommend ? 'default' : 'outline'} disabled={disabled}
-                          title={index === ask.recommend ? 'Recommended by the agent' : undefined}
-                          onClick={() => answer(ask, option)}>
-                          {option}{index === ask.recommend ? ' (recommended)' : ''}
-                        </Button>
-                      ))}
-                      <Button size="xs" variant="ghost-muted" onClick={() => onReply(ask)}>Reply…</Button>
-                    </div>
-                  )}
-                  {ask.why || anchored.has(ask.key) || ask.link ? (
-                    <div className="chat-ask-links">
-                      {ask.why ? (
-                        <button type="button" aria-expanded={showWhy} onClick={() => setWhyOpen((current) => {
-                          const next = new Set(current)
-                          if (!next.delete(ask.key)) next.add(ask.key)
-                          return next
-                        })}>{showWhy ? 'Hide why' : 'Why it matters'}</button>
-                      ) : null}
-                      {anchored.has(ask.key) ? <button type="button" onClick={() => onJump(ask)}>Jump to where I asked <ArrowUp className="size-3" aria-hidden="true" /></button> : null}
-                      {ask.link ? <a href={ask.link} target="_blank" rel="noopener noreferrer">Open link <ExternalLink className="size-3" aria-hidden="true" /></a> : null}
-                    </div>
-                  ) : null}
-                </li>
-              )
-            })}
-          </ul>
+          <>
+            <ul className="chat-ask-list" aria-label="Questions waiting on you">
+              {asks.map((ask) => {
+                const answered = sent.get(ask.key)
+                const choice = picked.get(ask.key)
+                const showWhy = whyOpen.has(ask.key)
+                return (
+                  <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
+                    <h4>{ask.question}</h4>
+                    {ask.context ? <p className="chat-ask-context">{ask.context}</p> : null}
+                    {ask.why && showWhy ? <p className="chat-ask-why">{ask.why}</p> : null}
+                    {answered !== undefined ? (
+                      <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
+                    ) : (
+                      <div className="chat-ask-options" role="group" aria-label={ask.question}>
+                        {ask.options.map((option, index) => {
+                          const chosen = choice === option
+                          const recommended = index === ask.recommend
+                          return (
+                            <Button key={option} size="xs" variant={chosen ? 'default' : 'outline'} disabled={disabled} aria-pressed={chosen}
+                              className={cn(recommended && !chosen && 'chat-ask-recommended')}
+                              title={recommended ? 'Recommended by the agent' : undefined}
+                              onClick={() => pick(ask, option)}>
+                              {chosen ? <Check className="size-3" aria-hidden="true" /> : null}
+                              {option}{recommended ? ' (recommended)' : ''}
+                            </Button>
+                          )
+                        })}
+                        <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>
+                      </div>
+                    )}
+                    {ask.why || anchored.has(ask.key) || ask.link ? (
+                      <div className="chat-ask-links">
+                        {ask.why ? (
+                          <button type="button" aria-expanded={showWhy} onClick={() => setWhyOpen((current) => {
+                            const next = new Set(current)
+                            if (!next.delete(ask.key)) next.add(ask.key)
+                            return next
+                          })}>{showWhy ? 'Hide why' : 'Why it matters'}</button>
+                        ) : null}
+                        {anchored.has(ask.key) ? <button type="button" onClick={() => onJump(ask)}>Jump to where I asked <ArrowUp className="size-3" aria-hidden="true" /></button> : null}
+                        {ask.link ? <a href={ask.link} target="_blank" rel="noopener noreferrer">Open link <ExternalLink className="size-3" aria-hidden="true" /></a> : null}
+                      </div>
+                    ) : null}
+                  </li>
+                )
+              })}
+            </ul>
+            {waiting.length ? (
+              <div className="chat-ask-actions">
+                <span className="text-muted-foreground">
+                  {waiting.length > 1 ? `${choices.length} of ${waiting.length} picked` : choices.length ? '1 picked' : 'Pick an answer'}
+                  {choices.length && choices.length < waiting.length ? ' · the rest stay open' : ''}
+                </span>
+                <Button size="xs" disabled={disabled || !choices.length} onClick={send}>{sendLabel}</Button>
+              </div>
+            ) : null}
+          </>
         ) : null}
       </div>
     </div>

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentStatus } from '../shared/protocol.js'
 import { parseChatSendOptions } from '../shared/agent-chat.js'
-import { askAnswerText, parseSessionAsk } from '../shared/session-asks.js'
+import { askAnswerText, askAnswersText, parseSessionAsk } from '../shared/session-asks.js'
 import { generatedSessionBriefCli } from './agent-hook-installer.js'
 import { parseSessionBriefPatch } from './session-brief-api.js'
 import { SessionBriefStore } from './session-briefs.js'
@@ -62,11 +62,19 @@ describe('session asks in the brief store', () => {
     await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
     await briefs.applyAgentPatch('$1', 'work', '%1', { ask: decline }, 110)
     await briefs.syncFromStatuses('$1', 'work', [claude('aaaaaaaa-1111', 120)], 120)
-    expect(await briefs.answerAsk('%1', 'missing')).toBeNull()
-    expect((await briefs.answerAsk('%1', 'push-31226'))?.asks?.map((ask) => ask.key)).toEqual(['decline-31225'])
+    expect(await briefs.answerAsks('%1', ['missing'])).toBeNull()
+    expect((await briefs.answerAsks('%1', ['push-31226']))?.asks?.map((ask) => ask.key)).toEqual(['decline-31225'])
     const replay = new SessionBriefStore(briefs.statePath)
     await replay.load()
     expect(replay.get('%1')?.asks).toEqual([{ ...decline, askedAt: 110 }])
+  })
+
+  it('closes every ask one message answers', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: decline }, 110)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: { ...decline, key: 'third' } }, 120)
+    expect((await briefs.answerAsks('%1', ['push-31226', 'third', 'gone']))?.asks?.map((ask) => ask.key)).toEqual(['decline-31225'])
   })
 
   it('bounds open asks without dropping any', async () => {
@@ -117,10 +125,17 @@ describe('parsing asks', () => {
   it('lets a chat send name the ask it answers', () => {
     expect(parseChatSendOptions({ answersAsk: 'push-31226' })).toEqual({ answersAsk: 'push-31226' })
     expect(parseChatSendOptions({ answersAsk: 'bad key' })).toBeNull()
+    // One message can answer several asks.
+    expect(parseChatSendOptions({ answersAsk: ['push-31226', 'decline-31225'] })).toEqual({ answersAsk: ['push-31226', 'decline-31225'] })
+    for (const answersAsk of [[], ['push-31226', 'push-31226'], ['push-31226', 'bad key'], Array.from({ length: 11 }, (_, index) => `ask-${index}`)]) {
+      expect(parseChatSendOptions({ answersAsk })).toBeNull()
+    }
   })
 
   it('writes the answer so it reads on its own', () => {
     expect(askAnswerText(push, 'Leave them')).toBe('Re: Push the two small #31226 fixes as round 4? → Leave them')
+    expect(askAnswersText([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'Decline' }]))
+      .toBe(`Re: Push the two small #31226 fixes as round 4? → Leave them\nRe: ${decline.question} → Decline`)
   })
 })
 
