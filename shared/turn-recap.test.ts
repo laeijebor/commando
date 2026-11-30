@@ -62,3 +62,21 @@ describe('boundTurnDetails', () => {
     expect(parseTurnRecord({ ...record, ...bounded, files: undefined, prs: undefined, tools: undefined, tiles: undefined, screenshots: undefined })).not.toBeNull()
   })
 })
+
+describe('turn conversations', () => {
+  it('keeps real conversation ids only and rejects a malformed one', async () => {
+    const { turnAgentSession } = await import('./turn-recap.js')
+    expect(turnAgentSession('claude', 'd227943a-841a-4dfa')).toEqual({ provider: 'claude', id: 'd227943a-841a-4dfa' })
+    expect(turnAgentSession('codex', 'codex:%3')).toBeUndefined()
+    expect(turnAgentSession('unknown', 'session-1234')).toBeUndefined()
+    expect(parseTurnRecord({ ...record, agentSession: { provider: 'claude', id: 'session-1234' } })?.agentSession).toEqual({ provider: 'claude', id: 'session-1234' })
+    expect(parseTurnRecord({ ...record, agentSession: { provider: 'claude', id: 'x' } })).toBeNull()
+  })
+  it('keeps a long path\'s file name', () => {
+    const path = `/Users/me/${'deep/'.repeat(60)}ResourceChip.tsx`
+    const [file] = boundTurnDetails({ files: { count: 1, additions: 1, deletions: 0, paths: [{ path, additions: 1, deletions: 0 }] } }).files!.paths!
+    expect(file!.path.length).toBe(160)
+    expect(file!.path.startsWith('…')).toBe(true)
+    expect(file!.path.endsWith('/ResourceChip.tsx')).toBe(true)
+  })
+})

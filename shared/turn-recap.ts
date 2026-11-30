@@ -1,5 +1,6 @@
 import { TURN_BRIEF_MAX_CHARS, type TurnBriefKind } from './commander.js'
 import type { PanePrImpact } from './pr-types.js'
+import type { AgentSessionRef } from './protocol.js'
 
 /**
  * Turn recap: one record per finished agent turn — what it achieved, what the user
@@ -48,13 +49,16 @@ export type TurnRecord = TurnRecordDetails & {
   /** When the agent started working, when the daemon saw it (absent across a daemon restart). */
   startedAt?: number
   endedAt: number
+  /** The agent conversation the turn ran in, so a new conversation's Recap starts empty. */
+  agentSession?: AgentSessionRef
 }
 
 export const TURN_RECORDS_PER_TARGET = 50
 export const TURN_RECORD_TARGETS = 128
 export const TURN_RECORD_LIMITS = {
-  prompt: 240, label: 80, path: 512, title: 160, topic: 160, question: 240,
-  paths: 20, checks: 8, prs: 10, tiles: 8, screenshots: 6, asks: 6,
+  // Paths keep their tail and stay few, so a typical record is a few hundred bytes.
+  prompt: 240, label: 80, path: 160, title: 160, topic: 160, question: 240,
+  paths: 12, checks: 8, prs: 10, tiles: 8, screenshots: 6, asks: 6,
 } as const
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/gu
@@ -62,7 +66,22 @@ const TILE_KINDS = new Set(['page', 'canvas', 'guide', 'simulator'])
 const CHECK_STATES = new Set(['running', 'passed', 'failed'])
 const PR_RELATIONS = new Set(['created', 'pushed', 'reviewed', 'commented'])
 const BRIEF_KINDS = new Set(['done', 'needs_you', 'stalled'])
+const SESSION_PROVIDERS = new Set(['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek'])
+/** Real conversation ids only, as the worklog uses; Codex's `codex:%N` stand-in is not one. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/
+
+/** The conversation a status belongs to, when its id is a real one. */
+export function turnAgentSession(provider: unknown, id: unknown): AgentSessionRef | undefined {
+  return typeof provider === 'string' && SESSION_PROVIDERS.has(provider) && typeof id === 'string' && SESSION_ID.test(id)
+    ? { provider: provider as AgentSessionRef['provider'], id } : undefined
+}
+
+/** A long path keeps its file name: `…/chat/ResourceChip.tsx`. */
+function clipPath(value: string, maximum: number): string {
+  const text = value.replace(CONTROL, ' ').trim()
+  return text.length <= maximum ? text : `…${text.slice(-(maximum - 1))}`
+}
 
 /** One line, control characters removed, cut at `maximum` with an ellipsis. */
 export function clipLine(value: string, maximum: number): string {
@@ -125,6 +144,9 @@ export function parseTurnRecord(value: unknown): TurnRecord | null {
     || (fields.outcomeSource !== 'model' && fields.outcomeSource !== 'fallback')
     || typeof fields.kind !== 'string' || !BRIEF_KINDS.has(fields.kind)
     || (fields.startedAt !== undefined && !time(fields.startedAt)) || (fields.tools !== undefined && !count(fields.tools))) return null
+  const session = record(fields.agentSession)
+  const agentSession = session ? turnAgentSession(session.provider, session.id) : undefined
+  if (fields.agentSession !== undefined && !agentSession) return null
   const files = parseFiles(fields.files)
   const checks = list(fields.checks, TURN_RECORD_LIMITS.checks, (check) => {
     const label = text(check.label, TURN_RECORD_LIMITS.label)
@@ -154,6 +176,7 @@ export function parseTurnRecord(value: unknown): TurnRecord | null {
     ...(prompt ? { prompt } : {}),
     ...(fields.startedAt !== undefined ? { startedAt: fields.startedAt as number } : {}),
     endedAt: fields.endedAt,
+    ...(agentSession ? { agentSession } : {}),
     ...(fields.tools !== undefined ? { tools: fields.tools as number } : {}),
     ...(files ? { files } : {}),
     ...(checks?.length ? { checks } : {}),
@@ -170,7 +193,7 @@ export function boundTurnDetails(details: TurnRecordDetails): TurnRecordDetails 
   const prompt = details.prompt ? clipLine(details.prompt, L.prompt) : ''
   const files = details.files && (details.files.count || details.files.additions || details.files.deletions) ? {
     count: details.files.count, additions: details.files.additions, deletions: details.files.deletions,
-    ...(details.files.paths?.length ? { paths: details.files.paths.slice(0, L.paths).map((file) => ({ ...file, path: clipLine(file.path, L.path) })) } : {}),
+    ...(details.files.paths?.length ? { paths: details.files.paths.slice(0, L.paths).map((file) => ({ ...file, path: clipPath(file.path, L.path) })) } : {}),
   } : undefined
   const checks = details.checks?.slice(0, L.checks).map((check) => ({ ...check, label: clipLine(check.label, L.label) })).filter((check) => check.label)
   const prs = details.prs?.slice(0, L.prs).map((pr) => ({ ...pr }))
