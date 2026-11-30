@@ -318,6 +318,18 @@ describe('agent hook installer', () => {
     expect(await run('SessionStart')).not.toContain(CHAT_IMAGE_INSTRUCTIONS)
   })
 
+  it('describes the chat conventions accurately and briefly', () => {
+    const text = CHAT_IMAGE_INSTRUCTIONS
+    expect(text.split(/(?<=\.)\s+/).length).toBeLessThanOrEqual(7)
+    for (const convention of ['![Slide preview](', 'SVG', 'backticked path', ':line', 'card list', '```mermaid', '```pr-diagram', '```commando-ui',
+      'choice, approve, checklist, table or stats', 'at most one interactive block per reply', 'never repeat its question in prose', 'commando-ui skill']) {
+      expect(text).toContain(convention)
+    }
+    // Backticked existing paths are chips now, so the old advice would mislead.
+    expect(text).not.toContain('is not shown')
+    expect(text).not.toContain('Keep listing paths')
+  })
+
   it('gives a chat pane its own resume command instead of the TUI launcher', async () => {
     const home = await temporaryHome()
     const paths = await new AgentHookInstaller({ home }).install()

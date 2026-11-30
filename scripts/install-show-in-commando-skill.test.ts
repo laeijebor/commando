@@ -103,9 +103,11 @@ describe('Commando skill distribution (isolated HOME and profiles)', () => {
     const canonical = await readFile(join(f.checkout, 'skills/commando-ui/SKILL.md'), 'utf8')
     expect(canonical).toMatch(/^---\nname: commando-ui\ndescription: .+\n---\n/)
     for (const component of ['choice', 'approve', 'checklist', 'table', 'stats']) expect(canonical).toContain(`"component": "${component}"`)
-    for (const convention of ['![caption](', 'mermaid', 'pr-diagram', 'commando-ui']) expect(canonical).toContain(convention)
+    for (const convention of ['![caption](', 'mermaid', 'pr-diagram', 'commando-ui', '.canvas', 'linear.app', 'slides card']) expect(canonical).toContain(convention)
     const result = await run(f, ['commando-ui'])
     expect(result.code, result.stderr).toBe(0)
+    // Claude profiles, Cursor, opencode and Codex all get it.
+    expect(f.roots.map((root) => root.slice(f.home.length + 1))).toEqual(expect.arrayContaining(['.cursor/skills', '.config/opencode/skills', '.codex/skills', '.claude/skills']))
     for (const root of f.roots) {
       expect(await readdir(root)).toEqual(['commando-ui'])
       await expectDistributed(join(f.checkout, 'skills/commando-ui'), join(root, 'commando-ui'))
