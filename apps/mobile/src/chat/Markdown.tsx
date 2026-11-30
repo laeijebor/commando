@@ -140,10 +140,19 @@ function listLead(item: Tokens.ListItem): ListLead | undefined {
   return { lead: lead as Tokens.Link | Tokens.Codespan, rest: parts.slice(index + 1), more }
 }
 
+/** A ref as a link writes it; a lone surrogate makes `encodeURI` throw, and then nothing matches. */
+function encodedRef(ref: string): string | undefined {
+  try {
+    return encodeURI(ref)
+  } catch {
+    return undefined
+  }
+}
+
 /** The resource a link or inline code names: a link by its address, inline code (one backtick) by its text. */
 function resourceFor(resources: readonly ChatReplyResource[] | undefined, token: Tokens.Link | Tokens.Codespan): ChatReplyResource | undefined {
   if (!resources?.length) return undefined
-  if (token.type === 'link') return resources.find((resource) => resource.ref === token.href || encodeURI(resource.ref) === token.href)
+  if (token.type === 'link') return resources.find((resource) => resource.ref === token.href || encodedRef(resource.ref) === token.href)
   if (!/^`[^`]/.test(token.raw)) return undefined
   const text = decode(token.text)
   return resources.find((resource) => resource.ref === text)
