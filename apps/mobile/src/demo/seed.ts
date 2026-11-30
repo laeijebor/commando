@@ -7,6 +7,7 @@ import { SNAPSHOT, NEEDS_INPUT_STATUS, WORKING_STATUS, BRIEFS } from '../testing
 import { chatState, item, session } from '../chat/testing'
 import { DEMO_GUIDE } from './guide'
 import { DEMO_SUBAGENT_PANE, demoExternalRuns, demoSubagentItems } from './subagents'
+import { demoGenerativeUiItems } from './generativeUi'
 
 export function demoMessages(now = Date.now()): ServerMessage[] {
   if (!__DEV__) throw new Error('Demo is only available in development')
@@ -51,6 +52,8 @@ export function demoMessages(now = Date.now()): ServerMessage[] {
       })
     }
     if (pane.id === DEMO_SUBAGENT_PANE) items.push(...demoSubagentItems(now))
+    // The design review shows every kind of generative UI a reply can carry.
+    if (i === 3) items.push(...demoGenerativeUiItems(now, pane.path))
     if (i === 0) items.push(item('request', { status: 'running', requestId: 'demo-question', requestKind: 'question', toolName: 'AskUserQuestion', title: 'Choose the reply layout', questions: [{ header: 'Layout', question: 'How should the reply read?', options: [{ label: 'Quiet and spacious', description: 'Flat replies, room for code' }, { label: 'Compact' }], multiSelect: false }] }))
     return chatState({ paneId: pane.id, session: session({ paneId: pane.id, provider, cwd: pane.path, status: i === 0 ? 'waiting' : pane.id === DEMO_SUBAGENT_PANE ? 'running' : kinds[i] === 'working' ? 'running' : kinds[i] === 'failed' ? 'error' : 'idle', title: headlines[i] ?? pane.title, error: kinds[i] === 'failed' ? 'The token expired while the refresh test was running.' : undefined, permissionMode: providers[i] === 'cursor' ? undefined : 'default', effort: undefined, models: undefined, model: undefined }), items })
   })
