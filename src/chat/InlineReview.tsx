@@ -47,7 +47,14 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
     return settledReviews(header, ownedReviewTexts(header, order, positions.userMessages, queued, reviewOwners ?? NO_OWNERS))
   }, [header, itemId, positions, queued, reviewOwners])
-  const { sent, sentText, send } = useOptimisticSend<ReviewPin[]>((text) => settled.some((entry) => entry.text === text))
+  // Pins just sent, with the header they went out under: a block that now shows another target (a canvas's other frame) doesn't show them.
+  const { sent, sentText, send, clear } = useOptimisticSend<{ header: string; pins: ReviewPin[] }>((text) => settled.some((entry) => entry.text === text))
+  const sentHere = sent?.header === header ? sent : undefined
+  const sentSettled = Boolean(sentHere && settled.some((entry) => entry.text === sentText))
+  // Once the transcript holds the review, it is shown from there and the optimistic copy goes. A queued one keeps it,
+  // so the pins don't blink out between leaving the queue and arriving as a message.
+  const delivered = sentSettled && !queued.includes(sentText ?? '')
+  useEffect(() => { if (delivered) clear() }, [delivered, clear])
   const active = useSyncExternalStore(store.subscribe, () => store.get() === id)
   const [drafts, setDrafts] = useState<readonly Draft[]>([])
   const [editing, setEditing] = useState<number | null>(null)
@@ -57,8 +64,8 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
 
   const groups = useMemo(() => {
     const pins = settled.map((entry) => entry.pins)
-    return sent && !settled.some((entry) => entry.text === sentText) ? [...pins, sent] : pins
-  }, [settled, sent, sentText])
+    return sentHere && !sentSettled ? [...pins, sentHere.pins] : pins
+  }, [settled, sentHere, sentSettled])
   const ready = drafts.filter((draft) => draft.note.trim())
 
   const start = () => { if (available) { store.set(id); setShowSent(true) } }
@@ -97,7 +104,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   const sendAll = () => {
     if (!target || !header || !ready.length) return
     const text = formatReviewMessage(target, ready)
-    send(text, parseReviewMessage(header, text) ?? [])
+    send(text, { header, pins: parseReviewMessage(header, text) ?? [] })
     setShowSent(true)
     cancel()
   }
