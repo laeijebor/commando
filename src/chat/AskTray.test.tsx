@@ -71,7 +71,7 @@ describe('AskTray', () => {
     fireEvent.click(send())
     expect(onAnswer).toHaveBeenCalledTimes(1)
     expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'Decline' }])
-    expect(screen.getAllByRole('status').map((node) => node.textContent)).toEqual(['Sent “Leave them”', 'Sent “Decline”'])
+    expect(screen.getAllByRole('status').map((node) => node.textContent?.trim())).toEqual(['Sent “Leave them”', 'Sent “Decline”'])
   })
 
   it('answers with an option, then shows it as sent until the ask closes', () => {

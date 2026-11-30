@@ -121,6 +121,9 @@ test('pins open asks above the composer, marks the sidebar, and answers them all
   await tray.getByRole('button', { name: 'Add the tests' }).click()
   await expect(tray.getByText('2 of 2 picked')).toBeVisible()
   expect(sent).toHaveLength(0)
+  // Settled, with the pointer away from the buttons.
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(400)
   await page.screenshot({ path: testInfo.outputPath('4-picked.png') })
   await tray.getByRole('button', { name: 'Send 2 answers' }).click()
   await expect.poll(() => sent.length).toBe(1)
