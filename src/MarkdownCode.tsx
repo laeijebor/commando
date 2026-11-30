@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react'
 import type { ExtraProps } from 'react-markdown'
 import { DiagramBlock, PrDiagramFence, standaloneSvg } from './chat/DiagramBlock'
 import { documentMermaidThemeVariables, useThemeName } from './mermaidTheme'
@@ -44,6 +44,13 @@ function mermaidKind(source: string): string {
   return name ? name[0].toUpperCase() + name.slice(1) : 'Diagram'
 }
 
+/** A Mermaid diagram's own title (front matter `title:` or `accTitle:`), if it has one. */
+function mermaidTitle(source: string): string | undefined {
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(source)?.[1]
+  const title = (front && /^title:\s*(.+)$/m.exec(front)?.[1]) ?? /^\s*accTitle:\s*(.+)$/m.exec(source)?.[1]
+  return title?.trim().replace(/^(['"])(.*)\1$/, '$2') || undefined
+}
+
 export function MermaidDiagram({ source }: { source: string }) {
   const baseId = `mermaid-${useId().replace(/[^a-zA-Z0-9-]/g, '')}`
   const renders = useRef(0)
@@ -71,6 +78,11 @@ export function MermaidDiagram({ source }: { source: string }) {
     const width = Number(element?.getAttribute('viewBox')?.trim().split(/[\s,]+/)[2])
     if (element && width > 0) element.style.maxWidth = `${Math.ceil(width)}px`
   }, [svg])
+  const review = useMemo(() => {
+    const kind = mermaidKind(source)
+    const title = mermaidTitle(source)
+    return title ? { name: title, source: `mermaid ${kind.toLowerCase()}` } : { name: kind, source: 'mermaid' }
+  }, [source])
   // A half-streamed source often fails to parse; keep the last good diagram.
   if (svg) {
     const read = () => {
@@ -78,7 +90,7 @@ export function MermaidDiagram({ source }: { source: string }) {
       return element ? standaloneSvg(element) : null
     }
     return (
-      <DiagramBlock title={mermaidKind(source)} detail="mermaid" source={source} svg={read}>
+      <DiagramBlock title={mermaidKind(source)} detail="mermaid" source={source} svg={read} review={review}>
         <div ref={picture} className="markdown-mermaid" role="img" aria-label="Mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
       </DiagramBlock>
     )

@@ -69,7 +69,8 @@ export function ChatBlock({ title, detail, icon: Icon, toolbar = [], actions = [
   useEffect(() => {
     if (!maximised || !onMaximisedChange) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      // Comment mode takes Esc first (InlineReview).
+      if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
       onMaximisedChange(false)
     }

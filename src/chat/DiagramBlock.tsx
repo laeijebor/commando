@@ -1,4 +1,4 @@
-import { createContext, use, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Code, Copy, FolderOpen, LoaderCircle, Maximize2, PanelTop, Workflow } from 'lucide-react'
 import { chatImageUrl, type ChatReplyDiagram, type ChatReplyDiagramError } from '../../shared/agent-chat'
 import { prDiagramCaption, prDiagramHash } from '../../shared/pr-diagram'
@@ -6,6 +6,8 @@ import { useHost } from '../HostContext'
 import type { ResourceActionHandler } from '../paneManagementApi'
 import { ChatBlock, useTransientStatus, type ChatBlockAction } from './ChatBlock'
 import { ImageViewer, type ViewableImage } from './ChatImages'
+import { ReviewLayer, useInlineReview } from './InlineReview'
+import type { ReviewTarget } from '../../shared/chat-inline-review'
 
 /** A local file a diagram was read from, which it can reveal or open as a tile. */
 export type DiagramFile = { path: string; onAction?: ResourceActionHandler }
@@ -58,7 +60,7 @@ async function fetchBlob(url: string): Promise<Blob> {
   return response.blob()
 }
 
-export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error, inline, children }: {
+export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error, inline, review: reviewTarget, children }: {
   title: string
   detail?: string
   /** What Source shows (Mermaid or JSON); without it there is no Source toggle. */
@@ -71,6 +73,8 @@ export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error
   /** Why there is no picture; shown above the source. */
   error?: string
   inline?: boolean
+  /** What comments pinned on the picture are on; without it there is no Comment action. */
+  review?: ReviewTarget
   /** The picture. */
   children?: ReactNode
 }) {
@@ -80,6 +84,10 @@ export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error
   const [status, flash] = useTransientStatus()
   const picture = !error && Boolean(imageUrl || svg)
   const sourceShown = Boolean(source) && (showSource || !picture)
+  const review = useInlineReview(picture && !sourceShown ? reviewTarget : undefined)
+  const pictureRef = useRef<HTMLElement>(null)
+  // Pins sit on the drawing itself (an image, or Mermaid's SVG), not the padding around it.
+  const drawing = useCallback(() => pictureRef.current?.querySelector('img, svg') ?? pictureRef.current, [])
 
   // A viewer opened from markup holds a blob URL until it closes.
   useEffect(() => () => { if (viewer?.src.startsWith('blob:')) URL.revokeObjectURL(viewer.src) }, [viewer])
@@ -139,15 +147,20 @@ export function DiagramBlock({ title, detail, source, imageUrl, svg, file, error
   const actions: ChatBlockAction[] = [
     ...(source && picture ? [{ key: 'source', label: showSource ? 'Show diagram' : 'Show source', text: 'Source', icon: Code, pressed: showSource, onSelect: () => setShowSource((value) => !value) }] : []),
     ...(canFile ? [{ key: 'reveal', label: 'Reveal in Finder', icon: FolderOpen, onSelect: () => void fileAction('reveal') }] : []),
+    ...review.actions,
   ]
   const Part = inline ? 'span' : 'div'
   return (
-    <ChatBlock title={title} detail={detail} icon={Workflow} toolbar={toolbar} actions={actions} status={status} inline={inline}>
+    <ChatBlock title={title} detail={detail} icon={Workflow} toolbar={review.active ? [] : toolbar} actions={actions} status={status || review.status} inline={inline}
+      className={review.active ? 'is-reviewing' : undefined}>
       {error ? <Part className="chat-block-error" role="alert">{error}</Part> : null}
       {sourceShown ? (
         inline ? <span className="chat-block-source"><code>{source}</code></span> : <pre className="chat-block-source"><code>{source}</code></pre>
       ) : picture ? (
-        <Part className="chat-block-picture" onClick={expand} style={{ cursor: 'zoom-in' }}>{children}</Part>
+        <Part ref={(node: HTMLElement | null) => { pictureRef.current = node }} className="chat-block-picture" onClick={expand} style={{ cursor: 'zoom-in' }}>
+          {children}
+          {review.available ? <ReviewLayer review={review} content={drawing} label={title} /> : null}
+        </Part>
       ) : null}
       <ImageViewer image={viewer} onClose={() => setViewer(null)} />
     </ChatBlock>
@@ -189,13 +202,14 @@ export function PrDiagramFence({ source, fallback }: { source: string; fallback:
   if (!local) return <div><small className="chat-diagram-note">Diagrams show on this Mac only for now</small>{fallback}</div>
   const title = caption.title ?? 'Diagram'
   const detail = caption.type ? `pr-diagram ${caption.type}` : 'pr-diagram'
+  const review = { name: title, source: detail }
   if ('error' in diagram) {
     const error = [DIAGRAM_ERRORS[diagram.error], diagram.message].filter(Boolean).join(':\n')
     return <DiagramBlock title={title} detail={detail} source={source} error={error} />
   }
   const url = chatImageUrl(diagram.id)
   return (
-    <DiagramBlock title={title} detail={detail} source={source} imageUrl={url}>
+    <DiagramBlock title={title} detail={detail} source={source} imageUrl={url} review={review}>
       <img src={url} alt={title} draggable={false} />
     </DiagramBlock>
   )
