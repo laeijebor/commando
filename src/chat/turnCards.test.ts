@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../../shared/agent-chat'
 import { deriveTimelineRows, mergeActivityRows } from '../../shared/chat-timeline'
 import type { TurnRecord } from '../../shared/turn-recap'
-import { recordsByChatTurn, turnCardRows } from './turnCards'
+import { conversationRecords, recordsByChatTurn, turnCardRows } from './turnCards'
 
 const base = (id: string, turnId: string, createdAt: number) => ({ id, turnId, status: 'completed' as const, createdAt, updatedAt: createdAt })
 const user = (id: string, turnId: string, at: number, text = id): ChatItem => ({ ...base(id, turnId, at), kind: 'user_message', text })
@@ -76,5 +76,25 @@ describe('turnCardRows', () => {
     const rows = mergeActivityRows(deriveTimelineRows([user('u1', 't1', 100)]))
     const only = record(110)
     expect([...turnCardRows(rows, new Map([['t1', only]]))]).toEqual([[0, only]])
+  })
+})
+
+describe('conversationRecords', () => {
+  const mine = record(100, { agentSession: { provider: 'claude', id: 'conv-2' } })
+  const earlier = record(50, { agentSession: { provider: 'claude', id: 'conv-1' } })
+  const otherProvider = record(60, { agentSession: { provider: 'codex', id: 'conv-2' } })
+  const unnamed = record(40)
+
+  it("keeps only the current conversation's records, and older ones that name none", () => {
+    expect(conversationRecords([mine, earlier, otherProvider, unnamed], { provider: 'claude', sessionId: 'conv-2' })).toEqual([mine, unnamed])
+  })
+
+  it('shows none that name a conversation until the chat has one', () => {
+    expect(conversationRecords([mine, unnamed], { provider: 'claude' })).toEqual([unnamed])
+  })
+
+  it('keeps the same list when nothing is filtered, so the timeline can skip work', () => {
+    const list = [mine, unnamed]
+    expect(conversationRecords(list, { provider: 'claude', sessionId: 'conv-2' })).toBe(list)
   })
 })
