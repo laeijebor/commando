@@ -1,7 +1,9 @@
 import { useHost } from '../HostContext'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Archive, ArrowUp, CheckSquare, Circle, CircleDot, Paperclip, Square, SquareCheckBig, X, Rabbit } from 'lucide-react'
 import {
+  asideReportText,
+  type AsideReport,
   CHAT_IMAGE_TYPES,
   CHAT_VIDEO_TYPES,
   MAX_CHAT_VIDEO_BYTES,
@@ -20,6 +22,8 @@ import {
   type ChatFileSearchResult,
   type ChatImageRef,
   type ChatItem,
+  type ChatModelOption,
+  type ChatProvider,
   type ChatQueueAction,
   type ChatSendOptions,
   type ChatSessionInfo,
@@ -32,7 +36,7 @@ import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
 import { cn } from './cn'
 import { handleLineKey } from './composerKeys'
 import { ComposerMenu, type ComposerMenuGroup, type ComposerMenuItem } from './ComposerMenu'
-import { ContextMeter, ModelPicker, PermissionPicker, PlanUsageMeter } from './ComposerControls'
+import { ContextMeter, ModelPicker, PermissionPicker, PlanUsageMeter, SessionUsageBadge, type ChatHandoffTarget } from './ComposerControls'
 import { usePlanUsage } from './planUsage'
 import { implementPermissionMode } from './turnFlow'
 import { ImplementButton, PlanReadyBanner, QueuedMessages, RelayChip } from './ComposerFlow'
@@ -53,9 +57,11 @@ import { filterPullRequests, pullRequestText, useTriggerState, type PullRequestO
 import { StashMenu } from './StashMenu'
 import { useNow } from './Subagents'
 import { shortPath, type PlanItem } from '../../shared/chat-timeline'
+import type { LinearChipIssue } from '../../shared/rich-links'
 import { Button } from './ui/button'
 import { useComposerStash, type StashedDraft } from './useComposerStash'
-import { loadDraft, saveDraft } from './draftStore'
+import { CHAT_SEND_REFUSAL_MS, loadDraft, saveDraft } from './draftStore'
+import type { AsideReportDraft } from './AsideReport'
 
 /** What the composer asks of the app for `@`, `#` and images. */
 export interface ChatInputServices {
@@ -65,6 +71,8 @@ export interface ChatInputServices {
   uploadImage: (image: PreparedImage) => Promise<ChatImageRef>
   /** Uploads a video as it is; absent where the app can't. */
   uploadVideo?: (file: File, signal?: AbortSignal) => Promise<ChatImageRef>
+  /** The Linear issue a reply links to, for its chip; absent where the app can't look one up. */
+  linearIssue?: (url: string) => Promise<LinearChipIssue | null>
 }
 
 /** Sends the daemon refused, named by the request ids `onSend` returned. */
@@ -76,7 +84,7 @@ export interface ChatSendError {
 }
 
 /** How long the app matches a refusal to its send; the composer keeps a sent draft as long. */
-export const CHAT_SEND_REFUSAL_MS = 30_000
+export { CHAT_SEND_REFUSAL_MS } from './draftStore'
 
 type RequestItem = Extract<ChatItem, { kind: 'request' }>
 type TodoItem = Extract<ChatItem, { kind: 'todo_list' }>
@@ -273,15 +281,18 @@ function menuGroups(
   session: ChatSessionInfo,
   commands: readonly ChatCommand[] | undefined,
   files: { result: ChatFileSearchResult | null; loading: boolean },
+  asides: boolean,
+  newAside: boolean,
   prs: { prs: PullRequestOption[]; error?: string; loading: boolean },
 ): { groups: ComposerMenuGroup[]; status: string | null } {
   if (trigger.kind === 'slash') {
     const query = trigger.query.toLowerCase()
     const natives = [
-      ...(modelMenuAvailable(session) ? [{ name: 'model', description: 'Choose the model and effort' }] : []),
-      ...(fastModeAvailable(session) ? [{ name: 'fast', description: fastModeOn(session) ? 'Turn fast mode off' : 'Turn fast mode on' }] : []),
+      ...(asides ? [{ name: 'aside', description: "Ask in a side thread with this chat’s context" }, ...(!newAside ? [{ name: 'btw', description: 'Quick answer, no tools, nothing saved' }] : [])] : []),
+      ...(!newAside && modelMenuAvailable(session) ? [{ name: 'model', description: 'Choose the model and effort' }] : []),
+      ...(!newAside && fastModeAvailable(session) ? [{ name: 'fast', description: fastModeOn(session) ? 'Turn fast mode off' : 'Turn fast mode on' }] : []),
       // Muse has no plan mode.
-      ...(hostTakesSettings(session) && session.permissionMode && session.provider !== 'muse'
+      ...(!newAside && hostTakesSettings(session) && session.permissionMode && session.provider !== 'muse'
         ? [{ name: 'plan', description: session.permissionMode === 'plan' ? 'Leave plan mode' : 'Switch to plan mode' }]
         : []),
     ].filter((native) => native.name.includes(query))
@@ -343,6 +354,8 @@ export function ChatComposer({
   onInterrupt,
   onAnswer,
   onConfigure,
+  providerModels,
+  onHandoff,
   plan,
   onImplement,
   onImplementInNewPane,
@@ -354,7 +367,27 @@ export function ChatComposer({
   registerDraft,
   onUploadingChange,
   insert,
+  onOpenAside,
+  onQuickAside,
+  quickAside,
+  newAside = false,
+  reportSheet,
+  reportDraft,
+  onReportDraftTaken,
+  reportReferences = [],
+  onRemoveReportReference,
+  onReportsSent,
 }: {
+  quickAside?: ReactNode
+  onQuickAside?: (text?: string, images?: ChatImageRef[]) => Promise<boolean>
+  reportSheet?: ReactNode
+  reportDraft?: AsideReportDraft
+  onReportDraftTaken?: () => void
+  reportReferences?: AsideReport[]
+  onRemoveReportReference?: (index: number) => void
+  onReportsSent?: (requestId: string | void, text: string) => void
+  onOpenAside?: (text: string, images?: ChatImageRef[]) => Promise<boolean>
+  newAside?: boolean
   session: ChatSessionInfo
   hostConnected: boolean
   requests: RequestItem[]
@@ -373,6 +406,10 @@ export function ChatComposer({
   onInterrupt: (dropQueued?: string[]) => void
   onAnswer: (requestId: string, answer: ChatAnswer) => void
   onConfigure: (change: ChatSettingsChange) => void
+  /** Cached models per provider for the model picker's cross-provider handoff menu. */
+  providerModels?: Partial<Record<ChatProvider, ChatModelOption[]>>
+  /** Hands this chat pane over to another provider in the same worktree. */
+  onHandoff?: (target: ChatHandoffTarget) => Promise<void>
   /** Claude's latest plan, while it waits to be implemented or refined. */
   plan?: { item: PlanItem; implementMode: ChatSessionPermissionMode }
   onImplement?: () => void
@@ -432,6 +469,16 @@ export function ChatComposer({
     return () => window.clearTimeout(timeout)
   }, [session.sessionId, draft, images])
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const takenReportDraft = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!reportDraft || takenReportDraft.current === reportDraft.id) return
+    takenReportDraft.current = reportDraft.id
+    const text = draft === reportDraft.savedText ? draft : [draft, reportDraft.text].filter(Boolean).join('\n\n')
+    storedDraft.text = text
+    saveDraft(hostDraftId, text, storedDraft.images)
+    setDraft(text)
+    onReportDraftTaken?.()
+  }, [reportDraft, onReportDraftTaken])
   const fileInput = useRef<HTMLInputElement>(null)
   const pendingCaret = useRef<number | null>(null)
   const menuId = useId()
@@ -440,7 +487,8 @@ export function ChatComposer({
   const closed = session.status === 'closed' || session.status === 'error'
   // A switch to Claude Code takes the draft as it is; answers and Stop still work.
   const switching = session.provider !== 'cursor' && Boolean(session.claudeCodeSwitch)
-  const disabled = !hostConnected || closed || switching
+  const [openingAside, setOpeningAside] = useState(false)
+  const disabled = openingAside || !hostConnected || closed || switching
   const request = requests[0]
   // Hosts started before 1b·2 can't search files or take images.
   const richInput = Boolean(services) && hostTakesInput(session)
@@ -497,8 +545,8 @@ export function ChatComposer({
   const menuOpen = trigger !== null && !disabled
     && (trigger.kind === 'slash' || (trigger.kind === 'mention' && richInput) || (trigger.kind === 'pr' && Boolean(services)))
   const { groups, status } = useMemo(
-    () => (menuOpen && trigger ? menuGroups(trigger, session, commands, files, prs) : { groups: [], status: null }),
-    [menuOpen, trigger, session, commands, files, prs],
+    () => (menuOpen && trigger ? menuGroups(trigger, session, commands, files, Boolean(onOpenAside), newAside, prs) : { groups: [], status: null }),
+    [menuOpen, trigger, session, commands, files, prs, onOpenAside, newAside],
   )
   const items = useMemo(() => groups.flatMap((group) => group.items), [groups])
   const active = items.find((item) => item.key === activeKey) ?? items[0]
@@ -525,6 +573,10 @@ export function ChatComposer({
     if (!trigger) return
     switch (item.type) {
       case 'native':
+        if (item.name === 'aside' || item.name === 'btw') {
+          applyText(moveCommandToStart(draft, trigger, item.name))
+          return
+        }
         applyText(replaceRange(draft, trigger.rangeStart, trigger.rangeEnd, ''))
         if (item.name === 'model') setModelMenuOpen(true)
         else if (item.name === 'fast') onConfigure({ fast: !fastModeOn(session) })
@@ -750,33 +802,63 @@ export function ChatComposer({
     onUploadingChange(uploading)
     return () => onUploadingChange(false)
   }, [uploading, onUploadingChange])
-  const canSend = !disabled && !uploading && Boolean(draft.trim() || attachments.length)
+  const canSend = !openingAside && !disabled && !uploading && Boolean(draft.trim() || attachments.length)
   const planFollowUp = plan && !running && !relayTarget ? plan : undefined
   const refining = Boolean(draft.trim() || attachments.length)
   /**
    * Enter queues while Claude works (the host holds it until the turn ends);
    * ⌘Enter steers. A relay always goes now: main Claude forwards it.
    */
+  const submitAside = async () => {
+    if (!canSend || !onOpenAside || openingAside) return
+    const text = draft.trim().replace(/^\/aside(?:\s+|$)/, '')
+    if (!text && !images.length) return
+    setOpeningAside(true)
+    try {
+      if (await onOpenAside(text, images.length ? images : undefined)) clearDraft()
+    } finally { setOpeningAside(false) }
+  }
   const submit = (steer = false) => {
+    if (onQuickAside && /^\/btw(?:\s|$)/.test(draft.trim())) {
+      if (!hostConnected || openingAside || attachments.some((attachment) => !attachment.ref)) return
+      setOpeningAside(true)
+      const images = attachments.flatMap((attachment) => attachment.ref ? [attachment.ref] : [])
+      void onQuickAside(draft.trim().replace(/^\/btw(?:\s+|$)/, ''), images.length ? images : undefined).then((ok) => { if (ok) clearDraft() }).finally(() => setOpeningAside(false))
+      return
+    }
+    if (onOpenAside && (newAside || /^\/aside(?:\s|$)/.test(draft.trim()))) { void submitAside(); return }
+
     if (!canSend) return
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
-    const text = draft.trim()
+    const typedText = draft.trim()
+    const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
     const reply = replyingTo.current
     replyingTo.current = null
-    const answersAsk = reply && !relayTarget && text.startsWith(reply.prefix) ? { answersAsk: reply.key } : {}
+    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.key } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
       : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }
     const requestId = Object.keys(options).length ? onSend(text, images, options) : images.length ? onSend(text, images) : onSend(text)
     if (requestId) {
-      sentDrafts.current.set(requestId, { text, images })
+      sentDrafts.current.set(requestId, { text: reportReferences.length && onReportsSent ? '' : text, images })
       window.setTimeout(() => sentDrafts.current.delete(requestId), CHAT_SEND_REFUSAL_MS)
     }
     clearDraft()
+    if (reportReferences.length) onReportsSent?.(requestId, text)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
+    if (onQuickAside && event.key === '/' && !event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
+      event.preventDefault()
+      void onQuickAside()
+      return
+    }
+    if (onOpenAside && event.key === 'Enter' && event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
+      event.preventDefault()
+      void submitAside()
+      return
+    }
     if (stash.onKeyDown(event)) return
     if (triggerMenuOpen && trigger) {
       if (items.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -792,7 +874,7 @@ export function ChatComposer({
         return
       }
       // A fully typed command sends on Enter, as in the TUI; Tab still completes it.
-      const exact = active?.type === 'command' && active.runsHere && active.command.name === trigger.query
+      const exact = (active?.type === 'command' && active.runsHere && active.command.name === trigger.query) || (active?.type === 'native' && (active.name === 'aside' || active.name === 'btw') && trigger.query === active.name)
       if (active && (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !exact))) {
         event.preventDefault()
         pick(active)
@@ -865,11 +947,15 @@ export function ChatComposer({
     else if (sendError) onDismissSendError?.()
     else onDismissActionError?.()
   }
+  const asideHint = onOpenAside ? `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧↵' : 'Ctrl+Shift+Enter'} send as new aside` : ''
   const profile = profileLabel(session.configDir)
   const planUsage = usePlanUsage(session)
   return (
     <div className="px-4 pb-3 pt-2">
+      {quickAside}
+      {reportSheet}
       <div
+        hidden={Boolean(reportSheet)}
         className={cn(
           'mx-auto w-full max-w-[var(--chat-content-max-width)] overflow-hidden rounded-xl border border-input bg-card shadow-sm focus-within:border-primary/60',
           dragging && 'border-primary ring-2 ring-primary/30',
@@ -879,6 +965,11 @@ export function ChatComposer({
         onDrop={onDrop}
         data-testid="chat-composer"
       >
+        {reportReferences.length ? <div className="chat-aside-references" aria-label="Aside references">
+          {reportReferences.map((report, index) => <span key={`${report.asideId}-${index}`} className="chat-aside-reference">
+            From aside {report.title}<button type="button" aria-label={`Remove reference ${report.title}`} onClick={() => onRemoveReportReference?.(index)}>✕</button>
+          </span>)}
+        </div> : null}
         {relayTarget && onClearRelay ? <RelayChip provider={provider} label={relayTarget.label} onClear={onClearRelay} /> : null}
         {planFollowUp ? <PlanReadyBanner provider={provider} session={session} title={chatPlanTitle(planFollowUp.item.text)} implementMode={planFollowUp.implementMode} refining={refining} /> : null}
         {queue.length && onQueue ? (
@@ -972,11 +1063,13 @@ export function ChatComposer({
               ? `Switching to ${providerTuiLabel(session.provider)}…`
                 : closed
                 ? 'This session has ended'
-                : relayTarget
+                : newAside
+                  ? 'Ask in a new aside…'
+                  : relayTarget
                   ? `Message @${relayTarget.label} through main ${provider}…`
                   : running
-                    ? turnFlow ? 'Queue a follow-up (Enter) · ⌘Enter steers now' : 'Queue a follow-up…'
-                    : planFollowUp ? 'Implement the plan, or type changes to refine it' : `Ask ${provider}… / for commands, @ for files`}
+                    ? turnFlow ? `Queue a follow-up (Enter) · ⌘Enter steers now${asideHint ? ` · ${asideHint}` : ''}` : 'Queue a follow-up…'
+                    : planFollowUp ? 'Implement the plan, or type changes to refine it' : `Ask ${provider}… / for commands, @ for files${asideHint ? ` · ${asideHint}` : ''}`}
           aria-label={`Message ${provider}`}
           aria-controls={stash.menuOpen ? stashMenuId : triggerMenuOpen ? menuId : undefined}
           aria-autocomplete="list"
@@ -1005,8 +1098,20 @@ export function ChatComposer({
               </>
             ) : null}
             {/* A resumed chat replays its history before Claude starts, and can't switch until then. */}
-            <ModelPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} open={modelMenuOpen} onOpenChange={setModelMenuOpen} />
-            <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />
+            <ModelPicker
+              session={session}
+              disabled={newAside || disabled || session.status === 'starting'}
+              onConfigure={onConfigure}
+              {...(providerModels && !newAside && !session.aside ? { providerModels } : {})}
+              {...(onHandoff && !newAside && !session.aside ? { onHandoff } : {})}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+            />
+            {newAside || session.aside?.mode === 'read-only' ? (
+              <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground">
+                {session.aside?.mode === 'read-only' && session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
+              </span>
+            ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
             {profile ? <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title={session.configDir}>{profile}</span> : null}
             {todos && todos.todos.length ? <TodoChip todos={todos} /> : null}
             {stash.entries.length ? (
@@ -1029,6 +1134,8 @@ export function ChatComposer({
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
             <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={() => onSend('/compact')} />
+          ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
+            <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}
           {running ? (
             <Button size="icon-sm" variant="outline" aria-label="Stop" title={queue.length ? 'Stop (Esc): queued messages come back here' : 'Stop (Esc)'} onClick={interrupt} disabled={!hostConnected}>

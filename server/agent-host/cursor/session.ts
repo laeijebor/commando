@@ -1,6 +1,11 @@
 import { normaliseGithubUrl } from '../../git-cursor-cloud.js'
 import { isCursorEnvironmentName } from '../../../shared/cursor-cloud-agents.js'
+import { asideEnv, asideInstructions } from '../aside-brief.js'
+import { AsideTimeline } from '../aside-timeline.js'
 import { randomUUID } from 'node:crypto'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { AgentOptions, ModelListItem, ModelSelection, SDKImage, SettingSource } from '@cursor/sdk'
 import {
   AGENT_HOST_PROTOCOL_VERSION, MAX_CHAT_IMAGES, MAX_QUEUED_MESSAGES, takeQueueBatch, attachmentNote, isChatEffort, isChatVideoId, isModelValue,
@@ -12,9 +17,42 @@ import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { WorkspaceFileIndex } from '../file-index.js'
 import type { ChatProviderSession, ChatProviderSessionEvents } from '../provider.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
-import { CursorItemMapper, record, string } from './items.js'
-import { CursorMcpController, type CursorMcpCli } from './mcp.js'
+import { CURSOR_BUILTIN_COMMANDS, discoverCursorCommands } from './commands.js'
+import { CursorItemMapper, parseCursorTranscriptJsonl, record, string } from './items.js'
+import { CursorMcpController, cursorDataDir, type CursorMcpCli } from './mcp.js'
 import { cloudStreamUpdates, loadCursorSdk, type CursorAgent, type CursorCloudHistory, type CursorCloudRun, type CursorGitBranch, type CursorRun, type CursorSdk } from './sdk.js'
+import { CursorUsageTracker } from './usage.js'
+
+const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
+
+function isWithinDir(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+async function resolveExisting(path: string): Promise<string> {
+  try { return await realpath(path) } catch { return resolve(path) }
+}
+
+async function readSafeTranscriptJsonl(
+  transcriptPath: string,
+  cwd: string,
+  env: Record<string, string | undefined>,
+): Promise<string | null> {
+  if (!transcriptPath || transcriptPath.includes('\0') || !transcriptPath.toLowerCase().endsWith('.jsonl')) return null
+  const realCandidate = await realpath(transcriptPath).catch(() => null)
+  if (!realCandidate) return null
+  const home = env.HOME || homedir()
+  const roots = await Promise.all([
+    resolveExisting(join(cursorDataDir(env, home), 'projects')),
+    resolveExisting(join(home, '.cursor', 'projects')),
+    resolveExisting(cwd),
+  ])
+  if (!roots.some((root) => isWithinDir(realCandidate, root))) return null
+  const info = await stat(realCandidate).catch(() => null)
+  if (!info || !info.isFile() || info.size > MAX_TRANSCRIPT_BYTES) return null
+  return readFile(realCandidate, 'utf8')
+}
 
 const errorText = (error: unknown) => string(record(error).message) ?? String(error)
 const EFFORT_PARAMETERS = ['effort', 'reasoning_effort', 'reasoning']
@@ -64,14 +102,18 @@ function cloudPermissions(mode: ChatSessionPermissionMode, prePlan?: ChatSession
   if (mode !== 'bypassPermissions' && mode !== 'plan' || prePlan && prePlan !== 'bypassPermissions') throw new Error('Cursor cloud supports only Full access (bypassPermissions) and Plan (plan) permission modes')
 }
 interface ActiveRun {
-  run: CursorRun; turnId: string; text: string; images: ChatImageRef[]
+  run: CursorRun; agent: CursorAgent; turnNumber: number; turnId: string; text: string; images: ChatImageRef[]
   reattached?: { run: CursorCloudRun; stream: Promise<void> }
 }
 export class CursorChatSession implements ChatProviderSession {
-  readonly commands: ChatCommand[] = [{ name: 'login', description: 'Log in to Cursor', argumentHint: '[cancel]', kind: 'command' }]
+  private commandList: ChatCommand[] = [...CURSOR_BUILTIN_COMMANDS]
+  private commandsRead = 0
   private sdk?: CursorSdk
   private agent?: CursorAgent
   private readonly mapper = new CursorItemMapper()
+  private readonly asideTimeline: AsideTimeline
+  private readonly usage = new CursorUsageTracker()
+  private usageGeneration = 0
   /** The folder attached videos are copied to; Cursor's agent id isn't known before its first run. */
   private readonly attachmentFolder = randomUUID()
   private readonly files: WorkspaceFileIndex
@@ -102,6 +144,7 @@ export class CursorChatSession implements ChatProviderSession {
   private initialSent = false
 
   constructor(private readonly spec: AgentSessionSpec, sdk?: CursorSdk, mcpCli?: CursorMcpCli | null) {
+    this.asideTimeline = new AsideTimeline(spec.aside)
     if (spec.cursorCloud) cloudPermissions(spec.permissionMode, spec.prePlanPermissionMode)
     else cursorPermissions(spec.permissionMode, spec.prePlanPermissionMode)
     this.apiKey = spec.env.CURSOR_API_KEY
@@ -109,7 +152,8 @@ export class CursorChatSession implements ChatProviderSession {
     this.files = new WorkspaceFileIndex(spec.cwd)
     this.mcpController = spec.cursorCloud ? undefined : new CursorMcpController({
       cwd: spec.cwd,
-      env: spec.env,
+      // The SDK forwards no per-agent env to local tool execution, so Cursor aside hook isolation is advisory.
+      env: spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env,
       ...(mcpCli !== undefined ? { cli: mcpCli } : {}),
       callbacks: {
         reloadAgent: () => this.reloadMcp(),
@@ -117,6 +161,7 @@ export class CursorChatSession implements ChatProviderSession {
       },
     })
     this.info = {
+      ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId, provider: 'cursor', cwd: spec.cwd, status: 'starting', models: [],
       hostPid: process.pid, hostVersion: AGENT_HOST_PROTOCOL_VERSION, bypassAllowed: true,
       permissionMode: spec.permissionMode, selectedModel: spec.model, effort: spec.effort, fast: spec.fast,
@@ -126,12 +171,24 @@ export class CursorChatSession implements ChatProviderSession {
     }
   }
   get paneId(): string { return this.spec.paneId }
+  get commands(): ChatCommand[] { return this.commandList }
   get busy(): boolean { return Boolean(this.active || this.sending || this.queue.length || this.loginController || this.info.status === 'starting') }
   get queued(): ChatQueuedMessage[] { return [...this.queue] }
   on<K extends keyof ChatProviderSessionEvents>(event: K, listener: ChatProviderSessionEvents[K]): void { this.listeners[event].push(listener) }
-  private emitItems(items: ChatItem[], replace?: true): void { if (!this.closing && (items.length || replace)) this.listeners.items.forEach((listener) => listener(items, replace)) }
+  private emitItems(items: ChatItem[], replace?: true): void { items = this.asideTimeline.updates(items, Boolean(replace)); if (!this.closing && (items.length || replace)) this.listeners.items.forEach((listener) => listener(items, replace)) }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.mapper.list() } }
+  private async refreshCommands(): Promise<void> {
+    const read = ++this.commandsRead
+    try {
+      const discovered = await discoverCursorCommands(this.spec.cwd, this.spec.env)
+      if (this.closing || read !== this.commandsRead) return
+      this.commandList = discovered
+      this.listeners.commands.forEach((listener) => listener(this.commandList))
+    } catch {
+      // Discovery is best-effort and must never block startup.
+    }
+  }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) } }
   private agentId(id: string): void { this.update({ sessionId: id, ...(this.info.cloud ? { cloud: { ...this.info.cloud, webUrl: `https://cursor.com/agents/${id}` } } : {}) }) }
   private cloudGit(git?: CursorGitBranch): void { if (this.info.cloud && git) this.update({ cloud: { ...this.info.cloud, branch: git.branch ?? this.info.cloud.branch, prUrl: git.prUrl ?? this.info.cloud.prUrl } }) }
   setResumeCommand(command: string): void { if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
@@ -142,6 +199,7 @@ export class CursorChatSession implements ChatProviderSession {
   }
   start(): Promise<void> { return this.startPromise ??= this.initialize() }
   private async initialize(): Promise<void> {
+    this.emitItems([])
     try {
       this.sdk ??= await loadCursorSdk((message) => this.spec.log?.(this.safeError(message)))
       if (this.closing) return
@@ -151,6 +209,7 @@ export class CursorChatSession implements ChatProviderSession {
         const reason = 'Cursor needs you to log in before this chat can start.'
         this.update({ login: { state: 'required', reason }, status: 'idle' })
         this.emitItems(this.mapper.notice('info', reason))
+        void this.refreshCommands()
         return
       }
       await this.ready()
@@ -191,12 +250,17 @@ export class CursorChatSession implements ChatProviderSession {
         } } : {}),
       }
     }
-    // Local runs silently refuse askQuestion; the agent should ask in plain text instead.
+    const dirs = this.spec.readableDirectories?.length
+      ? [...new Set([this.spec.cwd, ...this.spec.readableDirectories])]
+      : undefined
+    // Local runs refuse askQuestion and fail closed on tools needing approval;
+    // there is no host approval callback. This also keeps ephemeral asides non-interactive.
     return {
       model: this.model(),
       disallowedTools: ['askQuestion'],
       local: {
         cwd: this.spec.cwd,
+        ...(dirs ? { dirs } : {}),
         settingSources: [...CURSOR_SETTING_SOURCES],
         ...cursorPermissions(this.info.permissionMode as ChatSessionPermissionMode, this.info.prePlanPermissionMode),
       },
@@ -318,7 +382,8 @@ export class CursorChatSession implements ChatProviderSession {
     }
     this.readyToSend = true
     this.update({ status: this.active ? 'running' : 'idle', error: undefined })
-    this.listeners.commands.forEach((listener) => listener(this.commands))
+    this.listeners.commands.forEach((listener) => listener(this.commandList))
+    void this.refreshCommands()
   }
   private sendInitialPrompt(): void {
     if (!this.closing && this.readyToSend && hasInitialTurn(this.spec) && !this.initialSent) { this.initialSent = true; this.send(this.spec.initialPrompt ?? '', this.spec.initialImages) }
@@ -379,12 +444,31 @@ export class CursorChatSession implements ChatProviderSession {
       this.flushQueue()
     }
   }
+  private clearConversation(): void {
+    if (this.active || this.sending || this.loginController) {
+      this.emitItems(this.mapper.notice('error', 'Finish or stop the current turn before clearing the conversation.'))
+      return
+    }
+    try { this.agent?.close() } catch { /* Best effort when the SDK is already closed. */ }
+    this.agent = undefined
+    this.stale = false
+    this.ranUnsandboxed = false
+    this.historyLoaded = false
+    this.usage.reset()
+    this.usageGeneration++
+    this.setQueue([])
+    this.update({ sessionId: undefined, title: undefined, error: undefined, sessionUsage: undefined })
+    this.mapper.clear()
+    const notice = this.mapper.notice('info', 'Context cleared: Cursor starts a new conversation from here')
+    this.emitItems(notice, true)
+  }
   send(text: string, images: ChatImageRef[] = [], options: ChatSendOptions = {}): void {
     const trimmed = text.trim()
     if (trimmed === '/login cancel') { this.loginController?.abort(); return }
     if (trimmed === '/login') { void this.login(); return }
-    if (!trimmed && !images.length) return
     if (this.closing) return
+    if (trimmed === '/clear') { this.clearConversation(); return }
+    if (!trimmed && !images.length) return
     if ((this.info.login || this.loginController) && !this.loginFinishing) {
       // Let an already-resolved browser login schedule readiness before deciding whether to reject.
       queueMicrotask(() => {
@@ -459,21 +543,31 @@ export class CursorChatSession implements ChatProviderSession {
       this.agentId(agent.agentId)
       if (this.info.cloud?.environment) void this.loadCloudMetadata()
     }
-    const turnId = `turn-${++this.turnCounter}`
+    const turnNumber = ++this.turnCounter
+    const turnId = `turn-${turnNumber}`
+    const agent = this.agent
     this.mapper.begin(turnId)
+    this.usage.beginRun()
     this.emitItems(this.mapper.expectUser(text, images))
     if (!this.spec.cursorCloud && !sandboxed) this.ranUnsandboxed = true
-    const run = await this.agent.send({ text: [text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
+    const run = await agent.send({ text: [...(this.spec.aside ? [asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral)] : []), text, ...notes].filter(Boolean).join('\n\n'), ...(input.length ? { images: input } : {}) }, {
       model, mode: this.info.permissionMode === 'plan' ? 'plan' : 'agent',
-      onDelta: ({ update }) => { if (!this.closing) this.emitItems(this.mapper.delta(update)) },
+      onDelta: ({ update }) => {
+        if (this.closing) return
+        this.emitItems(this.mapper.delta(update))
+        if (update.type === 'turn-ended' && update.usage && this.turnCounter === turnNumber) {
+          const sessionUsage = this.usage.recordTurnDelta(update.usage)
+          if (sessionUsage) this.update({ sessionUsage })
+        }
+      },
     })
     if (this.closing) { if (!this.spec.cursorCloud) await run.cancel().catch(() => {}); return }
-    this.active = { run, turnId, text, images }
+    this.active = { run, agent, turnNumber, turnId, text, images }
     this.update({ status: 'running', model: model.id, ...(!this.info.title && text ? { title: text.slice(0, 80) } : {}) })
     void this.wait(this.active)
   }
   private reattach(run: CursorCloudRun): void {
-    const active: ActiveRun = { run, turnId: `cloud-${run.id}`, text: '', images: [] }
+    const active: ActiveRun = { run, agent: this.agent!, turnNumber: ++this.turnCounter, turnId: `cloud-${run.id}`, text: '', images: [] }
     active.reattached = { run, stream: Promise.resolve() }
     this.active = active
     this.emitItems(this.mapper.notice('info', 'Reconnected to a Cursor cloud run that was already working.'))
@@ -501,6 +595,7 @@ export class CursorChatSession implements ChatProviderSession {
     }
   }
   private async wait(active: ActiveRun): Promise<void> {
+    let completed = false
     try {
       let result
       for (;;) {
@@ -518,6 +613,8 @@ export class CursorChatSession implements ChatProviderSession {
         active.run = run
         active.reattached = { run, stream: this.consumeCloudStream(active, run) }
       }
+      const sessionUsage = this.usage.finishRun(result.usage)
+      if (sessionUsage) this.update({ sessionUsage })
       this.cloudGit(result.git?.branches[0])
       if (active.reattached) {
         try { this.emitItems(this.mapper.replaceTurn(active.turnId, await active.reattached.run.conversation()), true) }
@@ -525,18 +622,36 @@ export class CursorChatSession implements ChatProviderSession {
         if (this.closing) return
       }
       this.emitItems(this.mapper.settle(active.turnId, result.status === 'finished' ? 'completed' : result.status === 'cancelled' ? 'interrupted' : 'failed'))
+      if (result.status === 'finished') completed = true
       if (result.status === 'error') {
         if (isCursorAuthError(result)) { this.authRequired(); if (!active.reattached) this.enqueue(active.text, active.images, true) }
         else this.emitItems(this.mapper.notice('error', this.safeError(result.error ?? 'Cursor run failed')))
       }
     } catch (error) {
       if (this.closing) return
+      const sessionUsage = this.usage.commitInFlight()
+      if (sessionUsage) this.update({ sessionUsage })
       this.emitItems(this.mapper.settle(active.turnId, 'failed'))
       if (isCursorAuthError(error)) { this.authRequired(); if (!active.reattached) this.enqueue(active.text, active.images, true) }
       else this.emitItems(this.mapper.notice('error', this.safeError(error)))
     } finally {
       if (this.active === active) this.active = undefined
-      if (!this.closing) { this.update({ status: 'idle' }); this.flushQueue() }
+      if (!this.closing) {
+        this.update({ status: 'idle' })
+        if (completed) void this.refreshUsage(active.agent, active.turnNumber, this.usageGeneration)
+        this.flushQueue()
+      }
+    }
+  }
+  private async refreshUsage(agent: CursorAgent, expectedTurn: number, expectedGeneration: number): Promise<void> {
+    if (!agent.getUsage) return
+    try {
+      const serverUsage = await agent.getUsage()
+      if (this.closing || this.agent !== agent || this.turnCounter !== expectedTurn || this.usageGeneration !== expectedGeneration) return
+      const sessionUsage = this.usage.applyServerUsage(serverUsage)
+      if (sessionUsage) this.update({ sessionUsage })
+    } catch {
+      // Usage refresh is best-effort and must never disrupt a turn.
     }
   }
   private enqueue(text: string, images: ChatImageRef[], front = false): void {
@@ -637,7 +752,22 @@ export class CursorChatSession implements ChatProviderSession {
     this.authRestartTimer.unref?.()
   }
   async controlTask(_action: ChatTaskAction, _agentId: string, _toolUseId: string): Promise<void> { throw new Error('Cursor subagent controls are not available in this chat') }
-  async subagentTranscript(_agentId: string): Promise<ChatSubagentTranscript> { return { items: [], error: 'Cursor subagent transcripts are not available in this chat' } }
+  async subagentTranscript(agentId: string): Promise<ChatSubagentTranscript> {
+    const found = this.mapper.subagentTranscript(agentId)
+    if (found?.items.length) return { items: found.items }
+    if (found?.transcriptPath) {
+      try {
+        const raw = await readSafeTranscriptJsonl(found.transcriptPath, this.spec.cwd, this.spec.env)
+        if (raw !== null) {
+          const items = parseCursorTranscriptJsonl(raw, `subagent-${agentId}`)
+          if (items.length) return { items }
+        }
+      } catch {
+        // Fall through to unavailable error below.
+      }
+    }
+    return { items: [], error: 'No saved transcript is available for this Cursor subagent.' }
+  }
   close(): void {
     if (this.closing) return
     this.closing = true

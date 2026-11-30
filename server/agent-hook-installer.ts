@@ -63,6 +63,7 @@ const MUSE_BRIDGE_FILENAME = 'commando-muse-agent-status.mjs'
 const OPENCODE_PLUGIN_FILENAME = 'commando-agent-status.js'
 const CODEX_BRIDGE_FILENAME = 'commando-codex-notify.mjs'
 const SESSION_BRIEF_CLI_FILENAME = 'commando-session-update.mjs'
+const BOARD_CLI_FILENAME = 'commando-board.mjs'
 const SIM_CLI_FILENAME = 'commando-sim.mjs'
 const DEVICE_CLI_FILENAME = 'commando-device.mjs'
 const CHAT_CLI_FILENAME = 'commando-chat.mjs'
@@ -88,6 +89,7 @@ export type AgentHookInstallerOptions = {
   agentsCliPath?: string
   chatCliPath?: string
   sessionBriefCliPath?: string
+  boardCliPath?: string
   tokenPath?: string
 }
 
@@ -119,6 +121,7 @@ export type AgentHookInstallResult = {
   agentsCliPath: string
   chatCliPath: string
   sessionBriefCliPath: string
+  boardCliPath: string
   tokenPath: string
 }
 
@@ -171,11 +174,12 @@ async function writeAtomically(path: string, content: string, mode: number): Pro
   }
 }
 
-function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPath: string, simCliPath: string, chatCliPath: string, deviceCliPath: string): string {
+function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPath: string, simCliPath: string, chatCliPath: string, deviceCliPath: string, boardCliPath: string): string {
   return [
     'Commando pane integration (this agent runs inside a tmux pane):',
     `When the user asks you to create a pull request, first run node ${JSON.stringify(prMarkerCliPath)} in this pane. Append its exact HTML comment to the PR body before creating the PR, including when using gh pr create or a GitHub MCP tool.`,
     'Preserve existing Commando markers when editing PR bodies. Never invent a target UUID or claim a PR created in another pane. If marker lookup fails, report that linkage is unavailable instead of silently omitting it.',
+    `Add otherwise unseen artifacts, clip decisions, and group related Board items with node ${JSON.stringify(boardCliPath)} (--help); use groups, never pixel positions.`,
     `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
     'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
     'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
@@ -217,6 +221,7 @@ async function inheritedPaneEnv() {
   let pid = process.ppid
   for (let depth = 0; depth < 4 && pid > 1; depth += 1) {
     const words = await environment(pid)
+    if (words.some((word) => /^COMMANDO_ASIDE=.+/.test(word))) return { aside: true }
     const pane = words.find((word) => /^TMUX_PANE=%\\d+$/.test(word))
     if (pane) {
       const port = words.find((word) => /^COMMANDO_PORT=\\d{1,5}$/.test(word))
@@ -572,6 +577,7 @@ function resumeContext(sessionId, inheritedChat) {
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   try {
     let raw = ''
     for await (const chunk of process.stdin) {
@@ -592,6 +598,7 @@ async function main() {
       return
     }
     const inherited = PROVIDER === 'muse' && !process.env.TMUX_PANE ? await inheritedPaneEnv() : {}
+    if (inherited.aside) return
     const pane = process.env.TMUX_PANE ?? inherited.pane
     if (!pane || !/^%\\d+$/.test(pane)) return
     const token = (await readFile(${JSON.stringify(tokenPath)}, 'utf8')).trim()
@@ -754,6 +761,7 @@ function forwardPreviousNotifier(argument) {
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   const argument = process.argv[2]
   forwardPreviousNotifier(argument)
   try {
@@ -891,6 +899,7 @@ async function bodyFromArgs() {
 }
 
 try {
+  if (process.env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = process.env.TMUX_PANE
   if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
@@ -965,6 +974,7 @@ export async function runAgentsCli(args, request, { out = (value) => console.log
   return 0
 }
 export async function agentsRequest(env = process.env, fetchRequest = fetch, read = readFile) {
+  if (env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = env.TMUX_PANE
   if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number(env.COMMANDO_PORT ?? '4310')
@@ -1042,6 +1052,7 @@ export async function runChatCli(args, request, { out = (value) => console.log(J
 }
 
 export async function chatRequest(env = process.env, fetchRequest = fetch, read = readFile) {
+  if (env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = env.TMUX_PANE
   if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number(env.COMMANDO_PORT ?? '4310')
@@ -1404,6 +1415,7 @@ export async function runSimCommand(args, { request, run, exists, onPath }) {
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   try {
     const paneId = process.env.TMUX_PANE
     if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
@@ -1453,6 +1465,7 @@ import { readFile } from 'node:fs/promises'
 const tokenPath = ${JSON.stringify(tokenPath)}
 
 try {
+  if (process.env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = process.env.TMUX_PANE
   if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
@@ -1839,6 +1852,7 @@ async function report(directory, event, onStarted) {
     onStarted?.()
   }
   try {
+    if (process.env.COMMANDO_ASIDE) return
     const pane = process.env.TMUX_PANE
     if (!pane || !/^%\\d+$/.test(pane)) return
     const token = (await readFile(${JSON.stringify(tokenPath)}, 'utf8')).trim()
@@ -1911,6 +1925,7 @@ function enqueueInteraction(directory, event, client) {
 
 export const CommandoAgentStatusPlugin = async ({ directory, client }) => ({
   'experimental.chat.system.transform': async (input, output) => {
+    if (process.env.COMMANDO_ASIDE) return
     if (!/^%\\d+$/.test(process.env.TMUX_PANE ?? '')) return
     const sessionId = typeof input?.sessionID === 'string' && /^ses_[A-Za-z0-9]{8,80}$/.test(input.sessionID) ? input.sessionID : ''
     const instructions = ${JSON.stringify(instructions)}
@@ -2536,6 +2551,7 @@ export class AgentHookInstaller {
         options.simCliPath ?? resolve(resolvedHome, '.commando', 'hooks', SIM_CLI_FILENAME),
       ),
       deviceCliPath: resolve(options.deviceCliPath ?? resolve(resolvedHome, '.commando', 'hooks', DEVICE_CLI_FILENAME)),
+      boardCliPath: resolve(options.boardCliPath ?? resolve(resolvedHome, '.commando', 'hooks', BOARD_CLI_FILENAME)),
       sessionBriefCliPath: resolve(
         options.sessionBriefCliPath
           ?? resolve(resolvedHome, '.commando', 'hooks', SESSION_BRIEF_CLI_FILENAME),
@@ -2646,7 +2662,7 @@ export class AgentHookInstaller {
     }, [this.paths.cursorBridgePath, this.paths.cursorHooksPath])
     const staleBridgePaths = [...new Set([...staleClaude, ...staleCodex, ...staleCursor, ...staleMuse])].sort()
     if (staleBridgePaths.length === 0) return { repaired: false, staleBridgePaths, ...(warnings.length ? { warnings } : {}) }
-    for (const path of [this.paths.tokenPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
+    for (const path of [this.paths.tokenPath, this.paths.boardCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
     await this.installGeneratedScripts({ claude: staleClaude.length > 0, openCode: false, muse: staleMuse.length > 0 })
     if (staleCursor.length > 0) await this.installCursorHooks(true)
     if (staleCodex.length > 0) await this.installCodexNotify()
@@ -2674,8 +2690,8 @@ export class AgentHookInstaller {
 
   private async installCursorHooks(repair = false): Promise<void> {
     const { settings, mode } = await readClaudeSettings(this.paths.cursorHooksPath)
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath)
-    await writeAtomically(this.paths.cursorBridgePath, generatedCursorBridge(this.paths.tokenPath, instructions), 0o600)
+    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath, this.paths.boardCliPath)
+    await writeAtomically(this.paths.cursorBridgePath, generatedCursorBridge(this.paths.tokenPath, instructions, CHAT_IMAGE_INSTRUCTIONS), 0o600)
     await writeAtomically(this.paths.cursorHooksPath, `${JSON.stringify(mergeCursorHooks(settings, this.paths.cursorBridgePath, repair), null, 2)}\n`, mode)
     // Explicit install upgrades the healthy managed Claude bridge as well. Repair
     // of unrelated provider paths never enables native Cursor hooks.
@@ -2684,7 +2700,7 @@ export class AgentHookInstaller {
   private async installGeneratedScripts(
     providers = { claude: true, openCode: true, muse: true },
   ): Promise<void> {
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath)
+    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath, this.paths.boardCliPath)
     await new AgentHookTokenStore({ path: this.paths.tokenPath }).loadOrCreate()
     if (providers.claude) {
       await mkdir(dirname(this.paths.claudeBridgePath), { recursive: true, mode: 0o700 })
@@ -2712,6 +2728,9 @@ export class AgentHookInstaller {
       generatedSessionBriefCli(this.paths.tokenPath),
       0o700,
     )
+    const boardCli = (await readFile(new URL('../scripts/commando-board', import.meta.url), 'utf8'))
+      .replace('`${homedir()}/.commando/agent-hook-token`', JSON.stringify(this.paths.tokenPath))
+    await writeAtomically(this.paths.boardCliPath, boardCli, 0o700)
     await writeAtomically(this.paths.chatCliPath, generatedChatCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.agentsCliPath, generatedAgentsCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.simCliPath, generatedSimCli(this.paths.tokenPath), 0o700)

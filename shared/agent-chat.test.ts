@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { takeQueueBatch, parseChatQueueAction, attachmentNote, chatImageContentType, hostTakesVideos, isChatAttachmentId, isChatVideoId, notedVideos, chatImageStillId, chatImageType, chatImageUrl, hostTakesInput, isChatImageId, parseChatImageRefs, parseChatItem, parseChatSessionInfo, parseChatSettingsChange, parseDaemonMessage, parseHostMessage, selectedModelOption, stripAttachmentNotes, stripAttachmentNotesFromSummary } from './agent-chat.js'
+import { findChatReplyEmbed, takeQueueBatch, parseChatQueueAction, attachmentNote, chatImageContentType, hostTakesVideos, isChatAttachmentId, isChatVideoId, notedVideos, chatImageStillId, chatImageType, chatImageUrl, hostTakesInput, isChatImageId, parseChatImageRefs, parseChatItem, parseChatSessionInfo, parseChatSettingsChange, parseDaemonMessage, parseHostMessage, selectedModelOption, stripAttachmentNotes, stripAttachmentNotesFromSummary } from './agent-chat.js'
 
 const base = { id: 'a', turnId: 't', status: 'completed', createdAt: 1, updatedAt: 1 }
 
@@ -112,6 +112,9 @@ describe('chat settings', () => {
     expect(parseDaemonMessage({ type: 'configure', paneId: '%2', settings: { effort: 'low' }, requestId: 'r1' }))
       .toEqual({ type: 'configure', paneId: '%2', settings: { effort: 'low' }, requestId: 'r1' })
     expect(parseDaemonMessage({ type: 'configure', paneId: '%2', settings: {}, requestId: 'r1' })).toBeNull()
+    expect(parseDaemonMessage({ type: 'plan_usage', paneId: '%2', usage: { updatedAt: 5, limits: [{ kind: 'session', title: 'Current session', percent: 30, severity: 'normal', token: 'x' }] } }))
+      .toEqual({ type: 'plan_usage', paneId: '%2', usage: { updatedAt: 5, limits: [{ kind: 'session', title: 'Current session', percent: 30, severity: 'normal' }] } })
+    expect(parseDaemonMessage({ type: 'plan_usage', paneId: '%2', usage: { updatedAt: 5, limits: [] } })).toBeNull()
     expect(parseDaemonMessage({ type: 'configure', paneId: 'x', settings: { effort: 'low' }, requestId: 'r1' })).toBeNull()
   })
 
@@ -140,6 +143,45 @@ describe('chat settings', () => {
     expect(parseChatSessionInfo({ ...session, effort: 'huge' })).toBeNull()
     expect(parseChatSessionInfo({ ...session, selectedModel: 'a b' })).toBeNull()
     expect(parseChatSessionInfo({ ...session, contextUsage: { usedTokens: 5, maxTokens: 0 } })).toEqual(session)
+  })
+
+  it('parses valid sessionUsage and rejects non-finite or negative numbers', () => {
+    const usage = {
+      inputTokens: 10_000,
+      outputTokens: 2_500,
+      cacheReadTokens: 1_200,
+      cacheWriteTokens: 500,
+      reasoningTokens: 800,
+      totalTokens: 14_200,
+      chargedCents: 4.2,
+      rawCostCents: 5.5,
+      updatedAt: 1_700_000_000_000,
+    }
+    expect(parseChatSessionInfo({ ...session, provider: 'cursor', sessionUsage: { ...usage, extra: 'dropped' } })?.sessionUsage).toEqual(usage)
+
+    const minimal = { inputTokens: 100, outputTokens: 50, totalTokens: 150, updatedAt: 1_000 }
+    expect(parseChatSessionInfo({ ...session, provider: 'cursor', sessionUsage: minimal })?.sessionUsage).toEqual(minimal)
+
+    // Preserves explicit zero costs (e.g. plan-included usage).
+    const planIncluded = { ...minimal, chargedCents: 0, rawCostCents: 12 }
+    expect(parseChatSessionInfo({ ...session, provider: 'cursor', sessionUsage: planIncluded })?.sessionUsage).toEqual(planIncluded)
+
+    // Rejects negative, NaN, Infinity, or non-number values on required and optional fields.
+    for (const bad of [
+      null,
+      {},
+      { ...minimal, inputTokens: -1 },
+      { ...minimal, outputTokens: Number.NaN },
+      { ...minimal, totalTokens: Number.POSITIVE_INFINITY },
+      { ...minimal, updatedAt: -5 },
+      { ...minimal, cacheReadTokens: -1 },
+      { ...minimal, cacheWriteTokens: Number.NaN },
+      { ...minimal, reasoningTokens: Number.POSITIVE_INFINITY },
+      { ...minimal, chargedCents: -0.01 },
+      { ...minimal, rawCostCents: '4.2' },
+    ]) {
+      expect(parseChatSessionInfo({ ...session, sessionUsage: bad })?.sessionUsage).toBeUndefined()
+    }
   })
 })
 
@@ -381,4 +423,128 @@ describe('Cursor cloud session info', () => {
     const { webUrl: _webUrl, ...expected } = cloud
     expect(parseChatSessionInfo({ ...session, cloud: { ...cloud, webUrl } })?.cloud).toEqual(expected)
   })
+})
+
+it('validates reply resources, drops malformed entries, and preserves only known metadata', () => {
+  const file = { ref: 'README.md:7', path: '/work/README.md', kind: 'file', size: 123, mtimeMs: 1000, line: 7 }
+  const folder = { ref: './src', path: '/work/src', kind: 'folder', entries: 9999 }
+  const missing = { ref: './missing', path: '/work/missing', missing: true }
+  const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'files', resources: [
+    { ...file, secret: 'drop' }, folder, missing,
+    { ...file, path: 'relative' }, { ...file, size: -1 }, { ...file, mtimeMs: Infinity },
+    { ...folder, entries: 10000 }, { ...file, line: 0 }, { ...file, line: 1.2 },
+    { ...file, kind: 'device' }, { ...file, ref: '' }, { ...file, path: '/bad\u0000path' },
+  ] })
+  expect(parsed).toEqual({ ...base, kind: 'assistant_message', text: 'files', resources: [file, folder, missing] })
+  const capped = parseChatItem({ ...base, kind: 'assistant_message', text: 'files', resources: Array(60).fill(file) })
+  expect(capped?.kind === 'assistant_message' && capped.resources?.length).toBe(50)
+  expect(parseChatItem({ ...base, kind: 'assistant_message', text: 'files', resources: [{ path: '/bad' }] })).not.toHaveProperty('resources')
+})
+
+it('keeps the path of a stored reply image only when it is a clean absolute path', () => {
+  const id = `${'b'.repeat(64)}.svg`
+  const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', images: [
+    { src: 'a.svg', id, path: '/work/a.svg' }, { src: 'b.svg', id, path: 'relative.svg' }, { src: 'c.svg', id, path: '/bad\u0007.svg' },
+  ] })
+  expect(parsed).toEqual({ ...base, kind: 'assistant_message', text: 'x', images: [{ src: 'a.svg', id, path: '/work/a.svg' }, { src: 'b.svg', id }, { src: 'c.svg', id }] })
+})
+
+it('validates rendered pr-diagram fences and drops malformed ones', () => {
+  const hash = 'c'.repeat(64)
+  const id = `${'d'.repeat(64)}.svg`
+  const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', diagrams: [
+    { hash, id, extra: 'drop' },
+    { hash, error: 'invalid', message: 'title: is required' },
+    { hash, error: 'renderer_missing', message: '   ' },
+    { hash, id: `${'d'.repeat(64)}.png` },
+    { hash: 'short', id },
+    { hash, error: 'exploded' },
+    { hash, id: '../etc/passwd.svg' },
+  ] })
+  expect(parsed).toEqual({ ...base, kind: 'assistant_message', text: 'x', diagrams: [
+    { hash, id }, { hash, error: 'invalid', message: 'title: is required' }, { hash, error: 'renderer_missing' },
+  ] })
+  const long = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', diagrams: [{ hash, error: 'invalid', message: 'x'.repeat(5000) }] })
+  expect(long?.kind === 'assistant_message' && long.diagrams?.[0]).toMatchObject({ message: 'x'.repeat(2000) })
+  const capped = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', diagrams: Array(20).fill({ hash, id }) })
+  expect(capped?.kind === 'assistant_message' && capped.diagrams?.length).toBe(10)
+  expect(parseChatItem({ ...base, kind: 'assistant_message', text: 'x', diagrams: 'nope' })).not.toHaveProperty('diagrams')
+})
+
+describe('reply embeds', () => {
+  const url = '/redline/artifacts/0123456789abcdef/settings/Accounts.html'
+  it('keeps HTML and canvas embeds that point at artifact routes, and errors', () => {
+    const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', embeds: [
+      { src: 'a.html', kind: 'html', path: '/w/.canvas/a.html', url },
+      { src: '.canvas/settings', kind: 'canvas', path: '/w/.canvas/settings', url: '/redline/artifacts/0123456789abcdef/', title: 'Settings', frames: [
+        { id: 'accounts', title: 'Accounts', url, w: 390, h: 844 },
+        { id: 'bad id', title: 'x', url },
+        { id: 'web', title: 'x', url: 'https://example.com/a.html' },
+        { id: 'big', title: 'Big', url, w: -1, h: 'tall' },
+      ] },
+      { src: 'b.html', kind: 'html', path: '/w/b.html', error: 'not-embeddable' },
+      { src: 'gone.html', kind: 'html', error: 'missing' },
+    ] })
+    expect(parsed?.kind === 'assistant_message' && parsed.embeds).toEqual([
+      { src: 'a.html', kind: 'html', path: '/w/.canvas/a.html', url },
+      { src: '.canvas/settings', kind: 'canvas', path: '/w/.canvas/settings', url: '/redline/artifacts/0123456789abcdef/', title: 'Settings', frames: [
+        { id: 'accounts', title: 'Accounts', url, w: 390, h: 844 },
+        { id: 'big', title: 'Big', url },
+      ] },
+      { src: 'b.html', kind: 'html', path: '/w/b.html', error: 'not-embeddable' },
+      { src: 'gone.html', kind: 'html', error: 'missing' },
+    ])
+  })
+
+  it.each([
+    ['a web page', 'https://example.com/a.html'],
+    ['a protocol-relative page', '//example.com/a.html'],
+    ['another daemon route', '/api/pane-management/panes'],
+    ['a short artifact id', '/redline/artifacts/0123/a.html'],
+    ['a dot segment', '/redline/artifacts/0123456789abcdef/../../api'],
+    ['an encoded dot segment', '/redline/artifacts/0123456789abcdef/%2E%2E/x'],
+    ['a half-encoded dot segment', '/redline/artifacts/0123456789abcdef/.%2e/x'],
+    ['an encoded single dot', '/redline/artifacts/0123456789abcdef/%2e/x'],
+    ['a trailing dot segment', '/redline/artifacts/0123456789abcdef/a/..'],
+    ['an encoded slash', '/redline/artifacts/0123456789abcdef/..%2Fapi'],
+    ['an encoded backslash', '/redline/artifacts/0123456789abcdef/%5C..%5Capi'],
+    ['broken percent-encoding', '/redline/artifacts/0123456789abcdef/%E0%A4%A.html'],
+    ['a query', '/redline/artifacts/0123456789abcdef/a.html?x=1'],
+    ['a backslash', '/redline/artifacts/0123456789abcdef/a\\b.html'],
+  ])('drops an embed whose url is %s', (_name, bad) => {
+    const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', embeds: [{ src: 'a.html', kind: 'html', url: bad }] })
+    expect(parsed?.kind === 'assistant_message' && parsed.embeds).toBeUndefined()
+  })
+
+  it('keeps encoded names that are not dot segments', () => {
+    const url = '/redline/artifacts/0123456789abcdef/My%20Page%2E.html'
+    const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', embeds: [{ src: 'a.html', kind: 'html', url }] })
+    expect(parsed?.kind === 'assistant_message' && parsed.embeds?.[0].url).toBe(url)
+  })
+
+  it('drops unknown kinds and errors, and caps the list', () => {
+    const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'x', embeds: [
+      { src: 'a.html', kind: 'pdf', url }, { src: 'a.html', kind: 'html', error: 'nope' }, ...Array(20).fill({ src: 'a.html', kind: 'html', url }),
+    ] })
+    expect(parsed?.kind === 'assistant_message' && parsed.embeds).toHaveLength(8)
+  })
+
+  it('finds an embed by its address, encoded or not', () => {
+    const embeds = [{ src: '.canvas/My Board', kind: 'canvas' as const, error: 'missing' as const }]
+    expect(findChatReplyEmbed(embeds, '.canvas/My%20Board')).toBe(embeds[0])
+    expect(findChatReplyEmbed(embeds, '.canvas/Other')).toBeUndefined()
+  })
+})
+
+it('keeps a valid slides deck on a reply resource and drops a malformed one', () => {
+  const deck = { folder: '/work/talk', manifest: 'deck.html', title: 'Launch', slides: 3, first: 'Why now' }
+  const folder = { ref: './talk', path: '/work/talk', kind: 'folder', entries: 4 }
+  const resources = (value: unknown) => {
+    const parsed = parseChatItem({ ...base, kind: 'assistant_message', text: 'deck', resources: [{ ...folder, deck: value }] })
+    return parsed?.kind === 'assistant_message' ? parsed.resources?.[0] : undefined
+  }
+  expect(resources(deck)).toEqual({ ...folder, deck })
+  for (const bad of [{ ...deck, folder: 'talk' }, { ...deck, manifest: '../x.html' }, { ...deck, manifest: 'deck.js' }, { ...deck, manifest: 'deck.htm' }, { ...deck, manifest: 'DECK.HTML' }, { ...deck, manifest: '.deck.html' }, { ...deck, slides: 0 }, { ...deck, title: '' }, 'deck']) {
+    expect(resources(bad)).toEqual(folder)
+  }
 })

@@ -1,3 +1,5 @@
+import { asideEnv, asideInstructions } from '../aside-brief.js'
+import { AsideTimeline } from '../aside-timeline.js'
 import {
   AGENT_HOST_PROTOCOL_VERSION,
   MAX_CHAT_IMAGES,
@@ -114,6 +116,7 @@ export class MuseChatSession implements ChatProviderSession {
   readonly tui: ChatProviderTui
   private readonly client: MuseTransport
   private readonly mapper = new MuseItemMapper()
+  private readonly asideTimeline: AsideTimeline
   private readonly files: WorkspaceFileIndex
   private readonly listeners: { [K in keyof ChatProviderSessionEvents]: ChatProviderSessionEvents[K][] } = { items: [], session: [], commands: [], closed: [], restart: [] }
   private readonly readyListeners: (() => void)[] = []
@@ -137,19 +140,22 @@ export class MuseChatSession implements ChatProviderSession {
   private readonly fullAccess: boolean
 
   constructor(private readonly spec: AgentSessionSpec, client?: MuseTransport, private readonly executable = 'muse') {
+    this.asideTimeline = new AsideTimeline(spec.aside)
     museApprovalMode(spec.permissionMode)
     // Full access needs both: bypassPermissions alone, from before --yolo existed, meant approve-everything inside the sandbox.
-    this.fullAccess = spec.permissionMode === 'bypassPermissions' && spec.fullAccess === true
+    this.fullAccess = !spec.readOnly && spec.permissionMode === 'bypassPermissions' && spec.fullAccess === true
     const permissionMode = spec.permissionMode === 'bypassPermissions' && !this.fullAccess ? 'acceptEdits' : spec.permissionMode
     this.client = client ?? new MuseRpcClient({
       sandbox: !this.fullAccess,
+      readOnly: spec.readOnly,
       cwd: spec.cwd,
-      env: { ...spec.env, ...(spec.resumeCommand ? resumeEnv(spec.resumeCommand) : {}) },
+      env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? resumeEnv(spec.resumeCommand) : {}) },
       executable,
       log: spec.log,
     })
     this.files = new WorkspaceFileIndex(spec.cwd)
     this.info = {
+      ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId,
       provider: 'muse',
       cwd: spec.cwd,
@@ -192,9 +198,9 @@ export class MuseChatSession implements ChatProviderSession {
   get busy(): boolean { return Boolean(this.activeTurn || this.sending || this.pending.size || this.queue.length || this.info.status === 'starting') }
   get queued(): ChatQueuedMessage[] { return [...this.queue] }
   on<K extends keyof ChatProviderSessionEvents>(event: K, listener: ChatProviderSessionEvents[K]): void { this.listeners[event].push(listener) }
-  private emitItems(items: ChatItem[]): void { if (items.length) this.listeners.items.forEach((listener) => listener(items)) }
+  private emitItems(items: ChatItem[]): void { items = this.asideTimeline.updates(items); if (items.length) this.listeners.items.forEach((listener) => listener(items)) }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.mapper.list() } }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) } }
   setResumeCommand(command: string): void { Object.assign(this.tui.env, resumeEnv(command)); if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
   private call<M extends keyof MuseMethods & string>(method: M, params: MuseMethods[M]): Promise<Record<string, unknown>> {
     return this.client.request(method, params).then(record)
@@ -202,6 +208,7 @@ export class MuseChatSession implements ChatProviderSession {
 
   start(): Promise<void> { return this.startPromise ??= this.initialize() }
   private async initialize(): Promise<void> {
+    this.emitItems([])
     try {
       await this.client.start()
       this.update({ models: museModels(await this.call('model/list', {}).catch(() => ({}))) })
@@ -294,6 +301,7 @@ export class MuseChatSession implements ChatProviderSession {
         await this.applySettings({ permissionMode: options.permissionMode })
       }
       const input = await this.input(trimmed, images, sessionId)
+      if (this.spec.aside) input.unshift({ type: 'text', text: asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral) })
       const steer = Boolean(this.activeTurn)
       const commandId = uuidv7()
       this.mapper.expectUser(trimmed, images)
@@ -424,12 +432,35 @@ export class MuseChatSession implements ChatProviderSession {
     if (!id) return
     const key = `${kind}:${id}`
     // The same prompt also arrives as a view notification.
-    if (this.pending.has(key)) return
     if (this.pending.has(key) || this.deciding.has(key)) return
+    if (this.spec.aside?.ephemeral) {
+      void this.declineQuickRequest(key, { kind, params })
+      return
+    }
     if (kind === 'question' && !museQuestions(params.questions).length) return
     // A question shown here waits for the person; this stops Muse's own answer countdown.
     if (kind === 'question') this.client.notify?.('userInput/engaged', { sessionId: this.info.sessionId, userInputId: id })
     this.show(key, { kind, params })
+  }
+  private async declineQuickRequest(key: string, request: PendingRequest): Promise<void> {
+    // Keep the decision until Muse settles it: the RPC prompt is also a notification.
+    this.deciding.set(key, request)
+    const { kind, params } = request
+    const sessionId = this.info.sessionId!
+    try {
+      if (kind === 'question') {
+        await this.call('userInput/cancel', { sessionId, commandId: uuidv7(), userInputId: params.userInputId as string })
+      } else {
+        const choiceId = museChoice(params.availableChoices, 'deny')
+        if (!choiceId) throw new Error('Muse offered no decline choice')
+        await this.call('approval/decide', { sessionId, commandId: uuidv7(), approvalId: params.approvalId as string, choiceId, requirementId: params.currentRequirementId })
+      }
+    } catch (error) {
+      if (this.closing) return
+      this.emitItems(this.mapper.notice('error', `Couldn't decline a quick-answer request: ${errorText(error)}`))
+      // Never fall back to an invisible request card if Muse refuses the decline.
+      await this.interrupt()
+    }
   }
   private show(key: string, request: PendingRequest): void {
     this.pending.set(key, request)
