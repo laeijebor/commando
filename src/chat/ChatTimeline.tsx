@@ -635,7 +635,8 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [rows, working])
+    // A turn card can arrive after the last reply and the idle status; it grows the end like a row does.
+  }, [rows, working, cardsByRow])
 
   useEffect(() => {
     const element = scroller.current

@@ -67,6 +67,25 @@ describe('ChatTimeline jump to latest', () => {
     expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
   })
 
+  it('keeps a pinned reader at the end when a turn card arrives after the reply, and leaves a scrolled-up one where they are', () => {
+    const record = { targetId: 'target', paneId: '%1', turnKey: '5', outcome: 'Said hello', outcomeSource: 'model' as const, kind: 'done' as const, endedAt: 5 }
+    const { rerender } = render(<ChatTimeline items={items} cwd="/work" working={false} turnRecords={[]} />)
+    const timeline = screen.getByTestId('chat-timeline')
+    sizeScroller(timeline)
+    act(() => scrollTo(timeline, 800))
+    // The card makes the content taller; a pinned reader follows it.
+    Object.defineProperty(timeline, 'scrollHeight', { configurable: true, value: 1100 })
+    rerender(<ChatTimeline items={items} cwd="/work" working={false} turnRecords={[record]} />)
+    expect(screen.getByRole('region', { name: 'Turn recap: Said hello' })).toBeInTheDocument()
+    expect(timeline.scrollTop).toBe(1100)
+
+    act(() => scrollTo(timeline, 300))
+    Object.defineProperty(timeline, 'scrollHeight', { configurable: true, value: 1200 })
+    rerender(<ChatTimeline items={items} cwd="/work" working={false} turnRecords={[{ ...record, outcome: 'Said hello twice' }]} />)
+    expect(screen.getByRole('region', { name: 'Turn recap: Said hello twice' })).toBeInTheDocument()
+    expect(timeline.scrollTop).toBe(300)
+  })
+
   it('ignores the scroll reset while the timeline is hidden', () => {
     render(<ChatTimeline items={items} cwd="/work" working={false} />)
     const timeline = screen.getByTestId('chat-timeline')

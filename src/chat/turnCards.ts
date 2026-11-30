@@ -39,8 +39,10 @@ export function recordsByChatTurn(items: readonly ChatItem[], records: readonly 
   const newestFirst = [...starts].sort((left, right) => right[1] - left[1])
   const byTurn = new Map<string, TurnRecord[]>()
   for (const record of [...records].sort((left, right) => left.endedAt - right.endedAt)) {
-    const turnId = record.turnId !== undefined
-      ? starts.has(record.turnId) ? record.turnId : undefined
+    // Cursor's turn ids restart with each host, so only its timing places a card (the daemon no longer records them).
+    const named = record.agentSession?.provider === 'cursor' ? undefined : record.turnId
+    const turnId = named !== undefined
+      ? starts.has(named) ? named : undefined
       : newestFirst.find(([, start]) => start <= record.endedAt)?.[0]
     if (turnId !== undefined) byTurn.set(turnId, [...byTurn.get(turnId) ?? [], record])
   }
