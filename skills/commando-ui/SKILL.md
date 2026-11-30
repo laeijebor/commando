@@ -71,6 +71,22 @@ becomes a card list. A bare `KEY-123` is not linked, so give the URL.
   a longer or invalid one is shown as code with a note. Prefer it for before/after,
   sequence and architecture sketches of a change.
 
+## Comments pinned on a visual
+
+The user can pin numbered comments on an image, diagram or inline mock-up in
+your reply and send them together. They arrive as one ordinary user message:
+
+```text
+Comments on Accounts.html (.canvas/settings/Accounts.html):
+1. (at 42% across, 18% down, near "Connect") Make this button secondary
+2. (at 70% across, 55% down) Too much padding here
+```
+
+The first line names the file (or the diagram's title and kind). Each comment
+gives its point as a percentage of the visual's width and height, and, for a
+mock-up, the text of the element under it when there is one. Address every
+numbered comment, then show the updated visual again.
+
 ## Interactive blocks: ` ```commando-ui `
 
 The fence holds JSON, either one object or an array of up to 8. Each block is

@@ -58,6 +58,7 @@ describe('canvas static serving without sockets', () => {
     expect(served.status).toBe(200)
     expect(served.headers['Content-Type']).toMatch(/^text\/javascript/)
     expect(served.body.toString()).toContain("type: 'escape'")
+    expect(served.body.toString()).toContain("type: 'hit'")
   })
   it('leaves non-HTML intact and confines requests to registered files', async () => {
     await writeFile(join(dir, 'asset.js'), 'const x = "</body>"')
