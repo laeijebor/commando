@@ -72,6 +72,15 @@ describe('buildRecap', () => {
       { row: 'tests: running' }, { row: 'Fix the tests' }, { row: 'From before the history' },
     ])
   })
+  it('gives a first running turn without a prompt row its events, dated now when it has none', () => {
+    const items = buildRecap({ records: [], headline: 'Codex is working', state: 'working', updates: [
+      update(10, 'tests: running', { kind: 'check' }), update(20, 'tests: passed', { kind: 'check' }),
+    ] })
+    expect(summary(items)).toEqual([{ turn: 'live', status: 'running', prompt: undefined, events: ['tests: passed', 'tests: running'], notes: [] }])
+    expect(items[0]!.kind === 'turn' && items[0]!.turn.liveChecks).toEqual([{ label: 'tests', status: 'passed' }])
+    const waiting = buildRecap({ records: [], updates: [], state: 'needs_input', headline: 'Approve?', now: 5_000 })
+    expect(waiting[0]!.kind === 'turn' && waiting[0]!.turn.at).toBe(5_000)
+  })
   it('folds a published screenshot row into its chip', () => {
     const shots = record('100', 100, { screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 2 }] })
     const items = buildRecap({ records: [shots], state: 'done', headline: '', updates: [
