@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../../shared/agent-chat'
 import { deriveTimelineRows, mergeActivityRows } from '../../shared/chat-timeline'
 import type { TurnRecord } from '../../shared/turn-recap'
-import { conversationRecords, recordsByChatTurn, turnCardRows } from './turnCards'
+import { conversationRecords, mergeTurnRecords, recordsByChatTurn, turnCardRows } from './turnCards'
 
 const base = (id: string, turnId: string, createdAt: number) => ({ id, turnId, status: 'completed' as const, createdAt, updatedAt: createdAt })
 const user = (id: string, turnId: string, at: number, text = id): ChatItem => ({ ...base(id, turnId, at), kind: 'user_message', text })
@@ -24,21 +24,34 @@ describe('recordsByChatTurn', () => {
   ]
 
   it('gives each record the newest turn that had started when it ended', () => {
-    expect(keys(recordsByChatTurn(items, [record(230), record(120), record(320)], false))).toEqual({ t1: '120', t2: '230', t3: '320' })
+    expect(keys(recordsByChatTurn(items, [record(230), record(120), record(320)]))).toEqual({ t1: '120', t2: '230', t3: '320' })
   })
 
   it('leaves turns without a record, and records older than the loaded turns, without a card', () => {
-    expect(keys(recordsByChatTurn(items, [record(50), record(230)], false))).toEqual({ t2: '230' })
+    expect(keys(recordsByChatTurn(items, [record(50), record(230)]))).toEqual({ t2: '230' })
   })
 
-  it('never cards the running turn, nor moves its record onto an earlier turn', () => {
-    // Work that settled mid-turn (then resumed) recorded a turn that is running again.
-    expect(keys(recordsByChatTurn(items, [record(230), record(305)], true))).toEqual({ t2: '230' })
-    expect(keys(recordsByChatTurn(items, [record(230), record(305)], false))).toEqual({ t2: '230', t3: '305' })
+  it('matches a record by the chat turn it names, whatever the times say', () => {
+    // A resumed host stamped every item at 900, after all of these records ended.
+    const resumed = items.map((item) => ({ ...item, createdAt: 900, updatedAt: 900 }))
+    const named = [record(120, { turnId: 't1' }), record(230, { turnId: 't2' }), record(320, { turnId: 't3' })]
+    expect(keys(recordsByChatTurn(resumed, named))).toEqual({ t1: '120', t2: '230', t3: '320' })
+    // By time alone every record would land nowhere.
+    expect(recordsByChatTurn(resumed, named.map(({ turnId: _turnId, ...rest }) => rest)).size).toBe(0)
   })
 
-  it('keeps the newer record when two end in one chat turn', () => {
-    expect(keys(recordsByChatTurn(items, [record(320), record(340)], false))).toEqual({ t3: '340' })
+  it("gives a record naming a turn that isn't loaded no card, rather than guessing by time", () => {
+    expect(keys(recordsByChatTurn(items, [record(230, { turnId: 'gone' })]))).toEqual({})
+  })
+
+  it('keeps a card on a turn that finished once and is working again', () => {
+    // The agent settled at 305, then a background job woke it in the same turn.
+    expect(keys(recordsByChatTurn(items, [record(230), record(305, { turnId: 't3' })]))).toEqual({ t2: '230', t3: '305' })
+  })
+
+  it('merges the records that end in one chat turn into one card keyed by the first', () => {
+    const merged = recordsByChatTurn(items, [record(320, { turnId: 't3', tools: 2 }), record(340, { turnId: 't3', tools: 3 })]).get('t3')
+    expect(merged).toMatchObject({ turnKey: '320', endedAt: 340, outcome: 'Ended at 340', tools: 5 })
   })
 
   it("ignores subagent items and tile-event cards when finding where turns start", () => {
@@ -49,12 +62,12 @@ describe('recordsByChatTurn', () => {
       { ...user('tile-event-1', 'tile-turn-1', 160, ''), tileEvents: [{ id: '1' }] } as unknown as ChatItem,
       user('u2', 't2', 200), reply('a2', 't2', 210),
     ]
-    expect(keys(recordsByChatTurn(withExtras, [record(170), record(220)], false))).toEqual({ t1: '170', t2: '220' })
+    expect(keys(recordsByChatTurn(withExtras, [record(170), record(220)]))).toEqual({ t1: '170', t2: '220' })
   })
 
   it('is empty without records', () => {
-    expect(recordsByChatTurn(items, undefined, false).size).toBe(0)
-    expect(recordsByChatTurn(items, [], false).size).toBe(0)
+    expect(recordsByChatTurn(items, undefined).size).toBe(0)
+    expect(recordsByChatTurn(items, []).size).toBe(0)
   })
 })
 
@@ -96,5 +109,44 @@ describe('conversationRecords', () => {
   it('keeps the same list when nothing is filtered, so the timeline can skip work', () => {
     const list = [mine, unnamed]
     expect(conversationRecords(list, { provider: 'claude', sessionId: 'conv-2' })).toBe(list)
+  })
+})
+
+describe('mergeTurnRecords', () => {
+  const first = record(100, {
+    prompt: 'Run the slow suite', startedAt: 10, tools: 4, turnId: 't1', outcome: 'Started the slow suite in the background',
+    files: { count: 3, additions: 10, deletions: 2, paths: [{ path: 'a.ts', additions: 6, deletions: 1 }, { path: 'b.ts', additions: 4, deletions: 1 }] },
+    checks: [{ label: 'tests', status: 'running' }, { label: 'typecheck', status: 'passed' }],
+    prs: [{ repo: 'acme/app', number: 7, relation: 'created' }], tiles: [{ id: 'w-1', title: 'Mock', kind: 'canvas' }],
+    screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 2 }], asks: [{ key: 'k1', question: 'Ship it?' }],
+  })
+  const second = record(200, {
+    startedAt: 150, tools: 2, turnId: 't1', kind: 'needs_you', outcome: 'The slow suite passed; one flaky test retried',
+    files: { count: 2, additions: 5, deletions: 0, paths: [{ path: 'a.ts', additions: 2, deletions: 0 }, { path: 'c.ts', additions: 3, deletions: 0 }] },
+    checks: [{ label: 'tests', status: 'passed' }, { label: 'e2e', status: 'failed' }],
+    prs: [{ repo: 'acme/app', number: 7, relation: 'pushed' }, { repo: 'acme/app', number: 8, relation: 'commented' }],
+    screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 5 }], asks: [{ key: 'k2', question: 'Retry the flake?' }],
+  })
+
+  it('adds up the work, joins the lists and leads with the newest outcome', () => {
+    expect(mergeTurnRecords([first, second])).toEqual({
+      targetId: 'target', paneId: '%1', turnKey: '100', turnId: 't1', outcomeSource: 'model',
+      outcome: 'The slow suite passed; one flaky test retried', kind: 'needs_you',
+      prompt: 'Run the slow suite', startedAt: 10, endedAt: 200, tools: 6,
+      // a.ts is counted once; one file of the first part was never listed.
+      files: { count: 4, additions: 15, deletions: 2, paths: [
+        { path: 'a.ts', additions: 8, deletions: 1 }, { path: 'b.ts', additions: 4, deletions: 1 }, { path: 'c.ts', additions: 3, deletions: 0 },
+      ] },
+      checks: [{ label: 'tests', status: 'passed' }, { label: 'typecheck', status: 'passed' }, { label: 'e2e', status: 'failed' }],
+      prs: [{ repo: 'acme/app', number: 7, relation: 'created' }, { repo: 'acme/app', number: 8, relation: 'commented' }],
+      tiles: [{ id: 'w-1', title: 'Mock', kind: 'canvas' }],
+      screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 5 }],
+      asks: [{ key: 'k1', question: 'Ship it?' }, { key: 'k2', question: 'Retry the flake?' }],
+    })
+  })
+
+  it('returns the same object for the same parts, and a lone record as itself', () => {
+    expect(mergeTurnRecords([first, second])).toBe(mergeTurnRecords([first, second]))
+    expect(mergeTurnRecords([second])).toBe(second)
   })
 })

@@ -62,16 +62,19 @@ export const TurnCard = memo(function TurnCard({ record, cwd }: { record: TurnRe
     if (window.getSelection()?.toString()) return
     toggle()
   }
+  const head = <>
+    <span className="chat-turn-card-dot" aria-hidden="true" />
+    <span className="chat-turn-card-outcome">{record.outcome}</span>
+    {meta ? <span className="chat-turn-card-meta">{meta}</span> : null}
+    {expandable ? <ChevronRight className="chat-turn-card-chevron" aria-hidden="true" /> : null}
+  </>
   const label = record.kind === 'needs_you' ? 'Waiting on you' : record.kind === 'stalled' ? 'Stopped' : 'Done'
   return (
     <section className={cn('chat-turn-card', `is-${record.kind}`, open && 'is-open', expandable && 'is-expandable')} aria-label={`Turn recap: ${record.outcome}`}
       data-turn-key={record.turnKey} onClick={onCardClick}>
-      <button type="button" className="chat-turn-card-head" aria-expanded={expandable ? open : undefined} onClick={toggle} title={label}>
-        <span className="chat-turn-card-dot" aria-hidden="true" />
-        <span className="chat-turn-card-outcome">{record.outcome}</span>
-        {meta ? <span className="chat-turn-card-meta">{meta}</span> : null}
-        {expandable ? <ChevronRight className="chat-turn-card-chevron" aria-hidden="true" /> : null}
-      </button>
+      {expandable ? (
+        <button type="button" className="chat-turn-card-head" aria-expanded={open} onClick={toggle} title={label}>{head}</button>
+      ) : <div className="chat-turn-card-head" title={label}>{head}</div>}
       <TurnChips record={record} groupPrsOver={GROUP_PRS_OVER} onOpenPrs={() => setOpen(true)}
         onOpenPr={actions.onOpenPr} onOpenFiles={actions.onOpenChanges} onOpenTile={actions.onOpenTile} onShowAsks={actions.onShowAsks}
         folders={actions.folders} onOpenScreenshot={actions.onOpenScreenshot} />
@@ -81,6 +84,15 @@ export const TurnCard = memo(function TurnCard({ record, cwd }: { record: TurnRe
           {paths.length ? (
             <ul aria-label="Files changed">
               {paths.map((file) => {
+                // A path clipped to its tail (`…/chat/chat.css`) no longer names a real file, so it opens nothing.
+                if (file.path.startsWith('…')) {
+                  return (
+                    <li key={file.path} className="chat-turn-card-file">
+                      <span className="chat-turn-card-path" title={file.path}>{file.path}</span>
+                      <ins>+{file.additions}</ins><del>−{file.deletions}</del>
+                    </li>
+                  )
+                }
                 const path = file.path.startsWith('/') || !cwd ? file.path : `${cwd.replace(/\/$/, '')}/${file.path}`
                 return (
                   <li key={file.path} className="chat-turn-card-file">

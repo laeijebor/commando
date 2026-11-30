@@ -1,6 +1,6 @@
 import type { ChatItem } from '../../shared/agent-chat'
 import type { QuietTimelineRow } from '../../shared/chat-timeline'
-import type { TurnRecord } from '../../shared/turn-recap'
+import type { TurnRecord, TurnRecordFile } from '../../shared/turn-recap'
 
 /**
  * The records of the chat's current conversation, as Details shows them: a record names the
@@ -15,16 +15,17 @@ export function conversationRecords(records: readonly TurnRecord[] | undefined, 
 }
 
 /**
- * Where each turn record's card goes in a chat timeline.
+ * Which chat turn each record recaps, one (merged) record per turn.
  *
- * A chat pane's record is keyed by the daemon's turn (working → done), which ends at the
- * done run's `settledAt` (`endedAt`); the daemon gathers its details from the main-agent
- * items created after the previous record ended. A chat turn (`turnId`) starts with the
- * user's message, so a record recaps the newest chat turn that had started by the time
- * the record ended. Turns older than the record history, or whose record hasn't arrived,
- * match nothing; a turn still running never shows a card.
+ * A chat record names the chat turn its work ended in (`turnId`), which survives a host
+ * resume; a record naming a turn that isn't loaded has no card. Older records without one
+ * go by time: a chat pane's record ends at the done run's `settledAt`, so it recaps the newest
+ * main-agent turn that had started by then. The agent can finish, then work again in the same
+ * turn without a new message (a background job or subagent waking it); those records merge
+ * into one card, which stays up while the turn works again. A turn that has never finished
+ * has no record, so no card.
  */
-export function recordsByChatTurn(items: readonly ChatItem[], records: readonly TurnRecord[] | undefined, working: boolean): Map<string, TurnRecord> {
+export function recordsByChatTurn(items: readonly ChatItem[], records: readonly TurnRecord[] | undefined): Map<string, TurnRecord> {
   const matched = new Map<string, TurnRecord>()
   if (!records?.length) return matched
   // Main-agent turns in the order they started. A card the timeline synthesises for a
@@ -36,14 +37,76 @@ export function recordsByChatTurn(items: readonly ChatItem[], records: readonly 
     if (start === undefined || item.createdAt < start) starts.set(item.turnId, item.createdAt)
   }
   const newestFirst = [...starts].sort((left, right) => right[1] - left[1])
+  const byTurn = new Map<string, TurnRecord[]>()
   for (const record of [...records].sort((left, right) => left.endedAt - right.endedAt)) {
-    const turn = newestFirst.find(([, start]) => start <= record.endedAt)
-    // Two records can end in one chat turn (work resumed without a new message); the newer one wins.
-    if (turn) matched.set(turn[0], record)
+    const turnId = record.turnId !== undefined
+      ? starts.has(record.turnId) ? record.turnId : undefined
+      : newestFirst.find(([, start]) => start <= record.endedAt)?.[0]
+    if (turnId !== undefined) byTurn.set(turnId, [...byTurn.get(turnId) ?? [], record])
   }
-  // A record that ended inside the running turn is still its own: it waits there, unshown, rather than land on an earlier turn.
-  if (working && newestFirst[0]) matched.delete(newestFirst[0][0])
+  for (const [turnId, parts] of byTurn) matched.set(turnId, mergeTurnRecords(parts))
   return matched
+}
+
+/** Merged cards by their newest part, so an unchanged turn keeps the same object (and its memoised card skips). */
+const merges = new WeakMap<TurnRecord, { parts: readonly TurnRecord[]; merged: TurnRecord }>()
+
+/**
+ * One record for a turn the agent finished more than once, oldest part first. Each part
+ * holds only its own stretch of work, so counts add up; lists join, a check keeps its latest
+ * state, and the newest outcome leads. The oldest part's key stays the card's key.
+ */
+export function mergeTurnRecords(parts: readonly TurnRecord[]): TurnRecord {
+  if (parts.length === 1) return parts[0]!
+  const newest = parts.at(-1)!
+  const cached = merges.get(newest)
+  if (cached && cached.parts.length === parts.length && cached.parts.every((part, index) => part === parts[index])) return cached.merged
+  const oldest = parts[0]!
+  const paths = new Map<string, TurnRecordFile>()
+  let files: TurnRecord['files'], unlisted = 0
+  for (const part of parts) {
+    if (!part.files) continue
+    files = { count: 0, additions: (files?.additions ?? 0) + part.files.additions, deletions: (files?.deletions ?? 0) + part.files.deletions }
+    unlisted += part.files.count - (part.files.paths?.length ?? 0)
+    for (const file of part.files.paths ?? []) {
+      const seen = paths.get(file.path)
+      paths.set(file.path, { path: file.path, additions: (seen?.additions ?? 0) + file.additions, deletions: (seen?.deletions ?? 0) + file.deletions })
+    }
+  }
+  if (files) files = { ...files, count: paths.size + unlisted, ...(paths.size ? { paths: [...paths.values()] } : {}) }
+  const union = <T>(list: (part: TurnRecord) => readonly T[] | undefined, key: (value: T) => string, combine = (_older: T, newer: T) => newer) => {
+    const values = new Map<string, T>()
+    for (const part of parts) for (const value of list(part) ?? []) {
+      const seen = values.get(key(value))
+      values.set(key(value), seen === undefined ? value : combine(seen, value))
+    }
+    return values.size ? [...values.values()] : undefined
+  }
+  const tools = parts.reduce((total, part) => total + (part.tools ?? 0), 0)
+  const starts = parts.flatMap((part) => part.startedAt === undefined ? [] : [part.startedAt])
+  const checks = union((part) => part.checks, (check) => check.label)
+  const prs = union((part) => part.prs, (pr) => `${pr.repo.toLowerCase()}#${pr.number}`, (older, newer) => older.relation === 'created' ? older : newer)
+  const tiles = union((part) => part.tiles, (tile) => tile.id)
+  const screenshots = union((part) => part.screenshots, (folder) => folder.folderId)
+  const asks = union((part) => part.asks, (ask) => ask.key)
+  const prompt = parts.find((part) => part.prompt)?.prompt
+  const { files: _files, tools: _tools, checks: _checks, prs: _prs, tiles: _tiles, screenshots: _screenshots, asks: _asks, prompt: _prompt, startedAt: _startedAt, ...identity } = newest
+  const merged: TurnRecord = {
+    ...identity,
+    turnKey: oldest.turnKey,
+    endedAt: Math.max(...parts.map((part) => part.endedAt)),
+    ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(tools ? { tools } : {}),
+    ...(files ? { files } : {}),
+    ...(checks ? { checks } : {}),
+    ...(prs ? { prs } : {}),
+    ...(tiles ? { tiles } : {}),
+    ...(screenshots ? { screenshots } : {}),
+    ...(asks ? { asks } : {}),
+  }
+  merges.set(newest, { parts: [...parts], merged })
+  return merged
 }
 
 /**

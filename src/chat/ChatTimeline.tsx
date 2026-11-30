@@ -1,4 +1,4 @@
-import { Fragment, Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ArrowDown, ChevronRight, CircleAlert, Diamond, FilePen, Info, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquareShare, Search, ShieldCheck, ShieldX, SquareTerminal, Wrench, Rabbit } from 'lucide-react'
@@ -592,8 +592,8 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
     if (last >= 0) markersByRow.set(last, [...(markersByRow.get(last) ?? []), marker])
   }
   // Cards sit outside the rows too, so a record arriving re-renders only its card.
-  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords, working)),
-    [rows, items, turnRecords, working, scope])
+  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords)),
+    [rows, items, turnRecords, scope])
   const cardActions = useTurnCardActions({ onOpenPr, onOpenTile, onShowAsks, onResourceAction, ...turnCardActions })
   const live = rows.some((row) => (row.kind === 'subagents' || row.kind === 'activity') && row.live)
   const now = useNow(live)
@@ -686,15 +686,19 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
             <TurnCardActionsContext value={cardActions}>
               {rows.length === 0 && !header ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">{emptyText ?? `Ask ${providerLabel({ provider })} anything about this folder.`}</div>
-              ) : rows.map((row, index) => <Fragment key={row.id}>
-                <div className="chat-message-row">
-                  {row.kind === 'user' && row.item.id === userMessageCard?.itemId
-                    ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
-                    : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
-                </div>
-                {markersByRow.get(index)?.map((marker) => <button key={marker.id} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>)}
-                {cardsByRow.has(index) ? <TurnCard record={cardsByRow.get(index)!} cwd={cwd} /> : null}
-              </Fragment>)}
+              ) : rows.flatMap((row, index) => {
+                // One flat keyed list, so a card whose turn grows a row moves without remounting (and keeps its expanded state).
+                const card = cardsByRow.get(index)
+                return [
+                  <div key={row.id} className="chat-message-row">
+                    {row.kind === 'user' && row.item.id === userMessageCard?.itemId
+                      ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
+                      : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
+                  </div>,
+                  ...(markersByRow.get(index) ?? []).map((marker) => <button key={`aside-marker:${marker.id}`} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>),
+                  ...(card ? [<TurnCard key={`turn-card:${card.turnKey}`} record={card} cwd={cwd} />] : []),
+                ]
+              })}
             </TurnCardActionsContext>
             </TimelineContext>
             </CommandoUiActionsContext>
