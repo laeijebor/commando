@@ -111,3 +111,10 @@ it('describes resources the way the desktop cards do', () => {
   expect(resourceMeta(PAGE, 3_600_000)).toBe('2.0 KB · 1h ago')
   expect(resourceMeta(GONE)).toBe('Not found')
 })
+
+it('ignores a resource whose ref can’t be encoded, rather than failing the reply', async () => {
+  const broken: ChatReplyResource = { ref: 'bad\uD800.html', path: '/Users/me/dev/app/bad.html', kind: 'file' }
+  await renderReply('See [the page](docs/mock.html) and [odd](odd.html).', { resources: [broken, PAGE] })
+  expect(screen.getAllByTestId('chat-resource-chip')).toHaveLength(1)
+  expect(screen.getByText('odd')).toBeTruthy()
+})
