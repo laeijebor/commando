@@ -231,16 +231,47 @@ describe('turn records', () => {
     expect(records(store, 'commander')).toEqual([])
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('targetId=target'), expect.any(Error))
   })
-  it('loads older state files without records and drops records that fail validation', async () => {
+  it('starts without a records file and drops records that fail validation', async () => {
     const s = await setup()
-    const good = { targetId: 'target', paneId: '%1', turnKey: '5', outcome: 'Done', outcomeSource: 'model', kind: 'done', endedAt: 5 }
+    const good = { targetId: 'target', paneId: '%1', turnKey: '5', outcome: 'Done', outcomeSource: 'model', kind: 'done', endedAt: 5, agentSession: { provider: 'claude', id: 'session-aaaa' } }
     await writeFile(s.options.statePath, JSON.stringify({ briefs: [], launches: [] }))
     const legacy = new TurnBriefs(s.options); await legacy.load()
     expect(records(legacy)).toEqual([])
-    await writeFile(s.options.statePath, JSON.stringify({ briefs: [], launches: [], records: {
+    await writeFile(s.options.statePath.replace(/\.json$/, '.records.json'), JSON.stringify({ records: {
       target: [good, { ...good, turnKey: '6', outcome: 'x'.repeat(161) }, { ...good, turnKey: '7', targetId: 'elsewhere' }],
     } }))
     const loaded = new TurnBriefs(s.options); await loaded.load()
     expect(records(loaded)).toEqual([good])
+  })
+  it('keeps records in their own file and coalesces a turn end and its model summary into one write', async () => {
+    const s = await setup(4310)
+    Object.assign(s.options, { recordsWriteDelayMs: 60_000 })
+    const store = new TurnBriefs(s.options); await store.load()
+    const recordsPath = s.options.statePath.replace(/\.json$/, '.records.json')
+    const turn = s.turn(1)
+    turn.status.agentSessionId = 'session-1234'
+    store.observe(s.turn(0, 'working')); store.observe(turn)
+    await vi.waitFor(() => expect(records(store)[0]?.outcomeSource).toBe('model'))
+    await vi.waitFor(() => expect((store as unknown as { running: boolean }).running).toBe(false))
+    // Both the fallback and the model outcome are still waiting for the one write.
+    await expect(readFile(recordsPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    await store.saved()
+    const saved = JSON.parse(await readFile(recordsPath, 'utf8'))
+    expect(saved.records.target).toEqual([expect.objectContaining({ outcome: 'Finished the fix', agentSession: { provider: 'claude', id: 'session-1234' } })])
+    expect(JSON.parse(await readFile(s.options.statePath, 'utf8'))).not.toHaveProperty('records')
+    const restarted = new TurnBriefs(s.options); await restarted.load()
+    expect(records(restarted)).toEqual(records(store))
+  })
+  it('keeps recording, and saved() resolving, after a listener throws', async () => {
+    const s = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.assign(s.options, { recordChanged: () => { throw new Error('listener') } })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1))
+    await expect(store.saved()).resolves.toBeUndefined()
+    store.observe(s.turn(1.5, 'working')); store.observe(s.turn(2))
+    await expect(store.saved()).resolves.toBeUndefined()
+    expect(records(store).map((record) => record.turnKey)).toEqual(['2', '1'])
+    expect(warn).toHaveBeenCalledWith('[commando] Could not publish turn record', expect.any(Error))
   })
 })

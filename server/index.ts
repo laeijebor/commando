@@ -2436,7 +2436,7 @@ async function main(): Promise<void> {
     return status.agentSessionId ? (await chatConversations.find('claude', status.agentSessionId))?.configDir : undefined
   }
   const turnBriefs = new TurnBriefs({
-    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, port,
+    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, recordsPath: `${sessionBriefs.statePath}.turn-records.json`, port,
     commanderTarget: () => commander.state().targetId,
     configDir: async (id) => { const pane = paneForId(id); return pane ? commanderConfigDir(pane) : undefined },
     changed: (brief) => {

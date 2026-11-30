@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { TURN_BRIEF_MAX_CHARS, type TurnBrief, type TurnBriefKind } from '../shared/commander.js'
 import type { AgentStatus } from '../shared/protocol.js'
 import {
-  boundTurnDetails, firstSentence, parseTurnRecord, TURN_RECORD_TARGETS, TURN_RECORDS_PER_TARGET,
+  boundTurnDetails, firstSentence, parseTurnRecord, turnAgentSession, TURN_RECORD_TARGETS, TURN_RECORDS_PER_TARGET,
   type TurnRecord, type TurnRecordDetails,
 } from '../shared/turn-recap.js'
 import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn } from './model-print.js'
@@ -12,6 +12,10 @@ import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn
 type Turn = { status: AgentStatus; targetId: string; title: string; chat: boolean; restored?: boolean; finalMessage?: string; configDir?: string }
 type Options = {
   statePath: string; port: number; commanderTarget: () => string | null
+  /** Turn records live apart from the briefs, so a turn end rewrites the small briefs file only. */
+  recordsPath?: string
+  /** How long record writes wait to coalesce (a turn end, then its model summary). */
+  recordsWriteDelayMs?: number
   changed: (brief: TurnBrief) => void; env?: NodeJS.ProcessEnv; now?: () => number
   /** What a finished turn touched since `since` (the previous turn's end, else when this one started). */
   details?: (turn: Turn, since: number | undefined) => TurnRecordDetails | Promise<TurnRecordDetails>
@@ -47,6 +51,8 @@ export class TurnBriefs {
   private timer?: ReturnType<typeof setInterval>
   private writes: Promise<void> = Promise.resolve()
   private recording: Promise<void> = Promise.resolve()
+  private recordWrites: Promise<void> = Promise.resolve()
+  private recordsTimer?: ReturnType<typeof setTimeout>
   private failures = 0
   private pausedUntil = 0
   private readonly loggedAt = new Map<string, number>()
@@ -67,8 +73,14 @@ export class TurnBriefs {
           && parseTurnBrief(JSON.stringify({ brief: brief.text, kind: brief.kind }))) this.briefs.set(brief.targetId, brief)
       }
       this.launches = (Array.isArray(value.launches) ? value.launches : []).filter((n: unknown) => typeof n === 'number' && Number.isFinite(n))
-      // Older state files have no records; a bad record is dropped rather than losing the history.
-      const records = value.records && typeof value.records === 'object' && !Array.isArray(value.records) ? value.records as Record<string, unknown> : {}
+    } catch (error) {
+      this.briefs.clear(); this.launches = []
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[commando] Could not load turn briefs from ${this.options.statePath}`, error)
+    }
+    try {
+      const value = JSON.parse(await readFile(this.recordsPath(), 'utf8'))
+      // A bad record is dropped rather than losing the history.
+      const records = value?.records && typeof value.records === 'object' && !Array.isArray(value.records) ? value.records as Record<string, unknown> : {}
       for (const [targetId, list] of Object.entries(records).slice(-TURN_RECORD_TARGETS)) {
         const parsed = (Array.isArray(list) ? list : []).map(parseTurnRecord)
           .filter((record): record is TurnRecord => record?.targetId === targetId)
@@ -76,16 +88,20 @@ export class TurnBriefs {
         if (parsed.length) this.records.set(targetId, parsed)
       }
     } catch (error) {
-      this.briefs.clear(); this.launches = []; this.records.clear()
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[commando] Could not load turn briefs from ${this.options.statePath}`, error)
+      this.records.clear()
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[commando] Could not load turn records from ${this.recordsPath()}`, error)
     }
   }
+  private recordsPath(): string { return this.options.recordsPath ?? this.options.statePath.replace(/(\.json)?$/, '.records.json') }
   start(): void {
     if (this.timer) return
     this.timer = setInterval(() => { void this.tick() }, 30_000)
     this.timer.unref()
   }
-  stop(): void { this.stopped = true; clearInterval(this.timer); this.controller?.abort() }
+  stop(): void {
+    this.stopped = true; clearInterval(this.timer); this.controller?.abort()
+    if (this.recordsTimer) void this.flushRecords()
+  }
   remove(paneId: string): void {
     for (const [target, status] of this.previous) if (status.paneId === paneId) { this.previous.delete(target); this.jobs.delete(target); this.workingAt.delete(target); this.startedAt.delete(target); this.endedAt.delete(target) }
   }
@@ -129,6 +145,7 @@ export class TurnBriefs {
     this.endedAt.set(targetId, endedAt)
     // A chat's details name the full message; a terminal hook only has the intent line.
     const prompt = turn.status.details?.intent
+    const agentSession = turnAgentSession(turn.status.provider, turn.status.agentSessionId)
     const task = (async () => {
       let details: TurnRecordDetails = {}
       try { details = await this.options.details?.(turn, since) ?? {} }
@@ -139,10 +156,12 @@ export class TurnBriefs {
       this.putRecord({
         targetId, paneId: brief.paneId, turnKey, outcome: latest.text, outcomeSource: latest.source, kind: latest.kind,
         ...(startedAt !== undefined && startedAt <= endedAt ? { startedAt } : {}), endedAt,
+        ...(agentSession ? { agentSession } : {}),
         ...boundTurnDetails({ ...(prompt ? { prompt } : {}), ...details }),
       })
     })()
-    this.recording = this.recording.then(() => task)
+    // Like `writes`: one failed turn must not leave saved() rejecting for good.
+    this.recording = this.recording.then(() => task).catch((error) => console.warn('[commando] Could not record turn', error))
   }
   private putRecord(record: TurnRecord): void {
     const list = [record, ...(this.records.get(record.targetId) ?? []).filter((candidate) => candidate.turnKey !== record.turnKey)]
@@ -150,8 +169,26 @@ export class TurnBriefs {
     this.records.delete(record.targetId)
     this.records.set(record.targetId, list)
     while (this.records.size > TURN_RECORD_TARGETS) this.records.delete(this.records.keys().next().value!)
-    void this.persist().catch((error) => console.warn('[commando] Could not save turn briefs', error))
-    this.options.recordChanged?.(record)
+    this.scheduleRecordsWrite()
+    try { this.options.recordChanged?.(record) }
+    catch (error) { console.warn('[commando] Could not publish turn record', error) }
+  }
+  /**
+   * One write per turn end in the common case: a Haiku summary usually lands within the delay,
+   * so the fallback and the model outcome share it. stop() and saved() flush early.
+   */
+  private scheduleRecordsWrite(): void {
+    if (this.recordsTimer) return
+    this.recordsTimer = setTimeout(() => { void this.flushRecords() }, this.options.recordsWriteDelayMs ?? 10_000)
+    this.recordsTimer.unref?.()
+  }
+  private flushRecords(): Promise<void> {
+    clearTimeout(this.recordsTimer); this.recordsTimer = undefined
+    const value = JSON.stringify({ records: Object.fromEntries(this.records) })
+    const path = this.recordsPath()
+    const operation = this.recordWrites.then(() => writeAtomically(path, value))
+    this.recordWrites = operation.catch((error) => console.warn('[commando] Could not save turn records', error))
+    return this.recordWrites
   }
   /** A model summary replaces its own turn's fallback outcome, even after newer turns ended. */
   private reviseRecord(targetId: string, turnKey: string, parsed: { text: string; kind: TurnBriefKind }): void {
@@ -223,15 +260,21 @@ export class TurnBriefs {
     } finally { this.running = false }
   }
   private persist(): Promise<void> {
-    const value = JSON.stringify({ briefs: this.values(), launches: this.launches, records: Object.fromEntries(this.records) })
-    const operation = this.writes.then(async () => {
-      await mkdir(dirname(this.options.statePath), { recursive: true, mode: 0o700 })
-      const tmp = `${this.options.statePath}.${randomUUID()}.tmp`
-      try { await writeFile(tmp, value, { mode: 0o600, flag: 'wx' }); await rename(tmp, this.options.statePath) }
-      finally { await rm(tmp, { force: true }) }
-    })
+    const value = JSON.stringify({ briefs: this.values(), launches: this.launches })
+    const operation = this.writes.then(() => writeAtomically(this.options.statePath, value))
     this.writes = operation.catch(() => {})
     return operation
   }
-  async saved(): Promise<void> { await this.recording; await this.writes }
+  async saved(): Promise<void> {
+    await this.recording
+    if (this.recordsTimer) await this.flushRecords()
+    await this.recordWrites; await this.writes
+  }
+}
+
+async function writeAtomically(path: string, value: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const tmp = `${path}.${randomUUID()}.tmp`
+  try { await writeFile(tmp, value, { mode: 0o600, flag: 'wx' }); await rename(tmp, path) }
+  finally { await rm(tmp, { force: true }) }
 }
