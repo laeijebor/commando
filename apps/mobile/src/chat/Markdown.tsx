@@ -10,6 +10,7 @@ import { CodeBlock } from './CodeBlock'
 import { CommandoUiFence } from './CommandoUi'
 import { MermaidFence, PrDiagramFence } from './DiagramBlock'
 import { ReplyContext } from './replyContext'
+import { RenderBoundary } from './RenderBoundary'
 import { ReplyImage } from './ReplyImage'
 import { deckOf, ResourceCardList, ResourceChip } from './ResourceChip'
 import { RichLinkCardList, RichLinkChip } from './RichLinks'
@@ -113,13 +114,15 @@ function block(token: Token, theme: Theme, base: TextStyle, key: string, complet
   }
 }
 
-/** A fenced block: a commando-ui block, a diagram, or code. */
+/** A fenced block: a commando-ui block, a diagram, or code. A block that fails to draw shows its source. */
 function Fence({ code, lang }: { code: string; lang?: string | undefined }): React.JSX.Element {
   const language = lang?.trim().split(/\s+/)[0]?.toLowerCase()
-  if (language === COMMANDO_UI_FENCE) return <CommandoUiFence source={code.trimEnd()} />
-  if (language === 'pr-diagram') return <PrDiagramFence source={code} />
-  if (language === 'mermaid') return <MermaidFence source={code.trimEnd()} />
-  return <CodeBlock code={code} lang={lang} />
+  const plain = <CodeBlock code={code} lang={lang} />
+  const rich = language === COMMANDO_UI_FENCE ? <CommandoUiFence source={code.trimEnd()} />
+    : language === 'pr-diagram' ? <PrDiagramFence source={code} />
+    : language === 'mermaid' ? <MermaidFence source={code.trimEnd()} />
+    : null
+  return rich ? <RenderBoundary fallback={plain} resetKey={code} what={`A ${language} block`}>{rich}</RenderBoundary> : plain
 }
 
 type ListLead = { lead: Tokens.Link | Tokens.Codespan; rest: Token[]; more: Token[] }
@@ -170,18 +173,8 @@ function MarkdownList({ list, theme, base, listKey, completed, showImages }: { l
     if (!text && !lead.more.length) return undefined
     return <View style={styles.descriptionBlock}>{text}{blocks(lead.more, theme, { ...base, fontSize: 13.5, lineHeight: 19 }, `${listKey}.${index}.m`, completed, showImages)}</View>
   }
-  if (leads.every((lead) => lead !== undefined)) {
-    const found = leads.map((lead) => resourceFor(resources, lead.lead))
-    if ((found.length >= 2 || (found.length === 1 && found[0] && deckOf(found[0]))) && found.every((resource) => resource !== undefined)) {
-      return <ResourceCardList cwd={cwd} rows={found.map((resource, index) => ({ resource, description: description(leads[index]!, index) }))} />
-    }
-    const links = leads.map((lead) => (lead.lead.type === 'link' ? parseRichLink(lead.lead.href) : null))
-    if (links.length >= 2 && links.every((link): link is RichLink => link !== null)) {
-      return <RichLinkCardList rows={links.map((link, index) => ({ link, label: plain((leads[index]!.lead as Tokens.Link).tokens), description: description(leads[index]!, index) }))} />
-    }
-  }
   const start = typeof list.start === 'number' ? list.start : 1
-  return (
+  const plainList = (
     <View style={styles.list}>
       {list.items.map((item, index) => (
         <View key={`${listKey}.${index}`} style={styles.listItem}>
@@ -193,6 +186,18 @@ function MarkdownList({ list, theme, base, listKey, completed, showImages }: { l
       ))}
     </View>
   )
+  const cards = (node: ReactNode) => <RenderBoundary fallback={plainList} resetKey={list.raw} what="A card list">{node}</RenderBoundary>
+  if (leads.every((lead) => lead !== undefined)) {
+    const found = leads.map((lead) => resourceFor(resources, lead.lead))
+    if ((found.length >= 2 || (found.length === 1 && found[0] && deckOf(found[0]))) && found.every((resource) => resource !== undefined)) {
+      return cards(<ResourceCardList cwd={cwd} rows={found.map((resource, index) => ({ resource, description: description(leads[index]!, index) }))} />)
+    }
+    const links = leads.map((lead) => (lead.lead.type === 'link' ? parseRichLink(lead.lead.href) : null))
+    if (links.length >= 2 && links.every((link): link is RichLink => link !== null)) {
+      return cards(<RichLinkCardList rows={links.map((link, index) => ({ link, label: plain((leads[index]!.lead as Tokens.Link).tokens), description: description(leads[index]!, index) }))} />)
+    }
+  }
+  return plainList
 }
 
 /** A paragraph holding images: its text in runs, each image on its own line at the reply's width (a native image can't sit in text). */
@@ -223,7 +228,11 @@ function withImages(tokens: readonly Token[], theme: Theme, base: TextStyle, key
     }
     flush()
     const image = part as Tokens.Image
-    nodes.push(<ReplyImage key={`${key}.i${nodes.length}`} src={image.href} alt={image.text} />)
+    nodes.push(
+      <RenderBoundary key={`${key}.i${nodes.length}`} fallback={<Text selectable style={[base, { color: theme.muted }]}>{image.text || image.href}</Text>} resetKey={image.href} what="A reply image">
+        <ReplyImage src={image.href} alt={image.text} />
+      </RenderBoundary>,
+    )
   }
   flush()
   return nodes
@@ -266,11 +275,18 @@ function inline(tokens: readonly Token[], theme: Theme, key: string, completed =
         return <Text key={id} style={styles.em}>{inline((token as Tokens.Em).tokens, theme, id, completed, chips)}</Text>
       case 'del':
         return <Text key={id} style={completed ? undefined : styles.del}>{inline((token as Tokens.Del).tokens, theme, id, completed, chips)}</Text>
-      case 'codespan':
-        return <CodeSpan key={id} token={token as Tokens.Codespan} theme={theme} completed={completed} chips={chips} />
+      case 'codespan': {
+        const code = token as Tokens.Codespan
+        const shown = <Text style={[styles.codespan, { color: completed ? theme.muted : theme.text, backgroundColor: theme.surfaceSoft }]}>{decode(code.text)}</Text>
+        return chips
+          ? <RenderBoundary key={id} fallback={shown} what="A path chip"><CodeSpan token={code} theme={theme} completed={completed} chips /></RenderBoundary>
+          : <Text key={id}>{shown}</Text>
+      }
       case 'link':
         // A link inside a link can't be tapped apart; it stays the outer link's text.
-        return chips ? <InlineLink key={id} token={token as Tokens.Link} theme={theme} id={id} completed={completed} /> : <Text key={id}>{inline((token as Tokens.Link).tokens, theme, id, completed, false)}</Text>
+        return chips
+          ? <RenderBoundary key={id} fallback={<Text style={{ color: theme.accent }}>{plain((token as Tokens.Link).tokens) || (token as Tokens.Link).href}</Text>} what="A link chip"><InlineLink token={token as Tokens.Link} theme={theme} id={id} completed={completed} /></RenderBoundary>
+          : <Text key={id}>{inline((token as Tokens.Link).tokens, theme, id, completed, false)}</Text>
       case 'image':
         // Outside a reply, or inside a link or table cell, an image's alt text stands in for it.
         return (token as Tokens.Image).text ? <Text key={id} style={{ color: theme.muted }}>{(token as Tokens.Image).text}</Text> : null
