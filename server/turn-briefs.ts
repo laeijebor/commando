@@ -7,8 +7,15 @@ import {
   boundTurnDetails, firstSentence, parseTurnRecord, turnAgentSession, TURN_RECORD_TARGETS, TURN_RECORDS_PER_TARGET,
   type TurnRecord, type TurnRecordDetails,
 } from '../shared/turn-recap.js'
+import type { ChatItem } from '../shared/agent-chat.js'
+import { chatTurnId } from './turn-recap-details.js'
 import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn } from './model-print.js'
 
+/**
+ * A finished turn's bounds. `items` is the chat timeline as it was when the turn ended;
+ * `previousTurnId` is the chat turn the previous record ended in.
+ */
+export type TurnWindow = { since: number | undefined; until: number; previousTurnId: string | undefined; items: readonly ChatItem[] | undefined }
 type Turn = { status: AgentStatus; targetId: string; title: string; chat: boolean; restored?: boolean; finalMessage?: string; configDir?: string }
 type Options = {
   statePath: string; port: number; commanderTarget: () => string | null
@@ -17,8 +24,10 @@ type Options = {
   /** How long record writes wait to coalesce (a turn end, then its model summary). */
   recordsWriteDelayMs?: number
   changed: (brief: TurnBrief) => void; env?: NodeJS.ProcessEnv; now?: () => number
-  /** What a finished turn touched since `since` (the previous turn's end, else when this one started). */
-  details?: (turn: Turn, since: number | undefined, previousTurnId: string | undefined) => TurnRecordDetails | Promise<TurnRecordDetails>
+  /** A chat pane's timeline, read when its turn ends so later turns can't leak into the record. */
+  chatItems?: (turn: Turn) => readonly ChatItem[] | undefined
+  /** What a finished turn touched in its window: after `since` (the previous turn's end, else when this one started) and by `until`. */
+  details?: (turn: Turn, window: TurnWindow) => TurnRecordDetails | Promise<TurnRecordDetails>
   recordChanged?: (record: TurnRecord) => void
   spawn?: ModelPrintSpawn; resolveExecutable?: typeof resolveModelExecutable
   configDir?: (paneId: string) => Promise<string | undefined>
@@ -43,6 +52,8 @@ export class TurnBriefs {
   /** When each target's current turn started working, and when its last turn ended. */
   private readonly startedAt = new Map<string, number>()
   private readonly endedAt = new Map<string, number>()
+  /** The chat turn each target's last turn ended in, known as soon as it ends (undefined when unstable). */
+  private readonly turnIds = new Map<string, string | undefined>()
   private readonly jobs = new Map<string, { turn: Turn; brief: TurnBrief }>()
   private launches: number[] = []
   private running = false
@@ -103,7 +114,7 @@ export class TurnBriefs {
     if (this.recordsTimer) void this.flushRecords()
   }
   remove(paneId: string): void {
-    for (const [target, status] of this.previous) if (status.paneId === paneId) { this.previous.delete(target); this.jobs.delete(target); this.workingAt.delete(target); this.startedAt.delete(target); this.endedAt.delete(target) }
+    for (const [target, status] of this.previous) if (status.paneId === paneId) { this.previous.delete(target); this.jobs.delete(target); this.workingAt.delete(target); this.startedAt.delete(target); this.endedAt.delete(target); this.turnIds.delete(target) }
   }
   observe(turn: Turn): void {
     const { status, targetId } = turn
@@ -141,7 +152,11 @@ export class TurnBriefs {
     const { targetId, endedAt, turnKey } = brief
     const startedAt = this.startedAt.get(targetId)
     const since = this.endedAt.get(targetId) ?? this.records.get(targetId)?.[0]?.endedAt ?? startedAt
-    const previous = this.recording
+    // Everything that bounds the record is read now: gathering is async, and the next turn may already be running.
+    const items = turn.chat ? this.options.chatItems?.(turn)?.slice() : undefined
+    const turnId = chatTurnId(turn.status.provider, items, endedAt)
+    const previousTurnId = this.turnIds.has(targetId) ? this.turnIds.get(targetId) : this.records.get(targetId)?.[0]?.turnId
+    this.turnIds.set(targetId, turnId)
     this.startedAt.delete(targetId)
     this.endedAt.set(targetId, endedAt)
     // A chat's details name the full message; a terminal hook only has the intent line.
@@ -149,11 +164,7 @@ export class TurnBriefs {
     const agentSession = turnAgentSession(turn.status.provider, turn.status.agentSessionId)
     const task = (async () => {
       let details: TurnRecordDetails = {}
-      // A chat's previous turn, by id, bounds this one even after the host rebuilt its history;
-      // it is known once the previous record is in.
-      await previous
-      const previousTurnId = this.records.get(targetId)?.[0]?.turnId
-      try { details = await this.options.details?.(turn, since, previousTurnId) ?? {} }
+      try { details = await this.options.details?.(turn, { since, until: endedAt, previousTurnId, items }) ?? {} }
       catch (error) { console.warn(`[commando] Could not gather turn recap details targetId=${targetId}`, error) }
       if (this.stopped) return
       // The model summary may have landed while the details were gathered.
@@ -162,7 +173,7 @@ export class TurnBriefs {
         targetId, paneId: brief.paneId, turnKey, outcome: latest.text, outcomeSource: latest.source, kind: latest.kind,
         ...(startedAt !== undefined && startedAt <= endedAt ? { startedAt } : {}), endedAt,
         ...(agentSession ? { agentSession } : {}),
-        ...boundTurnDetails({ ...(prompt ? { prompt } : {}), ...details }),
+        ...boundTurnDetails({ ...(prompt ? { prompt } : {}), ...details, ...(turnId ? { turnId } : {}) }),
       })
     })()
     // Like `writes`: one failed turn must not leave saved() rejecting for good.

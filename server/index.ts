@@ -2443,9 +2443,9 @@ async function main(): Promise<void> {
       broadcast({ type: 'turn_brief', brief })
       void commanderStalls.check().catch(commanderError)
     },
-    details: async (turn, since, previousTurnId) => gatherTurnDetails({
-      status: turn.status, since, previousTurnId,
-      items: turn.chat ? agentHosts.items(turn.status.paneId) : undefined,
+    chatItems: (turn) => agentHosts.items(turn.status.paneId),
+    details: async (turn, { since, until, previousTurnId, items }) => gatherTurnDetails({
+      status: turn.status, since, until, previousTurnId, items,
       brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
       prs: await prs.paneRecords(turn.targetId).catch(() => []),
       webPanes: webPanes.list(),

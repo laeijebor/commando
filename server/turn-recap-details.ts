@@ -12,17 +12,46 @@ type Sources = {
   webPanes?: readonly WebPane[]
   /** Anything at or before this belongs to an earlier turn. */
   since: number | undefined
+  /** When the turn ended; a chat item created after it belongs to a later turn. */
+  until?: number | undefined
   /** The chat turn the previous record ended in; chat items after it are this turn's, whatever their times. */
   previousTurnId?: string | undefined
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * A chat turn id that names the same turn after a resumed host replays the history, or
+ * undefined for one that doesn't, whose records then go by time:
+ * - Claude (and DeepSeek, which runs on it) use `turn-<uuid>` with the transcript entry's uuid, live and replayed;
+ * - Codex and Muse use their servers' own turn ids both ways (not the placeholder before the first turn);
+ * - Cursor counts `turn-N` live but replays `history-N`, and the count restarts with the host.
+ */
+export function stableChatTurnId(provider: string, turnId: string | undefined): string | undefined {
+  if (!turnId) return undefined
+  switch (provider) {
+    case 'claude': case 'deepseek': return turnId.startsWith('turn-') && UUID.test(turnId.slice(5)) ? turnId : undefined
+    case 'codex': return turnId === 'codex-start' ? undefined : turnId
+    case 'muse': return turnId === 'muse-start' ? undefined : turnId
+    default: return undefined
+  }
+}
+
+/** The main-agent chat items that existed when a turn ended. */
+function mainItems(items: readonly ChatItem[] | undefined, until: number | undefined): ChatItem[] {
+  return (items ?? []).filter((item) => !item.parentToolUseId && (until === undefined || item.createdAt <= until))
+}
+
+/** The chat turn a finished turn's work ended in, when the provider's ids survive a resume. */
+export function chatTurnId(provider: string, items: readonly ChatItem[] | undefined, until: number | undefined): string | undefined {
+  return stableChatTurnId(provider, mainItems(items, until).at(-1)?.turnId)
+}
+
 /** What a finished turn touched, from the state the daemon already holds when it ends. */
-export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [], since, previousTurnId }: Sources): TurnRecordDetails {
+export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [], since, until, previousTurnId }: Sources): TurnRecordDetails {
   const inTurn = (at: number | undefined) => at !== undefined && (since === undefined || at > since)
   const paneId = status.paneId
-  const main = (items ?? []).filter((item) => !item.parentToolUseId)
-  const own = ownChatItems(main, inTurn, previousTurnId)
-  const turnId = main.at(-1)?.turnId
+  const own = ownChatItems(mainItems(items, until), inTurn, previousTurnId)
   const prompt = [...own].reverse().find((item) => item.kind === 'user_message')
   const byPath = new Map<string, TurnRecordFile>()
   for (const item of own) {
@@ -57,7 +86,6 @@ export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [
     ...(tiles.length ? { tiles } : {}),
     ...(screenshots.length ? { screenshots } : {}),
     ...(asks.length ? { asks } : {}),
-    ...(turnId ? { turnId } : {}),
   }
 }
 

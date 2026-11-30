@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../shared/agent-chat.js'
 import type { AgentStatus, WebPane } from '../shared/protocol.js'
-import { gatherTurnDetails } from './turn-recap-details.js'
+import { chatTurnId, gatherTurnDetails, stableChatTurnId } from './turn-recap-details.js'
 
 const status = (details?: Partial<AgentStatus['details']>): AgentStatus => ({
   paneId: '%4', provider: 'claude', status: 'done', summary: '', source: 'hook', confidence: 'high', reason: '', updatedAt: 100,
@@ -32,7 +32,7 @@ describe('gatherTurnDetails', () => {
       item({ kind: 'command', toolUseId: 'e', command: 'npm test' }, 65),
     ]
     expect(gatherTurnDetails({ since: 50, status: status(), items })).toEqual({
-      prompt: 'Make the cards wrap', tools: 4, turnId: 't',
+      prompt: 'Make the cards wrap', tools: 4,
       files: { count: 1, additions: 6, deletions: 1, paths: [{ path: 'src/card.tsx', additions: 6, deletions: 1 }] },
     })
   })
@@ -46,7 +46,7 @@ describe('gatherTurnDetails', () => {
       rebuilt({ kind: 'file_change', toolUseId: 'a', toolName: 'Edit', path: 'src/card.tsx', additions: 4, deletions: 1 }, 'turn-2', 'f2'),
     ]
     expect(gatherTurnDetails({ since: 100, previousTurnId: 'turn-1', status: status(), items })).toEqual({
-      prompt: 'Make the cards wrap', tools: 1, turnId: 'turn-2',
+      prompt: 'Make the cards wrap', tools: 1,
       files: { count: 1, additions: 4, deletions: 1, paths: [{ path: 'src/card.tsx', additions: 4, deletions: 1 }] },
     })
     // Without the previous turn's id, times are all there is, and the history counts again.
@@ -59,7 +59,7 @@ describe('gatherTurnDetails', () => {
       // The background job woke the agent after the previous record ended at 30.
       { ...item({ kind: 'command', toolUseId: 'b', command: 'cat slow.log' }, 40), turnId: 'turn-1' },
     ] as ChatItem[]
-    expect(gatherTurnDetails({ since: 30, previousTurnId: 'turn-1', status: status(), items })).toEqual({ tools: 1, turnId: 'turn-1' })
+    expect(gatherTurnDetails({ since: 30, previousTurnId: 'turn-1', status: status(), items })).toEqual({ tools: 1 })
   })
   it('keeps the PRs, agent tiles, screenshots and asks of this turn only', () => {
     const details = gatherTurnDetails({
@@ -95,5 +95,42 @@ describe('gatherTurnDetails', () => {
       screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 3 }],
       asks: [{ key: 'next', question: 'Which next?' }],
     })
+  })
+})
+
+describe('chat turn ids', () => {
+  const uuid = 'turn-0b6c7f2e-1d1e-4c55-9a43-5d7e3c2b1a00'
+  it.each([
+    ['claude', uuid, uuid],
+    ['deepseek', uuid, uuid],
+    // Claude's fallback when an entry has no uuid is a time and a counter: not the same after a replay.
+    ['claude', 'turn-1700000000000-3', undefined],
+    ['codex', '019a6f1c-5d2e-7c3b-9a10-1b2c3d4e5f60', '019a6f1c-5d2e-7c3b-9a10-1b2c3d4e5f60'],
+    ['codex', 'codex-start', undefined],
+    ['muse', '0199a4b2-7c1d-7e2f-8a3b-4c5d6e7f8091', '0199a4b2-7c1d-7e2f-8a3b-4c5d6e7f8091'],
+    ['muse', 'muse-start', undefined],
+    ['cursor', 'turn-1', undefined],
+    ['cursor', 'history-1', undefined],
+    ['opencode', 'anything', undefined],
+  ])('%s %s → %s', (provider, turnId, expected) => expect(stableChatTurnId(provider, turnId)).toBe(expected))
+
+  it('takes the last main-agent item that existed when the turn ended', () => {
+    const items = [
+      { ...item({ kind: 'user_message', text: 'Ask' }, 10), turnId: uuid },
+      { ...item({ kind: 'command', toolUseId: 's', command: 'ls', parentToolUseId: 'agent' }, 15), turnId: 'turn-0b6c7f2e-1d1e-4c55-9a43-5d7e3c2b1a01' },
+      { ...item({ kind: 'user_message', text: 'Next ask' }, 30), turnId: 'turn-0b6c7f2e-1d1e-4c55-9a43-5d7e3c2b1a02' },
+    ] as ChatItem[]
+    expect(chatTurnId('claude', items, 20)).toBe(uuid)
+    expect(chatTurnId('cursor', items, 20)).toBeUndefined()
+  })
+
+  it('leaves out chat items created after the turn ended', () => {
+    const items = [
+      item({ kind: 'user_message', text: 'Make the cards wrap' }, 60),
+      item({ kind: 'command', toolUseId: 'a', command: 'npm test' }, 65),
+      item({ kind: 'user_message', text: 'Next turn' }, 80),
+      item({ kind: 'command', toolUseId: 'b', command: 'npm run e2e' }, 81),
+    ]
+    expect(gatherTurnDetails({ since: 50, until: 70, status: status(), items })).toEqual({ prompt: 'Make the cards wrap', tools: 1 })
   })
 })
