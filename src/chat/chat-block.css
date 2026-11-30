@@ -305,5 +305,35 @@ svg.chat-block-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ac
   line-height: 1.4;
 }
 .chat-review-composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-review-near {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--border-mid);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-soft);
+  font-size: 11.5px;
+}
+.chat-review-near > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-review-near b { color: var(--text); font-weight: 600; }
+.chat-review-near > button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.chat-review-near > button:hover { background: var(--surface-hover); color: var(--text); }
+.chat-review-near > button svg { width: 12px; height: 12px; }
 .chat-review-composer-bar { display: flex; align-items: center; gap: 4px; }
 .chat-review-hint { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }

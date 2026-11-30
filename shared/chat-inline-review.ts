@@ -3,11 +3,13 @@
  * in a chat reply, sent to the agent as one plain-text message.
  *
  *   Comments on Accounts.html (.redline/settings/Accounts.html):
- *   1. (at 42% across, 18% down, near "Connect") Make this button secondary
+ *   1. (at 42% across, 18% down, near the element labelled "Connect") Make this button secondary
  *   2. (at 70% across, 55% down) Too much padding here
  *
  * Any agent reads it as written. Commando parses it back from the transcript,
- * so the pins stay on the block as sent, across reloads.
+ * so the pins stay on the block as sent, across reloads. The quoted label is
+ * what the page reported under the pin, never the user's words, and the
+ * message says so.
  */
 
 /** What the comments are on: a name, and the file path, URL or diagram kind it came from. */
@@ -51,13 +53,13 @@ export function formatReviewMessage(target: ReviewTarget, pins: readonly ReviewP
   pins.slice(0, REVIEW_LIMITS.pins).forEach((pin, index) => {
     const near = nearText(pin.near)
     const [first = '', ...rest] = pin.note.slice(0, REVIEW_LIMITS.note).split('\n').map((line) => line.trim()).filter(Boolean)
-    lines.push(`${index + 1}. (at ${percent(pin.x)}% across, ${percent(pin.y)}% down${near ? `, near "${near}"` : ''}) ${first}`)
+    lines.push(`${index + 1}. (at ${percent(pin.x)}% across, ${percent(pin.y)}% down${near ? `, near the element labelled "${near}"` : ''}) ${first}`)
     for (const line of rest) lines.push(CONTINUATION + line)
   })
   return lines.join('\n')
 }
 
-const PIN_LINE = /^(\d+)\. \(at (\d{1,3})%(?: across)?, (\d{1,3})%(?: down)?(?:, near "([^"]*)")?\) (.*)$/
+const PIN_LINE = /^(\d+)\. \(at (\d{1,3})%(?: across)?, (\d{1,3})%(?: down)?(?:, near the element labelled "([^"]*)")?\) (.*)$/
 
 /** The pins of a message for this header, or undefined when the message isn't one. */
 export function parseReviewMessage(header: string, message: string): ReviewPin[] | undefined {

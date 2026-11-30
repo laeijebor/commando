@@ -34,7 +34,7 @@ describe('inline review message', () => {
       { x: 0.7, y: 0.554, note: '  Too much padding here  ' },
     ])).toBe([
       'Comments on Accounts.html (.redline/settings/Accounts.html):',
-      '1. (at 42% across, 18% down, near "Connect") Make this button secondary',
+      '1. (at 42% across, 18% down, near the element labelled "Connect") Make this button secondary',
       '2. (at 70% across, 55% down) Too much padding here',
     ].join('\n'))
   })
@@ -60,6 +60,11 @@ describe('parsing a sent review back', () => {
   it('round-trips the pins, at the precision the message carries', () => {
     expect(parseReviewMessage(header, formatReviewMessage(target, pins))).toEqual(pins)
     expect(parseReviewMessage(header, formatReviewMessage(target, [{ x: 0.4219, y: 0.1849, note: 'x' }]))).toEqual([{ x: 0.42, y: 0.18, note: 'x' }])
+  })
+
+  it('reads the page’s label only in its marked form', () => {
+    expect(parseReviewMessage(header, `${header}\n1. (at 1% across, 2% down, near the element labelled "Save") Bigger`)).toEqual([{ x: 0.01, y: 0.02, near: 'Save', note: 'Bigger' }])
+    expect(parseReviewMessage(header, `${header}\n1. (at 1% across, 2% down, near "Save") Bigger`)).toBeUndefined()
   })
 
   it('accepts the short position form', () => {
