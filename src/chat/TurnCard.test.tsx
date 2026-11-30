@@ -49,7 +49,7 @@ const rich = record(52 * minute, {
 
 describe('turn cards in the chat timeline', () => {
   it('follow the right replies, not the running turn or a turn whose record has not arrived', () => {
-    const { rerender } = render(<ChatTimeline items={items} cwd="/work" working turnRecords={[rich, record(61 * minute + 30_000)]} />)
+    const { rerender } = render(<ChatTimeline items={items} cwd="/work" working turnRecords={[rich]} />)
     const cards = screen.getAllByRole('region', { name: /^Turn recap:/ })
     expect(cards).toHaveLength(1)
     // t2's card sits after its reply and before the next prompt; t1 (no record) and t3 (running) have none.
@@ -60,9 +60,53 @@ describe('turn cards in the chat timeline', () => {
 
     // Once t3 settles, its record lands after its own reply.
     const settled = items.map((item) => item.id === 'a3' ? { ...item, status: 'completed' as const } : item)
-    rerender(<ChatTimeline items={settled} cwd="/work" working={false} turnRecords={[rich, record(61 * minute + 30_000)]} />)
+    rerender(<ChatTimeline items={settled} cwd="/work" working={false} turnRecords={[rich, record(61 * minute + 30_000, { turnId: 't3' })]} />)
     const after = screen.getAllByRole('region', { name: /^Turn recap:/ })
     expect(after.map((element) => element.getAttribute('data-turn-key'))).toEqual([String(52 * minute), String(61 * minute + 30_000)])
+  })
+
+  it('keeps one card, open and in place, when the agent finishes a turn twice', () => {
+    const settled = items.map((item) => item.id === 'a3' ? { ...item, status: 'completed' as const } : item)
+    const first = record(62 * minute, { turnId: 't3', outcome: 'Started the promotion', tools: 2,
+      files: { count: 1, additions: 3, deletions: 1, paths: [{ path: '/work/a.ts', additions: 3, deletions: 1 }] } })
+    const { rerender } = render(<ChatTimeline items={settled} cwd="/work" working={false} turnRecords={[first]} />)
+    const card = screen.getByRole('region', { name: 'Turn recap: Started the promotion' })
+    fireEvent.click(card)
+    expect(within(card).getByRole('list', { name: 'Files changed' })).toBeInTheDocument()
+
+    // A background job wakes the agent in the same turn: the card stays while it works and its rows move it down.
+    const woke = [...settled, { ...reply('a3b', 't3', 63 * minute, 'The job finished; promoting now.'), status: 'running' as const }]
+    rerender(<ChatTimeline items={woke} cwd="/work" working turnRecords={[first]} />)
+    expect(screen.getByRole('region', { name: 'Turn recap: Started the promotion' })).toBe(card)
+    expect(screen.getByText('The job finished; promoting now.').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Its second record merges in place: same element, still open, both stretches of work counted.
+    const second = record(64 * minute, { turnId: 't3', outcome: 'Promoted next to main', tools: 1,
+      files: { count: 1, additions: 2, deletions: 0, paths: [{ path: '/work/b.ts', additions: 2, deletions: 0 }] } })
+    const done = woke.map((item) => item.id === 'a3b' ? { ...item, status: 'completed' as const } : item)
+    rerender(<ChatTimeline items={done} cwd="/work" working={false} turnRecords={[second, first]} />)
+    expect(screen.getAllByRole('region', { name: /^Turn recap:/ })).toEqual([card])
+    expect(card).toHaveAccessibleName('Turn recap: Promoted next to main')
+    expect(within(card).getByText(/2 files/)).toHaveTextContent('2 files +5 −1')
+    expect(within(within(card).getByRole('list', { name: 'Files changed' })).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('shows a clipped path as text, and a card with nothing to list as a static line', () => {
+    const onResourceAction = vi.fn(async () => ({ ok: true as const, performed: 'editor' as const }))
+    const clipped = record(52 * minute, { outcome: 'Edited a deep file',
+      files: { count: 1, additions: 1, deletions: 0, paths: [{ path: '…/very/deep/folder/file.ts', additions: 1, deletions: 0 }] } })
+    const plain = record(62 * minute, { outcome: 'Answered a question' })
+    const settled = items.map((item) => item.id === 'a3' ? { ...item, status: 'completed' as const } : item)
+    render(<ChatTimeline items={settled} cwd="/work" working={false} turnRecords={[clipped, plain]} onResourceAction={onResourceAction} />)
+    const card = screen.getByRole('region', { name: 'Turn recap: Edited a deep file' })
+    fireEvent.click(card)
+    const files = within(card).getByRole('list', { name: 'Files changed' })
+    expect(within(files).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(files).getByText('…/very/deep/folder/file.ts')).toBeInTheDocument()
+    const still = screen.getByRole('region', { name: 'Turn recap: Answered a question' })
+    expect(within(still).queryByRole('button')).not.toBeInTheDocument()
+    fireEvent.click(still)
+    expect(still).not.toHaveClass('is-open')
   })
 
   it('collapses to the outcome and chips, and expands to the file list on click', () => {
