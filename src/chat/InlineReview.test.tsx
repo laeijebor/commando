@@ -3,8 +3,12 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem } from '../../shared/agent-chat'
+import type { ChatSessionInfo } from '../../shared/agent-chat'
 import { formatReviewMessage } from '../../shared/chat-inline-review'
+import { ChatComposer, type ChatInputServices } from './ChatComposer'
 import { ChatTimeline } from './ChatTimeline'
+import { CommandoUiActionsContext, CommandoUiReplyContext } from './CommandoUiBlock'
+import { ReviewLayer, useInlineReview } from './InlineReview'
 
 const host = vi.hoisted(() => ({ local: true }))
 vi.mock('../HostContext', () => ({ useHost: () => host }))
@@ -80,15 +84,6 @@ describe('inline review', () => {
     expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(2)
   })
 
-  it('gives a review to the latest copy of the block before it', () => {
-    const round = (note: string) => formatReviewMessage(target, [{ x: 0.5, y: 0.5, note }])
-    const again = reply(4, { id: 'a2', text: 'Updated:\n\n![Architecture](.pr/arch.svg)' })
-    render(timeline([user('u1', 'Draw it', 1), reply(2), user('u2', round('First round'), 3), again, user('u3', round('Second round'), 5)], () => 'r1'))
-    const [older, newer] = screen.getAllByRole('figure', { name: 'Architecture' })
-    expect(within(older).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: First round'])
-    expect(within(newer).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: Second round'])
-  })
-
   it('counts a queued review as sent', () => {
     const queued = formatReviewMessage(target, [{ x: 0.5, y: 0.5, note: 'Queued' }])
     render(timeline([user('u1', 'Draw it', 1), reply()], () => 'r1', [queued]))
@@ -102,11 +97,13 @@ describe('inline review', () => {
     pinAt(100, 100)
     fireEvent.keyDown(note('Keep me'), { key: 'Enter' })
     pinAt(200, 100)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Comment' }), { key: 'Escape' })
     // The empty pin goes with its note; the written one stays.
     expect(within(block()).getAllByRole('button', { name: /^Comment \d/ })).toHaveLength(1)
     expect(within(block()).getByRole('button', { name: /^Send 1 comment/ })).toBeEnabled()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    const capture = screen.getByRole('button', { name: 'Pin a comment on Architecture' })
+    expect(capture).toHaveFocus()
+    fireEvent.keyDown(capture, { key: 'Escape' })
     expect(within(block()).queryByRole('button', { name: /^Comment \d/ })).toBeNull()
     expect(within(block()).getByRole('button', { name: 'Comment on this' })).toBeInTheDocument()
     expect(send).not.toHaveBeenCalled()
@@ -119,9 +116,107 @@ describe('inline review', () => {
     pinAt(40, 20)
     fireEvent.keyDown(note('First'), { key: 'Enter' })
     pinAt(360, 180)
-    note('Second, still open')
-    act(() => { fireEvent.keyDown(window, { key: 'Enter', metaKey: true }) })
+    act(() => { fireEvent.keyDown(note('Second, still open'), { key: 'Enter', metaKey: true }) })
     expect(send).toHaveBeenCalledOnce()
     expect(send.mock.calls[0][0]).toContain('1. (at 10% across, 10% down) First\n2. (at 90% across, 90% down) Second, still open')
+  })
+})
+
+describe('inline review alongside the rest of the chat', () => {
+  const session: ChatSessionInfo = { paneId: '%5', provider: 'claude', cwd: '/work', status: 'idle', hostPid: 1, hostVersion: 3 }
+  const services: ChatInputServices = {
+    searchFiles: vi.fn(async () => ({ entries: [], truncated: false })),
+    pullRequests: vi.fn(async () => []),
+    uploadImage: vi.fn(async (picked) => ({ id: 'x.png', name: picked.name })),
+  }
+  function withComposer(status: ChatSessionInfo['status'], onUiAnswer: (text: string) => string | void) {
+    const handlers = { onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onConfigure: vi.fn() }
+    render(<>
+      {timeline([user('u1', 'Draw it', 1), reply()], onUiAnswer)}
+      <ChatComposer session={{ ...session, status }} hostConnected requests={[]} commands={[]} services={services} {...handlers} />
+    </>)
+    fireEvent.click(within(block()).getByRole('button', { name: 'Comment on this' }))
+    pinAt(100, 100)
+    fireEvent.keyDown(note('A pinned note'), { key: 'Enter' })
+    const input = screen.getByRole('textbox', { name: 'Message Claude' })
+    return { ...handlers, input }
+  }
+
+  it('leaves Esc in the chat composer to interrupt the agent', () => {
+    const review = vi.fn()
+    const { input, onInterrupt } = withComposer('running', review)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onInterrupt).toHaveBeenCalledOnce()
+    // Comment mode and its pin are untouched.
+    expect(within(block()).getByRole('button', { name: /^Send 1 comment/ })).toBeEnabled()
+    expect(review).not.toHaveBeenCalled()
+  })
+
+  it('leaves Cmd+Enter in the chat composer to send the typed message', () => {
+    const review = vi.fn()
+    const { input, onSend } = withComposer('idle', review)
+    fireEvent.change(input, { target: { value: 'Hello there' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(onSend.mock.calls[0][0]).toBe('Hello there')
+    expect(review).not.toHaveBeenCalled()
+    expect(within(block()).getByRole('button', { name: /^Send 1 comment/ })).toBeEnabled()
+  })
+
+  it('keeps one block in comment mode at a time', () => {
+    const second = { src: '.pr/flow.svg', id: `${'b'.repeat(64)}.svg`, path: '/work/.pr/flow.svg' }
+    const both = reply(2, { text: '![Architecture](.pr/arch.svg)\n\n![Flow](.pr/flow.svg)', images: [image, second] })
+    render(timeline([user('u1', 'Draw them', 1), both], () => 'r1'))
+    const flow = screen.getByRole('figure', { name: 'Flow' })
+    fireEvent.click(within(block()).getByRole('button', { name: 'Comment on this' }))
+    pinAt(100, 100)
+    fireEvent.keyDown(note('On the architecture'), { key: 'Enter' })
+    fireEvent.click(within(flow).getByRole('button', { name: 'Comment on this' }))
+    expect(within(flow).getByRole('button', { name: 'Pin a comment on Flow' })).toBeInTheDocument()
+    // The first block left comment mode and dropped its draft.
+    expect(within(block()).queryByRole('button', { name: 'Pin a comment on Architecture' })).toBeNull()
+    expect(within(block()).queryByRole('button', { name: /^Comment 1/ })).toBeNull()
+    expect(within(block()).getByRole('button', { name: 'Comment on this' })).toBeInTheDocument()
+  })
+
+  it('gives a review to the latest copy of the block before it', () => {
+    const round = (note: string) => formatReviewMessage(target, [{ x: 0.5, y: 0.5, note }])
+    const again = reply(4, { id: 'a2', text: 'Updated:\n\n![Architecture](.pr/arch.svg)' })
+    render(timeline([user('u1', 'Draw it', 1), reply(2), user('u2', round('First round'), 3), again, user('u3', round('Second round'), 5)], () => 'r1'))
+    const [older, newer] = screen.getAllByRole('figure', { name: 'Architecture' })
+    expect(within(older).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: First round'])
+    expect(within(newer).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: Second round'])
+  })
+})
+
+describe('text a page reports under a pin', () => {
+  function Harness() {
+    const review = useInlineReview({ name: 'A.html', source: 'm/A.html' }, async () => 'Connect')
+    return (
+      <span style={{ position: 'relative' }}>
+        {review.actions.map((action) => <button key={action.key} type="button" onClick={action.onSelect}>{action.label}</button>)}
+        <ReviewLayer review={review} label="A" />
+      </span>
+    )
+  }
+  const actions = (onAnswer: (text: string) => string | void) => ({ onAnswer, positions: { replyOrder: new Map([['a', 0]]), userMessages: [] }, queued: [], refused: [] })
+
+  it('shows as a removable chip and goes out marked as the page’s label', async () => {
+    const send = vi.fn((_text: string) => 'r1')
+    render(<CommandoUiActionsContext value={actions(send)}><CommandoUiReplyContext value={{ itemId: 'a', answerable: true }}><Harness /></CommandoUiReplyContext></CommandoUiActionsContext>)
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on this' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a comment on A' }), { clientX: 40, clientY: 20, detail: 1 })
+    expect(await screen.findByText('Connect')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Comment 1' })).toHaveTextContent('Near the element labelled “Connect”')
+    fireEvent.keyDown(note('Secondary'), { key: 'Enter', metaKey: true })
+    expect(send).toHaveBeenLastCalledWith('Comments on A.html (m/A.html):\n1. (at 10% across, 10% down, near the element labelled "Connect") Secondary')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on this' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a comment on A' }), { clientX: 40, clientY: 20, detail: 1 })
+    await screen.findByText('Connect')
+    fireEvent.click(screen.getByRole('button', { name: "Don't mention the element" }))
+    expect(screen.queryByText('Connect')).toBeNull()
+    fireEvent.keyDown(note('Plain'), { key: 'Enter', metaKey: true })
+    expect(send).toHaveBeenLastCalledWith('Comments on A.html (m/A.html):\n1. (at 10% across, 10% down) Plain')
   })
 })
