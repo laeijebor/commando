@@ -174,3 +174,73 @@ it.each(['spawn ENOENT', 'Model generation failed (exit 2)', 'Brief timed out', 
   expect(spawn).toHaveBeenCalledTimes(6)
   expect(s.store.get('target')?.source).toBe('model')
 })
+
+describe('turn records', () => {
+  const records = (store: TurnBriefs, target = 'target') => store.recordsFor([target])
+  it('keeps a bounded, persisted history per target with the first sentence as fallback and each turn\'s own window', async () => {
+    const s = await setup()
+    const details = vi.fn(async (_turn: unknown, _since: number | undefined) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2 }))
+    Object.assign(s.options, { details })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working'))
+    store.observe(s.turn(1, 'working'))
+    const first = s.turn(2)
+    first.status.details!.recap!.summary = 'Merged all five PRs. Then promoted next to main and restarted.'
+    store.observe(first)
+    await store.saved()
+    expect(records(store)).toEqual([expect.objectContaining({
+      targetId: 'target', paneId: '%1', turnKey: '2', outcome: 'Merged all five PRs.', outcomeSource: 'fallback', kind: 'done',
+      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }],
+    })])
+    // The first turn has no predecessor, so its window opens when it started working.
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), 0)
+    for (let time = 3; time <= 60; time++) { store.observe(s.turn(time - 0.5, 'working')); store.observe(s.turn(time)) }
+    await store.saved()
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), 59)
+    expect(records(store)).toHaveLength(50)
+    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2 })
+    expect(records(store).at(-1)?.turnKey).toBe('11')
+    const restarted = new TurnBriefs(s.options); await restarted.load()
+    expect(records(restarted)).toEqual(records(store))
+    expect(restarted.recordsFor(['other'])).toEqual([])
+  })
+  it('replaces a fallback outcome with the model\'s, even for a turn a newer one already followed', async () => {
+    let release!: (s: string) => void
+    const spawn = vi.fn().mockImplementationOnce(() => new Promise<string>((r) => { release = r })).mockResolvedValue('{"brief":"Second, summarised","kind":"done"}')
+    const s = await setup(4310, spawn)
+    const recordChanged = vi.fn(); Object.assign(s.options, { recordChanged })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1)); await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
+    store.observe(s.turn(1.5, 'working')); store.observe(s.turn(2))
+    release('{"brief":"First, summarised","kind":"needs_you"}'); await s.drain(store)
+    expect(records(store).map((record) => [record.turnKey, record.outcome, record.outcomeSource, record.kind])).toEqual([
+      ['2', 'Second, summarised', 'model', 'done'], ['1', 'First, summarised', 'model', 'needs_you'],
+    ])
+    expect(recordChanged).toHaveBeenCalledWith(expect.objectContaining({ turnKey: '1', outcomeSource: 'model' }))
+  })
+  it('still records a turn when gathering its details fails, and skips Commander and restored panes', async () => {
+    const s = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.assign(s.options, { details: () => { throw new Error('boom') } })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1))
+    store.observe(s.turn(0, 'working', 'commander')); store.observe(s.turn(1, 'done', 'commander'))
+    store.observe(s.turn(1.5, 'working')); store.observe({ ...s.turn(2), restored: true })
+    await store.saved()
+    expect(records(store)).toEqual([expect.objectContaining({ turnKey: '1', outcome: 'Agent recap', prompt: 'Fix it' })])
+    expect(records(store, 'commander')).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('targetId=target'), expect.any(Error))
+  })
+  it('loads older state files without records and drops records that fail validation', async () => {
+    const s = await setup()
+    const good = { targetId: 'target', paneId: '%1', turnKey: '5', outcome: 'Done', outcomeSource: 'model', kind: 'done', endedAt: 5 }
+    await writeFile(s.options.statePath, JSON.stringify({ briefs: [], launches: [] }))
+    const legacy = new TurnBriefs(s.options); await legacy.load()
+    expect(records(legacy)).toEqual([])
+    await writeFile(s.options.statePath, JSON.stringify({ briefs: [], launches: [], records: {
+      target: [good, { ...good, turnKey: '6', outcome: 'x'.repeat(161) }, { ...good, turnKey: '7', targetId: 'elsewhere' }],
+    } }))
+    const loaded = new TurnBriefs(s.options); await loaded.load()
+    expect(records(loaded)).toEqual([good])
+  })
+})

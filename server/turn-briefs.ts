@@ -3,12 +3,19 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { TURN_BRIEF_MAX_CHARS, type TurnBrief, type TurnBriefKind } from '../shared/commander.js'
 import type { AgentStatus } from '../shared/protocol.js'
+import {
+  boundTurnDetails, firstSentence, parseTurnRecord, TURN_RECORD_TARGETS, TURN_RECORDS_PER_TARGET,
+  type TurnRecord, type TurnRecordDetails,
+} from '../shared/turn-recap.js'
 import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn } from './model-print.js'
 
 type Turn = { status: AgentStatus; targetId: string; title: string; chat: boolean; restored?: boolean; finalMessage?: string; configDir?: string }
 type Options = {
   statePath: string; port: number; commanderTarget: () => string | null
   changed: (brief: TurnBrief) => void; env?: NodeJS.ProcessEnv; now?: () => number
+  /** What a finished turn touched since `since` (the previous turn's end, else when this one started). */
+  details?: (turn: Turn, since: number | undefined) => TurnRecordDetails | Promise<TurnRecordDetails>
+  recordChanged?: (record: TurnRecord) => void
   spawn?: ModelPrintSpawn; resolveExecutable?: typeof resolveModelExecutable
   configDir?: (paneId: string) => Promise<string | undefined>
 }
@@ -27,6 +34,11 @@ export class TurnBriefs {
   private readonly briefs = new Map<string, TurnBrief>()
   private readonly previous = new Map<string, AgentStatus>()
   private readonly workingAt = new Map<string, number>()
+  /** Newest first, per target; the Recap's history. Map order is least recently written first. */
+  private readonly records = new Map<string, TurnRecord[]>()
+  /** When each target's current turn started working, and when its last turn ended. */
+  private readonly startedAt = new Map<string, number>()
+  private readonly endedAt = new Map<string, number>()
   private readonly jobs = new Map<string, { turn: Turn; brief: TurnBrief }>()
   private launches: number[] = []
   private running = false
@@ -34,12 +46,17 @@ export class TurnBriefs {
   private controller?: AbortController
   private timer?: ReturnType<typeof setInterval>
   private writes: Promise<void> = Promise.resolve()
+  private recording: Promise<void> = Promise.resolve()
   private failures = 0
   private pausedUntil = 0
   private readonly loggedAt = new Map<string, number>()
   constructor(private readonly options: Options) {}
   values(): TurnBrief[] { return [...this.briefs.values()] }
   get(targetId: string): TurnBrief | undefined { return this.briefs.get(targetId) }
+  /** The turn history of these targets, each newest first. */
+  recordsFor(targetIds: Iterable<string>): TurnRecord[] {
+    return [...new Set(targetIds)].flatMap((targetId) => this.records.get(targetId) ?? [])
+  }
   async load(): Promise<void> {
     try {
       const value = JSON.parse(await readFile(this.options.statePath, 'utf8'))
@@ -50,8 +67,16 @@ export class TurnBriefs {
           && parseTurnBrief(JSON.stringify({ brief: brief.text, kind: brief.kind }))) this.briefs.set(brief.targetId, brief)
       }
       this.launches = (Array.isArray(value.launches) ? value.launches : []).filter((n: unknown) => typeof n === 'number' && Number.isFinite(n))
+      // Older state files have no records; a bad record is dropped rather than losing the history.
+      const records = value.records && typeof value.records === 'object' && !Array.isArray(value.records) ? value.records as Record<string, unknown> : {}
+      for (const [targetId, list] of Object.entries(records).slice(-TURN_RECORD_TARGETS)) {
+        const parsed = (Array.isArray(list) ? list : []).map(parseTurnRecord)
+          .filter((record): record is TurnRecord => record?.targetId === targetId)
+          .sort((left, right) => right.endedAt - left.endedAt).slice(0, TURN_RECORDS_PER_TARGET)
+        if (parsed.length) this.records.set(targetId, parsed)
+      }
     } catch (error) {
-      this.briefs.clear(); this.launches = []
+      this.briefs.clear(); this.launches = []; this.records.clear()
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[commando] Could not load turn briefs from ${this.options.statePath}`, error)
     }
   }
@@ -62,14 +87,18 @@ export class TurnBriefs {
   }
   stop(): void { this.stopped = true; clearInterval(this.timer); this.controller?.abort() }
   remove(paneId: string): void {
-    for (const [target, status] of this.previous) if (status.paneId === paneId) { this.previous.delete(target); this.jobs.delete(target); this.workingAt.delete(target) }
+    for (const [target, status] of this.previous) if (status.paneId === paneId) { this.previous.delete(target); this.jobs.delete(target); this.workingAt.delete(target); this.startedAt.delete(target); this.endedAt.delete(target) }
   }
   observe(turn: Turn): void {
     const { status, targetId } = turn
     const previous = this.previous.get(targetId)
     this.previous.set(targetId, status)
-    if (turn.restored) { this.workingAt.delete(targetId); this.jobs.delete(targetId); return }
-    if (status.status === 'working') this.workingAt.set(targetId, status.updatedAt)
+    if (turn.restored) { this.workingAt.delete(targetId); this.startedAt.delete(targetId); this.jobs.delete(targetId); return }
+    if (status.status === 'working') {
+      this.workingAt.set(targetId, status.updatedAt)
+      // A permission prompt pauses the turn without ending it, so only the first working status starts one.
+      if (!this.startedAt.has(targetId)) this.startedAt.set(targetId, status.updatedAt)
+    }
     if (!previous) return
     if (targetId === this.options.commanderTarget()) return
     const recap = status.details?.recap
@@ -82,14 +111,52 @@ export class TurnBriefs {
     const turnKey = String(endedAt), existing = this.briefs.get(targetId)
     if (existing && (existing.endedAt >= endedAt || (turn.chat && workingAt! <= existing.endedAt))) return
     if (chatEnded) this.workingAt.delete(targetId)
-    const text = (recap?.summary || turn.finalMessage?.trim().split(/[\r\n]/)[0] || status.summary || 'Turn finished')
-      .replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ').trim().slice(0, TURN_BRIEF_MAX_CHARS)
+    const text = firstSentence(recap?.summary || turn.finalMessage || status.summary || '') || 'Turn finished'
     const kind = status.status === 'needs_input' || recap?.outcome === 'follow_up' || recap?.outcome === 'blocked'
       ? 'needs_you' : status.status === 'failed' ? 'stalled' : 'done'
     const brief: TurnBrief = { paneId: status.paneId, targetId, turnKey, endedAt, text, kind, source: 'fallback', createdAt: this.now() }
     this.put(brief)
     this.jobs.set(targetId, { turn, brief })
+    this.record(turn, brief)
     void this.tick()
+  }
+  /** Adds the turn to its target's history once what it touched is gathered. */
+  private record(turn: Turn, brief: TurnBrief): void {
+    const { targetId, endedAt, turnKey } = brief
+    const startedAt = this.startedAt.get(targetId)
+    const since = this.endedAt.get(targetId) ?? this.records.get(targetId)?.[0]?.endedAt ?? startedAt
+    this.startedAt.delete(targetId)
+    this.endedAt.set(targetId, endedAt)
+    // A chat's details name the full message; a terminal hook only has the intent line.
+    const prompt = turn.status.details?.intent
+    const task = (async () => {
+      let details: TurnRecordDetails = {}
+      try { details = await this.options.details?.(turn, since) ?? {} }
+      catch (error) { console.warn(`[commando] Could not gather turn recap details targetId=${targetId}`, error) }
+      if (this.stopped) return
+      // The model summary may have landed while the details were gathered.
+      const latest = this.briefs.get(targetId)?.turnKey === turnKey ? this.briefs.get(targetId)! : brief
+      this.putRecord({
+        targetId, paneId: brief.paneId, turnKey, outcome: latest.text, outcomeSource: latest.source, kind: latest.kind,
+        ...(startedAt !== undefined && startedAt <= endedAt ? { startedAt } : {}), endedAt,
+        ...boundTurnDetails({ ...(prompt ? { prompt } : {}), ...details }),
+      })
+    })()
+    this.recording = this.recording.then(() => task)
+  }
+  private putRecord(record: TurnRecord): void {
+    const list = [record, ...(this.records.get(record.targetId) ?? []).filter((candidate) => candidate.turnKey !== record.turnKey)]
+      .sort((left, right) => right.endedAt - left.endedAt).slice(0, TURN_RECORDS_PER_TARGET)
+    this.records.delete(record.targetId)
+    this.records.set(record.targetId, list)
+    while (this.records.size > TURN_RECORD_TARGETS) this.records.delete(this.records.keys().next().value!)
+    void this.persist().catch((error) => console.warn('[commando] Could not save turn briefs', error))
+    this.options.recordChanged?.(record)
+  }
+  /** A model summary replaces its own turn's fallback outcome, even after newer turns ended. */
+  private reviseRecord(targetId: string, turnKey: string, parsed: { text: string; kind: TurnBriefKind }): void {
+    const record = this.records.get(targetId)?.find((candidate) => candidate.turnKey === turnKey)
+    if (record) this.putRecord({ ...record, outcome: parsed.text, kind: parsed.kind, outcomeSource: 'model' })
   }
   private now(): number { return (this.options.now ?? Date.now)() }
   private enabled(): boolean {
@@ -134,6 +201,7 @@ export class TurnBriefs {
             const parsed = parseTurnBrief(output)
             if (!parsed) throw new Error(`Parse failure: ${output.slice(0, 120).replace(/[\r\n]/g, ' ')}`)
             this.failures = 0
+            if (!this.stopped) this.reviseRecord(targetId, job.brief.turnKey, parsed)
             if (parsed && !this.stopped && targetId !== this.options.commanderTarget() && this.briefs.get(targetId)?.turnKey === job.brief.turnKey) {
               this.put({ ...job.brief, ...parsed, source: 'model' })
             }
@@ -155,7 +223,7 @@ export class TurnBriefs {
     } finally { this.running = false }
   }
   private persist(): Promise<void> {
-    const value = JSON.stringify({ briefs: this.values(), launches: this.launches })
+    const value = JSON.stringify({ briefs: this.values(), launches: this.launches, records: Object.fromEntries(this.records) })
     const operation = this.writes.then(async () => {
       await mkdir(dirname(this.options.statePath), { recursive: true, mode: 0o700 })
       const tmp = `${this.options.statePath}.${randomUUID()}.tmp`
@@ -165,5 +233,5 @@ export class TurnBriefs {
     this.writes = operation.catch(() => {})
     return operation
   }
-  async saved(): Promise<void> { await this.writes }
+  async saved(): Promise<void> { await this.recording; await this.writes }
 }

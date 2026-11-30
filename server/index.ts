@@ -29,6 +29,7 @@ import { CommanderApi } from './commander-api.js'
 import { CommanderRelays } from './commander-relays.js'
 import { CommanderStalls } from './commander-stalls.js'
 import { TurnBriefs } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 import { defaultGuideStatePath, GuideStateStore, Guides } from './guides.js'
 import { cursorAssociationIsCurrent, cursorForegroundIsCurrent, cursorProducerIdentity, verifyCursorHookAssociation, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -2442,6 +2443,14 @@ async function main(): Promise<void> {
       broadcast({ type: 'turn_brief', brief })
       void commanderStalls.check().catch(commanderError)
     },
+    details: async (turn, since) => gatherTurnDetails({
+      status: turn.status, since,
+      items: turn.chat ? agentHosts.items(turn.status.paneId) : undefined,
+      brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
+      prs: await prs.paneRecords(turn.targetId).catch(() => []),
+      webPanes: webPanes.list(),
+    }),
+    recordChanged: (record) => broadcast({ type: 'turn_record', record }),
   })
   await turnBriefs.load()
   const commanderStalls: CommanderStalls = new CommanderStalls({
@@ -3286,6 +3295,7 @@ async function main(): Promise<void> {
     void queueBriefPublication(async () => {
       send(client, { type: 'session_brief_snapshot', briefs: await clientSessionBriefs() })
       send(client, { type: 'turn_brief_snapshot', briefs: turnBriefs.values() })
+      send(client, { type: 'turn_record_snapshot', records: turnBriefs.recordsFor(snapshot.panes.map((pane) => pane.targetId)) })
       send(client, { type: 'commander_relay_snapshot', relays: commanderRelays.values() })
       send(client, { type: 'commander_state', state: commander.state() })
     })

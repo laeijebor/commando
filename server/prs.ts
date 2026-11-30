@@ -1096,6 +1096,11 @@ export class PrService {
     return this.paneListFrom(result, targetId, openOnly, false, recorded)
   }
 
+  /** The PRs a pane is recorded as having created or impacted, for its turn recap. */
+  async paneRecords(targetIdInput: unknown): Promise<PanePrRecord[]> {
+    return this.panePrRecords.list(validatePaneTargetId(targetIdInput))
+  }
+
   /** Records a pane's new PRs (reported by its agent or created here) so they show before search indexes them. */
   async recordPanePullRequests(targetIdInput: unknown, refs: readonly PanePrRef[]): Promise<void> {
     const targetId = validatePaneTargetId(targetIdInput)

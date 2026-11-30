@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest'
+import type { ChatItem } from '../shared/agent-chat.js'
+import type { AgentStatus, WebPane } from '../shared/protocol.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
+
+const status = (details?: Partial<AgentStatus['details']>): AgentStatus => ({
+  paneId: '%4', provider: 'claude', status: 'done', summary: '', source: 'hook', confidence: 'high', reason: '', updatedAt: 100,
+  details: { recentActivities: [], checks: [], ...details },
+})
+const item = (fields: Record<string, unknown>, createdAt: number): ChatItem => ({ id: `i${createdAt}`, turnId: 't', status: 'completed', createdAt, updatedAt: createdAt, ...fields } as ChatItem)
+const pane = (fields: Partial<WebPane>): WebPane => ({
+  id: 'w-1', url: 'http://127.0.0.1/mock.html', sessionId: '$1', windowId: '@1', anchorPaneId: '%4', placement: 'right',
+  engine: 'webkit', openedBy: 'agent', status: 'open', createdAt: 60, ...fields,
+} as WebPane)
+
+describe('gatherTurnDetails', () => {
+  it('takes a terminal turn\'s totals and final check states from its hook status', () => {
+    expect(gatherTurnDetails({
+      since: 50,
+      status: status({ changes: { fileCount: 4, additions: 31, deletions: 12 }, checks: [{ label: 'tests', status: 'passed', updatedAt: 90 }, { label: 'typecheck', status: 'failed', updatedAt: 91 }] }),
+    })).toEqual({ files: { count: 4, additions: 31, deletions: 12 }, checks: [{ label: 'tests', status: 'passed' }, { label: 'typecheck', status: 'failed' }] })
+  })
+  it('collects a chat turn\'s files, tools and prompt, ignoring subagents, failures and earlier turns', () => {
+    const items = [
+      item({ kind: 'user_message', text: 'Old question' }, 10),
+      item({ kind: 'file_change', toolUseId: 'x', toolName: 'Edit', path: 'old.ts', additions: 9, deletions: 9 }, 20),
+      item({ kind: 'user_message', text: 'Make the cards wrap' }, 60),
+      item({ kind: 'file_change', toolUseId: 'a', toolName: 'Edit', path: 'src/card.tsx', additions: 4, deletions: 1 }, 61),
+      item({ kind: 'file_change', toolUseId: 'b', toolName: 'Edit', path: 'src/card.tsx', additions: 2, deletions: 0 }, 62),
+      item({ kind: 'file_change', toolUseId: 'c', toolName: 'Edit', path: 'src/fail.ts', additions: 5, deletions: 0, isError: true }, 63),
+      item({ kind: 'file_change', toolUseId: 'd', toolName: 'Edit', path: 'src/sub.ts', additions: 5, deletions: 0, parentToolUseId: 'agent' }, 64),
+      item({ kind: 'command', toolUseId: 'e', command: 'npm test' }, 65),
+    ]
+    expect(gatherTurnDetails({ since: 50, status: status(), items })).toEqual({
+      prompt: 'Make the cards wrap', tools: 4,
+      files: { count: 1, additions: 6, deletions: 1, paths: [{ path: 'src/card.tsx', additions: 6, deletions: 1 }] },
+    })
+  })
+  it('keeps the PRs, agent tiles, screenshots and asks of this turn only', () => {
+    const details = gatherTurnDetails({
+      since: 50, status: status(),
+      prs: [
+        { repo: 'acme/app', number: 253, at: 70 },
+        { repo: 'acme/app', number: 200, at: 10 },
+        { repo: 'acme/app', number: 248, at: 10, impact: 'pushed', impactedAt: 80 },
+        { repo: 'acme/app', number: 247, at: 10, created: false, impact: 'commented', impactedAt: 75 },
+        { repo: 'acme/app', number: 240, at: 10, created: false, impact: 'commented', impactedAt: 20 },
+      ],
+      webPanes: [
+        pane({ id: 'w-1', title: 'Proposal', content: { kind: 'canvas', artifactId: 'a', manifest: 'm' } }),
+        pane({ id: 'w-2', openedBy: 'user' }),
+        pane({ id: 'w-3', anchorPaneId: '%9' }),
+        pane({ id: 'w-4', createdAt: 40 }),
+        pane({ id: 'w-5' }),
+      ],
+      brief: {
+        screenshots: [
+          { id: '0123456789abcdef', dir: '/s', topic: 'Login', imageCount: 3, otherCount: 0, bytes: 1, updatedAt: 70, preview: [] },
+          { id: 'fedcba9876543210', dir: '/t', topic: 'Old', imageCount: 1, otherCount: 0, bytes: 1, updatedAt: 30, preview: [] },
+        ],
+        asks: [
+          { key: 'next', question: 'Which next?', options: [], askedAt: 90 },
+          { key: 'old', question: 'Still open from before', options: [], askedAt: 20 },
+        ],
+      },
+    })
+    expect(details).toEqual({
+      prs: [{ repo: 'acme/app', number: 253, relation: 'created' }, { repo: 'acme/app', number: 248, relation: 'pushed' }, { repo: 'acme/app', number: 247, relation: 'commented' }],
+      tiles: [{ id: 'w-1', title: 'Proposal', kind: 'canvas' }, { id: 'w-5', title: 'http://127.0.0.1/mock.html', kind: 'page' }],
+      screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 3 }],
+      asks: [{ key: 'next', question: 'Which next?' }],
+    })
+  })
+})
