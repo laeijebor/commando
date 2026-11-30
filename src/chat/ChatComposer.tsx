@@ -224,7 +224,9 @@ const savedAttachments = (refs: ChatImageRef[]): Attachment[] => refs.map((ref, 
 export type ChatDraft = { text: string; images: ChatImageRef[] }
 
 /** Text for the composer from outside it; `answersAsk` names the ask it starts a reply to. */
-export type ComposerInsert = { id: number; text: string; answersAsk?: string[] }
+export type ComposerInsert = { id: number; text: string; answersAsk?: readonly ComposerAskLine[] }
+/** An ask the inserted text answers, closed on send if a draft line still starts with `prefix`. */
+export type ComposerAskLine = { key: string; prefix: string }
 
 /**
  * Carried drafts this page already put in a composer, with how many of their
@@ -553,13 +555,14 @@ export function ChatComposer({
 
   useEffect(() => { setActiveKey(null) }, [trigger?.kind, trigger?.rangeStart, trigger?.query])
 
-  // A reply started from an ask answers it, as long as the draft still starts with its prefix.
-  const replyingTo = useRef<{ keys: string[]; prefix: string } | null>(null)
+  // Asks a reply started from the tray answers: each one whose line is still in the draft when
+  // it's sent, however many replies were started or lines edited.
+  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
   const lastInsert = useRef(insert?.id)
   useEffect(() => {
     if (!insert || insert.id === lastInsert.current) return
     lastInsert.current = insert.id
-    replyingTo.current = insert.answersAsk?.length ? { keys: insert.answersAsk, prefix: insert.text.trim() } : null
+    if (insert.answersAsk?.length) replyingTo.current = new Map([...replyingTo.current, ...insert.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
     pendingCaret.current = insert.text.length
     setDraft((current) => [insert.text, current.trim()].filter(Boolean).join('\n\n'))
   }, [insert])
@@ -832,9 +835,10 @@ export function ChatComposer({
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
     const typedText = draft.trim()
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
-    const reply = replyingTo.current
-    replyingTo.current = null
-    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.keys.length === 1 ? reply.keys[0]! : reply.keys } : {}
+    const lines = typedText.split('\n').map((line) => line.trimStart())
+    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => lines.some((line) => line.startsWith(prefix)) ? [key] : [])
+    replyingTo.current = new Map()
+    const answersAsk = answered.length ? { answersAsk: answered.length === 1 ? answered[0]! : answered } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
       : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }

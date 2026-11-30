@@ -82,9 +82,10 @@ describe('AskTray', () => {
     expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }])
     expect(screen.getByRole('status')).toHaveTextContent('Sent “Leave them”')
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveTextContent('1')
-    // A send that never closed the ask offers its options again.
+    // A send that never closed the ask offers its options again, still picked, so Send retries it.
     act(() => { vi.advanceTimersByTime(15_000) })
-    expect(screen.getByRole('button', { name: 'Leave them' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeEnabled()
     view.rerender(<AskTray asks={[decline]} disabled={false} anchored={new Set()} onAnswer={onAnswer} onReply={vi.fn()} onJump={vi.fn()} openSignal={1} />)
     expect(screen.queryByRole('heading', { name: push.question })).toBeNull()
   })
@@ -94,7 +95,7 @@ describe('AskTray', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[0]!)
     // Answers picked for other asks go along with the reply.
-    expect(onReply).toHaveBeenCalledWith(push, [{ ask: decline, answer: 'Decline' }])
+    expect(onReply).toHaveBeenCalledWith(push, [{ ask: decline, answer: 'Decline' }], undefined)
     expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Why it matters' }))
     expect(screen.getByText(push.why!)).toBeInTheDocument()
@@ -165,6 +166,28 @@ describe('asks in a chat', () => {
     fireEvent.change(input, { target: { value: `${input.value}decline, but say why` } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSend).toHaveBeenCalledWith(`Re: ${decline.question} → decline, but say why`, [], { answersAsk: decline.key })
+  })
+
+  it('answers each ask whose line is still in the draft, across several replies and edits', () => {
+    const third: SessionAsk = { key: 'third', question: 'Rename the flag?', options: ['Yes', 'No'], askedAt: 42 }
+    const onSend = vi.fn()
+    render(<ChatPane chat={state} asks={[push, decline, third]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[2]!)
+    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
+    // The user drops the carried push answer; decline and the rename are still answered.
+    const edited = input.value.split('\n').filter((line) => !line.startsWith(`Re: ${push.question}`)).join('\n')
+    fireEvent.change(input, { target: { value: edited } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend.mock.calls[0]![2]).toEqual({ answersAsk: [decline.key, third.key] })
+  })
+
+  it('keeps an ask\'s own pick at the start of its reply', () => {
+    renderChat()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    expect((screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement).value).toBe(`Re: ${decline.question} → Decline `)
   })
 
   it('brings answers already picked into a reply, which then answers them all', () => {

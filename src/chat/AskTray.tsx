@@ -20,8 +20,8 @@ export type AskTrayProps = {
   openSignal?: number
   /** Sends every picked answer as one message. */
   onAnswer: (answers: readonly AskAnswer[]) => void
-  /** Starts a free-text answer to `ask` in the composer, after the answers picked so far. */
-  onReply: (ask: SessionAsk, picked: readonly AskAnswer[]) => void
+  /** Starts a free-text answer to `ask` (after its own pick, if any) in the composer, below the other answers picked so far. */
+  onReply: (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => void
   onJump: (ask: SessionAsk) => void
 }
 
@@ -82,9 +82,11 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
       for (const { ask, answer } of choices) next.set(ask.key, answer)
       return next
     })
+    // A send that never closed its asks gives the picks back, so one Send retries them all.
     window.setTimeout(() => setSent((current) => {
       const stale = choices.filter(({ ask, answer }) => current.get(ask.key) === answer)
       if (!stale.length) return current
+      setPicked((picks) => new Map([...picks, ...stale.map(({ ask, answer }) => [ask.key, answer] as const)]))
       const next = new Map(current)
       for (const { ask } of stale) next.delete(ask.key)
       return next
@@ -92,7 +94,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   }
   const reply = (ask: SessionAsk) => {
     const others = choices.filter((choice) => choice.ask.key !== ask.key)
-    onReply(ask, others)
+    onReply(ask, others, picked.get(ask.key))
     unpick([ask.key, ...others.map((choice) => choice.ask.key)])
   }
   const sendLabel = choices.length > 1 ? `Send ${choices.length} answers` : 'Send answer'

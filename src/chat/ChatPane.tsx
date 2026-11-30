@@ -546,10 +546,11 @@ function ChatColumn({
   const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
   // An answer goes to the main agent, never to a subagent picked for a relay.
   // Answers already picked in the tray come along, above the line being written.
-  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[]) => {
+  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
     setRelay(undefined)
-    const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, '')].join('\n')
-    setComposerInsert((current) => ({ id: (current?.id ?? 0) + 1, text, answersAsk: [...picked.map(({ ask: other }) => other.key), ask.key] }))
+    const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
+    const answersAsk = [...picked.map(({ ask: other }) => other), ask].map((other) => ({ key: other.key, prefix: askAnswerText(other, '').trim() }))
+    setComposerInsert((previous) => ({ id: (previous?.id ?? 0) + 1, text, answersAsk }))
   }
   const jumpToAsk = (ask: SessionAsk) => {
     const itemId = anchors.get(ask.key)
