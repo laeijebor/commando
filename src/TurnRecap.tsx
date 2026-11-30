@@ -1,10 +1,11 @@
-import { Check, CircleAlert, FileDiff, GitPullRequest, Images, Lightbulb, MessageSquareText, PanelRight, X } from 'lucide-react'
+import { Check, CircleAlert, FileDiff, Images, Lightbulb, MessageSquareText, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { PaneScreenshotFolder, SessionBriefUpdate, SessionBriefUpdateKind } from '../shared/protocol'
 import type { PanePrList } from '../shared/pr-types'
-import type { TurnRecord, TurnRecordCheck } from '../shared/turn-recap'
+import type { TurnRecord, TurnRecordPr } from '../shared/turn-recap'
 import type { OpenPaneScreenshot } from './PaneScreenshots'
+import { plural, TurnChips } from './TurnChips'
 import { buildRecap, itemTime, recapDay, recapTime, type RecapItem, type RecapTurn } from './turnRecapItems'
 
 /** Newest turns shown before "N earlier turns · show". */
@@ -21,12 +22,6 @@ function updateIcon(kind: SessionBriefUpdateKind): ReactNode {
   }
 }
 
-function checkMark(check: TurnRecordCheck): string {
-  return check.status === 'passed' ? '✓' : check.status === 'failed' ? '✗' : '…'
-}
-
-const plural = (count: number, word: string) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`
-
 type ChipContext = {
   prList?: PanePrList | null
   /** The newest turn that touched each PR, so only it says "merged". */
@@ -37,39 +32,13 @@ type ChipContext = {
 }
 
 function Chips({ turn, context }: { turn: RecapTurn; context: ChipContext }) {
-  const record = turn.record
-  const chips: ReactNode[] = []
-  for (const pr of record?.prs ?? []) {
+  const merged = (pr: TurnRecordPr) => {
     const key = `${pr.repo.toLowerCase()}#${pr.number}`
     const known = [...context.prList?.pullRequests ?? [], ...context.prList?.impacted ?? []]
       .find((candidate) => candidate.repo.toLowerCase() === pr.repo.toLowerCase() && candidate.number === pr.number)
-    const merged = known?.state === 'merged' && context.lastTouch.get(key) === turn.key
-    const label = merged ? 'merged' : pr.relation === 'created' ? 'opened' : pr.relation
-    chips.push(context.onOpenPr
-      ? <button type="button" key={`pr:${key}`} className={`turn-recap-chip is-pr${merged ? ' is-merged' : ''}`} title={`${pr.repo}#${pr.number}`} onClick={() => context.onOpenPr?.(pr.repo, pr.number)}><GitPullRequest aria-hidden="true" />#{pr.number} {label}</button>
-      : <span key={`pr:${key}`} className={`turn-recap-chip is-pr${merged ? ' is-merged' : ''}`} title={`${pr.repo}#${pr.number}`}><GitPullRequest aria-hidden="true" />#{pr.number} {label}</span>)
+    return known?.state === 'merged' && context.lastTouch.get(key) === turn.key
   }
-  const files = record?.files
-  if (files) {
-    chips.push(<span key="files" className="turn-recap-chip is-files" title={files.paths?.map((file) => `${file.path} +${file.additions} −${file.deletions}`).join('\n')}>
-      <FileDiff aria-hidden="true" />{plural(files.count, 'file')} <ins>+{files.additions}</ins> <del>−{files.deletions}</del>
-    </span>)
-  }
-  for (const check of record?.checks ?? turn.liveChecks ?? []) {
-    chips.push(<span key={`check:${check.label}`} className={`turn-recap-chip is-check is-${check.status}`} title={`${check.label}: ${check.status}`}>{check.label} {checkMark(check)}</span>)
-  }
-  const tiles = record?.tiles ?? []
-  for (const tile of tiles.slice(0, 2)) chips.push(<span key={`tile:${tile.id}`} className="turn-recap-chip is-tile" title={tile.title}><PanelRight aria-hidden="true" />{tile.title}</span>)
-  if (tiles.length > 2) chips.push(<span key="tiles" className="turn-recap-chip is-tile" title={tiles.slice(2).map((tile) => tile.title).join('\n')}>+{plural(tiles.length - 2, 'tile')}</span>)
-  for (const shots of record?.screenshots ?? []) {
-    const folder = context.folders.find((candidate) => candidate.id === shots.folderId)
-    const content = <><Images aria-hidden="true" />{shots.topic} · {plural(shots.imageCount, 'image')}</>
-    chips.push(folder
-      ? <button type="button" key={`shots:${shots.folderId}`} className="turn-recap-chip is-screenshots" onClick={(event) => context.onOpenScreenshot(folder, undefined, event.currentTarget)}>{content}</button>
-      : <span key={`shots:${shots.folderId}`} className="turn-recap-chip is-screenshots">{content}</span>)
-  }
-  if (record?.asks?.length) chips.push(<span key="asks" className="turn-recap-chip is-ask" title={record.asks.map((ask) => ask.question).join('\n')}>{plural(record.asks.length, 'question')}</span>)
-  return chips.length ? <div className="turn-recap-chips">{chips}</div> : null
+  return <TurnChips record={turn.record} liveChecks={turn.liveChecks} merged={merged} onOpenPr={context.onOpenPr} folders={context.folders} onOpenScreenshot={context.onOpenScreenshot} />
 }
 
 function UpdateRow({ update, context, className = '' }: { update: SessionBriefUpdate; context: ChipContext; className?: string }) {
