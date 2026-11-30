@@ -1,6 +1,9 @@
 import type { AgentMessage, AgentOptions, AgentUsage, ConversationTurn, GetAgentMessagesOptions, ListResult, ListRunsOptions, ModelListItem, Run, RunResult, SDKMessage, SDKUserMessage, SendOptions, SteerAckOutcome } from '@cursor/sdk'
 import { MAX_CHAT_ITEMS } from '../../../shared/agent-chat.js'
+import { loadCursorApiKey } from '../../cursor-cloud-environments.js'
 import { CursorItemMapper, list, record, string } from './items.js'
+
+const CLOUD_AGENT_ID_RE = /^bc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface CursorRun {
   wait(): Promise<RunResult>
@@ -58,9 +61,130 @@ export interface CursorSdk {
   getRun(runId: string, agentId: string): Promise<CursorCloudRun>
 }
 
+export type CloudConversationMessage = {
+  id?: string
+  type?: string
+  text?: string
+}
+
+/**
+ * Converts Cursor's persistent `/v0/agents/:id/conversation` messages into
+ * chronological `ConversationTurn` records when run SSE streams have expired.
+ */
+export function cloudConversationMessagesToTurns(messages: readonly unknown[]): ConversationTurn[] {
+  const turns: ConversationTurn[] = []
+  let current: Extract<ConversationTurn, { type: 'agentConversationTurn' }> | undefined
+  for (const raw of messages) {
+    const entry = record(raw)
+    const type = string(entry.type)
+    const text = string(entry.text)
+    if (text === undefined) continue
+    if (type === 'user_message') {
+      current = { type: 'agentConversationTurn', turn: { userMessage: { text }, steps: [] } }
+      turns.push(current)
+    } else if (type === 'assistant_message') {
+      if (!current) {
+        current = { type: 'agentConversationTurn', turn: { steps: [] } }
+        turns.push(current)
+      }
+      current.turn.steps.push({ type: 'assistantMessage', message: { text } })
+    }
+  }
+  return turns
+}
+
+function turnPrompt(turn: ConversationTurn | undefined): string | undefined {
+  return turn?.type === 'agentConversationTurn' ? turn.turn.userMessage?.text : undefined
+}
+
+function turnStepCount(turn: ConversationTurn | undefined): number {
+  return turn?.type === 'agentConversationTurn' ? turn.turn.steps.length : 0
+}
+
+/**
+ * Merges persistent conversation turns (covering older runs whose SSE streams
+ * expired) with richer SSE-derived turns from recent runs without duplicating
+ * overlapping turns at the tail.
+ */
+export function mergeCloudFallbackTurns(
+  fallbackTurns: readonly ConversationTurn[],
+  sseTurns: readonly ConversationTurn[],
+  hasRunning = false,
+): ConversationTurn[] {
+  // While a run is still in progress, reattach() streams its opening user prompt.
+  const base = hasRunning && fallbackTurns.length > 0 && turnStepCount(fallbackTurns[fallbackTurns.length - 1]) === 0
+    ? fallbackTurns.slice(0, -1)
+    : [...fallbackTurns]
+  if (!sseTurns.length) return base
+  if (!base.length) return [...sseTurns]
+
+  if (base.length >= sseTurns.length) {
+    const start = base.length - sseTurns.length
+    const exactSuffix = sseTurns.every((entry, offset) => {
+      const prompt = turnPrompt(entry)
+      return prompt !== undefined && turnPrompt(base[start + offset]) === prompt
+    })
+    if (exactSuffix) return [...base.slice(0, start), ...sseTurns]
+  }
+
+  const firstPrompt = turnPrompt(sseTurns[0])
+  if (firstPrompt !== undefined) {
+    for (let start = base.length - 1; start >= 0; start--) {
+      if (turnPrompt(base[start]) !== firstPrompt) continue
+      let cursor = start + 1
+      let matched = true
+      for (let offset = 1; offset < sseTurns.length; offset++) {
+        const expected = turnPrompt(sseTurns[offset])
+        if (expected === undefined) { matched = false; break }
+        while (cursor < base.length && turnPrompt(base[cursor]) !== expected) cursor++
+        if (cursor >= base.length) { matched = false; break }
+        cursor++
+      }
+      if (matched) return [...base.slice(0, start), ...sseTurns]
+    }
+  }
+
+  return base.length > sseTurns.length ? base : [...sseTurns]
+}
+
+function capTurnsToMaxItems(turns: readonly ConversationTurn[]): ConversationTurn[] {
+  const kept: ConversationTurn[] = []
+  const counter = new CursorItemMapper()
+  for (let position = turns.length - 1; position >= 0 && counter.list().length < MAX_CHAT_ITEMS; position--) {
+    kept.push(turns[position])
+    counter.replay(turns[position])
+  }
+  return kept.reverse()
+}
+
+export async function fetchCursorCloudConversation(
+  agentId: string,
+  dependencies: { fetch?: typeof fetch; loadKey?: () => Promise<string | undefined>; log?: (message: string) => void } = {},
+): Promise<ConversationTurn[] | undefined> {
+  if (!CLOUD_AGENT_ID_RE.test(agentId)) return undefined
+  const key = await (dependencies.loadKey ?? loadCursorApiKey)()
+  if (!key) return undefined
+  try {
+    const response = await (dependencies.fetch ?? fetch)(`https://api.cursor.com/v0/agents/${encodeURIComponent(agentId)}/conversation`, {
+      headers: { Authorization: `Bearer ${key}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!response.ok) return undefined
+    const body = record(await response.json())
+    const turns = cloudConversationMessagesToTurns(list(body.messages))
+    return turns.length ? turns : undefined
+  } catch (error) {
+    dependencies.log?.(`Couldn't load persistent Cursor cloud conversation: ${string(record(error).message) ?? String(error)}`)
+    return undefined
+  }
+}
+
 export async function cursorCloudHistory(
   listRuns: (agentId: string, options: ListRunsOptions) => Promise<ListResult<CursorCloudRun>>,
-  agentId: string, log?: (message: string) => void,
+  agentId: string,
+  log?: (message: string) => void,
+  fallbackConversation?: (agentId: string) => Promise<ConversationTurn[] | undefined>,
 ): Promise<CursorCloudHistory> {
   const runs: CursorCloudRun[] = []
   let cursor: string | undefined
@@ -79,18 +203,29 @@ export async function cursorCloudHistory(
   const turns: ConversationTurn[] = []
   const counter = new CursorItemMapper()
   let skipped = 0
+  let hitExpiredStream = false
   // Running conversations block until completion; reattach through stream() instead.
   const finished = ordered.filter((run) => run.status !== 'running')
   history: for (let offset = 0; offset < finished.length; offset += 4) {
-    const batch = await Promise.allSettled(finished.slice(offset, offset + 4).map((run) => run.conversation()))
+    const slice = finished.slice(offset, offset + 4)
+    const batch = await Promise.allSettled(slice.map((run) => run.conversation()))
     // Consume in newest-first order regardless of completion order. Only prefetch one batch.
-    for (const result of batch) {
+    for (let index = 0; index < batch.length; index++) {
+      const result = batch[index]
+      const run = slice[index]
       if (result.status === 'rejected') {
         skipped++
         log?.(`Couldn't load a Cursor run: ${string(record(result.reason).message) ?? String(result.reason)}`)
         continue
       }
       const conversation = result.value
+      // @cursor/sdk swallows [stream_expired] inside CloudRun.conversation() and returns [].
+      // Once a finished run's SSE stream has expired, older runs are expired too — fall back to
+      // the persistent conversation endpoint instead of hammering every older stream.
+      if (conversation.length === 0 && run.status === 'finished') {
+        hitExpiredStream = true
+        break history
+      }
       for (let position = conversation.length - 1; position >= 0 && counter.list().length < MAX_CHAT_ITEMS; position--) {
         turns.push(conversation[position])
         counter.replay(conversation[position])
@@ -98,7 +233,20 @@ export async function cursorCloudHistory(
       if (counter.list().length >= MAX_CHAT_ITEMS) break history
     }
   }
-  return { turns: turns.reverse(), skipped, runIds: ordered.map((run) => run.id), skippedRunning, ...(running ? { running } : {}), ...(git ? { git } : {}) }
+  let chronological = turns.reverse()
+  const needsFallback = (hitExpiredStream || skipped > 0 || (finished.length > 0 && chronological.length === 0))
+    && counter.list().length < MAX_CHAT_ITEMS
+  if (needsFallback && fallbackConversation) {
+    const fallbackTurns = await fallbackConversation(agentId)
+    if (fallbackTurns?.length) {
+      const merged = mergeCloudFallbackTurns(fallbackTurns, chronological, Boolean(running))
+      if (merged.length > chronological.length) {
+        chronological = capTurnsToMaxItems(merged)
+        skipped = 0
+      }
+    }
+  }
+  return { turns: chronological, skipped, runIds: ordered.map((run) => run.id), skippedRunning, ...(running ? { running } : {}), ...(git ? { git } : {}) }
 }
 
 /** A message's turn is a protobuf oneof (`{ turn: { case, value } }`); its JSON form is `{ agentConversationTurn }`. */
@@ -150,6 +298,12 @@ export async function cursorHistory(
   const stopBackfill = (reason: string) => { if (prompts) log?.(`Cursor history prompts stop here: ${reason}`); prompts = undefined }
   const ordered = runs.map((run, index) => ({ run, index })).sort((a, b) => (b.run.createdAt ?? 0) - (a.run.createdAt ?? 0) || b.index - a.index)
   for (const { run } of ordered) {
+    // A local run still marked running blocks forever in run.conversation().
+    if (run.status === 'running') {
+      skipped++
+      stopBackfill('a run is still running')
+      continue
+    }
     let conversation: ConversationTurn[]
     try { conversation = await run.conversation() }
     catch (error) {
@@ -197,7 +351,12 @@ export async function loadCursorSdk(log?: (message: string) => void): Promise<Cu
     create: (options) => Agent.create(options),
     resume: (agentId, options) => Agent.resume(agentId, options),
     history: (agentId, cwd) => cursorHistory((id, options) => Agent.listRuns(id, options), agentId, cwd, log, (id, options) => Agent.messages.list(id, options)),
-    cloudHistory: (agentId) => cursorCloudHistory((id, options) => Agent.listRuns(id, options), agentId, log),
+    cloudHistory: (agentId) => cursorCloudHistory(
+      (id, options) => Agent.listRuns(id, options),
+      agentId,
+      log,
+      (id) => fetchCursorCloudConversation(id, { log }),
+    ),
     // Cloud run lists are newest first. This lookup never reads conversations or older pages.
     latestCloudRun: async (agentId) => (await Agent.listRuns(agentId, { runtime: 'cloud', limit: 1 })).items[0],
     getRun: (runId, agentId) => Agent.getRun(runId, { runtime: 'cloud', agentId }),

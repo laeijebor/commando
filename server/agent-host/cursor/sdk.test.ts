@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationTurn, SDKMessage } from '@cursor/sdk'
 import { MAX_CHAT_ITEMS } from '../../../shared/agent-chat.js'
-import { cloudStreamUpdates, cursorCloudHistory, cursorHistory, loadCursorSdk, type CursorCloudRun } from './sdk.js'
+import { cloudConversationMessagesToTurns, cloudStreamUpdates, cursorCloudHistory, cursorHistory, fetchCursorCloudConversation, loadCursorSdk, mergeCloudFallbackTurns, type CursorCloudRun } from './sdk.js'
 import { CursorItemMapper } from './items.js'
 
 const turn = (text: string): ConversationTurn => ({ type: 'agentConversationTurn', turn: { userMessage: { text }, steps: [] } })
@@ -110,6 +110,19 @@ describe('cursorHistory', () => {
     expect(await cursorHistory(runs([reply('Reply')]), 'agent', '/w', log, async () => { throw new Error('messages unavailable') })).toEqual({ turns: [reply('Reply')], skipped: 0 })
     expect(log).toHaveBeenCalledWith("Couldn't load Cursor user messages: messages unavailable")
   })
+  it('skips a local run still marked running instead of blocking forever on conversation()', async () => {
+    const hanging = vi.fn(() => new Promise<ConversationTurn[]>(() => {}))
+    const log = vi.fn()
+    const read = async () => ({ items: [
+      { createdAt: 1, status: 'finished' as const, conversation: async () => [reply('earlier')] },
+      { createdAt: 2, status: 'running' as const, conversation: hanging },
+    ] })
+    const result = await cursorHistory(read, 'agent', '/w', log, async () => [prompt(0, 'Earlier'), prompt(1, 'In flight')])
+    expect(hanging).not.toHaveBeenCalled()
+    expect(result.skipped).toBe(1)
+    expect(users(result.turns)).toEqual(['> earlier'])
+    expect(log).toHaveBeenCalledWith('Cursor history prompts stop here: a run is still running')
+  })
 })
 
 const cloudRun = (id: string, createdAt: number, turns: ConversationTurn[], extra: Partial<CursorCloudRun> = {}): CursorCloudRun => ({
@@ -182,6 +195,122 @@ describe('cursorCloudHistory', () => {
       skippedRunning: ['old-live', 'new-live'], running: { id: 'new-live' },
     })
     expect(conversation).not.toHaveBeenCalled()
+  })
+  it('falls back to persistent cloud conversation when older finished SSE streams expire and stops hammering older batches', async () => {
+    const olderBatchConversation = vi.fn(async () => [turn('Never called')])
+    const richRecent: ConversationTurn = {
+      type: 'agentConversationTurn',
+      turn: {
+        userMessage: { text: 'Latest prompt' },
+        steps: [
+          { type: 'toolCall', message: { type: 'shell', args: { command: 'ls' }, result: { status: 'success', value: { exitCode: 0, signal: '', stdout: 'ok', stderr: '', executionTime: 1 } } } },
+          { type: 'assistantMessage', message: { text: 'Latest reply' } },
+        ],
+      },
+    }
+    const runs = [
+      cloudRun('r5', 5, [richRecent]),
+      cloudRun('r4', 4, []), // expired SSE stream
+      cloudRun('r3', 3, []),
+      cloudRun('r2', 2, []),
+      cloudRun('r1', 1, [], { conversation: olderBatchConversation }),
+    ]
+    const fallback = vi.fn(async () => cloudConversationMessagesToTurns([
+      { type: 'user_message', text: 'First prompt' },
+      { type: 'assistant_message', text: 'First reply' },
+      { type: 'user_message', text: 'Second prompt' },
+      { type: 'assistant_message', text: 'Second reply' },
+      { type: 'user_message', text: 'Latest prompt' },
+      { type: 'assistant_message', text: 'Latest reply' },
+    ]))
+    const result = await cursorCloudHistory(async () => ({ items: runs }), 'bc-agent', undefined, fallback)
+    expect(olderBatchConversation).not.toHaveBeenCalled()
+    expect(fallback).toHaveBeenCalledExactlyOnceWith('bc-agent')
+    expect(result.skipped).toBe(0)
+    expect(result.turns).toHaveLength(3)
+    expect(result.turns[0]).toEqual({ type: 'agentConversationTurn', turn: { userMessage: { text: 'First prompt' }, steps: [{ type: 'assistantMessage', message: { text: 'First reply' } }] } })
+    expect(result.turns[1]).toEqual({ type: 'agentConversationTurn', turn: { userMessage: { text: 'Second prompt' }, steps: [{ type: 'assistantMessage', message: { text: 'Second reply' } }] } })
+    // Rich SSE turn with tool calls is preserved instead of being downgraded to plain text.
+    expect(result.turns[2]).toEqual(richRecent)
+  })
+  it('does not call fallback when all finished cloud runs have fresh SSE streams', async () => {
+    const fallback = vi.fn(async () => [turn('Fallback')])
+    const result = await cursorCloudHistory(async () => ({ items: [cloudRun('r1', 1, [turn('Fresh')])] }), 'bc-agent', undefined, fallback)
+    expect(fallback).not.toHaveBeenCalled()
+    expect(result.turns).toEqual([turn('Fresh')])
+  })
+  it('drops an in-progress trailing prompt from fallback when a cloud run is still running', async () => {
+    const live = cloudRun('live', 2, [], { status: 'running', conversation: vi.fn(() => new Promise<ConversationTurn[]>(() => {})) })
+    const expired = cloudRun('old', 1, [])
+    const fallback = vi.fn(async () => cloudConversationMessagesToTurns([
+      { type: 'user_message', text: 'Earlier' },
+      { type: 'assistant_message', text: 'Done' },
+      { type: 'user_message', text: 'Currently running prompt' },
+    ]))
+    const result = await cursorCloudHistory(async () => ({ items: [live, expired] }), 'bc-agent', undefined, fallback)
+    expect(result.running).toEqual({ id: 'live' })
+    expect(result.turns).toEqual([
+      { type: 'agentConversationTurn', turn: { userMessage: { text: 'Earlier' }, steps: [{ type: 'assistantMessage', message: { text: 'Done' } }] } },
+    ])
+  })
+})
+
+describe('persistent cloud conversation helpers', () => {
+  it('maps user and assistant messages (including consecutive prompts) into replayable turns', () => {
+    const turns = cloudConversationMessagesToTurns([
+      { type: 'user_message', text: 'First' },
+      { type: 'assistant_message', text: 'Answer 1' },
+      { type: 'user_message', text: 'Cancelled' },
+      { type: 'user_message', text: 'Second' },
+      { type: 'assistant_message', text: 'Answer 2' },
+    ])
+    const mapper = new CursorItemMapper()
+    turns.forEach((entry) => mapper.replay(entry))
+    expect(mapper.list().map((item) => [item.kind, 'text' in item ? item.text : ''])).toEqual([
+      ['user_message', 'First'],
+      ['assistant_message', 'Answer 1'],
+      ['user_message', 'Cancelled'],
+      ['user_message', 'Second'],
+      ['assistant_message', 'Answer 2'],
+    ])
+  })
+  it('merges fallback turns cleanly even when cancelled turns sit before a recent SSE turn', () => {
+    const fallback = cloudConversationMessagesToTurns([
+      { type: 'user_message', text: 'Old' },
+      { type: 'assistant_message', text: 'Old reply' },
+      { type: 'user_message', text: 'Recent' },
+      { type: 'assistant_message', text: 'Recent reply' },
+    ])
+    const sse: ConversationTurn[] = [{ type: 'agentConversationTurn', turn: { userMessage: { text: 'Recent' }, steps: [{ type: 'thinkingMessage', message: { text: 'Deep thought' } }, { type: 'assistantMessage', message: { text: 'Recent reply' } }] } }]
+    const merged = mergeCloudFallbackTurns(fallback, sse)
+    expect(merged).toHaveLength(2)
+    expect(merged[0]).toEqual(fallback[0])
+    expect(merged[1]).toEqual(sse[0])
+  })
+  it('fetches /v0/agents/:id/conversation only for valid bc-<uuid> ids with Bearer auth and tolerates errors', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({
+      id: 'bc-699abf8e-e05d-4a7f-8b27-e18c27c89edd',
+      messages: [
+        { type: 'user_message', text: 'Investigate bug' },
+        { type: 'assistant_message', text: 'Found root cause' },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    expect(await fetchCursorCloudConversation('bc-agent', { fetch: fetcher as unknown as typeof fetch, loadKey: async () => 'secret' })).toBeUndefined()
+    expect(fetcher).not.toHaveBeenCalled()
+
+    const turns = await fetchCursorCloudConversation('bc-699abf8e-e05d-4a7f-8b27-e18c27c89edd', { fetch: fetcher as unknown as typeof fetch, loadKey: async () => 'secret-key' })
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.cursor.com/v0/agents/bc-699abf8e-e05d-4a7f-8b27-e18c27c89edd/conversation',
+      expect.objectContaining({ headers: { Authorization: 'Bearer secret-key' }, redirect: 'error' }),
+    )
+    expect(turns).toEqual([
+      { type: 'agentConversationTurn', turn: { userMessage: { text: 'Investigate bug' }, steps: [{ type: 'assistantMessage', message: { text: 'Found root cause' } }] } },
+    ])
+
+    const log = vi.fn()
+    const failing = vi.fn(async () => { throw new Error('network down') })
+    expect(await fetchCursorCloudConversation('bc-699abf8e-e05d-4a7f-8b27-e18c27c89edd', { fetch: failing as unknown as typeof fetch, loadKey: async () => 'secret-key', log })).toBeUndefined()
+    expect(log).toHaveBeenCalledWith("Couldn't load persistent Cursor cloud conversation: network down")
   })
 })
 
