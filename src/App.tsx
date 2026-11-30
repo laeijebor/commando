@@ -3190,6 +3190,10 @@ function HostApp() {
     }
   }
 
+  const openAsks = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
+    const asks = paneAsks(paneBriefs[pane.id], pane)
+    return asks.length ? [[pane.id, asks]] : []
+  })), [paneBriefs, snapshot?.panes])
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
     return local && brief?.simulator && (!brief.targetId || brief.targetId === pane.targetId) ? [[pane.id, brief.simulator]] : []
@@ -4424,6 +4428,7 @@ function HostApp() {
               panes={snapshot?.panes ?? []}
               displayedPaneIds={allVisiblePaneIds}
               statuses={agentStatuses}
+              asks={openAsks}
               agentChatRequests={agentChatRequests}
               marks={paneMarks}
               seen={paneSeen}

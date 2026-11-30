@@ -264,6 +264,8 @@
 .commando-chat .chat-ask-context { margin: 0 0 7px; }
 .commando-chat .chat-ask-why { margin: 0 0 8px; padding: 2px 0 2px 8px; border-left: 2px solid color-mix(in srgb, #a78bfa 40%, var(--border)); color: var(--muted); }
 .commando-chat .chat-ask-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.commando-chat .chat-ask-options .chat-ask-recommended { border-color: color-mix(in srgb, #a78bfa 55%, var(--border)); }
+.commando-chat .chat-ask-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 8px; }
 .commando-chat .chat-ask-sent { display: flex; align-items: center; gap: 4px; margin: 0; }
 .commando-chat .chat-ask-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; }
 .commando-chat .chat-ask-links > * { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); cursor: pointer; text-decoration: none; }
