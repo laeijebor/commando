@@ -3486,11 +3486,11 @@ function HostApp() {
 
   // Pane headers name each Claude chat's profile by its Settings label, so load the labels
   // once a chat uses a profile this page hasn't seen.
-  const chatProfileDirs = [...new Set(Object.values(paneChats).flatMap(({ session }) => session.provider === 'claude' && session.configDir ? [session.configDir] : []))].sort().join('\n')
+  // JSON, so no Claude chats ([]) differs from one on the default login ([""]).
+  const chatProfileDirs = JSON.stringify([...new Set(Object.values(paneChats).flatMap(({ session }) => session.provider === 'claude' ? [session.configDir ?? ''] : []))].sort())
   const [, setLoadedProfiles] = useState<ClaudeProfile[]>()
   useEffect(() => {
-    const known = new Set((cachedClaudeProfiles(activeHost) ?? []).map((profile) => profile.configDir))
-    if (!chatProfileDirs.split('\n').some((configDir) => configDir && !known.has(configDir))) return
+    if (chatProfileDirs === '[]') return
     let cancelled = false
     tmuxCreateApi.claudeProfiles().then((profiles) => {
       if (cancelled) return

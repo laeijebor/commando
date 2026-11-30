@@ -13,9 +13,10 @@ describe('chatIdentity', () => {
     expect(chatIdentity({ provider: 'claude', configDir: '/home/a/.claudep' }, thisMac, profiles).account).toBe('Personal')
   })
 
-  it('falls back to the folder name, and names no account without a profile', () => {
+  it('falls back to the folder name, and names the default login', () => {
     expect(chatIdentity({ provider: 'claude', configDir: '/home/a/.claudex/' }, thisMac, []).account).toBe('claudex')
-    expect(chatIdentity({ provider: 'claude' }, thisMac, profiles)).not.toHaveProperty('account')
+    expect(chatIdentity({ provider: 'claude' }, thisMac, profiles).account).toBe('default')
+    expect(chatIdentity({ provider: 'claude' }, thisMac, [{ name: 'claude', configDir: '/home/a/.claude', label: 'Team' }]).account).toBe('Team')
     expect(chatIdentity({ provider: 'codex', configDir: '/home/a/.claudew' }, thisMac, profiles)).not.toHaveProperty('account')
   })
 
