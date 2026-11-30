@@ -1295,7 +1295,7 @@ async function main(): Promise<void> {
       return
     }
     if (answersAsk && isMainChatKey(message.paneId)) {
-      const brief = await sessionBriefs.answerAsk(message.paneId, answersAsk)
+      const brief = await sessionBriefs.answerAsks(message.paneId, typeof answersAsk === 'string' ? [answersAsk] : answersAsk)
       if (brief) void publishSessionBrief(brief)
     }
   }

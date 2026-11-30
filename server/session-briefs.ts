@@ -1055,11 +1055,12 @@ export class SessionBriefStore {
     return cloneBrief(validated)
   }
 
-  /** The user answered an open ask; it closes. Null when the pane has no open ask with this key. */
-  async answerAsk(paneId: string, key: string): Promise<SessionBrief | null> {
+  /** The user answered open asks; they close. Null when the pane has no open ask with any of these keys. */
+  async answerAsks(paneId: string, keys: readonly string[]): Promise<SessionBrief | null> {
     const brief = this.briefs.get(paneId)
-    if (!brief?.asks?.some((ask) => ask.key === key)) return null
-    const asks = brief.asks.filter((ask) => ask.key !== key)
+    const answered = new Set(keys)
+    if (!brief?.asks?.some((ask) => answered.has(ask.key))) return null
+    const asks = brief.asks.filter((ask) => !answered.has(ask.key))
     const { asks: _asks, ...rest } = brief
     const next: SessionBrief = { ...rest, ...(asks.length ? { asks } : {}) }
     this.briefs.set(paneId, next)
