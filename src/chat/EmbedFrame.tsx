@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { AppWindow, FoldVertical, LayoutGrid, Maximize2, Minimize2, PanelTop, PenLine, UnfoldVertical } from 'lucide-react'
 import type { ChatReplyEmbed, ChatReplyEmbedFrame, ChatReplyResource } from '../../shared/agent-chat'
 import { useHost } from '../HostContext'
@@ -6,6 +6,8 @@ import type { ResourceActionHandler, ResourceActionOptions } from '../paneManage
 import { ChatBlock, useTransientStatus, type ChatBlockAction } from './ChatBlock'
 import { readCanvasFrameInput } from '../canvasFrameBridge'
 import { ResourceChip, resourceDirectory } from './ResourceChip'
+import { ReviewLayer, useInlineReview, type InlineReview, type ReviewLocate } from './InlineReview'
+import { nearText } from '../../shared/chat-inline-review'
 
 /**
  * Where a host for interactive frames (MCP Apps, later) talks to the page.
@@ -36,6 +38,40 @@ const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path
 
 /** Asks the artifact route to add the Esc relay (server/static/embed-frame.js); embed URLs carry no query of their own. */
 const withEscRelay = (url: string) => `${url}?chat-embed=1`
+
+const HIT_TIMEOUT_MS = 600
+let hitRequests = 0
+
+/**
+ * Asks a frame's relay (embed-frame.js) for the text of the element at a
+ * point, as fractions of its viewport. The frame stays sandboxed: it only
+ * answers with a string, and only its own window's answer counts. A page
+ * without the relay, or a slow one, just gives no text.
+ */
+function frameTextAt(frame: HTMLIFrameElement | null | undefined, x: number, y: number): Promise<string | undefined> {
+  const target = frame?.contentWindow
+  if (!target) return Promise.resolve(undefined)
+  const requestId = `hit-${++hitRequests}`
+  return new Promise((resolve) => {
+    const finish = (text?: string) => { window.removeEventListener('message', receive); clearTimeout(timer); resolve(text) }
+    const receive = (event: MessageEvent) => {
+      const data = event.data as Record<string, unknown> | null
+      if (event.source !== target || !data || typeof data !== 'object' || data.source !== 'commando-canvas-frame' || data.type !== 'hit' || data.requestId !== requestId) return
+      finish(nearText(data.text))
+    }
+    const timer = setTimeout(() => finish(), HIT_TIMEOUT_MS)
+    window.addEventListener('message', receive)
+    target.postMessage({ source: 'commando-chat', type: 'hit-test', requestId, x, y }, '*')
+  })
+}
+
+/** A frame's source as the agent wrote it: the canvas folder and the frame's file within it. */
+function canvasFrameSource(embed: ChatReplyEmbed, frame: ChatReplyEmbedFrame): string {
+  const file = embed.url && frame.url.startsWith(embed.url) ? frame.url.slice(embed.url.length) : ''
+  let decoded = file
+  try { decoded = decodeURIComponent(file) } catch { /* keep it encoded */ }
+  return decoded ? `${embed.src.replace(/\/+$/, '')}/${decoded}` : embed.src
+}
 
 /**
  * While maximised, the block covers the chat (the element marked
@@ -148,6 +184,8 @@ function HtmlEmbed({ embed, alt, cwd, onAction, bridge }: Props & { url: string 
   const anchor = useRef<HTMLSpanElement>(null)
   useMaximisedOverlay(anchor, maximised)
   const interactive = live || maximised
+  const locate = useCallback<ReviewLocate>((x, y) => frameTextAt(anchor.current?.querySelector<HTMLIFrameElement>('.chat-embed-stage > iframe'), x, y), [])
+  const review = useInlineReview({ name: fileName(embed.path ?? embed.src), source: embed.src }, locate)
 
   // A click back in the chat ends the live session, so the frame stops taking the wheel.
   useEffect(() => {
@@ -170,23 +208,27 @@ function HtmlEmbed({ embed, alt, cwd, onAction, bridge }: Props & { url: string 
       { key: 'review', label: 'Review in a tile', text: 'Review', icon: PenLine, onSelect: () => void tile({ engine: 'chromium' }) },
     ] : []),
     { key: 'restore', label: 'Restore (Esc)', text: 'Restore', icon: Minimize2, onSelect: () => setMaximised(false) },
+    ...review.actions,
   ] : [
     { key: 'size', label: tall ? 'Shorter' : 'Taller', icon: tall ? FoldVertical : UnfoldVertical, pressed: tall, onSelect: () => setTall((value) => !value) },
     { key: 'maximise', label: 'Maximise', text: 'Maximise', icon: Maximize2, onSelect: () => setMaximised(true) },
     ...(tile ? [{ key: 'tile', label: 'Open as tile', text: 'Tile', icon: PanelTop, onSelect: () => void tile() }] : []),
+    ...review.actions,
   ]
   return (
     <span ref={anchor} className="chat-embed-anchor">
-      <ChatBlock inline className="chat-embed" title={title} detail={detail || undefined} icon={AppWindow} actions={actions} status={status}
-        badge={interactive ? <span className="chat-embed-live">Live</span> : null} label={title}
+      <ChatBlock inline className={review.active ? 'chat-embed is-reviewing' : 'chat-embed'} title={title} detail={detail || undefined} icon={AppWindow} actions={actions}
+        status={status || review.status} badge={interactive && !review.active ? <span className="chat-embed-live">Live</span> : null} label={title}
         maximised={maximised} onMaximisedChange={setMaximised}>
         <span className="chat-embed-stage" style={{ '--chat-embed-height': `${tall ? TALL_EMBED_HEIGHT : EMBED_HEIGHT}px` } as CSSProperties}>
-          <SandboxedFrame url={withEscRelay(embed.url!)} title={title} interactive={interactive} onEscape={() => setMaximised(false)} {...(bridge ? { bridge } : {})} />
-          {interactive ? null : (
+          <SandboxedFrame url={withEscRelay(embed.url!)} title={title} interactive={interactive && !review.active}
+            onEscape={() => review.active ? review.cancel() : setMaximised(false)} {...(bridge ? { bridge } : {})} />
+          {interactive || review.active ? null : (
             <button type="button" className="chat-embed-shield" aria-label={`Interact with ${title}`} onClick={() => setLive(true)}>
               <span>Click to interact</span>
             </button>
           )}
+          {review.available ? <ReviewLayer review={review} label={title} /> : null}
         </span>
       </ChatBlock>
     </span>
@@ -201,8 +243,9 @@ function scaled(frame: ChatReplyEmbedFrame, box?: { width: number; height: numbe
   return { scale, width: Math.round(w * scale), height: Math.round(h * scale), frame: { width: w, height: h, transform: `scale(${scale})` } }
 }
 
-function CanvasStage({ frame, bridge, onEscape }: { frame: ChatReplyEmbedFrame; bridge?: EmbedBridge; onEscape: () => void }) {
+function CanvasStage({ frame, bridge, onEscape, review }: { frame: ChatReplyEmbedFrame; bridge?: EmbedBridge; onEscape: () => void; review: InlineReview }) {
   const stage = useRef<HTMLSpanElement>(null)
+  const screen = useCallback(() => stage.current?.querySelector('.chat-embed-canvas-screen'), [])
   const [box, setBox] = useState<{ width: number; height: number }>()
   useLayoutEffect(() => {
     const node = stage.current
@@ -218,9 +261,12 @@ function CanvasStage({ frame, bridge, onEscape }: { frame: ChatReplyEmbedFrame; 
     <span ref={stage} className="chat-embed-canvas-stage">
       {size ? (
         <span className="chat-embed-canvas-screen" style={{ width: size.width, height: size.height }}>
-          <SandboxedFrame key={frame.url} url={withEscRelay(frame.url)} title={frame.title} interactive style={size.frame} onEscape={onEscape} {...(bridge ? { bridge } : {})} />
+          <SandboxedFrame key={frame.url} url={withEscRelay(frame.url)} title={frame.title} interactive={!review.active} style={size.frame}
+            onEscape={() => review.active ? review.cancel() : onEscape()} {...(bridge ? { bridge } : {})} />
         </span>
       ) : null}
+      {/* Beside the screen rather than in it, so a note's composer isn't clipped to a small frame. */}
+      {size && review.available ? <ReviewLayer review={review} content={screen} label={frame.title} /> : null}
     </span>
   )
 }
@@ -237,6 +283,16 @@ function CanvasEmbed({ embed, alt, onAction, bridge }: Props & { url: string }) 
   const current = frames.find((frame) => frame.id === selected) ?? frames[0]
   const count = `${frames.length} ${frames.length === 1 ? 'frame' : 'frames'}`
   const maximise = (id: string) => setSelected(id)
+  // Comments go on one frame at a time, so they start from the maximised view; a new frame starts afresh.
+  const locate = useCallback<ReviewLocate>((x, y) => frameTextAt(anchor.current?.querySelector<HTMLIFrameElement>('.chat-embed-canvas-screen > iframe'), x, y), [])
+  const review = useInlineReview(current ? { name: `${title} › ${current.title}`, source: canvasFrameSource(embed, current) } : undefined, locate)
+  const { cancel } = review
+  const cancelReview = useRef(cancel)
+  useLayoutEffect(() => { cancelReview.current = cancel })
+  useEffect(() => { if (!maximised) cancelReview.current() }, [maximised])
+  // On the strip, Comment opens the first frame; sent pins show on the frame itself.
+  const reviewActions = maximised ? review.actions : review.actions.filter((action) => action.key === 'comment')
+    .map((action) => ({ ...action, onSelect: () => { if (current) maximise(current.id); review.start() } }))
   const actions: ChatBlockAction[] = maximised ? [
     ...(tile ? [
       { key: 'tile', label: 'Move to tile', text: 'Move to tile', icon: PanelTop, onSelect: () => void tile() },
@@ -244,17 +300,20 @@ function CanvasEmbed({ embed, alt, onAction, bridge }: Props & { url: string }) 
       { key: 'review', label: 'Review in a canvas tile', text: 'Review', icon: PenLine, onSelect: () => void tile() },
     ] : []),
     { key: 'restore', label: 'Restore (Esc)', text: 'Restore', icon: Minimize2, onSelect: () => setSelected(null) },
+    ...reviewActions,
   ] : [
     ...(frames.length ? [{ key: 'maximise', label: 'Maximise', text: 'Maximise', icon: Maximize2, onSelect: () => maximise(frames[0].id) }] : []),
     ...(tile ? [
       { key: 'tile', label: 'Open as tile', text: 'Tile', icon: PanelTop, onSelect: () => void tile() },
       { key: 'review', label: 'Review in a canvas tile', text: 'Review', icon: PenLine, onSelect: () => void tile() },
     ] : []),
+    ...reviewActions,
   ]
   return (
     <span ref={anchor} className="chat-embed-anchor">
-      <ChatBlock inline className="chat-embed chat-embed-canvas" title={title} detail={maximised && current ? `${count} · ${current.title}` : count} icon={LayoutGrid}
-        actions={actions} status={status} label={title} maximised={maximised} onMaximisedChange={(value) => { if (!value) setSelected(null) }}>
+      <ChatBlock inline className={review.active ? 'chat-embed chat-embed-canvas is-reviewing' : 'chat-embed chat-embed-canvas'} title={title}
+        detail={maximised && current ? `${count} · ${current.title}` : count} icon={LayoutGrid}
+        actions={actions} status={status || review.status} label={title} maximised={maximised} onMaximisedChange={(value) => { if (!value) setSelected(null) }}>
         {maximised && current ? (
           <>
             <span className="chat-embed-tabs" role="tablist" aria-label={`${title} frames`}>
@@ -264,7 +323,7 @@ function CanvasEmbed({ embed, alt, onAction, bridge }: Props & { url: string }) 
                 </button>
               ))}
             </span>
-            <CanvasStage frame={current} onEscape={() => setSelected(null)} {...(bridge ? { bridge } : {})} />
+            <CanvasStage frame={current} review={review} onEscape={() => setSelected(null)} {...(bridge ? { bridge } : {})} />
           </>
         ) : null}
         {/* Stays mounted (hidden) while maximised, so restoring doesn't reload every preview. */}
