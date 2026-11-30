@@ -91,7 +91,7 @@ function RichLinkCard({ link, label, description, first }: RichLinkCardRow & { f
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={[title, linkName(link), known ? STATE_LABEL[known.state] : undefined].filter(Boolean).join(', ')}
+      accessibilityLabel={[...new Set([title, linkName(link)]), known ? STATE_LABEL[known.state] : undefined].filter(Boolean).join(', ')}
       onPress={open}
       style={({ pressed }) => [styles.card, !first && { borderTopColor: theme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: theme.surfaceHover }]}
       testID="chat-rich-link-card"

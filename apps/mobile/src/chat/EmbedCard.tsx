@@ -47,7 +47,7 @@ export function EmbedCard({ embed, alt }: { embed: ChatReplyEmbed; alt: string }
       </View>
       <View style={styles.actions}>
         {canOpen && path ? (
-          <Pressable accessibilityRole="button" onPress={() => mac!(path, 'tile')} style={[styles.button, { backgroundColor: theme.accent }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open on Mac" onPress={() => mac!(path, 'tile')} style={[styles.button, { backgroundColor: theme.accent }]}>
             <Feather name="external-link" size={13} color={theme.accentInk} />
             <Text style={[styles.buttonText, { color: theme.accentInk }]}>Open on Mac</Text>
           </Pressable>

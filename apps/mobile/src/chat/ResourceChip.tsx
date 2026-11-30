@@ -168,7 +168,7 @@ function ResourceCard({ resource, description, cwd, first }: ResourceCardRow & {
         </Text>
         <View style={styles.cardActions}>
           {mac && action ? (
-            <Pressable accessibilityRole="button" hitSlop={6} onPress={() => mac(resource.path, action)} style={[styles.cardButton, { borderColor: theme.borderMid }]}>
+            <Pressable accessibilityRole="button" accessibilityLabel={action === 'slides' ? 'Present on Mac' : 'Open on Mac'} hitSlop={6} onPress={() => mac(resource.path, action)} style={[styles.cardButton, { borderColor: theme.borderMid }]}>
               <Feather name={action === 'slides' ? 'monitor' : 'external-link'} size={12} color={theme.textSoft} />
               <Text style={[styles.cardButtonText, { color: theme.textSoft }]}>{action === 'slides' ? 'Present on Mac' : 'Open on Mac'}</Text>
             </Pressable>

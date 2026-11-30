@@ -273,8 +273,8 @@ function useReplyServices({ host, chat, mainPaneId, channel, connected, active, 
   }, [])
   const resourceAction = useCallback((path: string, action: ResourceTileAction) => requestResourceAction(host, mainPaneId, path, action), [host, mainPaneId])
   const openPr = useCallback((repo: string, number: number) => {
-    router.push({ pathname: '/(host)/[hostId]/pr/[number]', params: routeParams({ hostId: host.id, number: String(number), repo }) })
-  }, [host.id])
+    router.push({ pathname: '/(host)/[hostId]/pr/[number]', params: routeParams({ hostId: host.id, number: String(number), repo, paneId: mainPaneId, from: 'chat' }) })
+  }, [host.id, mainPaneId])
   const queue = session.queue
   const queued = useMemo(() => (queue?.length ? queue.map((message) => message.text.trim()) : NO_TEXTS), [queue])
   const refused = useMemo(() => (sendError?.length ? sendError.map((entry) => entry.requestId) : NO_TEXTS), [sendError])
