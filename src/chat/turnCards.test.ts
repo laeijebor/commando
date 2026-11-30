@@ -40,6 +40,13 @@ describe('recordsByChatTurn', () => {
     expect(recordsByChatTurn(resumed, named.map(({ turnId: _turnId, ...rest }) => rest)).size).toBe(0)
   })
 
+  it("places a Cursor record by time, since Cursor's turn ids restart with the host", () => {
+    // A new host's first turn reuses `turn-1`; the old record must not land on it.
+    const cursor = { agentSession: { provider: 'cursor' as const, id: 'conv-cursor' } }
+    const fresh = [user('u9', 'turn-1', 1000), reply('a9', 'turn-1', 1010)]
+    expect(keys(recordsByChatTurn([...items, ...fresh], [record(230, { ...cursor, turnId: 'turn-1' })]))).toEqual({ t2: '230' })
+  })
+
   it("gives a record naming a turn that isn't loaded no card, rather than guessing by time", () => {
     expect(keys(recordsByChatTurn(items, [record(230, { turnId: 'gone' })]))).toEqual({})
   })
