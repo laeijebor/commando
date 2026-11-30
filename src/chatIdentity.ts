@@ -18,8 +18,12 @@ export function isCursorCloudChat(session: IdentitySession): boolean {
   return session.provider === 'cursor' && Boolean(session.sessionId?.startsWith('bc-'))
 }
 
-/** The Settings label of a Claude chat's profile, else its folder name; none when the chat set no profile. */
-function claudeAccount(configDir: string, profiles: readonly ClaudeProfile[]): string | undefined {
+/**
+ * The Settings label of a Claude chat's profile, else its folder name. A host reports no folder
+ * only when neither its flags nor its environment set one, so that chat uses `~/.claude`.
+ */
+function claudeAccount(configDir: string | undefined, profiles: readonly ClaudeProfile[]): string | undefined {
+  if (!configDir) return profiles.find((candidate) => candidate.name === 'claude')?.label ?? 'default'
   const profile = profiles.find((candidate) => candidate.configDir === configDir)
   return profile ? claudeProfileLabel(profile) : configDir.split('/').filter(Boolean).pop()?.replace(/^\./u, '')
 }
@@ -29,7 +33,7 @@ export function chatIdentity(
   host: { local: boolean; hostName: string },
   profiles: readonly ClaudeProfile[],
 ): ChatIdentity {
-  const account = session.provider === 'claude' && session.configDir ? claudeAccount(session.configDir, profiles) : undefined
+  const account = session.provider === 'claude' ? claudeAccount(session.configDir, profiles) : undefined
   return {
     agent: providerName(session.provider),
     ...(account ? { account } : {}),
