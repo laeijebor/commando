@@ -116,13 +116,15 @@ function TurnRow({ turn, showEvents, context }: { turn: RecapTurn; showEvents: b
 }
 
 export function TurnRecap({
-  turns, updates, state, headline, openAskKeys, paneLabel, showEvents, onShowEventsChange, prList, folders, onOpenPr, onOpenScreenshot,
+  turns, updates, state, headline, openAskKeys, ended = false, paneLabel, showEvents, onShowEventsChange, prList, folders, onOpenPr, onOpenScreenshot,
 }: {
   turns: readonly TurnRecord[]
   updates: readonly SessionBriefUpdate[]
   state: Parameters<typeof buildRecap>[0]['state']
   headline: string
   openAskKeys: readonly string[]
+  /** The conversation's agent exited. */
+  ended?: boolean
   paneLabel: string
   showEvents: boolean
   onShowEventsChange: (show: boolean) => void
@@ -132,8 +134,8 @@ export function TurnRecap({
   onOpenScreenshot: OpenPaneScreenshot
 }) {
   const [expanded, setExpanded] = useState(false)
-  const items = useMemo(() => buildRecap({ records: turns, updates, state, headline, openAsks: new Set(openAskKeys) }),
-    [turns, updates, state, headline, openAskKeys.join('\n')])
+  const items = useMemo(() => buildRecap({ records: turns, updates, state, headline, openAsks: new Set(openAskKeys), ended }),
+    [turns, updates, state, headline, openAskKeys.join('\n'), ended])
   const lastTouch = useMemo(() => {
     const touched = new Map<string, string>()
     for (const record of [...turns].sort((left, right) => left.endedAt - right.endedAt)) {

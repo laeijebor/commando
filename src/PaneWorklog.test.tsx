@@ -113,6 +113,26 @@ describe('PaneWorklog', () => {
     expect(onOpenScreenshot).toHaveBeenCalledWith(expect.objectContaining({ id: 'shots' }), undefined, expect.anything())
   })
 
+  it('starts a new conversation with an empty Recap and keeps the old turns under Earlier sessions', () => {
+    const old = { provider: 'claude' as const, id: 'aaaaaaaa-1111-4111-8111-111111111111' }
+    const turn = { targetId: 'target', paneId: '%12', outcomeSource: 'model' as const, kind: 'needs_you' as const }
+    render(<PaneWorklog
+      brief={{ ...brief, state: 'working', updates: [{ id: 'first', paneId: '%12', kind: 'note', text: 'Start fresh', author: 'user', source: 'hook', createdAt: 200 }],
+        agentSession: { provider: 'claude', id: 'bbbbbbbb-2222-4222-8222-222222222222' },
+        earlierSessions: [{ agentSession: old, headline: 'Login fix', updates: [], endedAt: 150 }] }}
+      turns={[{ ...turn, turnKey: '100', outcome: 'Asked which login flow to keep', prompt: 'Fix login', endedAt: 100, agentSession: old }]}
+      paneLabel="Tests"
+      fullWidth
+    />)
+    const recap = screen.getByLabelText('Recap for Tests')
+    expect(recap).not.toHaveTextContent('Asked which login flow to keep')
+    expect(within(recap).getAllByRole('article')).toHaveLength(1)
+    expect(within(recap).getByRole('article')).toHaveTextContent('You: Start fresh')
+    const earlier = screen.getByLabelText('Earlier sessions for Tests')
+    fireEvent.click(earlier.querySelector('summary')!)
+    expect(within(earlier).getByRole('list', { name: 'Turns' })).toHaveTextContent('Asked which login flow to keep · You: Fix login')
+  })
+
   it('lists the pane\'s device locks among the important terms', () => {
     const devices = [
       { resourceId: 'pixel', name: 'Pixel 5', state: 'held' as const, task: 'Rive round', as: 'MASCOT' },
