@@ -1,3 +1,4 @@
+import type { PaneManagementApiClient, ResourceActionHandler } from '../paneManagementApi'
 import type { CommanderState } from '../../shared/commander'
 import { AgentsInbox, type AgentsInboxProps } from './AgentsInbox'
 import { CommanderSplit, type CommanderPeek } from './CommanderReadingPane'
@@ -5,12 +6,18 @@ import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, us
 import { Bot, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
   hostTakesTurnFlow,
+  hostTakesAsides,
+  asideKey,
+  type AsideReport,
+  type ChatAsideAction,
+  type ChatAsideResult,
   planImplementationPrompt,
   type ExternalAgentRun,
   type ChatAnswer,
   type ChatClaudeCodeSwitch,
   type ChatImageRef,
   type ChatItem,
+  type ChatModelOption,
   type ChatQueueAction,
   type ChatSendOptions,
   type ChatSessionPermissionMode,
@@ -30,11 +37,13 @@ import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
 import { CursorCloudStrip, type CursorCloudCheckout } from './CursorCloudStrip'
+import { RichLinksContext } from './RichLinks'
+import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray } from './AskTray'
 import { askAnchors, askMarkerCounts } from './sessionAsks'
 import { askAnswerText } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
-import { providerLabel } from './ComposerControls'
+import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
 import type { SavePlan } from './PlanCard'
 import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
@@ -42,6 +51,10 @@ import { Button } from './ui/button'
 import { latestTodos, pendingRequests, withExternalAgentRuns, type SubagentItem } from '../../shared/chat-timeline'
 import { withTileEvents, type ChatCardEvent } from '../../shared/chat-tile-events'
 import { findSubagent, implementPermissionMode, planAwaitingFollowUp, subagentLabel, switcherSubagents } from './turnFlow'
+import { AsideTabs, AsideBanner, asideStatus } from './AsideTabs'
+import { AsideReportSheet, useAsideReports, type AsideReportDraft } from './AsideReport'
+import { QuickAside } from './QuickAside'
+import { asideTitle } from './asideTitle'
 import './chat.css'
 
 /** What a chat pane asks of the app for queueing, subagents and plans. */
@@ -88,9 +101,188 @@ export class ChatErrorBoundary extends Component<{ children: ReactNode }, { erro
 }
 
 /** A chat pane: the agent host's turns as a narrow, readable column. */
-export function ChatPane(props: Parameters<typeof ChatColumn>[0]) {
-  const column = <ChatErrorBoundary><ChatColumn {...props} /></ChatErrorBoundary>
-  // Commander's pane always renders its split, so opening a chat beside it keeps Commander's draft.
+export type ChatThreadBindings = Pick<Parameters<typeof ChatColumn>[0],
+  'onSend' | 'onInterrupt' | 'onAnswer' | 'onConfigure' | 'onRestart' | 'services' | 'flow' |
+  'sendError' | 'onDismissSendError' | 'actionError' | 'onDismissActionError'>
+
+export interface ChatAsideServices {
+  chats: Readonly<Record<string, ChatState>>
+  selected: string | undefined
+  select: (id: string | undefined) => void
+  request: (action: ChatAsideAction) => Promise<ChatAsideResult>
+  bindings: (key: string) => ChatThreadBindings
+}
+
+export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] & { asides?: ChatAsideServices }) {
+  const shell = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!props.paneId || !props.registerFocusable) return
+    props.registerFocusable(props.paneId, shell.current)
+    return () => props.registerFocusable?.(props.paneId!, null)
+  }, [props.paneId, props.registerFocusable])
+  const [anchor, setAnchor] = useState<ChatItem>()
+  const [quickOpen, setQuickOpen] = useState(false)
+  const [quickId, setQuickId] = useState<string>()
+  const quickBeforeOpen = useRef(props.chat.asides)
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<ChatAsideAction>()
+  const beforeOpen = useRef(new Set<string>())
+  const [reforks, setReforks] = useState<Record<string, number>>({})
+  const reporting = useAsideReports(asides, props.chat, props.sendError)
+  const [reportSource, setReportSource] = useState<AsideReport>()
+  const [focusMain, setFocusMain] = useState(false)
+  useEffect(() => { setAnchor(undefined); setQuickOpen(false); setQuickId(undefined) }, [props.chat.session.sessionId])
+  const available = asides && hostTakesAsides(props.chat.session)
+  const selected = available ? asides.selected : undefined
+  const latestSelected = useRef(selected)
+  latestSelected.current = selected
+  const awaitingRecord = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (selected === 'new') shell.current?.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]')?.focus()
+    if (!selected && focusMain) {
+      shell.current?.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]')?.focus()
+      setFocusMain(false)
+    }
+  }, [selected, focusMain])
+  const record = props.chat.asides?.find((aside) => aside.id === selected && aside.status === 'open' && !aside.ephemeral)
+  const selectedChat = record && asides?.chats[asideKey(props.chat.paneId, record.id)]
+  const lastRecord = useRef<string | undefined>(undefined)
+  // A result may beat its broadcast. Wait for a newly opened record, but leave a closed/removed one.
+  useEffect(() => {
+    if (record) { lastRecord.current = record.id; awaitingRecord.current = undefined }
+    else if (selected && selected !== 'new' && !busy && awaitingRecord.current !== selected &&
+      (lastRecord.current === selected || props.chat.asides?.some((aside) => aside.id === selected && aside.status === 'closed'))) {
+      lastRecord.current = undefined
+      asides?.select(undefined)
+    }
+  }, [selected, record, busy, asides, props.chat.asides])
+  const request = async (action: ChatAsideAction) => {
+    if (!asides || busy) return false
+    setBusy(true)
+    beforeOpen.current = new Set(props.chat.asides?.map((aside) => aside.id))
+    if (action.action === 'open' && action.ephemeral) quickBeforeOpen.current = props.chat.asides
+    setPendingAction(action)
+    setError(undefined)
+    try {
+      const result = await asides.request(action)
+      if (!result.ok) { setError(result.error || 'The aside operation failed'); return false }
+      if (action.action === 'open' && action.ephemeral) { setQuickId(result.asideId); setQuickOpen(true) }
+      else if (action.action === 'open' || action.action === 'reopen' || action.action === 'keep') {
+        const id = result.asideId ?? (action.action !== 'open' ? action.asideId : undefined)
+        awaitingRecord.current = id
+        asides.select(id)
+      } else if ((action.action === 'close' || action.action === 'promote') && action.asideId === latestSelected.current) asides.select(undefined)
+      else if (action.action === 'refork') setReforks((current) => ({ ...current, [action.asideId]: (current[action.asideId] ?? 0) + 1 }))
+      return true
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error))
+      return false
+    } finally { setBusy(false); setPendingAction(undefined) }
+  }
+  const pending = (id: string) => busy && (pendingAction?.action === 'open' ? !beforeOpen.current.has(id) : pendingAction?.asideId === id)
+  const open = available ? (text: string, images?: ChatImageRef[]) => request({ action: 'open', text, ...(images?.length ? { images } : {}), mode: 'read-only', ...(selected === 'new' && anchor ? { at: anchor.id } : {}) }) : undefined
+  const showStrip = available && (Boolean(props.chat.asides?.some((entry) => !entry.ephemeral && entry.status !== 'discarded')) || Boolean(props.chat.asidesError) || Boolean(selected) || busy)
+  const quickRecord = props.chat.asides?.find((entry) => entry.ephemeral && entry.status === 'open')
+  // Only bridge a result that beats its record broadcast. A newer list is authoritative,
+  // including a discarded/missing record after a host restart.
+  const awaitingQuick = quickId && props.chat.asides === quickBeforeOpen.current && !props.chat.asides?.some((entry) => entry.id === quickId)
+  const activeQuickId = quickRecord?.id ?? (awaitingQuick ? quickId : undefined)
+  useEffect(() => {
+    if (quickId && !activeQuickId) { setQuickId(undefined); setQuickOpen(false) }
+  }, [quickId, activeQuickId])
+  const quickChat = activeQuickId && asides?.chats[asideKey(props.chat.paneId, activeQuickId)]
+  const askQuick = async (text?: string, images?: ChatImageRef[]) => {
+    if (activeQuickId) { setQuickOpen(true); return !text }
+    setQuickOpen(true)
+    return text || images?.length ? request({ action: 'open', text: text ?? '', ephemeral: true, ...(images?.length ? { images } : {}) }) : true
+  }
+  const dismissQuick = async () => {
+    if (activeQuickId && !await request({ action: 'discard', asideId: activeQuickId })) return
+    setQuickOpen(false); setQuickId(undefined)
+    setFocusMain(true)
+  }
+  const quickPopover = available && !selected && (quickOpen || quickRecord) ? <QuickAside record={quickRecord} chat={quickChat || undefined} disabled={busy || !props.connected || !props.chat.hostConnected}
+    title={quickRecord ? asideTitle(quickRecord, quickChat || undefined, props.chat.session.title) : undefined}
+    onAsk={askQuick} onKeep={() => { if (activeQuickId) void request({ action: 'keep', asideId: activeQuickId }).then((ok) => { if (ok) { setQuickOpen(false); setQuickId(undefined) } }) }}
+    onCopy={(text) => { reporting.appendDraft(text); setFocusMain(true) }} onDismiss={() => { void dismissQuick() }} /> : undefined
+  const columnProps = selectedChat && asides ? {
+    ...props, ...asides.bindings(selectedChat.paneId), chat: selectedChat,
+    externalRuns: EMPTY_EXTERNAL_RUNS, tileEvents: EMPTY_TILE_EVENTS, asks: NO_ASKS,
+    commander: undefined, prsApi: undefined, focusMessage: undefined, onAsideFromHere: undefined, asideMarkers: undefined, onQuickAside: undefined, quickAside: undefined,
+  } : { ...props,
+    reportDraft: reporting.draft, onReportDraftTaken: reporting.consumeDraft,
+    ...(available ? {
+      onQuickAside: askQuick, quickAside: quickPopover,
+      onAsideFromHere: (item: ChatItem) => { setAnchor(item); asides.select('new') },
+      asideMarkers: (props.chat.asides ?? []).filter((entry) => !entry.ephemeral && entry.status !== 'discarded' && entry.forkedFrom.itemId).map((entry) => ({
+        itemId: entry.forkedFrom.itemId!, id: entry.id, title: asideTitle(entry, asides.chats[asideKey(props.chat.paneId, entry.id)], props.chat.session.title),
+        status: entry.status === 'closed' ? 'closed' : entry.status === 'promoted' ? 'Opened as chat' : asideStatus(asides.chats[asideKey(props.chat.paneId, entry.id)]),
+        onSelect: () => { if (entry.status === 'open') asides.select(entry.id); else void request({ action: entry.status === 'promoted' ? 'promote' : 'reopen', asideId: entry.id }) },
+      })),
+    } : {}),
+    reportReferences: reporting.references, onRemoveReportReference: reporting.removeReference, onReportsSent: (requestId: string | void, text: string) => {
+      reporting.rememberSend(requestId, text)
+      const closing = new Set(reporting.references.filter((report) => report.close).map((report) => report.asideId))
+      reporting.clearReferences()
+      for (const asideId of closing) void asides?.request({ action: 'close', asideId }).then((result) => {
+        if (!result.ok) setError(result.error || 'Could not close the aside')
+      }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+    },
+    onOpenReport: (report: AsideReport) => {
+      const source = props.chat.asides?.find((aside) => aside.id === report.asideId)
+      if (source?.status === 'open') asides?.select(source.id)
+      else setReportSource(report)
+    },
+  }
+  const report = selected ? reporting.reports[selected] : undefined
+  const reportSheet = report ? <AsideReportSheet report={report} disabled={busy || !props.connected || !props.chat.hostConnected || Boolean(props.chat.session.claudeCodeSwitch) || props.chat.session.status === 'closed' || props.chat.session.status === 'error'}
+    onChange={(change) => reporting.update(report.asideId, change)} onCancel={() => reporting.cancel(report.asideId)} onSend={() => {
+      try {
+        reporting.deliver(report, props.onSend)
+        if (report.delivery !== 'queue') { props.onFocus(); setFocusMain(true) }
+        if (report.close && report.delivery !== 'reference') void request({ action: 'close', asideId: report.asideId })
+      } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+    }} /> : undefined
+  const column = <ChatErrorBoundary>
+    <div ref={shell} onKeyDownCapture={(event) => {
+      if (available && !selected && event.key === '/' && !event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
+        event.preventDefault(); event.stopPropagation(); void askQuick(); return
+      }
+    }} tabIndex={-1} className="terminal-chat-shell commando-chat chat-aside-column" onFocus={(event) => {
+      if (event.target === event.currentTarget) shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
+    }} onMouseDown={() => { if (selected === 'new' || (selected && !selectedChat)) props.onFocus() }} onKeyDown={(event) => {
+      if (event.key === 'Escape' && (quickOpen || quickRecord) && !selected && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('[data-chat-composer]'))) { event.preventDefault(); if (!busy) void dismissQuick(); return }
+      if (event.key !== 'Escape' || !selected || event.defaultPrevented) return
+      if (event.target instanceof HTMLTextAreaElement && (event.target.value || selectedChat?.session.status === 'running')) return
+      event.preventDefault()
+      asides?.select(undefined)
+    }}>
+      {showStrip ? <AsideTabs main={props.chat} chats={asides.chats} selected={selected} onSelect={(id) => { if (id === 'new') setAnchor(undefined); asides.select(id) }} onAction={(action) => { void request(action) }} pending={pending} disabled={busy || !props.connected || !props.chat.hostConnected} /> : null}
+      {record ? <AsideBanner aside={record} disabled={busy || !props.connected || !props.chat.hostConnected} onAction={(action) => { void request(action) }} onReport={() => reporting.start(record)} reportDisabled={!selectedChat?.hostConnected || selectedChat?.session.status !== 'idle' || Boolean(report)} /> : null}
+      {reportSource && !selected ? <div className="chat-aside-banner" role="region" aria-label="Report source">
+        <span>From aside “{reportSource.title}” · closed or unavailable</span>
+        <Button size="xs" disabled={busy || !props.connected || !props.chat.hostConnected} onClick={() => { void request({ action: 'reopen', asideId: reportSource.asideId }).then((ok) => { if (ok) setReportSource(undefined) }) }}>Reopen</Button>
+        <Button size="xs" variant="ghost-muted" onClick={() => setReportSource(undefined)}>Dismiss</Button>
+      </div> : null}
+      {error ? <div role="alert" className="px-3 py-2 text-xs text-destructive">{error}<Button size="xs" variant="ghost-muted" onClick={() => setError(undefined)}>Dismiss</Button></div> : null}
+      {selected === 'new' ? <>
+        <div className="chat-aside-banner">New aside · {anchor ? 'from this turn' : 'fresh context from Main’s latest finished turn'} · Read-only</div>
+        {anchor && (anchor.kind === 'user_message' || anchor.kind === 'assistant_message') ? <blockquote className="chat-aside-quote">{anchor.text}</blockquote> : null}
+        <div className="min-h-0 flex-1" />
+        <ChatComposer
+          session={{ ...props.chat.session, sessionId: `${props.chat.session.sessionId ?? props.chat.paneId}:new-aside`, status: 'idle', queue: [], claudeCodeSwitch: undefined }}
+          hostConnected={props.connected && props.chat.hostConnected && !busy}
+          requests={[]} services={props.services} onOpenAside={open} newAside
+          onSend={() => {}} onInterrupt={() => {}} onAnswer={() => {}} onConfigure={() => {}}
+        />
+      </> : selected && !selectedChat ? report?.drafting ? <>{reportSheet}</> : record && !pending(record.id) ? <><div role="alert" className="p-4 text-sm text-destructive">
+        This aside stopped: {record.lastError ?? 'The aside session closed unexpectedly'}
+        <Button size="xs" variant="outline" disabled={!props.connected || !props.chat.hostConnected} onClick={() => { void request({ action: 'reopen', asideId: record.id }) }}>Reopen</Button>
+      </div>{reportSheet}</> : <div role="status" className="p-4 text-sm text-muted-foreground">Loading aside…</div>
+        : <ChatColumn key={selectedChat ? `${selectedChat.paneId}:${reforks[record!.id] ?? 0}` : props.chat.paneId} {...columnProps} reportSheet={reportSheet} registerFocusable={undefined} {...(open ? { onOpenAside: open } : {})} />}
+    </div>
+  </ChatErrorBoundary>
   return props.paneId && props.commander?.state.paneId === props.paneId
     ? <CommanderSplit {...(props.commander.peek ? { peek: props.commander.peek } : {})}>{column}</CommanderSplit>
     : column
@@ -101,6 +293,7 @@ function ChatColumn({
   externalRuns = EMPTY_EXTERNAL_RUNS,
   tileEvents = EMPTY_TILE_EVENTS,
   onOpenTile,
+  paneManagementApi,
   paneId,
   pane,
   snapshot,
@@ -117,6 +310,8 @@ function ChatColumn({
   onInterrupt,
   onAnswer,
   onConfigure,
+  providerModels,
+  onHandoff,
   onRestart,
   onOpenPr,
   cloudCheckout,
@@ -130,13 +325,35 @@ function ChatColumn({
   asks = NO_ASKS,
   focusMessage,
   onFocusMessageHandled,
+  onOpenAside,
+  onAsideFromHere, asideMarkers, onQuickAside, quickAside,
+  reportSheet,
+  reportDraft,
+  onReportDraftTaken,
+  reportReferences,
+  onRemoveReportReference,
+  onReportsSent,
+  onOpenReport,
 }: {
+  onAsideFromHere?: (item: ChatItem) => void
+  asideMarkers?: Parameters<typeof ChatTimeline>[0]['asideMarkers']
+  onQuickAside?: (text?: string, images?: ChatImageRef[]) => Promise<boolean>
+  quickAside?: ReactNode
+  reportSheet?: ReactNode
+  reportDraft?: AsideReportDraft
+  onReportDraftTaken?: () => void
+  reportReferences?: AsideReport[]
+  onRemoveReportReference?: (index: number) => void
+  onReportsSent?: (requestId: string | void, text: string) => void
+  onOpenReport?: (report: AsideReport) => void
+  onOpenAside?: (text: string, images?: ChatImageRef[]) => Promise<boolean>
   chat: ChatState
   externalRuns?: readonly ExternalAgentRun[]
   /** Redline/canvas cards for this chat, from the daemon. */
   tileEvents?: readonly ChatCardEvent[]
   /** Brings a tile forward in this pane's side panel; false when it is gone. */
   onOpenTile?: (webPaneId: string) => boolean
+  paneManagementApi?: Pick<PaneManagementApiClient, 'resourceAction'>
   paneId?: string
   pane?: TmuxPane
   snapshot?: LineageSnapshot
@@ -157,6 +374,10 @@ function ChatColumn({
   onAnswer: (requestId: string, answer: ChatAnswer) => void
   /** Switches the model, effort or permission mode while the chat runs. */
   onConfigure: (change: ChatSettingsChange) => void
+  /** Cached models per provider for the model picker's cross-provider handoff menu. */
+  providerModels?: Partial<Record<ChatProvider, ChatModelOption[]>>
+  /** Hands this chat pane over to another provider in the same worktree. */
+  onHandoff?: (target: ChatHandoffTarget) => Promise<void>
   /** Restarts the host on the same conversation, to run the current code. */
   onRestart?: () => void
   /** Opens a linked PR in this pane's side panel. */
@@ -179,6 +400,17 @@ function ChatColumn({
   focusMessage?: ChatFocusMessageRequest
   onFocusMessageHandled?: (seq: number) => void
 }) {
+  const openTileRef = useRef(onOpenTile)
+  openTileRef.current = onOpenTile
+  const resourcePaneId = paneId ?? hostChat.paneId
+  const resourceAction = useCallback<ResourceActionHandler>(async (path, action, line, options) => {
+    if (!paneManagementApi) throw new Error('Resource actions are unavailable')
+    const result = await paneManagementApi.resourceAction(resourcePaneId, path, action, line, options)
+    if (result.webPaneId) openTileRef.current?.(result.webPaneId)
+    return result
+  }, [paneManagementApi, resourcePaneId])
+  const onResourceAction = paneManagementApi ? resourceAction : undefined
+  const richLinks = useRichLinkServices({ prsApi, paneId: resourcePaneId, connected, linearIssue: services?.linearIssue, onOpenPr })
   const items = useMemo(() => externalRuns.length ? withExternalAgentRuns(hostChat.items, externalRuns) : hostChat.items, [hostChat.items, externalRuns])
   const chat = useMemo(() => items === hostChat.items ? hostChat : { ...hostChat, items }, [hostChat, items])
   // Cards only join the timeline; plan follow-ups and the opening task read the conversation itself.
@@ -253,12 +485,23 @@ function ChatColumn({
     setImplemented({ planId: plan.id, itemCount: chat.items.length })
     onSend(planImplementationPrompt(plan.text), undefined, { permissionMode: implementPermissionMode(chat.session) })
   }
-  const implementInNewPane = chat.session.provider === 'claude' && flow?.implementInNewPane && plan
+  const implementInNewPane = (chat.session.provider === 'claude' || chat.session.provider === 'cursor') && flow?.implementInNewPane && plan
     ? () => {
         setFlowError(null)
         flow.implementInNewPane!(plan.text, implementPermissionMode(chat.session)).catch((error: unknown) => {
           setFlowError(`Couldn't start a new chat pane: ${error instanceof Error ? error.message : String(error)}`)
         })
+      }
+    : undefined
+  const handleHandoff = onHandoff
+    ? async (target: ChatHandoffTarget) => {
+        setFlowError(null)
+        try {
+          await onHandoff(target)
+        } catch (error: unknown) {
+          setFlowError(error instanceof Error ? error.message : String(error))
+          throw error
+        }
       }
     : undefined
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -281,7 +524,7 @@ function ChatColumn({
     registerFocusable(paneId, shell.current)
     return () => registerFocusable(paneId, null)
   }, [paneId, registerFocusable])
-  const focusComposer = () => shell.current?.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]')?.focus()
+  const focusComposer = () => shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
   const anchors = useMemo(() => askAnchors(chat.items, asks), [chat.items, asks])
   const askMarkers = useMemo(() => askMarkerCounts(anchors), [anchors])
   const anchored = useMemo(() => new Set(anchors.keys()), [anchors])
@@ -296,6 +539,14 @@ function ChatColumn({
   const answerAsk = (ask: SessionAsk, option: string) => {
     onSend(askAnswerText(ask, option), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
   }
+  // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
+  // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
+  const uiSend = useRef({ onSend, queue: false })
+  uiSend.current = { onSend, queue: askBusy && hostTakesTurnFlow(chat.session) }
+  const answerUi = useCallback((text: string) => uiSend.current.onSend(text, undefined, uiSend.current.queue ? { delivery: 'queue' as const } : undefined), [])
+  const refusedAnswers = useMemo(() => sendError?.refused.map((entry) => entry.requestId), [sendError])
+  const queuedTexts = chat.session.queue
+  const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
   // An answer goes to the main agent, never to a subagent picked for a relay.
   const replyToAsk = (ask: SessionAsk) => {
     setRelay(undefined)
@@ -360,7 +611,7 @@ function ChatColumn({
     return next
   })
   return (
-    <section ref={shell} tabIndex={-1} className="terminal-chat-shell commando-chat flex min-h-0 min-w-0 flex-col outline-none" onFocus={(event) => {
+    <section ref={shell} tabIndex={-1} style={{ height: 'auto', flex: '1 1 0%' }} className="terminal-chat-shell commando-chat flex min-h-0 min-w-0 flex-col outline-none" onFocus={(event) => {
       // A pane jump focuses the shell; hand the caret to the composer.
       if (event.target === event.currentTarget && !pressing.current) focusComposer()
     }} onMouseDown={(event) => {
@@ -370,7 +621,8 @@ function ChatColumn({
         pressedRange.current = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
       }
       onFocus()
-    }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane">
+    }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane" data-chat-overlay-root="">
+      <RichLinksContext value={richLinks}>
       {!connected ? (
         <div className="flex items-center gap-1.5 border-b border-border bg-warning-surface px-3 py-1.5 text-xs text-warning" role="status">
           <PlugZap className="size-3.5" aria-hidden="true" />
@@ -405,14 +657,20 @@ function ChatColumn({
             disabled={!connected || !chat.hostConnected}
             onBack={() => select(undefined)}
             onTask={task}
-            onMessage={() => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) })}
+            {...(chat.session.provider === 'claude' ? { onMessage: () => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) } : {})}
           />
-          <SubagentTimeline provider={chat.session.provider} agent={agent} items={chat.items} ownItems={ownItems} transcript={transcript} cwd={chat.session.cwd} onOpenSubagent={select} onRetry={() => agent.agentId && retryTranscript(agent.agentId)} />
+          <SubagentTimeline provider={chat.session.provider} agent={agent} items={chat.items} ownItems={ownItems} transcript={transcript} cwd={chat.session.cwd} onOpenSubagent={select} onResourceAction={onResourceAction} onRetry={() => agent.agentId && retryTranscript(agent.agentId)} />
         </>
       ) : (
         <ChatTimeline
+          onOpenReport={onOpenReport}
+          onAsideFromHere={onAsideFromHere} asideMarkers={asideMarkers}
           provider={chat.session.provider}
           {...(chat.session.cloud ? { emptyText: `Ask ${providerLabel(chat.session)} anything about this repository.` } : {})}
+          onResourceAction={onResourceAction}
+          {...(asksDisabled ? {} : { onUiAnswer: answerUi })}
+          queuedAnswers={queuedAnswers}
+          {...(refusedAnswers ? { refusedAnswers } : {})}
           items={timelineItems}
           {...(onOpenTile ? { onOpenTile } : {})}
           {...(onOpenPr ? { onOpenPr } : {})}
@@ -451,6 +709,10 @@ function ChatColumn({
       <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsk} onReply={replyToAsk} onJump={jumpToAsk} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
+        quickAside={quickAside} onQuickAside={onQuickAside}
+        reportSheet={reportSheet} reportDraft={reportDraft} onReportDraftTaken={onReportDraftTaken}
+        reportReferences={reportReferences} onRemoveReportReference={onRemoveReportReference} onReportsSent={onReportsSent}
+        {...(onOpenAside ? { onOpenAside } : {})}
         session={chat.session}
         hostConnected={connected && chat.hostConnected}
         requests={requests}
@@ -464,6 +726,8 @@ function ChatColumn({
         onInterrupt={onInterrupt}
         onAnswer={onAnswer}
         onConfigure={onConfigure}
+        {...(providerModels ? { providerModels } : {})}
+        {...(handleHandoff ? { onHandoff: handleHandoff } : {})}
         {...(plan ? { plan: { item: plan, implementMode: implementPermissionMode(chat.session) }, onImplement: implement } : {})}
         {...(implementInNewPane ? { onImplementInNewPane: implementInNewPane } : {})}
         {...(turnFlow && flow ? { onQueue: flow.queue } : {})}
@@ -474,6 +738,7 @@ function ChatColumn({
         {...(flow?.setUploading ? { onUploadingChange: flow.setUploading } : {})}
         {...(composerInsert ? { insert: composerInsert } : {})}
       />
+      </RichLinksContext>
     </section>
   )
 }
@@ -530,7 +795,7 @@ function ClaudeCodeSwitchBanner({ state, disabled, onSwitch, provider }: {
  * One subagent's own turns: live from items tagged with its Agent call, or
  * from its saved transcript when none are in the pane (after a resume).
  */
-function SubagentTimeline({ provider, agent, items, ownItems, transcript, cwd, onOpenSubagent, onRetry }: {
+function SubagentTimeline({ provider, agent, items, ownItems, transcript, cwd, onOpenSubagent, onRetry, onResourceAction }: {
   provider: ChatProvider
   agent: SubagentItem
   items: readonly ChatItem[]
@@ -538,6 +803,7 @@ function SubagentTimeline({ provider, agent, items, ownItems, transcript, cwd, o
   transcript: TranscriptState | undefined
   cwd: string
   onOpenSubagent: (toolUseId: string) => void
+  onResourceAction?: ResourceActionHandler
   onRetry: () => void
 }) {
   const live = ownItems.length > 0
@@ -556,6 +822,7 @@ function SubagentTimeline({ provider, agent, items, ownItems, transcript, cwd, o
   const error = !live && transcript && !transcript.loading ? transcript.error : undefined
   return (
     <ChatTimeline
+      onResourceAction={onResourceAction}
       provider={provider}
       items={shown}
       cwd={cwd}

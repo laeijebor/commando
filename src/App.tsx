@@ -1,3 +1,4 @@
+import { chatMessageSummary } from '../shared/agent-chat'
 import { HostProvider, HostWorkspace, useHost } from './HostContext'
 import { HostSwitcher, HostsSettings } from './HostSwitcher'
 import { commanderInbox, commanderRepoOptions, keepNeedsYouOrder, type NeedsYouOrder } from './commanderInbox'
@@ -119,6 +120,7 @@ import { useChatPaneMeasurement } from './chatPaneMeasurement'
 import { TerminalPaneRenderer, type TerminalRendererKind } from './TerminalPaneRenderer'
 import { PaneShellTab } from './PaneShellTab'
 import { LinearSection } from './LinearSection'
+import { lookUpLinearIssue } from './linearApi'
 import { PrsSection } from './PrsSection'
 import { GitDiffView } from './GitDiffView'
 import { ResizablePaneLayout } from './ResizablePaneLayout'
@@ -127,6 +129,7 @@ import { SessionTree, type SessionActions } from './SessionTree'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE, sessionProcesses, sessionProcessesWarning } from './sessionProcesses'
 import type { AgentChatRequest } from '../shared/agent-chats'
+import type { IdeFilePosition } from '../shared/ide-position'
 import { AgentChatRequestCard } from './AgentChatRequestCard'
 import { PaneAttributionToast, usePaneAttribution } from './PaneAttributionToast'
 import { createAgentChatsApi } from './agentChatsApi'
@@ -147,6 +150,7 @@ import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
 import { chatConversationKey } from '../shared/chat-conversations'
+import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
 import { PANE_MARK_PRESETS } from './paneMarks'
@@ -180,8 +184,10 @@ import { PanePathMenu } from './PanePathMenu'
 import { openPortUrl, PortsSection } from './PortsSection'
 import { AgentHudCard, type AgentHudAnswerState } from './AgentHudCard'
 import { HudPinnedNote } from './HudPinnedNote'
-import { PaneWorklog } from './PaneWorklog'
-import { ChatPane, type ChatFlowServices } from './chat/ChatPane'
+import { BoardTile } from './BoardTile'
+import { publishBoardChange } from './boardsApi'
+import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
+import type { ChatHandoffTarget } from './chat/ComposerControls'
 import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
 import { paneAsks } from './chat/sessionAsks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
@@ -189,11 +195,16 @@ import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
 import { MAX_PANE_PROMPT_BYTES, implementPlanFilePrompt, launchPermissionMode } from './chat/turnFlow'
 import { CHAT_SEND_REFUSAL_MS, type ChatDraft, type ChatInputServices, type ChatSendError } from './chat/ChatComposer'
 import { PaneAgentSwitch, paneChatHandoff } from './PaneAgentSwitch'
-import { openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
+import { handoffChatPane, openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
 import { loadChatLaunch } from './chatLaunchPreferences'
-import { chatLaunchPermission, chatProfileConfigDir, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
+import { availableProviderModels } from '../shared/chat-handoff'
+import { chatLaunchPermission, chatProfileConfigDir, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
 import { EmptyPane, type EmptyPaneChoice } from './EmptyPane'
 import {
+  asideKey,
+  parseAsideKey,
+  type ChatAsideResult,
+  type ChatAsideAction,
   hostTakesMcp,
   providerName,
   hostTakesSwitch,
@@ -204,6 +215,7 @@ import {
   type ChatFileSearchResult,
   type ChatHandoffInfo,
   type ChatImageRef,
+  type ChatModelOption,
   type ChatSendOptions,
   type ChatSessionPermissionMode,
   type ChatSettingsChange,
@@ -432,11 +444,14 @@ type TerminalPaneProps = {
   onChatInterrupt?: (dropQueued?: string[]) => void
   onChatAnswer?: (requestId: string, answer: ChatAnswer) => void
   onChatConfigure?: (change: ChatSettingsChange) => void
+  chatProviderModels?: Partial<Record<ChatProvider, ChatModelOption[]>>
+  onChatHandoff?: (target: ChatHandoffTarget) => Promise<void>
   onChatRestart?: () => void
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
   cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
   chatServices?: ChatInputServices
+  chatAsides?: ChatAsideServices
   chatFlow?: ChatFlowServices
   /** Why the daemon refused one of this pane's chat sends. */
   chatSendError?: ChatSendError
@@ -519,6 +534,7 @@ export function TerminalPaneCard({
   useXtermFallback,
   gitApi,
   prsApi,
+  paneManagementApi,
   onOpenPath,
   onFocus,
   onOpenChanges,
@@ -534,12 +550,15 @@ export function TerminalPaneCard({
   onChatInterrupt,
   onChatAnswer,
   onChatConfigure,
+  chatProviderModels,
+  onChatHandoff,
   onChatRestart,
   onChatOpenPr,
   cloudCheckout,
   onChatDismissPrs,
   chatServices,
   chatFlow,
+  chatAsides,
   chatSendError,
   onDismissChatSendError,
   chatActionError,
@@ -580,6 +599,7 @@ export function TerminalPaneCard({
   const bodyRef = useRef<HTMLDivElement>(null)
   useChatPaneMeasurement(bodyRef, showChat && resizeOwner, measurementKey, `${pane.width}x${pane.height}`, onResize)
   const brief = suppliedBrief && (!suppliedBrief.targetId || suppliedBrief.targetId === pane.targetId) ? suppliedBrief : undefined
+  const taskHeadline = brief?.headline ? chatMessageSummary(brief.headline) : pane.command || pane.path
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [renameValue, setRenameValue] = useState(paneLabel)
   const [renamePending, setRenamePending] = useState(false)
@@ -724,7 +744,7 @@ export function TerminalPaneCard({
               />
             </form>
           ) : <strong>{paneLabel}</strong>}
-          <small title={brief?.headline || pane.command || pane.path}>{brief?.headline || pane.command || pane.path}</small>
+          <small title={taskHeadline}>{taskHeadline}</small>
         </span>
         {panelTrigger ?? (paneTabs.length > 0 && <span className={`pane-tab-count${paneTabs.some((tab) => tab.unseen) ? ' has-new' : ''}`}>
           {paneTabs.length}<span className="pane-tab-count-detail"> {paneTabs.length === 1 ? 'tab' : 'tabs'}{paneTabs.some((tab) => tab.unseen) ? ` · ${paneTabs.filter((tab) => tab.unseen).length} new` : ''}</span>
@@ -826,7 +846,9 @@ export function TerminalPaneCard({
       <div ref={bodyRef} className="terminal-pane-body">
         {showChat && chat ? (
           <ChatPane
+            {...(chatAsides ? { asides: chatAsides } : {})}
             paneId={pane.id}
+            paneManagementApi={paneManagementApi}
             registerFocusable={registerFocusable}
             pane={pane}
             snapshot={lineageSnapshot}
@@ -847,6 +869,8 @@ export function TerminalPaneCard({
             onInterrupt={(dropQueued) => onChatInterrupt?.(dropQueued)}
             onAnswer={(requestId, answer) => onChatAnswer?.(requestId, answer)}
             onConfigure={(change) => onChatConfigure?.(change)}
+            {...(chatProviderModels ? { providerModels: chatProviderModels } : {})}
+            {...(onChatHandoff ? { onHandoff: onChatHandoff } : {})}
             {...(onChatRestart ? { onRestart: onChatRestart } : {})}
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
             {...(cloudCheckout ? { cloudCheckout } : {})}
@@ -1185,6 +1209,10 @@ function HostApp() {
   const [externalRuns, setExternalRuns] = useState<Record<string, ExternalAgentRun[]>>({})
   const [tileEvents, setTileEvents] = useState<Record<string, ChatCardEvent[]>>({})
   const [chats, setChats] = useState<Record<string, ChatState>>({})
+  const [asideViews, setAsideViews] = useState<Record<string, string | undefined>>({})
+  const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
+  // Pane consumers only see main chats. Aside states remain available to their chat column.
+  const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
   /** Conversations running in Claude Code that started as a chat. */
   const [chatHandoffs, setChatHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [chatHandoffEntries, setChatHandoffEntries] = useState<ChatHandoffInfo[]>([])
@@ -1494,6 +1522,9 @@ function HostApp() {
 
   const handleServerMessage = (message: ServerMessage) => {
     switch (message.type) {
+      case 'board:changed':
+        publishBoardChange({ targetId: message.targetId, rev: message.rev, host: activeHost })
+        break
       case 'capabilities':
         setRevealInFinder(local && message.capabilities.revealInFinder)
         break
@@ -1685,6 +1716,14 @@ function HostApp() {
       case 'chat_subagent_transcript_result': {
         const { type: _type, paneId: _paneId, requestId: readId, ...result } = message
         chatTranscripts.current.get(readId)?.(result)
+        break
+      }
+      case 'chat_asides':
+        setChats((current) => current[message.paneId] ? { ...current, [message.paneId]: { ...current[message.paneId]!, asides: message.asides, asidesError: message.error } } : current)
+        break
+      case 'chat_aside_result': {
+        const { type: _type, paneId: _paneId, requestId, ...result } = message
+        chatAsideReplies.current.get(requestId)?.(result)
         break
       }
       case 'chat_mcp_result': {
@@ -2244,7 +2283,7 @@ function HostApp() {
   const sessionHistory = useSessionHistory(local ? 'local' : activeHost, snapshot?.sessions, selectedSessionId, selectSession)
 
   /** Opens (attaching if needed) the session's IDE; `file` is shown in it once loaded. */
-  const openSessionIde = async (sessionId: string, options: { paneId?: string; file?: string } = {}) => {
+  const openSessionIde = async (sessionId: string, options: { paneId?: string; file?: string; position?: IdeFilePosition } = {}) => {
     if (!local) return
     setSelectedSessionId(sessionId)
     setArea('ide')
@@ -2262,8 +2301,8 @@ function HostApp() {
       setSessionIdes((current) => current.some((item) => item.id === ide.id)
         ? current.map((item) => item.id === ide.id && item.generation === ide.generation ? { ...item, url: ide.url } : item)
         : [...current, ide])
-      if (options.file && openedIdeFrames.has(ideFrameKey(ide))) await openFileInLoadedIde(sessionId, ide, options.file)
-      else if (options.file) setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: options.file!, revision: 0 } }))
+      if (options.file && openedIdeFrames.has(ideFrameKey(ide))) await openFileInLoadedIde(sessionId, ide, options.file, options.position)
+      else if (options.file) setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: options.file!, position: options.position, revision: 0 } }))
       setOpenedIdeFrames((current) => new Set([...current, ideFrameKey(ide)]))
     } catch (error) {
       setIdeErrors((current) => ({ ...current, [sessionId]: error instanceof Error ? error.message : 'Unable to open IDE' }))
@@ -2274,20 +2313,20 @@ function HostApp() {
   }
 
   /** Opens `file` in the loaded window, reloading it on the file when the daemon cannot target it. */
-  const openFileInLoadedIde = async (sessionId: string, ide: SessionIde, file: string) => {
-    if (await createSessionIdesApi(token, daemonFetch).openFile(sessionId, file) !== 'reload') return
-    setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: file, revision: (current[ideFrameKey(ide)]?.revision ?? 0) + 1 } }))
+  const openFileInLoadedIde = async (sessionId: string, ide: SessionIde, file: string, position?: IdeFilePosition) => {
+    if (await createSessionIdesApi(token, daemonFetch).openFile(sessionId, file, position) !== 'reload') return
+    setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: file, position, revision: (current[ideFrameKey(ide)]?.revision ?? 0) + 1 } }))
   }
 
-  /** From a diff: reuse the loaded IDE window, or start the IDE on this file. */
-  const openFileInSessionIde = (sessionId: string, paneId: string, file: string) => {
+  /** From a diff: reuse the loaded IDE window, or start the IDE on this file (at `position`, when given). */
+  const openFileInSessionIde = (sessionId: string, paneId: string, file: string, position?: IdeFilePosition) => {
     const ide = sessionIdes.find((item) => item.sessionIds.includes(sessionId))
-    if (ide?.state !== 'ready' || !openedIdeFrames.has(ideFrameKey(ide))) { void openSessionIde(sessionId, { paneId, file }); return }
+    if (ide?.state !== 'ready' || !openedIdeFrames.has(ideFrameKey(ide))) { void openSessionIde(sessionId, { paneId, file, position }); return }
     setSelectedSessionId(sessionId)
     setArea('ide')
     setLeftPanelOpen(false)
     setIdeErrors((current) => ({ ...current, [sessionId]: '' }))
-    openFileInLoadedIde(sessionId, ide, file).catch((error: unknown) => {
+    openFileInLoadedIde(sessionId, ide, file, position).catch((error: unknown) => {
       setIdeErrors((current) => ({ ...current, [sessionId]: error instanceof Error ? error.message : 'Unable to open file in IDE' }))
     })
   }
@@ -2786,6 +2825,20 @@ function HostApp() {
   }
   const failedResumeCount = Object.values(agentResumes).filter((resume) => resume.state === 'failed').length
   const tmuxCreateApi = createTmuxHttpApi(token, daemonFetch)
+  const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
+  useEffect(() => {
+    if (!connected) return
+    let cancelled = false
+    void createTmuxHttpApi(token, daemonFetch).models().then(
+      (catalogs) => { if (!cancelled) setModelCatalogs(catalogs) },
+      () => undefined,
+    )
+    return () => { cancelled = true }
+  }, [connected, token, daemonFetch])
+  const chatModelsKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.models?.length ?? 0}`).join(',')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const providerModels = useMemo(() => availableProviderModels(modelCatalogs, Object.values(chats).map((chat) => chat.session)), [modelCatalogs, chatModelsKey])
+  const handoffChat = useCallback((paneId: string, target: ChatHandoffTarget) => handoffChatPane(token, paneId, target, daemonFetch), [token, daemonFetch])
   const sessionNamingApi = useMemo(() => createSessionNamingApi(token, daemonFetch), [token])
   const sessionNamingSettings = useMemo(() => ({ api: sessionNamingApi, loadModels: createTmuxHttpApi(token, daemonFetch).models }), [sessionNamingApi, token])
   const chatConversationsApi = useMemo(() => createChatConversationsApi(token, daemonFetch), [token])
@@ -2823,7 +2876,7 @@ function HostApp() {
    * prompt, a pointer to it saved where the new chat can read it).
    */
   const implementPlanInNewPane = async (paneId: string, plan: string, mode: ChatSessionPermissionMode): Promise<void> => {
-    const pane = paneMap.get(paneId)
+    const pane = paneMap.get(parseAsideKey(paneId)?.paneId ?? paneId)
     if (!pane) throw new Error('The chat pane is gone')
     const session = chats[paneId]?.session
     let prompt = planImplementationPrompt(plan)
@@ -2834,12 +2887,28 @@ function HostApp() {
       prompt = implementPlanFilePrompt(stashed.path)
       readableDir = stashed.dir
     }
+    const agent: SessionAgentLaunch = session?.provider === 'cursor'
+      ? {
+          provider: 'cursor-chat',
+          permissionMode: mode === 'bypassPermissions' || mode === 'auto' ? mode : 'default',
+          prompt,
+          ...(readableDir ? { readableDir } : {}),
+          ...(session.selectedModel ? { model: session.selectedModel } : {}),
+          ...(session.fast ? { fast: true as const } : {}),
+        }
+      : {
+          provider: 'claude-chat',
+          permissionMode: launchPermissionMode(mode),
+          prompt,
+          ...(session?.configDir ? { configDir: session.configDir } : {}),
+          ...(readableDir ? { readableDir } : {}),
+        }
     const created = await tmuxCreateApi.createPane({
-      targetId: paneId,
+      targetId: pane.id,
       direction: 'horizontal',
       placement: 'after',
       cwd: session?.cwd ?? pane.path,
-      agent: { provider: 'claude-chat', permissionMode: launchPermissionMode(mode), prompt, ...(session?.configDir ? { configDir: session.configDir } : {}), ...(readableDir ? { readableDir } : {}) },
+      agent,
     })
     setMaximizedPaneId(null)
     setPendingPaneFocus({ paneId: created.paneId })
@@ -2847,9 +2916,9 @@ function HostApp() {
   const chatStashApi = useMemo(() => createChatStashApi(token, daemonFetch), [token])
   const chatStash = useMemo<ChatStash>(() => ({ entries: chatStashEntries, ...chatStashApi }), [chatStashEntries, chatStashApi])
   // Rebuilt only when a reading changes, not on every streamed chat item.
-  const planUsageKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.configDir ?? ''}:${session.planUsage?.updatedAt ?? ''}`).join(',')
+  const planUsageKey = Object.values(paneChats).map(({ session }) => `${session.provider}:${session.configDir ?? ''}:${session.planUsage?.updatedAt ?? ''}`).join(',')
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const planUsageByProfile = useMemo(() => newestPlanUsage(Object.values(chats).map((chat) => chat.session)), [planUsageKey])
+  const planUsageByProfile = useMemo(() => newestPlanUsage(Object.values(paneChats).map((chat) => chat.session)), [planUsageKey])
   // One stable service object per pane, so the composer's effects don't refire each render.
   const chatServiceCache = useRef(new Map<string, ChatInputServices>())
   const latestChatDeps = useRef({ send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat })
@@ -2871,9 +2940,10 @@ function HostApp() {
             finish({ entries: [], truncated: false, error: 'Not connected to Commando' })
           }
         }),
-        pullRequests: () => openPullRequestsForPane(latestChatDeps.current.prsApi, paneId),
+        pullRequests: () => openPullRequestsForPane(latestChatDeps.current.prsApi, parseAsideKey(paneId)?.paneId ?? paneId),
         uploadImage: (image) => uploadChatImage(latestChatDeps.current.token, image, daemonFetch),
         uploadVideo: (file, signal) => uploadChatVideo(latestChatDeps.current.token, file, signal, daemonFetch),
+        linearIssue: (url) => lookUpLinearIssue(latestChatDeps.current.token, url, daemonFetch),
       }
       chatServiceCache.current.set(paneId, services)
     }
@@ -2941,6 +3011,34 @@ function HostApp() {
     }
     return flow
   }
+  const chatAsidesFor = (paneId: string): ChatAsideServices => ({
+    chats,
+    selected: asideViews[paneId],
+    select: (id) => setAsideViews((current) => ({ ...current, [paneId]: id })),
+    request: (action: ChatAsideAction) => new Promise<ChatAsideResult>((resolve) => {
+      const id = requestId('chat-aside')
+      const finish = (result: ChatAsideResult) => {
+        window.clearTimeout(timer)
+        chatAsideReplies.current.delete(id)
+        if (result.ok && result.promotedPaneId) setPendingPaneFocus({ paneId: result.promotedPaneId, waitForCreation: true })
+        resolve(result)
+      }
+      const timer = window.setTimeout(() => finish({ ok: false, error: 'The aside operation timed out and may still be in progress' }), 125_000)
+      chatAsideReplies.current.set(id, finish)
+      if (!send({ type: 'chat_aside', paneId, requestId: id, action })) finish({ ok: false, error: 'Not connected to Commando' })
+    }),
+    bindings: (key) => ({
+      onSend: (text, images, options) => sendChat(key, text, images, options),
+      onInterrupt: (dropQueued) => interruptChat(key, dropQueued),
+      onAnswer: (requestId, answer) => answerChat(key, requestId, answer),
+      onConfigure: (settings) => configureChat(key, settings),
+      onRestart: () => restartChat(parseAsideKey(key)?.paneId ?? key),
+      services: chatServicesFor(key), flow: chatFlowFor(key),
+      sendError: chatSendErrors[key], actionError: chatActionErrors[key],
+      onDismissSendError: () => setChatSendErrors((current) => { const next = { ...current }; delete next[key]; return next }),
+      onDismissActionError: () => setChatActionErrors((current) => { const next = { ...current }; delete next[key]; return next }),
+    }),
+  })
   const simulatorTabKey = webPanes.flatMap((pane) => pane.content?.kind === 'simulator' ? [pane.content.udid] : []).join(',')
   useEffect(() => {
     if (!local || !simulatorTabKey || !connected) return
@@ -2993,12 +3091,12 @@ function HostApp() {
   const needsYouOrder = useRef<NeedsYouOrder>(new Map())
   const commanderGroups = useMemo(() => {
     const kept = keepNeedsYouOrder(commanderInbox({
-      snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats, relays,
+      snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats: paneChats, relays,
       commanderPaneId: commanderState.paneId, repoFilter: commanderState.repoFilter,
     }), needsYouOrder.current)
     needsYouOrder.current = kept.order
     return kept.groups
-  }, [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats, relays, commanderState.paneId, commanderState.repoFilter])
+  }, [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId, commanderState.repoFilter])
   const commanderRepos = useMemo(() => commanderRepoOptions(snapshot, commanderState.repoFilter, commanderState.sessionId),
     [snapshot, commanderState.repoFilter, commanderState.sessionId])
   const commanderRows = useMemo(() => GROUP_ORDER.flatMap((group) => commanderGroups[group].map((row) => ({ row, group }))), [commanderGroups])
@@ -3030,7 +3128,7 @@ function HostApp() {
       setPaneActionError('')
       if (sessionActionsRef.current) void action(sessionActionsRef.current)
     }
-    const warning = () => sessionProcessesWarning(session.name, sessionProcesses(panes, sessionId, new Set(Object.keys(chats))))
+    const warning = () => sessionProcessesWarning(session.name, sessionProcesses(panes, sessionId, new Set(Object.keys(paneChats))))
     const auxiliary = auxiliarySessionIds(snapshot?.sessions ?? [], panes, commanderState.sessionId).has(sessionId)
     return [
       { label: 'Open IDE', icon: Code2, onSelect: () => { void openSessionIde(sessionId) } },
@@ -3059,17 +3157,19 @@ function HostApp() {
     const chat = chats[row.paneId], pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
     const view = chat
       // Not given registerFocusable: the agent's own pane keeps that.
-      ? <ChatPane key={row.targetId} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
+      ? <ChatPane key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
           onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={tileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
           focused={false} onFocus={() => {}}
           onSend={(text, images, options) => sendChat(row.paneId, text, images, options)}
           onInterrupt={(dropQueued) => interruptChat(row.paneId, dropQueued)}
           onAnswer={(chatRequestId, answer) => answerChat(row.paneId, chatRequestId, answer)}
           onConfigure={(settings) => configureChat(row.paneId, settings)}
+          providerModels={providerModels}
+          onHandoff={(target) => handoffChat(row.paneId, target)}
           onRestart={() => restartChat(row.paneId)}
           onOpenPr={(repo, number, tab) => { void revealPrTab(row.paneId, repo, number, tab) }}
           onDismissPrs={(prs) => closePrTabs(row.paneId, prs)}
-          services={chatServicesFor(row.paneId)} flow={chatFlowFor(row.paneId)}
+          asides={chatAsidesFor(row.paneId)} services={chatServicesFor(row.paneId)} flow={chatFlowFor(row.paneId)}
           {...(chatSendErrors[row.paneId] ? { sendError: chatSendErrors[row.paneId] } : {})}
           onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })}
           {...(chatActionErrors[row.paneId] ? { actionError: chatActionErrors[row.paneId] } : {})}
@@ -3603,7 +3703,9 @@ function HostApp() {
   })
 
   const conversationPane = palettePaneId ? paneMap.get(palettePaneId) : undefined
-  const conversationChat = palettePaneId ? chats[palettePaneId] : undefined
+  const conversationKey = palettePaneId && asideViews[palettePaneId] && asideViews[palettePaneId] !== 'new'
+    ? asideKey(palettePaneId, asideViews[palettePaneId]!) : palettePaneId
+  const conversationChat = conversationKey ? chats[conversationKey] : undefined
   const conversationSessionFilter = panePalette?.sessionFilter
   const backToPaneMenu = () => setPanePalette((current) => current && { paneId: current.paneId, screen: 'menu' })
   const conversationPicker = conversationPane ? (
@@ -3615,7 +3717,7 @@ function HostApp() {
       defaultPlacement={conversationSessionFilter ? 'session' : conversationChat || conversationPane.empty ? 'replace' : 'split'}
       sessionName={sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId}
       {...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {})}
-      chats={chats}
+      chats={paneChats}
       paneLabel={(paneId) => {
         const pane = paneMap.get(paneId)
         return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
@@ -3642,7 +3744,7 @@ function HostApp() {
           key={`${conversationPane.id}:mcp`}
           agentLabel={providerLabel(conversationChat.session)}
           provider={conversationChat.session.provider}
-          load={chatMcpFor(conversationPane.id)}
+          load={chatMcpFor(conversationKey ?? conversationPane.id)}
           onBack={backToPaneMenu}
           onClose={() => setPanePalette(null)}
         />
@@ -3812,7 +3914,7 @@ function HostApp() {
     query: paletteQuery,
     connected,
     api: chatMessagesApi,
-    chats,
+    chats: paneChats,
     lookupPane: (paneId) => {
       const pane = paneMap.get(paneId)
       const session = pane ? sessionMap.get(pane.sessionId) : undefined
@@ -4049,7 +4151,7 @@ function HostApp() {
   const renderBuiltinPanelTab = (tab: BuiltinPanelTab, visible: boolean, data: PanePanelData) => {
     const pane = paneMap.get(tab.anchorPaneId)
     if (!pane) return null
-    const onOpenInIde = local ? (file: string) => openFileInSessionIde(pane.sessionId, pane.id, file) : undefined
+    const onOpenInIde = local ? (file: string, position?: IdeFilePosition) => openFileInSessionIde(pane.sessionId, pane.id, file, position) : undefined
     if (tab.key === 'terminal') {
       const shell = snapshot?.shells?.find((candidate) => candidate.anchorPaneId === pane.id)?.pane
       return <PaneShellTab key={pane.targetId} shell={shell} visible={visible} connected={connected}
@@ -4082,9 +4184,9 @@ function HostApp() {
     const brief = supplied && (!supplied.targetId || supplied.targetId === pane.targetId) ? supplied : undefined
     const worklogBrief: SessionBrief = brief ? { ...brief, targetId: pane.targetId } : {
       paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: pane.sessionId,
-      state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Session', headlineSource: 'hook', updates: [], updatedAt: 0,
+      state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Board', headlineSource: 'hook', updates: [], updatedAt: 0,
     }
-    return <PaneWorklog key={pane.targetId} brief={worklogBrief} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
+    return <BoardTile token={token} panePrs={data.prs} key={pane.targetId} brief={worklogBrief} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
       fullWidth visible={visible} onAttentionChange={reportSessionAttention}
       empty={!brief || brief.updatedAt === 0} hookConnected={agentStatuses[pane.id]?.source === 'hook'}
       simsApi={local ? simsApi : undefined} onShowSimulator={(udid) => { void showSimulator(udid, pane.id) }} prsApi={prsApi} connected={connected}
@@ -4603,7 +4705,7 @@ function HostApp() {
                             } else setOpenDrawers((current) => ({ ...current, [group.windowId]: !(current[group.windowId] && panelPaneId === pane.id) }))
                           }}>
                           <PanelTop aria-hidden="true" />{paneTabs.length > 0 && <span>{paneTabs.length}</span>}
-                          {hasNew && <i className={`side-panel-new${sessionWarnings[pane.id] ? ' is-warning' : ''}`} aria-label={sessionWarnings[pane.id] ? 'Session resume failed' : 'New updates'} />}
+                          {hasNew && <i className={`side-panel-new${sessionWarnings[pane.id] ? ' is-warning' : ''}`} aria-label={sessionWarnings[pane.id] ? 'Board resume failed' : 'New updates'} />}
                         </button> : undefined
                         if (pane.empty) {
                           return [
@@ -4664,6 +4766,7 @@ function HostApp() {
                             chatView={chatViews[pane.id] ?? 'chat'}
                             onChatView={(view) => setChatViews((current) => ({ ...current, [pane.id]: view }))}
                             onChatSend={(text, images, options) => sendChat(pane.id, text, images, options)}
+                            chatAsides={chatAsidesFor(pane.id)}
                             chatServices={chatServicesFor(pane.id)}
                             chatFlow={chatFlowFor(pane.id)}
                             {...(chatSendErrors[pane.id] ? { chatSendError: chatSendErrors[pane.id] } : {})}
@@ -4681,6 +4784,8 @@ function HostApp() {
                             onChatInterrupt={(dropQueued) => interruptChat(pane.id, dropQueued)}
                             onChatAnswer={(chatRequestId, answer) => answerChat(pane.id, chatRequestId, answer)}
                             onChatConfigure={(settings) => configureChat(pane.id, settings)}
+                            chatProviderModels={providerModels}
+                            onChatHandoff={(target) => handoffChat(pane.id, target)}
                             onChatRestart={() => restartChat(pane.id)}
                             onChatOpenPr={(repo, number, tab) => { void revealPrTab(pane.id, repo, number, tab) }}
                             cloudCheckout={{
@@ -4884,7 +4989,27 @@ function HostApp() {
               switcher={panesSwitcher}
             />
           ) : null}
-          {area === 'cloud' ? <CloudTasksSection api={cloudTasksApi} cursorAgents={cursorCloudAgents} onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }} selectedTaskId={selectedCloudTaskId} onSelectTask={setSelectedCloudTaskId} /> : null}
+          {area === 'cloud' ? (
+            <CloudTasksSection
+              api={cloudTasksApi}
+              cursorAgents={cursorCloudAgents}
+              onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
+              selectedTaskId={selectedCloudTaskId}
+              onSelectTask={setSelectedCloudTaskId}
+              onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {
+                // Cursor cloud agents open as cloud chats in a local checkout of their repo.
+                if (agent.provider === 'cursor' && agent.id.startsWith('bc-')) {
+                  const paneId = await cursorCloudAgents.open(agent.id)
+                  setArea('workspace')
+                  setPendingPaneFocus({ paneId, waitForCreation: true })
+                  return
+                }
+                if (isSafeExternalUrl(agent.url)) {
+                  window.open(agent.url, '_blank', 'noopener,noreferrer')
+                }
+              }}
+            />
+          ) : null}
           {notesMounted ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening Markdown vault...</p></section>}>
               <NotesSection

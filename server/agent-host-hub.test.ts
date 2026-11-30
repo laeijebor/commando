@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { WebSocket } from 'ws'
 import { describe, expect, it } from 'vitest'
-import { AGENT_HOST_PROTOCOL_VERSION, type ChatItem, type ChatSessionInfo } from '../shared/agent-chat.js'
+import { AGENT_HOST_PROTOCOL_VERSION, CHAT_PLAN_USAGE_HOST_VERSION, type ChatItem, type ChatPlanUsage, type ChatSessionInfo } from '../shared/agent-chat.js'
 import type { ServerMessage } from '../shared/protocol.js'
 import { AgentHostHub, hostRunsInPane } from './agent-host-hub.js'
 
@@ -31,7 +31,7 @@ const item = (id: string, text: string, overrides: Partial<ChatItem> = {}): Chat
   id, turnId: 't1', status: 'completed', createdAt: 1, updatedAt: 1, kind: 'assistant_message', text, ...overrides,
 } as ChatItem)
 
-function setup(options: { panes?: Set<string>; verifyHost?: (paneId: string, hostPid: number) => Promise<boolean>; now?: () => number; currentHostBuild?: () => Promise<string | undefined>; handoffs?: ConstructorParameters<typeof AgentHostHub>[0]['handoffs']; replyImages?: ConstructorParameters<typeof AgentHostHub>[0]['replyImages'] } = {}) {
+function setup(options: { panes?: Set<string>; verifyHost?: (paneId: string, hostPid: number) => Promise<boolean>; now?: () => number; currentHostBuild?: () => Promise<string | undefined>; handoffs?: ConstructorParameters<typeof AgentHostHub>[0]['handoffs']; replyImages?: ConstructorParameters<typeof AgentHostHub>[0]['replyImages']; planUsage?: ConstructorParameters<typeof AgentHostHub>[0]['planUsage'] } = {}) {
   const panes = options.panes ?? new Set(['%1', '%2'])
   const broadcasts: ServerMessage[] = []
   const hub = new AgentHostHub({
@@ -43,6 +43,7 @@ function setup(options: { panes?: Set<string>; verifyHost?: (paneId: string, hos
     ...(options.currentHostBuild ? { currentHostBuild: options.currentHostBuild } : {}),
     ...(options.handoffs ? { handoffs: options.handoffs } : {}),
     ...(options.replyImages ? { replyImages: options.replyImages } : {}),
+    ...(options.planUsage ? { planUsage: options.planUsage } : {}),
   })
   const connect = () => {
     const socket = new FakeSocket()
@@ -83,6 +84,178 @@ describe('AgentHostHub', () => {
     expect(calls).toEqual(['a@/work', 'p@/work', 'b@/work'])
     expect(hub.items('%1').filter((entry) => entry.kind === 'assistant_message' && entry.images).map((entry) => entry.id)).toEqual(['a', 'p', 'b'])
     expect(broadcasts.at(-2)).toMatchObject({ type: 'chat_items', items: [{ id: 'b', images: [{ src: 'a.png' }] }] })
+  })
+
+  it('renders pr-diagram fences in snapshots and streamed items, and keeps the reply when rendering fails', async () => {
+    const calls: string[] = []
+    const logs: string[] = []
+    let fail = false
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: () => undefined, broadcast: () => undefined, log: (message) => logs.push(message),
+      replyDiagrams: async (items) => {
+        if (fail) throw new Error('renderer exploded')
+        return items.map((entry) => {
+          calls.push(entry.id)
+          return entry.kind === 'assistant_message' ? { ...entry, diagrams: [{ hash: 'a'.repeat(64), id: `${'b'.repeat(64)}.svg` }] } : entry
+        })
+      },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', '```pr-diagram\n{}\n```')] })
+    socket.host({ type: 'items', paneId: '%1', items: [item('p', 'plain')] })
+    await settle()
+    fail = true
+    socket.host({ type: 'items', paneId: '%1', items: [item('b', '```pr-diagram\n{}\n```')] })
+    await settle()
+    // Only batches that mention pr-diagram are rendered.
+    expect(calls).toEqual(['a'])
+    expect(hub.items('%1').map((entry) => entry.kind === 'assistant_message' && Boolean(entry.diagrams))).toEqual([true, false, false])
+    expect(logs).toEqual([expect.stringContaining('renderer exploded')])
+  })
+
+  it("doesn't hold a snapshot for a render, and broadcasts the reply once its diagram is ready", async () => {
+    const diagram = { hash: 'a'.repeat(64), id: `${'b'.repeat(64)}.svg` }
+    let ready = false
+    const finished: (() => void)[] = []
+    const calls: string[] = []
+    const replyDiagrams = async (items: readonly ChatItem[], cwd: string, wait?: { onRendered?: (ids: string[]) => void }) => items.map((entry) => {
+      const onRendered = wait?.onRendered
+      if (entry.kind !== 'assistant_message') return entry
+      calls.push(`${entry.id}@${cwd}`)
+      if (ready) return { ...entry, diagrams: [diagram] }
+      if (onRendered && entry.text.includes('pr-diagram')) finished.push(() => onRendered([entry.id]))
+      return entry
+    })
+    const broadcasts: ServerMessage[] = []
+    const hub = new AgentHostHub({ paneExists: () => true, targetIdFor: () => undefined, broadcast: (message) => broadcasts.push(message), replyDiagrams })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', '```pr-diagram\n{}\n```'), item('p', 'plain')] })
+    await settle()
+    expect(broadcasts.map((message) => message.type)).toEqual(['chat_state'])
+    expect(hub.items('%1').every((entry) => !(entry.kind === 'assistant_message' && entry.diagrams))).toBe(true)
+
+    // Two renders finish together: the pane's reply is attached again once, and only it is sent.
+    ready = true
+    finished.forEach((done) => done())
+    finished.forEach((done) => done())
+    await settle()
+    await settle()
+    expect(calls).toEqual(['a@/work', 'p@/work', 'a@/work'])
+    expect(broadcasts.at(-1)).toEqual({ type: 'chat_items', paneId: '%1', items: [{ ...item('a', '```pr-diagram\n{}\n```'), diagrams: [diagram] }] })
+    expect(hub.items('%1')[0]).toMatchObject({ diagrams: [diagram] })
+  })
+
+  it('applies a finished render and a newer copy of the reply in the order they came', async () => {
+    let onDone: ((ids: string[]) => void) | undefined
+    let hold: Promise<void> | undefined
+    let release!: () => void
+    const replyDiagrams = async (items: readonly ChatItem[], _cwd: string, wait?: { onRendered?: (ids: string[]) => void }) => {
+      onDone ??= wait?.onRendered
+      const gate = hold
+      hold = undefined
+      if (gate) await gate
+      return items.map((entry) => gate && entry.kind === 'assistant_message' ? { ...entry, diagrams: [{ hash: 'a'.repeat(64), id: `${'b'.repeat(64)}.svg` }] } : entry)
+    }
+    const broadcasts: ServerMessage[] = []
+    const hub = new AgentHostHub({ paneExists: () => true, targetIdFor: () => undefined, broadcast: (message) => broadcasts.push(message), replyDiagrams })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', 'old ```pr-diagram\n{}\n```')] })
+    await settle()
+    // The render finishes and the refresh starts; a newer copy of the reply arrives and waits its turn.
+    hold = new Promise<void>((resolve) => { release = resolve })
+    onDone?.(['a'])
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [item('a', 'new ```pr-diagram\n{}\n```')] })
+    await settle()
+    const sent = broadcasts.length
+    release()
+    await settle()
+    await settle()
+    const updates = broadcasts.slice(sent).flatMap((message) => message.type === 'chat_items' ? message.items : [])
+    expect(updates.map((entry) => entry.kind === 'assistant_message' && entry.text.split(' ')[0])).toEqual(['old', 'new'])
+    expect(hub.items('%1')[0]).toEqual(item('a', 'new ```pr-diagram\n{}\n```'))
+  })
+
+  it('applies a render that finishes during a slow snapshot once the snapshot is stored', async () => {
+    const diagram = { hash: 'a'.repeat(64), id: `${'b'.repeat(64)}.svg` }
+    let rendered = false
+    let releaseImages!: () => void
+    const imagesHeld = new Promise<void>((resolve) => { releaseImages = resolve })
+    const broadcasts: ServerMessage[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: () => undefined, broadcast: (message) => broadcasts.push(message),
+      replyDiagrams: async (items, _cwd, wait) => items.map((entry) => {
+        if (entry.kind !== 'assistant_message') return entry
+        if (rendered) return { ...entry, diagrams: [diagram] }
+        // The render finishes straight away, while the snapshot still waits on its images.
+        queueMicrotask(() => { rendered = true; wait?.onRendered?.([entry.id]) })
+        return entry
+      }),
+      replyImages: async (items) => { await imagesHeld; return [...items] },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', '![x](x.png) ```pr-diagram\n{}\n```')] })
+    await settle()
+    expect(hub.items('%1')).toEqual([])
+    releaseImages()
+    await settle()
+    await settle()
+    expect(hub.items('%1')[0]).toMatchObject({ diagrams: [diagram] })
+    expect(broadcasts.at(-1)).toMatchObject({ type: 'chat_items', items: [{ id: 'a', diagrams: [diagram] }] })
+  })
+
+  it('applies a render that finishes during a slow live update to the newest copy of the reply', async () => {
+    const diagram = { hash: 'a'.repeat(64), id: `${'b'.repeat(64)}.svg` }
+    let rendered = false
+    let hold: Promise<void> | undefined
+    let releaseImages!: () => void
+    const broadcasts: ServerMessage[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: () => undefined, broadcast: (message) => broadcasts.push(message),
+      replyDiagrams: async (items, _cwd, wait) => items.map((entry) => {
+        if (entry.kind !== 'assistant_message') return entry
+        if (rendered) return { ...entry, diagrams: [diagram] }
+        if (entry.text.includes('done')) queueMicrotask(() => { rendered = true; wait?.onRendered?.([entry.id]) })
+        return entry
+      }),
+      replyImages: async (items) => { if (hold) await hold; return [...items] },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', 'streaming ![x](x.png)', { status: 'running' })] })
+    await settle()
+    hold = new Promise<void>((resolve) => { releaseImages = resolve })
+    socket.host({ type: 'items', paneId: '%1', items: [item('a', 'done ![x](x.png) ```pr-diagram\n{}\n```')] })
+    await settle()
+    releaseImages()
+    await settle()
+    await settle()
+    const [stored] = hub.items('%1')
+    expect(stored).toMatchObject({ text: 'done ![x](x.png) ```pr-diagram\n{}\n```', status: 'completed', diagrams: [diagram] })
+    // No update re-sent the streaming copy.
+    expect(broadcasts.filter((message) => message.type === 'chat_items').flatMap((message) => message.type === 'chat_items' ? message.items : [])
+      .every((entry) => entry.kind === 'assistant_message' && entry.text.startsWith('done'))).toBe(true)
+  })
+
+  it('lets a subagent transcript wait briefly for its diagrams', async () => {
+    const waits: unknown[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: () => undefined, broadcast: () => undefined,
+      replyDiagrams: async (items, _cwd, wait) => { waits.push(wait); return [...items] },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: AGENT_HOST_PROTOCOL_VERSION }), items: [] })
+    await settle()
+    const read = hub.subagentTranscript('%1', 'a711')
+    const request = socket.sent.at(-1) as { requestId: string }
+    socket.host({ type: 'subagent_transcript_result', paneId: '%1', requestId: request.requestId, items: [item('s', '```pr-diagram\n{}\n```')] })
+    await read
+    expect(waits).toEqual([{ waitMs: 3000 }])
   })
 
   it('shows replies without their images when storing them fails', async () => {
@@ -358,6 +531,35 @@ describe('AgentHostHub richer input', () => {
     expect((await pending).error).toMatch(/disconnected/)
   })
 
+  it("sends each login's plan reading to its Claude chats on hosts that take it, and keeps a newer held one", async () => {
+    const shared: ChatPlanUsage = { limits: [{ kind: 'session', title: 'Current session', percent: 20, severity: 'normal' }], updatedAt: 5 }
+    const joined: [string | undefined, ChatPlanUsage | undefined][] = []
+    const { hub, connect } = setup({ panes: new Set(['%1', '%2', '%3', '%4']), planUsage: { joined: (configDir, held) => { joined.push([configDir, held]); return held ?? shared } } })
+    const personal = connect()
+    personal.host({ type: 'session_snapshot', session: session('%1', { hostVersion: CHAT_PLAN_USAGE_HOST_VERSION, configDir: '/p' }), items: [] })
+    const held: ChatPlanUsage = { ...shared, updatedAt: 9 }
+    const restarted = connect()
+    restarted.host({ type: 'session_snapshot', session: session('%2', { hostVersion: CHAT_PLAN_USAGE_HOST_VERSION, configDir: '/p', planUsage: held }), items: [] })
+    const old = connect()
+    old.host({ type: 'session_snapshot', session: session('%3', { hostVersion: CHAT_PLAN_USAGE_HOST_VERSION - 1, configDir: '/p' }), items: [] })
+    const codex = connect()
+    codex.host({ type: 'session_snapshot', session: session('%4', { provider: 'codex', hostVersion: CHAT_PLAN_USAGE_HOST_VERSION }), items: [] })
+    await settle()
+    expect(joined).toEqual([['/p', undefined], ['/p', held]])
+    expect(personal.sent.at(-1)).toEqual({ type: 'plan_usage', paneId: '%1', usage: shared })
+    // Its own reading is the newest: nothing to send back.
+    expect(restarted.sent.some((message) => (message as { type: string }).type === 'plan_usage')).toBe(false)
+    expect([...hub.claudeLogins()]).toEqual(['/p'])
+    hub.deliverPlanUsage('/p', held)
+    hub.deliverPlanUsage('/w', shared)
+    expect(personal.sent.at(-1)).toEqual({ type: 'plan_usage', paneId: '%1', usage: held })
+    expect(restarted.sent.at(-1)).toEqual({ type: 'plan_usage', paneId: '%2', usage: held })
+    for (const socket of [old, codex]) expect(socket.sent.some((message) => (message as { type: string }).type === 'plan_usage')).toBe(false)
+    personal.close()
+    restarted.close()
+    expect(hub.claudeLogins().size).toBe(0)
+  })
+
   it('forwards image refs only to hosts that take them', async () => {
     const { hub, connect } = setup()
     const socket = connect()
@@ -572,5 +774,246 @@ describe('AgentHostHub switch to Claude Code', () => {
     socket.host({ type: 'handoff', paneId: '%1', sessionId: 'abcd1234-0000', cwd: '/work', queue: [], returnFlags: [] })
     await settle()
     expect(saved).toEqual([expect.objectContaining({ draft: { text: 'from last time\n\ntyped now', images: [image] } })])
+  })
+
+  it('preserves prior timeline items and inserts a divider across cross-provider handoff', async () => {
+    const { hub, connect, broadcasts } = setup()
+    const claudeSocket = connect()
+    claudeSocket.host({
+      type: 'session_snapshot',
+      session: session('%1', { provider: 'claude', hostPid: 10 }),
+      items: [item('u1', 'First reply')],
+    })
+    await settle()
+
+    const divider = hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    expect(divider).toMatchObject({ kind: 'notice', level: 'info', text: 'Handed off from Claude to Cursor' })
+    hub.announceProviderHandoff('%1')
+    expect(hub.items('%1').at(-1)).toEqual(divider)
+    expect(broadcasts.at(-1)).toMatchObject({ type: 'chat_items', paneId: '%1', items: [divider] })
+
+    claudeSocket.close()
+    const cursorSocket = connect()
+    cursorSocket.host({
+      type: 'session_snapshot',
+      session: session('%1', { provider: 'cursor', hostPid: 20 }),
+      items: [item('u1', 'Cursor reply')],
+    })
+    await settle()
+
+    const timeline = hub.items('%1')
+    expect(timeline.map((entry) => entry.kind === 'notice' ? entry.text : entry.kind === 'assistant_message' ? entry.text : entry.kind)).toEqual([
+      'First reply',
+      'Handed off from Claude to Cursor',
+      'Cursor reply',
+    ])
+    // Carried items are namespaced so the new host's colliding id (`u1`) does not overwrite prior turns.
+    expect(timeline[0]?.id).not.toBe('u1')
+    expect(timeline[2]?.id).toBe('u1')
+  })
+
+  it('discards prepared provider handoff carry-over when cancelled', async () => {
+    const { hub, connect } = setup()
+    const socket = connect()
+    socket.host({ type: 'session_snapshot', session: session('%1', { provider: 'claude' }), items: [item('a1', 'Old')] })
+    await settle()
+    hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    hub.cancelProviderHandoff('%1')
+
+    const next = connect()
+    next.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 21 }), items: [item('b1', 'Fresh')] })
+    await settle()
+    expect(hub.items('%1').map((entry) => entry.id)).toEqual(['b1'])
+  })
+
+  it('reports providerFor and extracts created and impacted PRs from live completed chat items only', async () => {
+    const created: Array<{ paneId: string; refs: unknown }> = []
+    const impacted: Array<{ paneId: string; reports: unknown }> = []
+    const hub = new AgentHostHub({
+      paneExists: (paneId) => paneId === '%1',
+      targetIdFor: () => 'target-1',
+      broadcast: () => {},
+      onPullRequestsCreated: (paneId, refs) => created.push({ paneId, refs }),
+      onPullRequestsImpacted: (paneId, reports) => impacted.push({ paneId, reports }),
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'hello', hostId: 'h', version: 1, mode: 'pane', pid: 10 })
+    // Snapshot history is seeded and never re-fires PR callbacks.
+    socket.host({
+      type: 'session_snapshot',
+      session: session('%1', { provider: 'cursor', cwd: '/work/Save-All', hostVersion: 10 }),
+      items: [{
+        id: 'old-cmd', turnId: 't0', status: 'completed', createdAt: 1, updatedAt: 1,
+        kind: 'command', toolUseId: 'old-cmd', command: 'gh pr create --fill',
+        output: 'https://github.com/Save-All/Save-All/pull/100\n',
+      }],
+    })
+    await settle()
+    expect(hub.providerFor('%1')).toBe('cursor')
+    expect(hub.providerFor('%9')).toBeUndefined()
+    expect(created).toEqual([])
+
+    // Running, then completed command item fires once.
+    socket.host({
+      type: 'items', paneId: '%1',
+      items: [{
+        id: 'live-cmd', turnId: 't1', status: 'running', createdAt: 2, updatedAt: 2,
+        kind: 'command', toolUseId: 'live-cmd', command: 'gh pr create --title "Live lobby"',
+      }],
+    })
+    socket.host({
+      type: 'items', paneId: '%1',
+      items: [{
+        id: 'live-cmd', turnId: 't1', status: 'completed', createdAt: 2, updatedAt: 3,
+        kind: 'command', toolUseId: 'live-cmd', command: 'gh pr create --title "Live lobby"',
+        output: 'https://github.com/Save-All/Save-All/pull/32224\n',
+      }],
+    })
+    // Re-emitting the same item id does not duplicate.
+    socket.host({
+      type: 'items', paneId: '%1',
+      items: [{
+        id: 'live-cmd', turnId: 't1', status: 'completed', createdAt: 2, updatedAt: 4,
+        kind: 'command', toolUseId: 'live-cmd', command: 'gh pr create --title "Live lobby"',
+        output: 'https://github.com/Save-All/Save-All/pull/32224\n',
+      }],
+    })
+    // Completed Cursor MCP item and git push command record impacts.
+    socket.host({
+      type: 'items', paneId: '%1',
+      items: [
+        {
+          id: 'push-cmd', turnId: 't2', status: 'completed', createdAt: 5, updatedAt: 5,
+          kind: 'command', toolUseId: 'push-cmd', command: 'git push origin feat/live-instant-lobby',
+          output: 'Everything up-to-date',
+        },
+        {
+          id: 'mcp-pr', turnId: 't2', status: 'completed', createdAt: 6, updatedAt: 6,
+          kind: 'tool', toolUseId: 'mcp-pr', toolName: 'mcp', title: 'github · create_pull_request',
+          output: '{"html_url":"https://github.com/Save-All/Save-All/pull/32225"}',
+        },
+      ],
+    })
+    await settle()
+
+    expect(created).toEqual([
+      { paneId: '%1', refs: [{ repo: 'Save-All/Save-All', number: 32224 }] },
+      { paneId: '%1', refs: [{ repo: 'Save-All/Save-All', number: 32225 }] },
+    ])
+    expect(impacted).toEqual([
+      { paneId: '%1', reports: [{ relation: 'pushed', cwd: '/work/Save-All', remote: 'origin', branch: 'feat/live-instant-lobby' }] },
+    ])
+  })
+})
+
+describe('aside hub routing', () => {
+  const aside = { parentPaneId: '%1', id: 'abcd1234', title: 'Why?', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'turn' }, createdAt: 1 }
+  it('verifies the parent pane, relays all composer paths, and keeps aside status and requests out of pane integrations', async () => {
+    const checks: string[] = []
+    const statuses: unknown[] = []
+    const requests: unknown[] = []
+    const broadcasts: ServerMessage[] = []
+    const hub = new AgentHostHub({
+      paneExists: (paneId) => paneId === '%1', targetIdFor: (paneId) => `target-${paneId}`,
+      verifyHost: async (paneId) => { checks.push(paneId); return paneId === '%1' },
+      broadcast: (message) => broadcasts.push(message),
+      interactions: { status: (...args) => statuses.push(args), open: (...args) => requests.push(args), close: (...args) => requests.push(args) },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    socket.host({ type: 'session_snapshot', session: session('%1~abcd1234', { hostVersion: 10, sessionId: 'child', aside }), items: [] })
+    await settle()
+    const statusCount = statuses.length
+    socket.host({ type: 'items', paneId: '%1~abcd1234', items: [{ ...item('request', ''), kind: 'request', requestId: 'ask', requestKind: 'approval', toolName: 'Bash', title: 'Allow?' }] })
+    socket.host({ type: 'session_update', session: session('%1~abcd1234', { hostVersion: 10, sessionId: 'child', status: 'waiting', aside }) })
+    await settle()
+    expect(checks).toEqual(['%1', '%1'])
+    expect(statuses).toHaveLength(statusCount)
+    expect(requests).toEqual([])
+    expect(hub.states()[1]?.targetId).toBe('target-%1')
+    expect(hub.send('%1~abcd1234', 'Hello', 's')).toBe(true)
+    expect(hub.updateQueue('%1~abcd1234', { action: 'steer_all' }, 'q')).toBe(true)
+    expect(hub.interrupt('%1~abcd1234', 'i')).toBe(true)
+    expect(hub.configure('%1~abcd1234', { model: 'sonnet' }, 'c')).toBe(true)
+    expect(hub.answer('%1~abcd1234', 'ask', { kind: 'approval', decision: 'deny' }, 'a')).toBe(true)
+    const files = hub.searchFiles('%1~abcd1234', 'src')
+    const transcript = hub.subagentTranscript('%1~abcd1234', 'abc123')
+    const mcp = hub.mcp('%1~abcd1234', { action: 'status' })
+    for (const request of socket.sent as { type: string; paneId: string; requestId: string }[]) {
+      if (request.type === 'file_search') socket.host({ type: 'file_search_result', paneId: request.paneId, requestId: request.requestId, entries: [], truncated: false })
+      if (request.type === 'subagent_transcript') socket.host({ type: 'subagent_transcript_result', paneId: request.paneId, requestId: request.requestId, items: [] })
+      if (request.type === 'mcp') socket.host({ type: 'mcp_result', paneId: request.paneId, requestId: request.requestId, servers: [] })
+    }
+    expect(await files).toEqual({ entries: [], truncated: false })
+    expect(await transcript).toEqual({ items: [] })
+    expect(await mcp).toEqual({ servers: [] })
+    await hub.reconcile()
+    expect(hub.owns('%1~abcd1234')).toBe(true)
+    expect(hub.isAsideSession('%1', 'child')).toBe(true)
+    socket.host({ type: 'session_closed', paneId: '%1' })
+    await settle()
+    expect(hub.states()).toEqual([])
+    expect(broadcasts.filter((message) => message.type === 'chat_removed')).toEqual([{ type: 'chat_removed', paneId: '%1~abcd1234' }, { type: 'chat_removed', paneId: '%1' }])
+    expect(requests).toEqual([])
+  })
+  it('matches lifecycle results by request, pane and socket, updates main state and rejects old hosts', async () => {
+    const { hub, broadcasts, connect } = setup()
+    const socket = connect()
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10 }), items: [] })
+    await settle()
+    const pending = hub.aside('%1', { action: 'open', text: 'Why?' })
+    const request = socket.sent.at(-1) as { requestId: string }
+    const impostor = connect()
+    impostor.host({ type: 'aside_result', paneId: '%1', requestId: request.requestId, ok: false, error: 'wrong socket' })
+    socket.host({ type: 'aside_result', paneId: '%2', requestId: request.requestId, ok: false, error: 'wrong pane' })
+    socket.host({ type: 'asides', paneId: '%1', asides: [{ ...aside, parentPaneId: undefined, sessionId: 'child', status: 'closed', closedAt: 2 }] })
+    socket.host({ type: 'aside_result', paneId: '%1', requestId: request.requestId, ok: true, asideId: aside.id })
+    expect(await pending).toEqual({ ok: true, asideId: aside.id })
+    expect(hub.states()[0]?.asides?.[0]).toMatchObject({ id: aside.id, status: 'closed' })
+    expect(hub.isAsideSession('%1', 'child')).toBe(true)
+    expect(broadcasts.at(-1)?.type).toBe('chat_asides')
+    socket.host({ type: 'session_snapshot', session: session('%2', { hostVersion: 8 }), items: [] })
+    await settle()
+    expect(await hub.aside('%2', { action: 'open', text: 'Why?' })).toMatchObject({ ok: false, error: expect.stringContaining('Restart') })
+    const disconnected = hub.aside('%1', { action: 'close', asideId: aside.id })
+    socket.close()
+    expect(await disconnected).toMatchObject({ ok: false, error: expect.stringContaining('disconnected') })
+    impostor.close()
+  })
+  it('rejects aside snapshots from a different parent owner or host pid', async () => {
+    const { hub, broadcasts, connect } = setup()
+    const owner = connect(), impostor = connect()
+    owner.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10 }), items: [] })
+    await settle()
+    const aside = { parentPaneId: '%1', id: 'abcd1234', title: 'Side', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1 }
+    const child = session('%1~abcd1234', { hostVersion: 10, aside: aside as ChatSessionInfo['aside'] })
+    impostor.host({ type: 'session_snapshot', session: child, items: [] })
+    owner.host({ type: 'session_snapshot', session: { ...child, hostPid: 99 }, items: [] })
+    await settle()
+    expect(hub.states().map((state) => state.paneId)).toEqual(['%1'])
+    expect(broadcasts.filter((message) => message.type === 'chat_state')).toHaveLength(1)
+    owner.host({ type: 'session_snapshot', session: child, items: [] })
+    await settle()
+    expect(hub.owns(child.paneId)).toBe(true)
+    owner.close(); impostor.close()
+  })
+  it('relays read failures, retains them across snapshots and clears them after recovery', async () => {
+    const { hub, broadcasts, connect } = setup()
+    const socket = connect()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [] })
+    socket.host({ type: 'asides', paneId: '%1', asides: [], error: 'EACCES' })
+    await settle()
+    expect(hub.states()[0]?.asidesError).toBe('EACCES')
+    expect(broadcasts.at(-1)).toEqual({ type: 'chat_asides', paneId: '%1', asides: [], error: 'EACCES' })
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [] })
+    await settle()
+    expect(hub.states()[0]?.asidesError).toBe('EACCES')
+    socket.host({ type: 'asides', paneId: '%1', asides: [] })
+    await settle()
+    expect(hub.states()[0]?.asidesError).toBeUndefined()
+    expect(broadcasts.at(-1)).toEqual({ type: 'chat_asides', paneId: '%1', asides: [] })
+    socket.close()
   })
 })
