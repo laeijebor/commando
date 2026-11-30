@@ -2395,6 +2395,24 @@ describe('terminal pane actions', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
+  it('names a chat pane\u2019s agent, account and location in its header', () => {
+    const chat = {
+      paneId: pane.id, hostConnected: true, items: [],
+      session: { paneId: pane.id, provider: 'cursor' as const, sessionId: 'bc-1', hostPid: 1, hostVersion: 1, cwd: '/work', status: 'idle' as const },
+    }
+    const view = render(<TerminalPaneCard {...paneProps} chat={chat} chatView="terminal" />)
+    expect(screen.getByRole('group', { name: 'Cursor, running on Cursor Cloud' })).toBeInTheDocument()
+    expect(view.container.querySelector('.pane-head')).toHaveClass('is-remote-cloud')
+
+    view.rerender(<TerminalPaneCard {...paneProps} chatView="terminal"
+      chat={{ ...chat, session: { ...chat.session, provider: 'claude' as const, configDir: '/home/a/.claudew' } }} />)
+    expect(screen.getByRole('group', { name: 'Claude \u00b7 claudew, running on This Mac' })).toBeInTheDocument()
+    expect(view.container.querySelector('.pane-head')).not.toHaveClass('is-remote-cloud')
+
+    view.rerender(<TerminalPaneCard {...paneProps} />)
+    expect(view.container.querySelector('.chat-identity')).toBeNull()
+  })
+
   it('bounds a maximized pane to the layout so a long chat cannot push the Restore button off screen', () => {
     const css = readFileSync('src/styles.css', 'utf8')
     expect(css).toMatch(/\.terminal-pane\.is-maximized\s*\{[^}]*\bheight:\s*100%;/)

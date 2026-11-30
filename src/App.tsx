@@ -126,6 +126,9 @@ import { GitDiffView } from './GitDiffView'
 import { ResizablePaneLayout } from './ResizablePaneLayout'
 import { createAgentProfilesApi } from './agentProfilesApi'
 import { SessionTree, type SessionActions } from './SessionTree'
+import { chatIdentity, cursorCloudPaneIds } from './chatIdentity'
+import { ChatIdentityBadge } from './ChatIdentityBadge'
+import { cachedClaudeProfiles, rememberClaudeProfiles } from './claudeProfileCache'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE, sessionProcesses, sessionProcessesWarning } from './sessionProcesses'
 import type { AgentChatRequest } from '../shared/agent-chats'
@@ -198,7 +201,7 @@ import { PaneAgentSwitch, paneChatHandoff } from './PaneAgentSwitch'
 import { handoffChatPane, openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
 import { loadChatLaunch } from './chatLaunchPreferences'
 import { availableProviderModels } from '../shared/chat-handoff'
-import { chatLaunchPermission, chatProfileConfigDir, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
+import { chatLaunchPermission, chatProfileConfigDir, type ClaudeProfile, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
 import { EmptyPane, type EmptyPaneChoice } from './EmptyPane'
 import {
   asideKey,
@@ -598,6 +601,8 @@ export function TerminalPaneCard({
   // The header is on screen, so a finished turn here reads as seen.
   const headerAttention = status ? paneAttention(status, Number.POSITIVE_INFINITY) : null
   const showChat = Boolean(chat) && chatView === 'chat'
+  const { local, hostName, activeHost } = useHost()
+  const identity = chat ? chatIdentity(chat.session, { local, hostName }, cachedClaudeProfiles(activeHost) ?? []) : undefined
   const bodyRef = useRef<HTMLDivElement>(null)
   useChatPaneMeasurement(bodyRef, showChat && resizeOwner, measurementKey, `${pane.width}x${pane.height}`, onResize)
   const brief = suppliedBrief && (!suppliedBrief.targetId || suppliedBrief.targetId === pane.targetId) ? suppliedBrief : undefined
@@ -700,7 +705,7 @@ export function TerminalPaneCard({
       data-pane-id={pane.id}
     >
       <header
-        className="pane-head"
+        className={`pane-head${identity && identity.location.kind !== 'local' ? ` is-remote-${identity.location.kind}` : ''}`}
         draggable={!renaming}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
@@ -748,6 +753,7 @@ export function TerminalPaneCard({
           ) : <strong>{paneLabel}</strong>}
           <small title={taskHeadline}>{taskHeadline}</small>
         </span>
+        {chat && identity ? <ChatIdentityBadge identity={identity} /> : null}
         {panelTrigger ?? (paneTabs.length > 0 && <span className={`pane-tab-count${paneTabs.some((tab) => tab.unseen) ? ' has-new' : ''}`}>
           {paneTabs.length}<span className="pane-tab-count-detail"> {paneTabs.length === 1 ? 'tab' : 'tabs'}{paneTabs.some((tab) => tab.unseen) ? ` · ${paneTabs.filter((tab) => tab.unseen).length} new` : ''}</span>
         </span>)}
@@ -1221,6 +1227,7 @@ function HostApp() {
   const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
   // Pane consumers only see main chats. Aside states remain available to their chat column.
   const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
+  const cloudPaneIds = useMemo(() => cursorCloudPaneIds(paneChats), [paneChats])
   /** Conversations running in Claude Code that started as a chat. */
   const [chatHandoffs, setChatHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [chatHandoffEntries, setChatHandoffEntries] = useState<ChatHandoffInfo[]>([])
@@ -3477,6 +3484,24 @@ function HostApp() {
     }
   }
 
+  // Pane headers name each Claude chat's profile by its Settings label, so load the labels
+  // once a chat uses a profile this page hasn't seen.
+  const chatProfileDirs = [...new Set(Object.values(paneChats).flatMap(({ session }) => session.provider === 'claude' && session.configDir ? [session.configDir] : []))].sort().join('\n')
+  const [, setLoadedProfiles] = useState<ClaudeProfile[]>()
+  useEffect(() => {
+    const known = new Set((cachedClaudeProfiles(activeHost) ?? []).map((profile) => profile.configDir))
+    if (!chatProfileDirs.split('\n').some((configDir) => configDir && !known.has(configDir))) return
+    let cancelled = false
+    tmuxCreateApi.claudeProfiles().then((profiles) => {
+      if (cancelled) return
+      rememberClaudeProfiles(activeHost, profiles)
+      setLoadedProfiles(profiles)
+    }, (error: unknown) => console.warn('[commando] Claude profiles unavailable; chats show profile folder names', error))
+    return () => { cancelled = true }
+    // tmuxCreateApi is rebuilt every render; the token and host decide what it loads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatProfileDirs, activeHost, token])
+
   /** A Codex, Muse or Cursor chat launch with the permission mode remembered for the path's repository. */
   const rememberedProviderChatLaunch = async (path: string, provider: 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat'): Promise<SessionAgentLaunch> => {
     const repoRoot = await gitDiffApi.repo(path).then((info) => info.mainRoot, () => undefined)
@@ -4454,6 +4479,8 @@ function HostApp() {
               seen={paneSeen}
               activity={paneActivity}
               simulators={paneSimulators}
+              cloudPaneIds={cloudPaneIds}
+              {...(local ? {} : { remoteHostName: hostName })}
               devices={paneDevices}
               onShowDevices={local ? () => { setArea('devices'); setLeftPanelOpen(false) } : undefined}
               selectedSessionId={selectedSessionId}
