@@ -124,6 +124,7 @@ button.session-indicator::before { width: 6px; height: 6px; content: ''; border-
 .session-indicator.idle::before { box-sizing: border-box; border: 1.5px solid var(--muted-dim); background: transparent; }
 /* A check: the bottom-left corner of a short box, turned. */
 .session-indicator.finished::before { box-sizing: border-box; width: 7px; height: 4px; border-radius: 0; border-left: 2px solid var(--green); border-bottom: 2px solid var(--green); background: transparent; transform: translateY(-1px) rotate(-45deg); }
+.session-indicator.asks::before { border-radius: 1px; background: #b59bea; transform: rotate(45deg); }
 .session-indicator.failed::before { border-radius: 1px; background: var(--red); }
 .session-indicator.unknown::before { width: 4px; height: 4px; background: var(--text-faint); }
 .session-indicator.mark { color: var(--muted-dim); }
