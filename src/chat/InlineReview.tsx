@@ -1,5 +1,5 @@
 import { createContext, use, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from 'react'
-import { Eye, EyeOff, MessageSquarePlus, Send, X } from 'lucide-react'
+import { Eye, EyeOff, MessageSquarePlus, RotateCw, Send, X } from 'lucide-react'
 import {
   formatReviewMessage, ownedReviewTexts, parseReviewMessage, pinPoint, reviewHeader, settledReviews, REVIEW_LIMITS,
   type ReviewPin, type ReviewTarget,
@@ -37,7 +37,7 @@ const NO_OWNERS = new Map<string, readonly number[]>()
  * Without a send path (another host, a closed chat) there is no Comment action.
  */
 export function useInlineReview(target: ReviewTarget | undefined, locate?: ReviewLocate) {
-  const { onAnswer, positions, queued, reviewOwners } = use(CommandoUiActionsContext)
+  const { onAnswer, positions, queued, refused, reviewOwners } = use(CommandoUiActionsContext)
   const { itemId, answerable } = use(CommandoUiReplyContext)
   const store = use(ActiveReviewContext)
   const id = useId()
@@ -63,6 +63,21 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   /** The pin whose hit test may still answer: the one just placed, until its composer closes. */
   const awaitingHit = useRef<number | null>(null)
   const available = Boolean(target && onAnswer && answerable)
+  /** The pins and notes of a send still in flight, kept until it is settled or queued, so a refusal can give them back. */
+  const [submitted, setSubmitted] = useState<{ header: string; text: string; requestId: string; drafts: readonly Draft[] }>()
+  /** The last send was refused: its comments are back as drafts, to retry. */
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!submitted || submitted.header !== header) return
+    if (settled.some((entry) => entry.text === submitted.text)) { setSubmitted(undefined); return }
+    if (!refused.includes(submitted.requestId)) return
+    setSubmitted(undefined)
+    setDrafts(submitted.drafts)
+    setEditing(null)
+    setFailed(true)
+    // Back into comment mode, unless another block is in it: then the pins wait quietly with a Retry.
+    if (store.get() === null) store.set(id)
+  }, [submitted, header, settled, refused, store, id])
 
   const groups = useMemo(() => {
     const pins = settled.map((entry) => entry.pins)
@@ -79,6 +94,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     awaitingHit.current = null
     setDrafts((current) => current.length ? [] : current)
     setEditing(null)
+    setFailed(false)
   }, [active])
   useEffect(() => () => { if (store.get() === id) store.set(null) }, [store, id])
   // A block that can no longer send (the chat closed) or now shows another target leaves comment mode.
@@ -111,8 +127,13 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   const sendAll = () => {
     if (!target || !header || !ready.length) return
     const text = formatReviewMessage(target, ready)
-    send(text, { header, pins: parseReviewMessage(header, text) ?? [] })
+    const requestId = send(text, { header, pins: parseReviewMessage(header, text) ?? [] })
+    if (requestId) setSubmitted({ header, text: text.trim(), requestId, drafts: ready })
     setShowSent(true)
+    setFailed(false)
+    // A retry from the quiet bar isn't in comment mode, so its drafts are dropped here rather than on leaving it.
+    setDrafts([])
+    setEditing(null)
     cancel()
   }
   /** Esc and Cmd+Enter while comment mode is on; true when the key was this block's. */
@@ -142,9 +163,14 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   }, [active])
 
   const count = ready.length === 1 ? '1 comment' : `${ready.length} comments`
+  const discard = () => { setDrafts([]); setEditing(null); setFailed(false) }
+  const retry: ChatBlockAction = { key: 'comment-send', label: `Retry sending ${count} (⌘↩)`, text: 'Retry', icon: RotateCw, disabled: !ready.length, onSelect: sendAll }
   const actions: ChatBlockAction[] = !available ? [] : active ? [
-    { key: 'comment-send', label: `Send ${count} (⌘↩)`, text: `Send ${count}`, icon: Send, disabled: !ready.length, onSelect: sendAll },
+    failed ? retry : { key: 'comment-send', label: `Send ${count} (⌘↩)`, text: `Send ${count}`, icon: Send, disabled: !ready.length, onSelect: sendAll },
     { key: 'comment', label: 'Cancel comments (Esc)', text: 'Cancel', icon: X, onSelect: cancel },
+  ] : failed && drafts.length ? [
+    retry,
+    { key: 'comment', label: 'Discard unsent comments', text: 'Discard', icon: X, onSelect: discard },
   ] : [
     ...(groups.length ? [{ key: 'comment-sent', label: showSent ? 'Hide sent comments' : 'Show sent comments', icon: showSent ? Eye : EyeOff, pressed: showSent, onSelect: () => setShowSent((value) => !value) }] : []),
     { key: 'comment', label: 'Comment on this', text: 'Comment', icon: MessageSquarePlus, onSelect: start },
@@ -152,12 +178,13 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
 
   return {
     available, active, actions,
-    status: active && !drafts.length ? 'Click to pin a comment · Esc to cancel' : undefined,
+    status: failed && drafts.length ? 'Send failed' : active && !drafts.length ? 'Click to pin a comment · Esc to cancel' : undefined,
     /** Starts comment mode, for a block that opens a view first (a canvas board maximises a frame). */
     start,
     cancel,
     layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, handleKey,
-      edit: (pin: number) => { if (pin !== awaitingHit.current) awaitingHit.current = null; setEditing(pin) },
+      // A restored pin waiting with Retry opens in comment mode, which takes it from any other block.
+      edit: (pin: number) => { if (pin !== awaitingHit.current) awaitingHit.current = null; if (!active) store.set(id); setEditing(pin) },
       setNote: (pin: number, note: string) => setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, note: note.slice(0, REVIEW_LIMITS.note) } : draft)),
       dropNear: (pin: number) => setDrafts((current) => current.map((draft) => draft.id === pin ? { x: draft.x, y: draft.y, note: draft.note, id: draft.id } : draft)),
       remove: (pin: number) => { awaitingHit.current = null; setDrafts((current) => current.filter((draft) => draft.id !== pin)); setEditing(null) } },
@@ -179,7 +206,7 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
   const layer = useRef<HTMLSpanElement>(null)
   const capture = useRef<HTMLButtonElement>(null)
   const [box, setBox] = useState<CSSProperties>()
-  const shown = active || groups.length > 0
+  const shown = active || groups.length > 0 || drafts.length > 0
 
   useLayoutEffect(() => {
     const node = layer.current

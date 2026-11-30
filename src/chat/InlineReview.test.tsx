@@ -25,8 +25,8 @@ const reply = (createdAt = 2, extra: { id?: string; text?: string; images?: type
 const user = (id: string, text: string, createdAt: number): ChatItem => ({ id, turnId: 't2', kind: 'user_message', status: 'completed', createdAt, updatedAt: createdAt, text })
 const target = { name: 'arch.svg', source: '.pr/arch.svg' }
 
-function timeline(items: ChatItem[], onUiAnswer?: (text: string) => string | void, queuedAnswers?: string[]) {
-  return <ChatTimeline items={items} cwd="/work" working={false} {...(onUiAnswer ? { onUiAnswer } : {})} {...(queuedAnswers ? { queuedAnswers } : {})} />
+function timeline(items: ChatItem[], onUiAnswer?: (text: string) => string | void, queuedAnswers?: string[], refusedAnswers?: string[]) {
+  return <ChatTimeline items={items} cwd="/work" working={false} {...(onUiAnswer ? { onUiAnswer } : {})} {...(queuedAnswers ? { queuedAnswers } : {})} {...(refusedAnswers ? { refusedAnswers } : {})} />
 }
 const block = () => screen.getByRole('figure', { name: 'Architecture' })
 const pinAt = (x: number, y: number, on = 'Architecture') => fireEvent.click(screen.getByRole('button', { name: `Pin a comment on ${on}` }), { clientX: x, clientY: y, detail: 1 })
@@ -282,5 +282,64 @@ describe('pins just sent', () => {
     expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(1)
     rerender(view(send, 'A'))
     expect(screen.queryAllByTestId('chat-review-sent-pin')).toHaveLength(0)
+  })
+})
+
+describe('a refused send', () => {
+  const items = () => [user('u1', 'Draw it', 1), reply()]
+  const pinTwo = () => {
+    fireEvent.click(within(block()).getByRole('button', { name: 'Comment on this' }))
+    pinAt(168, 36)
+    fireEvent.keyDown(note('Make this box secondary'), { key: 'Enter' })
+    pinAt(280, 110)
+    fireEvent.keyDown(note('Too much padding'), { key: 'Enter' })
+  }
+
+  it('gives the comments back in comment mode, and Retry sends the same message', () => {
+    let request = 0
+    const send = vi.fn((_text: string) => `r${++request}`)
+    const { rerender } = render(timeline(items(), send))
+    pinTwo()
+    fireEvent.click(within(block()).getByRole('button', { name: /^Send 2 comments/ }))
+    expect(within(block()).queryByRole('button', { name: /^Comment \d/ })).toBeNull()
+
+    rerender(timeline(items(), send, [], ['r1']))
+    expect(within(block()).getByRole('status')).toHaveTextContent('Send failed')
+    expect(within(block()).getByRole('button', { name: 'Pin a comment on Architecture' })).toBeInTheDocument()
+    expect(within(block()).getAllByRole('button', { name: /^Comment \d/ }).map((pin) => pin.getAttribute('aria-label')))
+      .toEqual(['Comment 1: Make this box secondary', 'Comment 2: Too much padding'])
+    expect(screen.queryAllByTestId('chat-review-sent-pin')).toHaveLength(0)
+
+    fireEvent.click(within(block()).getByRole('button', { name: /^Retry sending 2 comments/ }))
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1][0]).toBe(send.mock.calls[0][0])
+    expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(2)
+    expect(within(block()).queryByRole('status')).toBeNull()
+  })
+
+  it('waits quietly with a Retry when another block is in comment mode', () => {
+    const second = { src: '.pr/flow.svg', id: `${'b'.repeat(64)}.svg`, path: '/work/.pr/flow.svg' }
+    const both = () => [user('u1', 'Draw them', 1), reply(2, { text: '![Architecture](.pr/arch.svg)\n\n![Flow](.pr/flow.svg)', images: [image, second] })]
+    let request = 0
+    const send = vi.fn((_text: string) => `r${++request}`)
+    const { rerender } = render(timeline(both(), send))
+    pinTwo()
+    fireEvent.click(within(block()).getByRole('button', { name: /^Send 2 comments/ }))
+    const flow = screen.getByRole('figure', { name: 'Flow' })
+    fireEvent.click(within(flow).getByRole('button', { name: 'Comment on this' }))
+
+    rerender(timeline(both(), send, [], ['r1']))
+    // The other block keeps comment mode; this one shows its pins back, with Retry and Discard.
+    expect(within(flow).getByRole('button', { name: 'Pin a comment on Flow' })).toBeInTheDocument()
+    expect(within(block()).queryByRole('button', { name: 'Pin a comment on Architecture' })).toBeNull()
+    expect(within(block()).getByRole('status')).toHaveTextContent('Send failed')
+    expect(within(block()).getAllByRole('button', { name: /^Comment \d/ })).toHaveLength(2)
+    expect(within(block()).getByRole('button', { name: 'Discard unsent comments' })).toBeInTheDocument()
+
+    fireEvent.click(within(block()).getByRole('button', { name: /^Retry sending 2 comments/ }))
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1][0]).toBe(send.mock.calls[0][0])
+    expect(within(block()).queryByRole('button', { name: /^Comment \d/ })).toBeNull()
+    expect(within(flow).getByRole('button', { name: 'Pin a comment on Flow' })).toBeInTheDocument()
   })
 })

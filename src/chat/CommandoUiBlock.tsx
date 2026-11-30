@@ -93,9 +93,11 @@ export function useOptimisticSend<T>(settledFor: (text: string) => boolean) {
   return {
     sent: sent?.value,
     sentText: sent?.text,
-    send: (text: string, value: T) => {
+    /** Returns the request id a refusal would name. */
+    send: (text: string, value: T): string | undefined => {
       const id = onAnswer?.(text)
       setSent({ value, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
+      return typeof id === 'string' ? id : undefined
     },
     /** Forgets the send, once the transcript holds it. */
     clear: () => setSent(undefined),
