@@ -37,12 +37,14 @@ type Input = {
   openAsks?: ReadonlySet<string>
   /** The conversation's agent exited, so nothing in it waits on the user any more. */
   ended?: boolean
+  /** When a running turn with nothing to date it happens (tests). */
+  now?: number
 }
 
 const CHECK_TEXT = /^(.+): (running|passed|failed)$/
 
 /** Recap items newest first. */
-export function buildRecap({ records, updates, state, headline, openAsks = new Set(), ended = false }: Input): RecapItem[] {
+export function buildRecap({ records, updates, state, headline, openAsks = new Set(), ended = false, now = Date.now() }: Input): RecapItem[] {
   const turns = [...records].sort((left, right) => left.endedAt - right.endedAt)
   const sorted = [...updates].sort((left, right) => left.createdAt - right.createdAt)
   const last = turns.at(-1)
@@ -52,8 +54,8 @@ export function buildRecap({ records, updates, state, headline, openAsks = new S
     ? [...sorted].reverse().find((update) => update.author === 'user' && update.createdAt > (last?.endedAt ?? -Infinity))?.createdAt
     : undefined
   // Without a prompt row (Codex reports only at turn end; opencode and Cursor may not write one),
-  // everything after the last finished turn is the running one's.
-  const inCurrent = (at: number) => promptAt !== undefined ? at >= promptAt : live && last !== undefined && at > last.endedAt
+  // everything after the last finished turn is the running one's, and with no finished turn yet, everything is.
+  const inCurrent = (at: number) => promptAt !== undefined ? at >= promptAt : live && (last === undefined || at > last.endedAt)
   const buckets = turns.map(() => [] as SessionBriefUpdate[])
   const current: SessionBriefUpdate[] = []
   const loose: SessionBriefUpdate[] = []
@@ -80,7 +82,7 @@ export function buildRecap({ records, updates, state, headline, openAsks = new S
   })
   for (const update of loose) items.push({ kind: 'update', update, at: update.createdAt })
   if (live) {
-    const at = current.at(-1)?.createdAt ?? Math.max(last?.endedAt ?? 0, 0)
+    const at = current.at(-1)?.createdAt ?? last?.endedAt ?? now
     const checks = new Map<string, TurnRecordCheck>()
     for (const update of current) {
       const match = update.source === 'hook' && update.kind === 'check' ? CHECK_TEXT.exec(update.text) : null
