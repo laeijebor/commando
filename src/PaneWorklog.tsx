@@ -23,7 +23,7 @@ import {
   SmartphoneCharging,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -31,6 +31,7 @@ import type { AgentProvider, AgentResume, AgentTaskStatus, ClosedWebPane, Earlie
 import { SESSION_AGENT_CHOICES } from '../shared/tmux-create'
 import type { TurnRecord } from '../shared/turn-recap'
 import { TurnRecap } from './TurnRecap'
+import { splitTurnsByConversation } from './turnRecapItems'
 import { usePanePullRequests } from './PanePullRequests'
 import { WorklogPullRequests } from './WorklogPullRequests'
 import type { PrsApiClient } from './prsApi'
@@ -202,8 +203,10 @@ function resumeMessage(resume: AgentResume): string {
 }
 
 /** A conversation that ran earlier in the pane, folded so the current one stays in front. */
-function EarlierSession({ session, connected, onTypeCommand, onOpenScreenshot }: {
+function EarlierSession({ session, turns, connected, onTypeCommand, onOpenScreenshot }: {
   session: EarlierAgentSession
+  /** Its finished turns, newest first. */
+  turns: readonly TurnRecord[]
   connected: boolean
   onTypeCommand?: (command: string) => void
   onOpenScreenshot: OpenPaneScreenshot
@@ -251,6 +254,16 @@ function EarlierSession({ session, connected, onTypeCommand, onOpenScreenshot }:
         {tasks.length ? (
           <ul className="pane-worklog-earlier-list">
             {tasks.map((task) => <li key={task.id} className={`is-${task.status}`}>{taskIcon(task.status)}{task.content}</li>)}
+          </ul>
+        ) : null}
+        {turns.length ? (
+          <ul className="pane-worklog-earlier-list pane-worklog-earlier-turns" aria-label="Turns">
+            {turns.map((turn) => (
+              <li key={turn.turnKey} className={`is-${turn.kind}`}>
+                {turn.outcome}
+                {turn.prompt ? <small> · You: {turn.prompt}</small> : null}
+              </li>
+            ))}
           </ul>
         ) : null}
         {session.updates.length ? (
@@ -365,6 +378,8 @@ export function PaneWorklog({
   const simulator = local ? brief.simulator : undefined
   const devices = local ? brief.devices ?? [] : []
   const tasks = brief.tasks ?? []
+  // Each conversation keeps its own turns: a new one starts with an empty Recap.
+  const conversations = useMemo(() => splitTurnsByConversation(turns, brief), [turns, brief.agentSession, brief.earlierSessions])
   const activeTasks = tasks.filter((task) => task.status !== 'cancelled')
   const completedTasks = activeTasks.filter((task) => task.status === 'completed').length
   const progress = activeTasks.length ? Math.round((completedTasks / activeTasks.length) * 100) : 0
@@ -501,9 +516,10 @@ export function PaneWorklog({
           </div>
         ) : null}
         {/* A chat pane can have finished turns before any hook wrote it a brief. */}
-        {!empty || turns.length ? (
+        {!empty || conversations.current.length ? (
           <TurnRecap
-            turns={turns}
+            turns={conversations.current}
+            ended={brief.agentSessionEnded === true}
             updates={brief.updates}
             state={empty ? 'unknown' : displayState}
             headline={brief.headline}
@@ -518,7 +534,7 @@ export function PaneWorklog({
           />
         ) : null}
         {/* A hook's recap is the latest turn's outcome, which the Recap already leads with; an agent's handoff stays. */}
-        {brief.recapMarkdown && !(brief.recapSource === 'hook' && turns.length) ? (
+        {brief.recapMarkdown && !(brief.recapSource === 'hook' && conversations.current.length) ? (
           <div className="pane-worklog-recap">
             <ReactMarkdown components={markdownComponents} remarkPlugins={[remarkGfm]}>
               {brief.recapMarkdown}
@@ -659,10 +675,11 @@ export function PaneWorklog({
         {brief.earlierSessions?.length ? (
           <section className="pane-worklog-earlier" aria-label={`Earlier sessions for ${paneLabel}`}>
             <header><strong>Earlier sessions</strong><small>{brief.earlierSessions.length}</small></header>
-            {brief.earlierSessions.map((session) => (
+            {brief.earlierSessions.map((session, index) => (
               <EarlierSession
                 key={`${session.agentSession.provider}:${session.agentSession.id}`}
                 session={session}
+                turns={conversations.earlier[index] ?? NO_TURNS}
                 connected={connected}
                 onTypeCommand={onTypeCommand}
                 onOpenScreenshot={onOpenScreenshot}

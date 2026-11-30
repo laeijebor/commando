@@ -1,4 +1,4 @@
-import type { AgentStatusKind, SessionBriefUpdate } from '../shared/protocol'
+import type { AgentSessionRef, AgentStatusKind, SessionBrief, SessionBriefUpdate } from '../shared/protocol'
 import { TURN_RECORDS_PER_TARGET, type TurnRecord, type TurnRecordCheck } from '../shared/turn-recap'
 
 /**
@@ -35,12 +35,14 @@ type Input = {
   headline: string
   /** Keys of asks still waiting for an answer. */
   openAsks?: ReadonlySet<string>
+  /** The conversation's agent exited, so nothing in it waits on the user any more. */
+  ended?: boolean
 }
 
 const CHECK_TEXT = /^(.+): (running|passed|failed)$/
 
 /** Recap items newest first. */
-export function buildRecap({ records, updates, state, headline, openAsks = new Set() }: Input): RecapItem[] {
+export function buildRecap({ records, updates, state, headline, openAsks = new Set(), ended = false }: Input): RecapItem[] {
   const turns = [...records].sort((left, right) => left.endedAt - right.endedAt)
   const sorted = [...updates].sort((left, right) => left.createdAt - right.createdAt)
   const last = turns.at(-1)
@@ -49,12 +51,15 @@ export function buildRecap({ records, updates, state, headline, openAsks = new S
   const promptAt = live
     ? [...sorted].reverse().find((update) => update.author === 'user' && update.createdAt > (last?.endedAt ?? -Infinity))?.createdAt
     : undefined
+  // Without a prompt row (Codex reports only at turn end; opencode and Cursor may not write one),
+  // everything after the last finished turn is the running one's.
+  const inCurrent = (at: number) => promptAt !== undefined ? at >= promptAt : live && last !== undefined && at > last.endedAt
   const buckets = turns.map(() => [] as SessionBriefUpdate[])
   const current: SessionBriefUpdate[] = []
   const loose: SessionBriefUpdate[] = []
   for (const update of sorted) {
     const at = update.createdAt
-    if (promptAt !== undefined && at >= promptAt) { current.push(update); continue }
+    if (inCurrent(at)) { current.push(update); continue }
     const index = turns.findIndex((turn) => at <= turn.endedAt)
     // Before the oldest turn's start is older than the history; after the last turn
     // (and before any new prompt) is that turn's wrap-up.
@@ -65,7 +70,7 @@ export function buildRecap({ records, updates, state, headline, openAsks = new S
   }
   const items: Array<RecapItem & { at: number }> = turns.map((record, index) => {
     const own = buckets[index]!
-    const waiting = record === last && !live && (record.kind === 'needs_you' || Boolean(record.asks?.some((ask) => openAsks.has(ask.key))))
+    const waiting = record === last && !live && !ended && (record.kind === 'needs_you' || Boolean(record.asks?.some((ask) => openAsks.has(ask.key))))
     return { kind: 'turn' as const, at: record.endedAt, turn: {
       key: record.turnKey, record, outcome: record.outcome,
       status: waiting ? 'waiting' : record.kind === 'stalled' ? 'stalled' : 'done',
@@ -130,4 +135,43 @@ export function upsertTurnRecord(current: TurnRecordsByTarget, record: TurnRecor
   const list = [record, ...(current[record.targetId] ?? []).filter((candidate) => candidate.turnKey !== record.turnKey)]
     .sort((left, right) => right.endedAt - left.endedAt).slice(0, TURN_RECORDS_PER_TARGET)
   return { ...current, [record.targetId]: list }
+}
+
+const sameSession = (left: AgentSessionRef, right: AgentSessionRef) => left.provider === right.provider && left.id === right.id
+
+/**
+ * Which conversation each turn ran in: the current one, one of `brief.earlierSessions` (by index),
+ * or none still shown. Turns name their conversation; older records without one go by when the
+ * previous conversation ended.
+ */
+export function splitTurnsByConversation(
+  turns: readonly TurnRecord[],
+  brief: Pick<SessionBrief, 'agentSession' | 'earlierSessions'>,
+): { current: TurnRecord[]; earlier: TurnRecord[][] } {
+  const sessions = brief.earlierSessions ?? []
+  const current: TurnRecord[] = []
+  const earlier = sessions.map(() => [] as TurnRecord[])
+  // Earlier sessions are newest first; each covers the time after the one below it ended.
+  const byTime = (record: TurnRecord): number => {
+    if (record.endedAt > (sessions[0]?.endedAt ?? -Infinity)) return -1
+    const index = sessions.findIndex((session, at) => record.endedAt <= session.endedAt && record.endedAt > (sessions[at + 1]?.endedAt ?? -Infinity))
+    return index >= 0 ? index : -2
+  }
+  const place = (record: TurnRecord): number => {
+    const own = record.agentSession
+    if (own) {
+      if (brief.agentSession && sameSession(own, brief.agentSession)) return -1
+      const index = sessions.findIndex((session) => sameSession(session.agentSession, own))
+      if (index >= 0) return index
+      // A turn from another conversation that is no longer listed never shows as the current one's.
+      if (brief.agentSession) return -2
+    }
+    return byTime(record)
+  }
+  for (const record of turns) {
+    const index = place(record)
+    if (index === -1) current.push(record)
+    else if (index >= 0) earlier[index]!.push(record)
+  }
+  return { current, earlier }
 }

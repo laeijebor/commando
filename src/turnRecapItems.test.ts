@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionBriefUpdate } from '../shared/protocol'
 import type { TurnRecord } from '../shared/turn-recap'
-import { buildRecap, recapDay, turnRecordsByTarget, upsertTurnRecord, type RecapItem } from './turnRecapItems'
+import { buildRecap, recapDay, splitTurnsByConversation, turnRecordsByTarget, upsertTurnRecord, type RecapItem } from './turnRecapItems'
 
 // Times are in seconds here; the fixtures turn them into the daemon's milliseconds.
 const record = (turnKey: string, endedAt: number, fields: Partial<TurnRecord> = {}): TurnRecord => ({
@@ -46,6 +46,19 @@ describe('buildRecap', () => {
     // The wrap-up after the last turn stays with it.
     expect(summary(items)[1]).toMatchObject({ turn: '200', events: ['Outcome 200', 'Task completed: ship', 'Now ship it'] })
   })
+  it('gives a running turn without a prompt row everything after the last finished turn', () => {
+    const items = buildRecap({ records, headline: 'Codex is working', state: 'working', updates: [
+      ...updates.filter((entry) => entry.text !== 'Outcome 200'), update(200, 'Wrap-up at the end'), update(260, 'tests: running', { kind: 'check' }),
+    ] })
+    expect(summary(items).slice(0, 2)).toEqual([
+      { turn: 'live', status: 'running', prompt: undefined, events: ['tests: running'], notes: [] },
+      { turn: '200', status: 'done', prompt: 'Now ship it', events: ['Wrap-up at the end', 'Task completed: ship', 'Now ship it'], notes: [] },
+    ])
+  })
+  it('never shows a turn of an ended conversation as waiting', () => {
+    const items = buildRecap({ records: [record('1', 1, { kind: 'needs_you' })], updates: [], state: 'done', headline: '', ended: true })
+    expect(items[0]!.kind === 'turn' && items[0]!.turn.status).toBe('done')
+  })
   it('marks the latest turn waiting on the user, but not an older one or one whose ask was answered', () => {
     const asking = [record('100', 100, { kind: 'needs_you' }), record('200', 200, { asks: [{ key: 'pick', question: 'Which?' }] })]
     const statuses = (openAsks: string[], state: 'done' | 'needs_input' = 'done') => buildRecap({ records: asking, updates: [], state, headline: 'Asked', openAsks: new Set(openAsks) })
@@ -87,4 +100,28 @@ it('labels days', () => {
   expect(recapDay(new Date(2026, 10, 29, 23).getTime(), now)).toBe('Yesterday')
   expect(recapDay(new Date(2026, 10, 27, 9).getTime(), now)).toBe('27 Nov')
   expect(recapDay(new Date(2025, 10, 27, 9).getTime(), now)).toBe('27 Nov 2025')
+})
+
+describe('splitTurnsByConversation', () => {
+  const claude = (id: string) => ({ provider: 'claude' as const, id })
+  const earlier = (id: string, endedAt: number) => ({ agentSession: claude(id), headline: id, updates: [], endedAt: endedAt * 1000 })
+  it('files turns under the conversation they ran in, by id or else by when the previous one ended', () => {
+    const turns = [
+      record('new', 50, { agentSession: claude('current-1') }),
+      record('legacy-new', 45),
+      record('old', 30, { agentSession: claude('earlier-1') }),
+      record('legacy-old', 25),
+      record('older', 10, { agentSession: claude('earlier-2') }),
+      record('legacy-oldest', 5),
+      record('gone', 48, { agentSession: claude('unlisted-1') }),
+    ]
+    const split = splitTurnsByConversation(turns, { agentSession: claude('current-1'), earlierSessions: [earlier('earlier-1', 40), earlier('earlier-2', 20)] })
+    expect(split.current.map((turn) => turn.turnKey)).toEqual(['new', 'legacy-new'])
+    expect(split.earlier.map((list) => list.map((turn) => turn.turnKey))).toEqual([['old', 'legacy-old'], ['older', 'legacy-oldest']])
+  })
+  it('shows every turn while the pane has had one conversation', () => {
+    const turns = [record('2', 2, { agentSession: claude('current-1') }), record('1', 1)]
+    expect(splitTurnsByConversation(turns, {}).current).toHaveLength(2)
+    expect(splitTurnsByConversation(turns, { agentSession: claude('current-1') }).current).toHaveLength(2)
+  })
 })
