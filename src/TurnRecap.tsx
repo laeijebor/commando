@@ -92,6 +92,8 @@ function UpdateRow({ update, context, className = '' }: { update: SessionBriefUp
 }
 
 function TurnRow({ turn, showEvents, context }: { turn: RecapTurn; showEvents: boolean; context: ChipContext }) {
+  // With events shown, the turn's rows read as one newest-first sequence.
+  const rows = showEvents ? [...turn.notes, ...turn.events].sort((left, right) => right.createdAt - left.createdAt) : turn.notes
   const label = turn.status === 'running' ? 'Working' : turn.status === 'waiting' ? 'Waiting on you' : turn.status === 'stalled' ? 'Stopped' : 'Done'
   return (
     <article className={`turn-recap-turn is-${turn.status}`} aria-label={`${label}: ${turn.outcome}`}>
@@ -103,10 +105,9 @@ function TurnRow({ turn, showEvents, context }: { turn: RecapTurn; showEvents: b
         </div>
         {turn.prompt ? <p className="turn-recap-prompt" title={turn.prompt}><b>You:</b> {turn.prompt}</p> : null}
         <Chips turn={turn} context={context} />
-        {turn.notes.length || (showEvents && turn.events.length) ? (
+        {rows.length ? (
           <ul className="turn-recap-updates">
-            {turn.notes.map((update) => <UpdateRow key={update.id} update={update} context={context} />)}
-            {showEvents ? turn.events.map((update) => <UpdateRow key={update.id} update={update} context={context} className="is-event" />) : null}
+            {rows.map((update) => <UpdateRow key={update.id} update={update} context={context} className={turn.events.includes(update) ? 'is-event' : ''} />)}
           </ul>
         ) : null}
       </div>
