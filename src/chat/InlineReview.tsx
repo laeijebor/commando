@@ -39,14 +39,15 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   }, [settled, sent, sentText])
   const ready = drafts.filter((draft) => draft.note.trim())
 
-  const cancel = () => { setActive(false); setDrafts([]); setEditing(null) }
+  // Keeps the same (empty) list when there is nothing to drop, so cancelling an idle block doesn't re-render it.
+  const cancel = () => { setActive(false); setDrafts((current) => current.length ? [] : current); setEditing(null) }
   // A block that can no longer send (the chat closed) or now shows another target drops its drafts.
   const key = available ? header : undefined
   const previousKey = useRef(key)
   useEffect(() => {
     if (previousKey.current === key) return
     previousKey.current = key
-    setActive(false); setDrafts([]); setEditing(null)
+    setActive(false); setDrafts((current) => current.length ? [] : current); setEditing(null)
   }, [key])
 
   /** Closes the open note; a pin left without one goes. */
