@@ -1,4 +1,4 @@
-import { Fragment, Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ArrowDown, ChevronRight, CircleAlert, Diamond, FilePen, Info, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquareShare, Search, ShieldCheck, ShieldX, SquareTerminal, Wrench, Rabbit } from 'lucide-react'
@@ -11,6 +11,7 @@ import { Button } from './ui/button'
 import { providerLabel } from './ComposerControls'
 import { MarkdownPre, fenceLanguage, textOf, type HastNode } from '../MarkdownCode'
 import { COMMANDO_UI_FENCE } from '../../shared/commando-ui'
+import { replyReviewHeaders, reviewOwners } from '../../shared/chat-inline-review'
 import { CommandoUiActionsContext, CommandoUiFence, CommandoUiReplyContext, stableAnswerPositions } from './CommandoUiBlock'
 import { PlanCard, type SavePlan } from './PlanCard'
 import type { ResourceActionHandler } from '../paneManagementApi'
@@ -24,9 +25,13 @@ import { SubagentGroup, useNow } from './Subagents'
 import { TileEventCard } from './TileEventCard'
 import { AutofixCard } from './AutofixCard'
 import type { PrQuickLookTab } from '../PrQuickLook'
+import type { OpenPaneScreenshot } from '../PaneScreenshots'
 import { activitySummary, deriveTimelineRows, isWork, mergeActivityRows, patchLines, shortPath, thoughtLabel, type ActivityRow, type ActivitySummary, type QuietTimelineRow, type ReasoningItem, type SubagentItem, type WorkItem } from '../../shared/chat-timeline'
 import { elapsedLabel } from './turnFlow'
 import { WorkLogDetails, WorkLogList, WorkLogRow, WorkLogResourceActions } from './WorkLog'
+import type { TurnRecord } from '../../shared/turn-recap'
+import { TurnCard, TurnCardActionsContext, type TurnCardActions } from './TurnCard'
+import { recordsByChatTurn, turnCardRows } from './turnCards'
 
 const markdownPlugins = [remarkGfm]
 const CODE_URL = /^https?:\/\/\S+$/
@@ -57,6 +62,7 @@ const TimelineContext = createContext<{ items: readonly ChatItem[]; now: number;
 
 /** Resource actions stay stable while timeline items and clocks update. */
 const NO_QUEUED: readonly string[] = []
+const NO_CARDS: ReadonlyMap<number, TurnRecord> = new Map()
 const ResourceActionsContext = createContext<{ cwd: string; onResourceAction?: ResourceActionHandler }>({ cwd: '' })
 
 /** Image addresses reach `ReplyImage` as written: it decides what loads, and a local path is never a link. */
@@ -407,6 +413,30 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+type TurnCardHandlers = Omit<TurnCardActions, 'onOpenPr' | 'onOpenTile'> & {
+  onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  onOpenTile?: (webPaneId: string) => boolean
+}
+
+/**
+ * The turn cards' openers, as a value that changes only when an opener appears or goes
+ * (or the screenshot folders change), so the memoised cards skip the timeline's re-renders.
+ */
+function useTurnCardActions(handlers: TurnCardHandlers): TurnCardActions {
+  const latest = useRef(handlers)
+  latest.current = handlers
+  const { onOpenPr, onOpenTile, onShowAsks, onOpenChanges, onOpenScreenshot, onResourceAction, folders } = handlers
+  return useMemo<TurnCardActions>(() => ({
+    ...(onOpenPr ? { onOpenPr: (repo: string, number: number) => latest.current.onOpenPr?.(repo, number, 'Description') } : {}),
+    ...(onOpenTile ? { onOpenTile: (id: string) => { latest.current.onOpenTile?.(id) } } : {}),
+    ...(onShowAsks ? { onShowAsks: () => latest.current.onShowAsks?.() } : {}),
+    ...(onOpenChanges ? { onOpenChanges: () => latest.current.onOpenChanges?.() } : {}),
+    ...(onOpenScreenshot ? { onOpenScreenshot: (...args: Parameters<OpenPaneScreenshot>) => latest.current.onOpenScreenshot?.(...args) } : {}),
+    ...(onResourceAction ? { onResourceAction: (...args: Parameters<ResourceActionHandler>) => latest.current.onResourceAction!(...args) } : {}),
+    ...(folders ? { folders } : {}),
+  }), [Boolean(onOpenPr), Boolean(onOpenTile), Boolean(onShowAsks), Boolean(onOpenChanges), Boolean(onOpenScreenshot), Boolean(onResourceAction), folders])
+}
+
 export interface ChatFocusMessageRequest {
   itemId?: string
   text?: string
@@ -506,7 +536,11 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
   }
 }
 
-export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers }: {
+export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers, turnRecords, turnCardActions }: {
+  /** This pane's finished-turn records; each gets a card after its turn. */
+  turnRecords?: readonly TurnRecord[]
+  /** Openers the turn cards need beyond the timeline's own. */
+  turnCardActions?: Pick<TurnCardActions, 'onOpenChanges' | 'folders' | 'onOpenScreenshot'>
   onOpenReport?: (report: AsideReport) => void
   onAsideFromHere?: (item: ChatItem) => void
   asideMarkers?: { itemId: string; id: string; title: string; status: string; onSelect: () => void }[]
@@ -558,13 +592,21 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
     })
     if (last >= 0) markersByRow.set(last, [...(markersByRow.get(last) ?? []), marker])
   }
+  // Cards sit outside the rows too, so a record arriving re-renders only its card.
+  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords)),
+    [rows, items, turnRecords, scope])
+  const cardActions = useTurnCardActions({ onOpenPr, onOpenTile, onShowAsks, onResourceAction, ...turnCardActions })
   const live = rows.some((row) => (row.kind === 'subagents' || row.kind === 'activity') && row.live)
   const now = useNow(live)
   const context = useMemo(() => ({ items, now, onOpenReport, onAsideFromHere, provider: providerLabel({ provider }), onTask, controlsDisabled, ...(onOpenSubagent ? { onOpenSubagent } : {}), ...(onSavePlan ? { onSavePlan } : {}), ...(onOpenTile ? { onOpenTile } : {}), ...(onOpenPr ? { onOpenPr } : {}), ...(askMarkers?.size ? { askMarkers } : {}), ...(onShowAsks ? { onShowAsks } : {}) }), [items, now, provider, onOpenReport, onAsideFromHere, onOpenSubagent, onSavePlan, onTask, controlsDisabled, onOpenTile, onOpenPr, askMarkers, onShowAsks])
   const resourceActions = useMemo(() => ({ cwd, onResourceAction }), [cwd, onResourceAction])
   const positionsRef = useRef<ReturnType<typeof stableAnswerPositions>>({ replyOrder: new Map(), userMessages: [], keys: [] })
   const positions = (positionsRef.current = stableAnswerPositions(positionsRef.current, items))
-  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED }), [onUiAnswer, positions, queuedAnswers, refusedAnswers])
+  // Rebuilt only when user or assistant messages come or go (positions keeps its identity otherwise), so streaming flushes
+  // don't rescan replies. A reply's blocks only matter against a user message after it, which changes positions anyway.
+  const reviewOwnersMap = useMemo(() => reviewOwners(items.flatMap((item) => item.kind === 'assistant_message' && positions.replyOrder.has(item.id)
+    ? [{ order: positions.replyOrder.get(item.id)!, headers: replyReviewHeaders(item) }] : [])), [positions])
+  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED, reviewOwners: reviewOwnersMap }), [onUiAnswer, positions, queuedAnswers, refusedAnswers, reviewOwnersMap])
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const lastTop = useRef(0)
@@ -598,7 +640,8 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [rows, working])
+    // A turn card can arrive after the last reply and the idle status; it grows the end like a row does.
+  }, [rows, working, cardsByRow])
 
   useEffect(() => {
     const element = scroller.current
@@ -646,16 +689,23 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
           <ResourceActionsContext value={resourceActions}>
             <CommandoUiActionsContext value={uiActions}>
             <TimelineContext value={context}>
+            <TurnCardActionsContext value={cardActions}>
               {rows.length === 0 && !header ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">{emptyText ?? `Ask ${providerLabel({ provider })} anything about this folder.`}</div>
-              ) : rows.map((row, index) => <Fragment key={row.id}>
-                <div className="chat-message-row">
-                  {row.kind === 'user' && row.item.id === userMessageCard?.itemId
-                    ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
-                    : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
-                </div>
-                {markersByRow.get(index)?.map((marker) => <button key={marker.id} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>)}
-              </Fragment>)}
+              ) : rows.flatMap((row, index) => {
+                // One flat keyed list, so a card whose turn grows a row moves without remounting (and keeps its expanded state).
+                const card = cardsByRow.get(index)
+                return [
+                  <div key={row.id} className="chat-message-row">
+                    {row.kind === 'user' && row.item.id === userMessageCard?.itemId
+                      ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
+                      : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
+                  </div>,
+                  ...(markersByRow.get(index) ?? []).map((marker) => <button key={`aside-marker:${marker.id}`} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>),
+                  ...(card ? [<TurnCard key={`turn-card:${card.turnKey}`} record={card} cwd={cwd} />] : []),
+                ]
+              })}
+            </TurnCardActionsContext>
             </TimelineContext>
             </CommandoUiActionsContext>
           </ResourceActionsContext>

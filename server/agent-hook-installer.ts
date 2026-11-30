@@ -191,8 +191,15 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
   ].join('\n')
 }
 
-/** Told to agents in a Commando chat, which renders Markdown images and links; a terminal pane would not. */
-export const CHAT_IMAGE_INSTRUCTIONS = 'This is a Commando chat, which shows Markdown images inline. When you make or capture an image the user should see (a screenshot, a render, a chart, a PR Lens diagram), show it in your reply as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png). PNG, JPEG, GIF, WebP and SVG are shown; a path in plain text or backticks is not. Keep listing paths of other files as text. Links are clickable: write a URL the user should open bare or as a Markdown link, for example [Preview](http://127.0.0.1:4330/page), not in backticks.'
+/** Told to agents in a Commando chat, which renders these Markdown conventions; a terminal pane would not. Keep it short: skills/commando-ui carries the detail. */
+export const CHAT_IMAGE_INSTRUCTIONS = [
+  'This is a Commando chat, which renders Markdown richly.',
+  'Show an image the user should see (a screenshot, a render, a chart; PNG, JPEG, GIF, WebP or SVG) as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png).',
+  'A backticked path that exists, or a [label](path) link, becomes a clickable file or folder card (add :line to open code at a line), and a list whose items all start with a path becomes a card list; URLs, including GitHub PR and Linear issue links, are clickable too, whether written bare, as [Preview](http://127.0.0.1:4330/page), or in backticks.',
+  'A ```mermaid or ```pr-diagram fence renders a diagram.',
+  'A ```commando-ui block gives a choice, approve, checklist, table or stats; use at most one interactive block per reply and never repeat its question in prose.',
+  'Load the commando-ui skill for details.',
+].join(' ')
 
 /** Muse runs Claude Code-style hooks, so it shares the Claude bridge with a few differences. */
 type ClaudeBridgeProvider = 'claude' | 'muse'

@@ -31,6 +31,7 @@ import { CommanderApi } from './commander-api.js'
 import { CommanderRelays } from './commander-relays.js'
 import { CommanderStalls } from './commander-stalls.js'
 import { TurnBriefs } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 import { defaultGuideStatePath, GuideStateStore, Guides } from './guides.js'
 import { cursorAssociationIsCurrent, cursorForegroundIsCurrent, cursorProducerIdentity, verifyCursorHookAssociation, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -2439,13 +2440,25 @@ async function main(): Promise<void> {
     return status.agentSessionId ? (await chatConversations.find('claude', status.agentSessionId))?.configDir : undefined
   }
   const turnBriefs = new TurnBriefs({
-    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, port,
+    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, recordsPath: `${sessionBriefs.statePath}.turn-records.json`, port,
     commanderTarget: () => commander.state().targetId,
     configDir: async (id) => { const pane = paneForId(id); return pane ? commanderConfigDir(pane) : undefined },
     changed: (brief) => {
       broadcast({ type: 'turn_brief', brief })
       void commanderStalls.check().catch(commanderError)
     },
+    chatItems: (turn) => agentHosts.items(turn.status.paneId),
+    details: async (turn, { since, until, previousTurnId, items }) => {
+      // Tiles are read before the PR lookup yields, so the next turn's can't slip in.
+      const panes = webPanes.list()
+      return gatherTurnDetails({
+        status: turn.status, since, until, previousTurnId, items,
+        brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
+        prs: await prs.paneRecords(turn.targetId).catch(() => []),
+        webPanes: panes,
+      })
+    },
+    recordChanged: (record) => broadcast({ type: 'turn_record', record }),
   })
   await turnBriefs.load()
   const commanderStalls: CommanderStalls = new CommanderStalls({
@@ -3295,6 +3308,7 @@ async function main(): Promise<void> {
     void queueBriefPublication(async () => {
       send(client, { type: 'session_brief_snapshot', briefs: await clientSessionBriefs() })
       send(client, { type: 'turn_brief_snapshot', briefs: turnBriefs.values() })
+      send(client, { type: 'turn_record_snapshot', records: turnBriefs.recordsFor(snapshot.panes.map((pane) => pane.targetId)) })
       send(client, { type: 'commander_relay_snapshot', relays: commanderRelays.values() })
       send(client, { type: 'commander_state', state: commander.state() })
     })

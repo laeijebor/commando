@@ -1,4 +1,5 @@
 import type { ChatImageRef } from '@commando/agent-chat'
+import { demoAssetUri } from './generativeUi'
 
 /** Images "uploaded" to the demo host stay on the phone; their ids point back at the local file. */
 const stored = new Map<string, string>()
@@ -18,5 +19,5 @@ export function demoUploadImage(image: { uri: string; name: string; type: string
 }
 
 export function demoImageUri(id: string): string | undefined {
-  return stored.get(id)
+  return stored.get(id) ?? demoAssetUri(id)
 }

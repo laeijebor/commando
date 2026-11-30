@@ -22,7 +22,7 @@ export function parseCommandoPrMarker(body: string): CommandoPrMarker | null {
     if (isCommandoTargetId(match[1])) targetIds.add(match[1])
   }
   if (targetIds.size !== 1) return null
-  return { version: 1, targetId: [...targetIds][0], relation: 'created' }
+  return { version: 1, targetId: [...targetIds][0]!, relation: 'created' }
 }
 
 export function stripCommandoPrMarkers(body: string): string {

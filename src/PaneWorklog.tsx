@@ -6,12 +6,9 @@ import {
   ChevronRight,
   ChevronUp,
   Circle,
-  CircleAlert,
   CircleDot,
   CloudUpload,
   Copy,
-  FileDiff,
-  Lightbulb,
   Images,
   GitPullRequest,
   Flag,
@@ -26,12 +23,15 @@ import {
   SmartphoneCharging,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import type { AgentProvider, AgentResume, AgentTaskStatus, EarlierAgentSession, SessionBrief, SessionBriefUpdateKind, SessionReference } from '../shared/protocol'
+import type { AgentProvider, AgentResume, AgentTaskStatus, EarlierAgentSession, SessionBrief, SessionReference } from '../shared/protocol'
 import { SESSION_AGENT_CHOICES } from '../shared/tmux-create'
+import type { TurnRecord } from '../shared/turn-recap'
+import { TurnRecap } from './TurnRecap'
+import { splitTurnsByConversation } from './turnRecapItems'
 import { usePanePullRequests } from './PanePullRequests'
 import { WorklogPullRequests } from './WorklogPullRequests'
 import type { PrsApiClient } from './prsApi'
@@ -51,9 +51,12 @@ type WorklogPreferences = {
   note: string
   screenshotsCollapsed: boolean
   screenshotsSeenAt: number
+  /** The Recap shows each turn's raw lifecycle rows. */
+  recapEvents: boolean
 }
 
 const MAX_NOTE_LENGTH = 4_000
+const NO_TURNS: readonly TurnRecord[] = []
 
 const markdownComponents: Components = {
   a({ node: _node, ...props }) {
@@ -82,9 +85,10 @@ function storedPreferences(brief: SessionBrief, host = 'local'): WorklogPreferen
       screenshotsSeenAt: typeof value.screenshotsSeenAt === 'number' && Number.isFinite(value.screenshotsSeenAt)
         ? value.screenshotsSeenAt
         : 0,
+      recapEvents: value.recapEvents === true,
     }
   } catch {
-    return { minimized: true, tasksCollapsed: false, visibilitySet: false, note: '', screenshotsCollapsed: false, screenshotsSeenAt: 0 }
+    return { minimized: true, tasksCollapsed: false, visibilitySet: false, note: '', screenshotsCollapsed: false, screenshotsSeenAt: 0, recapEvents: false }
   }
 }
 
@@ -105,17 +109,6 @@ function relativeAge(timestamp: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 48) return `${hours}h`
   return `${Math.floor(hours / 24)}d`
-}
-
-function updateIcon(kind: SessionBriefUpdateKind): ReactNode {
-  switch (kind) {
-    case 'changed': return <FileDiff aria-hidden="true" />
-    case 'decision': return <Lightbulb aria-hidden="true" />
-    case 'check': return <Check aria-hidden="true" />
-    case 'blocker': return <CircleAlert aria-hidden="true" />
-    case 'note': return <MessageSquareText aria-hidden="true" />
-    case 'screenshots': return <Images aria-hidden="true" />
-  }
 }
 
 function taskIcon(status: AgentTaskStatus): ReactNode {
@@ -209,8 +202,10 @@ function resumeMessage(resume: AgentResume): string {
 }
 
 /** A conversation that ran earlier in the pane, folded so the current one stays in front. */
-function EarlierSession({ session, connected, onTypeCommand, onOpenScreenshot }: {
+function EarlierSession({ session, turns, connected, onTypeCommand, onOpenScreenshot }: {
   session: EarlierAgentSession
+  /** Its finished turns, newest first. */
+  turns: readonly TurnRecord[]
   connected: boolean
   onTypeCommand?: (command: string) => void
   onOpenScreenshot: OpenPaneScreenshot
@@ -260,6 +255,16 @@ function EarlierSession({ session, connected, onTypeCommand, onOpenScreenshot }:
             {tasks.map((task) => <li key={task.id} className={`is-${task.status}`}>{taskIcon(task.status)}{task.content}</li>)}
           </ul>
         ) : null}
+        {turns.length ? (
+          <ul className="pane-worklog-earlier-list pane-worklog-earlier-turns" aria-label="Turns">
+            {turns.map((turn) => (
+              <li key={turn.turnKey} className={`is-${turn.kind}`}>
+                {turn.outcome}
+                {turn.prompt ? <small> · You: {turn.prompt}</small> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {session.updates.length ? (
           <ul className="pane-worklog-earlier-list">
             {session.updates.map((update) => <li key={update.id}>{update.text}<small> · {relativeAge(update.createdAt)}</small></li>)}
@@ -307,7 +312,10 @@ export function PaneWorklog({
   visible = true,
   onAttentionChange,
   processesApi,
+  turns = NO_TURNS,
 }: {
+  /** The pane's finished turns, newest first; the Recap folds the updates into them. */
+  turns?: readonly TurnRecord[]
   fullWidth?: boolean
   visible?: boolean
   onAttentionChange?: (paneId: string, unseen: boolean, warning?: boolean) => void
@@ -362,6 +370,8 @@ export function PaneWorklog({
   const simulator = local ? brief.simulator : undefined
   const devices = local ? brief.devices ?? [] : []
   const tasks = brief.tasks ?? []
+  // Each conversation keeps its own turns: a new one starts with an empty Recap.
+  const conversations = useMemo(() => splitTurnsByConversation(turns, brief), [turns, brief.agentSession, brief.earlierSessions])
   const activeTasks = tasks.filter((task) => task.status !== 'cancelled')
   const completedTasks = activeTasks.filter((task) => task.status === 'completed').length
   const progress = activeTasks.length ? Math.round((completedTasks / activeTasks.length) * 100) : 0
@@ -497,7 +507,26 @@ export function PaneWorklog({
             {empty ? <p>Publish screenshot folders with <code>commando-session-update.mjs --screenshots /absolute/path</code>.</p> : null}
           </div>
         ) : null}
-        {brief.recapMarkdown ? (
+        {/* A chat pane can have finished turns before any hook wrote it a brief. */}
+        {!empty || conversations.current.length ? (
+          <TurnRecap
+            turns={conversations.current}
+            ended={brief.agentSessionEnded === true}
+            updates={brief.updates}
+            state={empty ? 'unknown' : displayState}
+            headline={brief.headline}
+            openAskKeys={brief.asks?.map((ask) => ask.key) ?? []}
+            paneLabel={paneLabel}
+            showEvents={preferences.recapEvents}
+            onShowEventsChange={(recapEvents) => setPreferences((current) => ({ ...current, recapEvents }))}
+            prList={prList}
+            folders={screenshotFolders}
+            onOpenPr={onOpenPr}
+            onOpenScreenshot={onOpenScreenshot}
+          />
+        ) : null}
+        {/* A hook's recap is the latest turn's outcome, which the Recap already leads with; an agent's handoff stays. */}
+        {brief.recapMarkdown && !(brief.recapSource === 'hook' && conversations.current.length) ? (
           <div className="pane-worklog-recap">
             <ReactMarkdown components={markdownComponents} remarkPlugins={[remarkGfm]}>
               {brief.recapMarkdown}
@@ -624,41 +653,6 @@ export function PaneWorklog({
           />
         ) : null}
 
-        {brief.updates.length ? (
-          <section className="pane-worklog-activity" aria-label={`Activity for ${paneLabel}`}>
-            <header><strong>Activity</strong><small>{brief.updates.length}</small></header>
-            <div className="pane-worklog-timeline">
-              {brief.updates.map((update) => {
-                const folder = update.screenshotFolderId
-                  ? screenshotFolders.find((candidate) => candidate.id === update.screenshotFolderId)
-                  : undefined
-                return (
-                  <article
-                    className={`pane-worklog-event kind-${update.kind}${update.author === 'user' ? ' is-user' : ''}`}
-                    role={folder ? 'button' : undefined}
-                    tabIndex={folder ? 0 : undefined}
-                    onClick={folder ? (event) => onOpenScreenshot(folder, undefined, event.currentTarget) : undefined}
-                    onKeyDown={folder ? (event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
-                        event.currentTarget.click()
-                      }
-                    } : undefined}
-                    key={update.id}
-                  >
-                    <span className="pane-worklog-event-icon">{updateIcon(update.kind)}</span>
-                    <div>
-                      <strong>{update.text}</strong>
-                      {update.detail ? <p>{update.detail}</p> : null}
-                      <small>{update.author === 'user' ? 'You' : update.source === 'agent' ? 'Agent update' : 'Lifecycle'} · {relativeAge(update.createdAt)}</small>
-                    </div>
-                  </article>
-                )
-              })}
-            </div>
-          </section>
-        ) : null}
-
         {brief.next ? (
           <div className="pane-worklog-next">
             <ArrowMarker />
@@ -669,10 +663,11 @@ export function PaneWorklog({
         {brief.earlierSessions?.length ? (
           <section className="pane-worklog-earlier" aria-label={`Earlier sessions for ${paneLabel}`}>
             <header><strong>Earlier sessions</strong><small>{brief.earlierSessions.length}</small></header>
-            {brief.earlierSessions.map((session) => (
+            {brief.earlierSessions.map((session, index) => (
               <EarlierSession
                 key={`${session.agentSession.provider}:${session.agentSession.id}`}
                 session={session}
+                turns={conversations.earlier[index] ?? NO_TURNS}
                 connected={connected}
                 onTypeCommand={onTypeCommand}
                 onOpenScreenshot={onOpenScreenshot}
