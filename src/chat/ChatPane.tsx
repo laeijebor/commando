@@ -37,6 +37,7 @@ import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
 import { CursorCloudStrip, type CursorCloudCheckout } from './CursorCloudStrip'
+import type { TurnRecord } from '../../shared/turn-recap'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
@@ -334,7 +335,12 @@ function ChatColumn({
   onRemoveReportReference,
   onReportsSent,
   onOpenReport,
+  turnRecords,
+  turnCardActions,
 }: {
+  /** This pane's finished-turn records, shown as a card after each turn. */
+  turnRecords?: readonly TurnRecord[]
+  turnCardActions?: Parameters<typeof ChatTimeline>[0]['turnCardActions']
   onAsideFromHere?: (item: ChatItem) => void
   asideMarkers?: Parameters<typeof ChatTimeline>[0]['asideMarkers']
   onQuickAside?: (text?: string, images?: ChatImageRef[]) => Promise<boolean>
@@ -691,6 +697,8 @@ function ChatColumn({
           {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
           {...(focusMessage ? { focusMessage } : {})}
           {...(onFocusMessageHandled ? { onFocusMessageHandled } : {})}
+          {...(turnRecords ? { turnRecords } : {})}
+          {...(turnCardActions ? { turnCardActions } : {})}
         />
       )}
       {commander?.state.paneId && commander.state.paneId === paneId ? (

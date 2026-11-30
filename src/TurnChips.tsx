@@ -2,7 +2,7 @@ import { FileDiff, GitPullRequest, Images, PanelRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import type { PaneScreenshotFolder } from '../shared/protocol'
-import type { TurnRecord, TurnRecordCheck, TurnRecordPr } from '../shared/turn-recap'
+import type { TurnRecordCheck, TurnRecordDetails, TurnRecordPr } from '../shared/turn-recap'
 import type { OpenPaneScreenshot } from './PaneScreenshots'
 
 /**
@@ -21,7 +21,7 @@ const prRef = (pr: TurnRecordPr) => `${pr.repo}#${pr.number}`
 const prLabel = (pr: TurnRecordPr, merged: boolean) => merged ? 'merged' : pr.relation === 'created' ? 'opened' : pr.relation
 
 export type TurnChipsProps = {
-  record?: TurnRecord
+  record?: TurnRecordDetails
   /** The running turn's check states so far, when it has no record yet. */
   liveChecks?: readonly TurnRecordCheck[]
   /** Whether this turn is the one to call the PR merged. */
