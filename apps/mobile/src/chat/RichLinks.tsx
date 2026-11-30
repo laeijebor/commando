@@ -107,7 +107,7 @@ function RichLinkCard({ link, label, description, first }: RichLinkCardRow & { f
           ) : null}
         </View>
         {description}
-        <Text numberOfLines={1} style={[styles.detail, { color: theme.textDim }]}>{linkName(link)}</Text>
+        {title !== linkName(link) ? <Text numberOfLines={1} style={[styles.detail, { color: theme.textDim }]}>{linkName(link)}</Text> : null}
       </View>
     </Pressable>
   )

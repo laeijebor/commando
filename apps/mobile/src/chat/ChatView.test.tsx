@@ -397,3 +397,56 @@ describe('a reconnect under a draft', () => {
     expect(client.last('chat_history')).toMatchObject({ type: 'chat_history', paneId: '%7' })
   })
 })
+
+describe('generative UI in the phone chat', () => {
+  const choice = '```commando-ui\n{"component":"choice","prompt":"Archive storage","options":["SQLite","JSON files"]}\n```'
+
+  it('sends a commando-ui answer as a chat message, queued while the agent works', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ status: 'running' }),
+      items: [item('assistant_message', { id: 'a1', text: choice })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('JSON files')))
+    expect(client.last('chat_send')).toMatchObject({ type: 'chat_send', paneId: '%7', text: 'Archive storage: JSON files', delivery: 'queue' })
+    expect(screen.getByText('Sent · JSON files')).toBeTruthy()
+  })
+
+  it('sends straight away when the agent is idle, and takes no answers while the host is away', async () => {
+    const { client, rerender } = renderChat(chatState({ items: [item('assistant_message', { id: 'a1', text: choice })] }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('SQLite')))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Archive storage: SQLite' })
+    expect(client.last('chat_send')).not.toHaveProperty('delivery')
+    rerender(chatState({ hostConnected: false, items: [item('assistant_message', { id: 'a2', text: choice })] }))
+    await settle()
+    expect(screen.getByRole('button', { name: 'JSON files' })).toBeDisabled()
+  })
+
+  it('opens a reply’s file as a tile on the Mac through the pane’s resource route, and says so under the reply', async () => {
+    const sheet = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation((_options, callback) => callback(0))
+    const fetcher = jest.fn(async (_url: unknown, _init: unknown) => new Response(JSON.stringify({ ok: true, performed: 'tile', webPaneId: 'w1' }), { status: 200 }))
+    globalThis.fetch = fetcher as unknown as typeof fetch
+    renderChat(chatState({
+      items: [item('assistant_message', { id: 'a1', text: 'Mock-up: `docs/mock.html`', resources: [{ ref: 'docs/mock.html', path: '/Users/me/dev/commando/docs/mock.html', kind: 'file' }] })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByTestId('chat-resource-chip')))
+    await settle()
+    expect(sheet.mock.calls[0]![0].options).toEqual(['Open as tile on Mac', 'Copy path', 'Cancel'])
+    expect(fetcher).toHaveBeenCalledWith('http://studio:4310/api/pane-management/panes/%257/resource', expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/Users/me/dev/commando/docs/mock.html', action: 'tile' }) }))
+    expect(screen.getByTestId('chat-reply-notice')).toHaveTextContent('Opened as a tile on your Mac')
+    sheet.mockRestore()
+  })
+
+  it('shows the state of a PR the pane is linked to', async () => {
+    const fetcher = jest.fn(async (url: unknown) => String(url).includes('/api/prs/pane')
+      ? new Response(JSON.stringify({ list: { targetId: '%7', totalCount: 1, truncated: false, fetchedAt: 1, pullRequests: [{ repo: 'leo/commando', number: 142, title: 'Owner auth', url: 'https://github.com/leo/commando/pull/142', state: 'open', isDraft: true, createdAt: '', updatedAt: '' }] } }), { status: 200 })
+      : new Response('{}', { status: 200 }))
+    globalThis.fetch = fetcher as unknown as typeof fetch
+    renderChat(chatState({ items: [item('assistant_message', { id: 'a1', text: 'Opened https://github.com/leo/commando/pull/142' })] }))
+    await settle()
+    await settle()
+    expect(screen.getByTestId('chat-rich-link').props.accessibilityLabel).toBe('leo/commando#142, Owner auth, Draft')
+  })
+})

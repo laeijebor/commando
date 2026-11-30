@@ -73,6 +73,7 @@ function DiagramPicture({ uri, title }: { uri: string; title: string }) {
           resizeMode="contain"
           source={{ uri }}
           style={[styles.picture, { aspectRatio: ratio ?? 16 / 9 }]}
+          testID="chat-diagram-image"
           onLoad={(event) => {
             const { width, height } = event.nativeEvent.source
             if (width > 0 && height > 0) setRatio(width / height)
