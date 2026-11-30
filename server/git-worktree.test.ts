@@ -633,9 +633,9 @@ describe('GitWorktreeService.removeWorktree', () => {
       expect(await service.mainCheckoutFor([plain, work, oss], linked, 'fix')).toBeUndefined()
       expect(await service.mainCheckoutFor([plain, work, solo], path.join(base, 'trees', 'api-worktrees', 'only'), 'only')).toBe(solo)
       expect(await service.mainCheckoutFor([path.join(work, 'sub'), plain], linked, 'fix')).toBeUndefined()
-      // The branch is gone too: the only main checkout is the one, but two leave it ambiguous.
-      expect(await service.mainCheckoutFor([plain, solo], path.join(base, 'trees', 'api-worktrees', 'gone'), 'gone')).toBe(solo)
-      expect(await service.mainCheckoutFor([work, solo], path.join(base, 'trees', 'api-worktrees', 'gone'), 'gone')).toBeUndefined()
+      // The branch is gone too: only the main checkout beside the worktrees folder counts, never a same-named repo elsewhere.
+      expect(await service.mainCheckoutFor([plain, solo], path.join(base, 'solo', 'api-worktrees', 'gone'), 'gone')).toBe(solo)
+      expect(await service.mainCheckoutFor([solo], path.join(base, 'trees', 'api-worktrees', 'gone'), 'gone')).toBeUndefined()
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
@@ -676,6 +676,15 @@ describe('GitWorktreeService.removeWorktree', () => {
       await service.restoreDeletedWorktree([main], tree('merged'), 'merged')
       expect(run(tree('merged'), 'branch', '--show-current')).toBe('merged')
       expect(run(tree('merged'), 'rev-parse', 'HEAD')).toBe(run(main, 'rev-parse', 'origin/main'))
+
+      // Kept apart from its worktrees, origin still having the branch is the evidence.
+      const apart = path.join(base, 'trees', 'app-worktrees', 'pushed-again')
+      run(main, 'push', '-q', 'origin', 'main:pushed-again')
+      run(main, 'fetch', '-q', 'origin')
+      await service.restoreDeletedWorktree([main], apart, 'pushed-again')
+      expect(run(apart, 'branch', '--show-current')).toBe('pushed-again')
+      await expect(service.restoreDeletedWorktree([main], path.join(base, 'trees', 'app-worktrees', 'merged-apart'), 'merged-apart'))
+        .rejects.toMatchObject({ message: `could not tell which repository ${path.join(base, 'trees', 'app-worktrees', 'merged-apart')} belonged to` })
 
       await expect(service.restoreDeletedWorktree([path.join(base, 'nowhere')], tree('x'), 'x'))
         .rejects.toMatchObject({ message: `could not tell which repository ${tree('x')} belonged to` })

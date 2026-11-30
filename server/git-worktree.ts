@@ -534,13 +534,17 @@ export class GitWorktreeService {
 
   /**
    * Which of `candidates` (main checkouts) a deleted worktree at `worktreePath` on `branch` came from:
-   * the one still registering that path, else the only one with the branch, else (the branch deleted
-   * too, say after a merge) the only main checkout there is. Undefined when it can't tell.
+   * the one still registering that path, else the only one with the branch. With the branch deleted too
+   * (merged, say), a same-named repo elsewhere is no evidence, so it takes the only one origin still
+   * has the branch on, else the main checkout beside the `<repo>-worktrees` folder. Undefined when it can't tell.
    */
   async mainCheckoutFor(candidates: readonly string[], worktreePath: string, branch: string): Promise<string | undefined> {
     const target = path.normalize(worktreePath)
-    const mains: string[] = []
+    const container = target.endsWith(`/${branch}`) ? target.slice(0, -(branch.length + 1)) : ''
+    const sibling = container.endsWith('-worktrees') ? await realpath(container.slice(0, -'-worktrees'.length)).catch(() => undefined) : undefined
     const withBranch: string[] = []
+    const withRemoteBranch: string[] = []
+    let siblingIsMain = false
     for (const candidate of candidates) {
       const root = await realpath(candidate).catch(() => undefined)
       const identity = root ? await this.repositoryIdentity(root) : undefined
@@ -548,11 +552,13 @@ export class GitWorktreeService {
       const registered = parseWorktreeList((await this.git(root, ['worktree', 'list', '--porcelain'])).stdout)
         .some((entry) => path.normalize(entry.path) === target)
       if (registered) return root
-      mains.push(root)
       if (await this.refExists(root, `refs/heads/${branch}`)) withBranch.push(root)
+      else if (await this.refExists(root, `refs/remotes/${REMOTE}/${branch}`)) withRemoteBranch.push(root)
+      if (root === sibling) siblingIsMain = true
     }
     if (withBranch.length) return withBranch.length === 1 ? withBranch[0] : undefined
-    return mains.length === 1 ? mains[0] : undefined
+    if (withRemoteBranch.length) return withRemoteBranch.length === 1 ? withRemoteBranch[0] : undefined
+    return siblingIsMain ? sibling : undefined
   }
 
   /**
