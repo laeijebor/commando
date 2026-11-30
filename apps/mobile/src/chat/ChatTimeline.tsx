@@ -45,7 +45,9 @@ const TimelineContext = createContext<{
   onOpenTile?: ((webPaneId: string) => void) | undefined
   onOpenReport?: ((report: AsideReport) => void) | undefined
   openTileIds?: ReadonlySet<string> | undefined
-}>({ baseUrl: '', cwd: '', provider: 'Agent' })
+  /** Whether replies' commando-ui blocks take answers; a subagent's never do. */
+  answerable: boolean
+}>({ baseUrl: '', cwd: '', provider: 'Agent', answerable: true })
 
 /**
  * What subagent rows need: every item (their metrics read the subagent's own),
@@ -69,8 +71,13 @@ type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
  * follows the newest turn on open/send and while already near the bottom.
  * A reader who scrolls up keeps their place while the agent streams.
  */
-export function ChatTimeline({ active = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport }: {
+export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport }: {
   active?: boolean
+  /**
+   * Whether the replies' commando-ui blocks take answers. A subagent's view
+   * passes false: an answer would go to the main agent, which never asked.
+   */
+  answerable?: boolean
   sendVersion?: number
   /** Older items the daemon left on the Mac (a bounded replay), and how to fetch them. */
   omittedItems?: number
@@ -105,7 +112,7 @@ export function ChatTimeline({ active = true, items, cwd, baseUrl, working, prov
     const entries: Entry[] = rows.slice()
     return working && !streaming && !liveWork ? [...entries, { kind: 'working', id: 'working' }] : entries
   }, [rows, working, streaming, liveWork])
-  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport])
+  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport, answerable }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport, answerable])
   const now = useNow(rows.some((row) => row.kind === 'subagents' && row.live))
   const subagents = useMemo(() => ({ items, now, provider: context.provider, onOpenSubagent, onTask, controlsDisabled }), [items, now, context.provider, onOpenSubagent, onTask, controlsDisabled])
   // Where each reply sits among the user's messages, so a commando-ui block finds the answer given after it.
@@ -236,7 +243,7 @@ const REPLY_NOTICE_MS = 2_500
  */
 function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_message' }> }) {
   const theme = useTheme()
-  const { baseUrl, cwd } = use(TimelineContext)
+  const { baseUrl, cwd, answerable } = use(TimelineContext)
   const [notice, setNotice] = useState('')
   useEffect(() => {
     if (!notice) return
@@ -255,7 +262,7 @@ function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_mes
         cwd={cwd}
         running={item.status === 'running'}
         itemId={item.id}
-        answerable
+        answerable={answerable}
         notify={setNotice}
       />
       {notice ? <Text accessibilityLiveRegion="polite" accessibilityRole="text" style={[styles.replyNotice, { color: theme.muted }]} testID="chat-reply-notice">{notice}</Text> : null}
