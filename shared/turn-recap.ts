@@ -35,6 +35,8 @@ export type TurnRecordDetails = {
   tiles?: TurnRecordTile[]
   screenshots?: TurnRecordScreenshots[]
   asks?: TurnRecordAsk[]
+  /** Chat panes: the chat turn (`ChatItem.turnId`) the work ended in, which survives a host resume. */
+  turnId?: string
 }
 
 export type TurnRecord = TurnRecordDetails & {
@@ -69,6 +71,8 @@ const BRIEF_KINDS = new Set(['done', 'needs_you', 'stalled'])
 const SESSION_PROVIDERS = new Set(['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek'])
 /** Real conversation ids only, as the worklog uses; Codex's `codex:%N` stand-in is not one. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
+/** A chat turn id, as hosts write them (`turn-<uuid>`, Codex's own ids). */
+const TURN_ID = /^[\x21-\x7e]{1,128}$/
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/
 
 /** The conversation a status belongs to, when its id is a real one. */
@@ -147,6 +151,7 @@ export function parseTurnRecord(value: unknown): TurnRecord | null {
   const session = record(fields.agentSession)
   const agentSession = session ? turnAgentSession(session.provider, session.id) : undefined
   if (fields.agentSession !== undefined && !agentSession) return null
+  if (fields.turnId !== undefined && !(typeof fields.turnId === 'string' && TURN_ID.test(fields.turnId))) return null
   const files = parseFiles(fields.files)
   const checks = list(fields.checks, TURN_RECORD_LIMITS.checks, (check) => {
     const label = text(check.label, TURN_RECORD_LIMITS.label)
@@ -177,6 +182,7 @@ export function parseTurnRecord(value: unknown): TurnRecord | null {
     ...(fields.startedAt !== undefined ? { startedAt: fields.startedAt as number } : {}),
     endedAt: fields.endedAt,
     ...(agentSession ? { agentSession } : {}),
+    ...(typeof fields.turnId === 'string' ? { turnId: fields.turnId } : {}),
     ...(fields.tools !== undefined ? { tools: fields.tools as number } : {}),
     ...(files ? { files } : {}),
     ...(checks?.length ? { checks } : {}),
@@ -209,5 +215,6 @@ export function boundTurnDetails(details: TurnRecordDetails): TurnRecordDetails 
     ...(tiles?.length ? { tiles } : {}),
     ...(screenshots?.length ? { screenshots } : {}),
     ...(asks?.length ? { asks } : {}),
+    ...(details.turnId && TURN_ID.test(details.turnId) ? { turnId: details.turnId } : {}),
   }
 }

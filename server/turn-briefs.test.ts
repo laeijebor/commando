@@ -179,7 +179,8 @@ describe('turn records', () => {
   const records = (store: TurnBriefs, target = 'target') => store.recordsFor([target])
   it('keeps a bounded, persisted history per target with the first sentence as fallback and each turn\'s own window', async () => {
     const s = await setup()
-    const details = vi.fn(async (_turn: unknown, _since: number | undefined) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2 }))
+    // Each turn ends in a chat turn named after its window, so the next one can start after it.
+    const details = vi.fn(async (_turn: unknown, since: number | undefined, _previousTurnId: string | undefined) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2, turnId: `turn-${since}` }))
     Object.assign(s.options, { details })
     const store = new TurnBriefs(s.options); await store.load()
     store.observe(s.turn(0, 'working'))
@@ -190,15 +191,16 @@ describe('turn records', () => {
     await store.saved()
     expect(records(store)).toEqual([expect.objectContaining({
       targetId: 'target', paneId: '%1', turnKey: '2', outcome: 'Merged all five PRs.', outcomeSource: 'fallback', kind: 'done',
-      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }],
+      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }], turnId: 'turn-0',
     })])
     // The first turn has no predecessor, so its window opens when it started working.
-    expect(details).toHaveBeenLastCalledWith(expect.anything(), 0)
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), 0, undefined)
     for (let time = 3; time <= 60; time++) { store.observe(s.turn(time - 0.5, 'working')); store.observe(s.turn(time)) }
     await store.saved()
-    expect(details).toHaveBeenLastCalledWith(expect.anything(), 59)
+    // Later turns are bounded by the previous one's end and by the chat turn it ended in.
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), 59, 'turn-58')
     expect(records(store)).toHaveLength(50)
-    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2 })
+    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2, turnId: 'turn-59' })
     expect(records(store).at(-1)?.turnKey).toBe('11')
     const restarted = new TurnBriefs(s.options); await restarted.load()
     expect(records(restarted)).toEqual(records(store))
