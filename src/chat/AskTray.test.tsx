@@ -31,25 +31,55 @@ describe('AskTray', () => {
     expect(screen.queryByTestId('ask-tray')).toBeNull()
   })
 
-  it('collapses to the count and first question, and opens to every ask', () => {
+  it('opens to every ask, and collapses to the count and first question', () => {
     renderTray()
     const head = screen.getByRole('button', { name: /^Waiting on you/ })
-    expect(head).toHaveAttribute('aria-expanded', 'false')
+    expect(head).toHaveAttribute('aria-expanded', 'true')
     expect(head).toHaveTextContent('2')
-    expect(head).toHaveTextContent(push.question)
-    fireEvent.click(head)
     expect(screen.getByRole('heading', { name: push.question })).toBeInTheDocument()
     expect(screen.getByText(push.context!)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: decline.question })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Push as round 4 (recommended)' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Open link/ })).toHaveAttribute('href', push.link)
+    fireEvent.click(head)
+    expect(head).toHaveAttribute('aria-expanded', 'false')
+    expect(head).toHaveTextContent(push.question)
+    expect(screen.queryByRole('heading', { name: push.question })).toBeNull()
+  })
+
+  it('opens again when a new ask arrives after it was collapsed', () => {
+    const { view } = renderTray({ asks: [push] })
+    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
+    view.rerender(<AskTray asks={[push]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'false')
+    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('sends every picked answer together', () => {
+    const { onAnswer } = renderTray()
+    const send = () => screen.getByRole('button', { name: /^Send/ })
+    expect(send()).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Push as round 4 (recommended)' }))
+    expect(screen.getByRole('button', { name: 'Push as round 4 (recommended)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(send()).toHaveTextContent('Send answer')
+    // Picking another option for the same ask replaces it; picking it again clears it.
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    expect(screen.getByRole('button', { name: 'Push as round 4 (recommended)' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(screen.getByText('2 of 2 picked')).toBeInTheDocument()
+    fireEvent.click(send())
+    expect(onAnswer).toHaveBeenCalledTimes(1)
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'Decline' }])
+    expect(screen.getAllByRole('status').map((node) => node.textContent)).toEqual(['Sent “Leave them”', 'Sent “Decline”'])
   })
 
   it('answers with an option, then shows it as sent until the ask closes', () => {
     vi.useFakeTimers()
     const { onAnswer, view } = renderTray({ openSignal: 1 })
     fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
-    expect(onAnswer).toHaveBeenCalledWith(push, 'Leave them')
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }])
     expect(screen.getByRole('status')).toHaveTextContent('Sent “Leave them”')
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveTextContent('1')
     // A send that never closed the ask offers its options again.
@@ -61,8 +91,11 @@ describe('AskTray', () => {
 
   it('offers a free reply, the reasoning and a jump back to where it was asked', () => {
     const { onReply, onJump } = renderTray({ openSignal: 1 })
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[0]!)
-    expect(onReply).toHaveBeenCalledWith(push)
+    // Answers picked for other asks go along with the reply.
+    expect(onReply).toHaveBeenCalledWith(push, [{ ask: decline, answer: 'Decline' }])
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Why it matters' }))
     expect(screen.getByText(push.why!)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Jump to where I asked/ }))
@@ -96,34 +129,52 @@ describe('asks in a chat', () => {
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'true')
   })
 
-  it('sends a tapped option as an answer to its ask', () => {
+  it('sends a picked option as an answer to its ask', () => {
     const onSend = renderChat()
-    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Push as round 4 (recommended)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
     expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Push as round 4`, undefined, { answersAsk: push.key })
+  })
+
+  it('answers several asks in one message', () => {
+    const onSend = renderChat()
+    fireEvent.click(screen.getByRole('button', { name: 'Push as round 4 (recommended)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add the tests' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Push as round 4\nRe: ${decline.question} → Add the tests`, undefined, { answersAsk: [push.key, decline.key] })
   })
 
   it('queues an answer while the turn waits on a request, like a typed message', () => {
     const onSend = renderChat(vi.fn(), { ...state, session: { ...session, status: 'waiting', hostVersion: CHAT_FLOW_HOST_VERSION } })
-    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
     expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them`, undefined, { delivery: 'queue', answersAsk: push.key })
   })
 
   it("doesn't offer answers a closed chat would drop", () => {
     renderChat(vi.fn(), { ...state, session: { ...session, status: 'closed' } })
-    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
     expect(screen.getByRole('button', { name: 'Leave them' })).toBeDisabled()
   })
 
   it('starts a reply in the composer that answers the ask when sent', () => {
     const onSend = renderChat()
-    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
     const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
     expect(input.value).toBe(`Re: ${decline.question} → `)
     fireEvent.change(input, { target: { value: `${input.value}decline, but say why` } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSend).toHaveBeenCalledWith(`Re: ${decline.question} → decline, but say why`, [], { answersAsk: decline.key })
+  })
+
+  it('brings answers already picked into a reply, which then answers them all', () => {
+    const onSend = renderChat()
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
+    expect(input.value).toBe(`Re: ${push.question} → Leave them\nRe: ${decline.question} → `)
+    fireEvent.change(input, { target: { value: `${input.value}decline` } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them\nRe: ${decline.question} → decline`, [], { answersAsk: [push.key, decline.key] })
   })
 })

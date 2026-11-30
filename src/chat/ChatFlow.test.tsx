@@ -275,7 +275,6 @@ describe('subagents', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open subagent job t1' }))
     fireEvent.click(within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' }))
     expect(screen.getByTestId('relay-chip')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
     expect(screen.queryByTestId('relay-chip')).not.toBeInTheDocument()
     fireEvent.change(textbox(), { target: { value: 'Re: Push the nits? → not yet' } })
