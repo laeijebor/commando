@@ -183,6 +183,19 @@ describe('asks in a chat', () => {
     expect(onSend.mock.calls[0]![2]).toEqual({ answersAsk: [decline.key, third.key] })
   })
 
+  it('answers an ask whose question spans lines', () => {
+    const multiline: SessionAsk = { key: 'multi', question: 'Ship it?\nCI is green.', options: ['Yes'], askedAt: 43 }
+    const onSend = vi.fn()
+    render(<ChatPane chat={state} asks={[push, multiline]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
+    // Indenting the reply line still answers it.
+    fireEvent.change(input, { target: { value: `${input.value.replace('\nRe: Ship', '\n  Re: Ship')}after the release` } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend.mock.calls[0]![2]).toEqual({ answersAsk: [push.key, multiline.key] })
+  })
+
   it('keeps an ask\'s own pick at the start of its reply', () => {
     renderChat()
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
