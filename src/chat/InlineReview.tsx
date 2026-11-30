@@ -108,6 +108,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     start: () => { if (available) { setActive(true); setShowSent(true) } },
     cancel,
     layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, edit: setEditing,
+      dropNear: (id: number) => setDrafts((current) => current.map((draft) => draft.id === id ? { x: draft.x, y: draft.y, note: draft.note, id: draft.id } : draft)),
       setNote: (id: number, note: string) => setDrafts((current) => current.map((draft) => draft.id === id ? { ...draft, note: note.slice(0, REVIEW_LIMITS.note) } : draft)),
       remove: (id: number) => { setDrafts((current) => current.filter((draft) => draft.id !== id)); setEditing(null) } },
   }
@@ -123,7 +124,7 @@ export type InlineReview = ReturnType<typeof useInlineReview>
  * the page.
  */
 export function ReviewLayer({ review, content, label }: { review: InlineReview; content?: string; label: string }) {
-  const { active, drafts, editing, groups, place, closeNote, edit, setNote, remove } = review.layer
+  const { active, drafts, editing, groups, place, closeNote, edit, setNote, dropNear, remove } = review.layer
   const layer = useRef<HTMLSpanElement>(null)
   const capture = useRef<HTMLButtonElement>(null)
   const [box, setBox] = useState<CSSProperties>()
@@ -183,7 +184,14 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
       {open ? (
         <span className="chat-review-composer" style={at(open)} data-flip-x={open.x > 0.55 ? '' : undefined} data-flip-y={open.y > 0.55 ? '' : undefined}
           role="dialog" aria-label={`Comment ${drafts.indexOf(open) + 1}`}>
-          <textarea autoFocus rows={2} placeholder={open.near ? `Comment near “${open.near}”` : 'Add a comment'} aria-label="Comment" value={open.note}
+          {/* What the page says is under the pin: shown, and sent marked as the page's label, never as the user's words. */}
+          {open.near ? (
+            <span className="chat-review-near" title="Reported by the page under this pin; sent as the element's label">
+              <span>Near the element labelled “<b>{open.near}</b>”</span>
+              <button type="button" aria-label="Don't mention the element" onClick={() => dropNear(open.id)}><X aria-hidden="true" /></button>
+            </span>
+          ) : null}
+          <textarea autoFocus rows={2} placeholder="Add a comment" aria-label="Comment" value={open.note}
             onChange={(event) => setNote(open.id, event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return

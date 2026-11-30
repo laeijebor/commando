@@ -130,8 +130,8 @@ test('pins comments on a mock-up and a diagram, sends them and keeps them as sen
   await page.mouse.click(first.x, first.y)
   const composer = embed.getByRole('dialog', { name: 'Comment 1' })
   await expect(composer.getByRole('textbox', { name: 'Comment' })).toBeFocused()
-  // The relay names the element under the pin.
-  await expect(composer.getByRole('textbox', { name: 'Comment' })).toHaveAttribute('placeholder', 'Comment near “Connect”')
+  // The relay names the element under the pin, shown to the user before it is sent.
+  await expect(composer).toContainText('Near the element labelled “Connect”')
   await composer.getByRole('textbox', { name: 'Comment' }).fill('Make this button secondary')
   await shot('chat-inline-review-composer.png', embed)
   await page.keyboard.press('Enter')
@@ -147,7 +147,7 @@ test('pins comments on a mock-up and a diagram, sends them and keeps them as sen
   const [px, py] = percentAt(stage, second.x, second.y)
   const embedMessage = [
     'Comments on Accounts.html (.redline/settings/Accounts.html):',
-    `1. (at ${cx}% across, ${cy}% down, near "Connect") Make this button secondary`,
+    `1. (at ${cx}% across, ${cy}% down, near the element labelled "Connect") Make this button secondary`,
     `2. (at ${px}% across, ${py}% down) Too much padding here`,
   ].join('\n')
   await expect.poll(() => sent.filter((message) => message.type === 'chat_send').map((message) => message.text)).toEqual([embedMessage])
