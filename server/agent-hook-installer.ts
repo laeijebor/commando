@@ -195,7 +195,7 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
 export const CHAT_IMAGE_INSTRUCTIONS = [
   'This is a Commando chat, which renders Markdown richly.',
   'Show an image the user should see (a screenshot, a render, a chart; PNG, JPEG, GIF, WebP or SVG) as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png).',
-  'A backticked path that exists, or a [label](path) link, becomes a clickable file or folder card (add :line to open code at a line), and a list whose items all start with a path becomes a card list; URLs, including GitHub PR and Linear issue links, are clickable too, so write them bare or as [Preview](http://127.0.0.1:4330/page), not in backticks.',
+  'A backticked path that exists, or a [label](path) link, becomes a clickable file or folder card (add :line to open code at a line), and a list whose items all start with a path becomes a card list; URLs, including GitHub PR and Linear issue links, are clickable too, whether written bare, as [Preview](http://127.0.0.1:4330/page), or in backticks.',
   'A ```mermaid or ```pr-diagram fence renders a diagram.',
   'A ```commando-ui block gives a choice, approve, checklist, table or stats; use at most one interactive block per reply and never repeat its question in prose.',
   'Load the commando-ui skill for details.',
