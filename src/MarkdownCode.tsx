@@ -1,7 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react'
 import type { ExtraProps } from 'react-markdown'
 import { DiagramBlock, PrDiagramFence, standaloneSvg } from './chat/DiagramBlock'
 import { documentMermaidThemeVariables, useThemeName } from './mermaidTheme'
+import { mermaidKind } from '../shared/mermaid-caption'
+import { mermaidTarget } from '../shared/chat-inline-review'
 import './markdown-code.css'
 
 export type HastNode = { type: string; value?: string; tagName?: string; properties?: { className?: unknown }; children?: HastNode[] }
@@ -36,14 +38,6 @@ function loadMermaid() {
   })
 }
 
-/** "sequenceDiagram" reads as "Sequence diagram"; the caption names the kind of diagram. */
-function mermaidKind(source: string): string {
-  const body = source.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^\s*%%.*$/gm, '').trim()
-  const word = /^[A-Za-z-]+/.exec(body)?.[0] ?? ''
-  const name = word.replace(/-?(?:beta|v2)$/i, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^graph$/i, 'flowchart').toLowerCase()
-  return name ? name[0].toUpperCase() + name.slice(1) : 'Diagram'
-}
-
 export function MermaidDiagram({ source }: { source: string }) {
   const baseId = `mermaid-${useId().replace(/[^a-zA-Z0-9-]/g, '')}`
   const renders = useRef(0)
@@ -71,6 +65,7 @@ export function MermaidDiagram({ source }: { source: string }) {
     const width = Number(element?.getAttribute('viewBox')?.trim().split(/[\s,]+/)[2])
     if (element && width > 0) element.style.maxWidth = `${Math.ceil(width)}px`
   }, [svg])
+  const review = useMemo(() => mermaidTarget(source), [source])
   // A half-streamed source often fails to parse; keep the last good diagram.
   if (svg) {
     const read = () => {
@@ -78,7 +73,7 @@ export function MermaidDiagram({ source }: { source: string }) {
       return element ? standaloneSvg(element) : null
     }
     return (
-      <DiagramBlock title={mermaidKind(source)} detail="mermaid" source={source} svg={read}>
+      <DiagramBlock title={mermaidKind(source)} detail="mermaid" source={source} svg={read} review={review}>
         <div ref={picture} className="markdown-mermaid" role="img" aria-label="Mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
       </DiagramBlock>
     )

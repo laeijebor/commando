@@ -11,6 +11,7 @@ import { Button } from './ui/button'
 import { providerLabel } from './ComposerControls'
 import { MarkdownPre, fenceLanguage, textOf, type HastNode } from '../MarkdownCode'
 import { COMMANDO_UI_FENCE } from '../../shared/commando-ui'
+import { replyReviewHeaders, reviewOwners } from '../../shared/chat-inline-review'
 import { CommandoUiActionsContext, CommandoUiFence, CommandoUiReplyContext, stableAnswerPositions } from './CommandoUiBlock'
 import { PlanCard, type SavePlan } from './PlanCard'
 import type { ResourceActionHandler } from '../paneManagementApi'
@@ -601,7 +602,11 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   const resourceActions = useMemo(() => ({ cwd, onResourceAction }), [cwd, onResourceAction])
   const positionsRef = useRef<ReturnType<typeof stableAnswerPositions>>({ replyOrder: new Map(), userMessages: [], keys: [] })
   const positions = (positionsRef.current = stableAnswerPositions(positionsRef.current, items))
-  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED }), [onUiAnswer, positions, queuedAnswers, refusedAnswers])
+  // Rebuilt only when user or assistant messages come or go (positions keeps its identity otherwise), so streaming flushes
+  // don't rescan replies. A reply's blocks only matter against a user message after it, which changes positions anyway.
+  const reviewOwnersMap = useMemo(() => reviewOwners(items.flatMap((item) => item.kind === 'assistant_message' && positions.replyOrder.has(item.id)
+    ? [{ order: positions.replyOrder.get(item.id)!, headers: replyReviewHeaders(item) }] : [])), [positions])
+  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED, reviewOwners: reviewOwnersMap }), [onUiAnswer, positions, queuedAnswers, refusedAnswers, reviewOwnersMap])
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const lastTop = useRef(0)

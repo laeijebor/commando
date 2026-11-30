@@ -220,3 +220,121 @@ svg.chat-block-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ac
 .chat-embed-canvas-stage { display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; padding: 16px; overflow: hidden; }
 .chat-embed-canvas-screen { position: relative; display: block; flex: none; overflow: hidden; border-radius: 6px; box-shadow: var(--shadow); }
 .chat-embed-canvas-screen > iframe { transform-origin: 0 0; }
+
+/* Inline review (InlineReview.tsx): numbered pins over a block's content, and comment mode's capture layer. */
+.chat-block.is-reviewing { overflow: visible; }
+.chat-block-picture { position: relative; }
+.chat-embed-canvas-stage { position: relative; }
+.chat-review-layer { position: absolute; inset: 0; z-index: 2; display: block; pointer-events: none; }
+.chat-review-layer[data-active] { z-index: 3; }
+.chat-review-capture {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 1px dashed color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  cursor: crosshair;
+  pointer-events: auto;
+}
+.chat-review-capture:focus-visible { outline: 2px solid var(--accent); }
+.chat-review-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  background: var(--accent);
+  box-shadow: 0 1px 5px rgb(0 0 0 / 45%);
+  color: var(--surface-deep);
+  font: 700 11px/1 var(--mono, ui-monospace, monospace);
+  /* The point (bottom-left corner) sits on the pinned spot. */
+  transform: translate(0, -100%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.chat-review-pin[aria-pressed='true'] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent), 0 1px 5px rgb(0 0 0 / 45%); }
+.chat-review-pin.is-sent {
+  border-color: color-mix(in srgb, #fff 80%, transparent);
+  background: #6b6578;
+  color: #fff;
+  cursor: default;
+}
+.chat-review-layer[data-active] .chat-review-pin.is-sent { opacity: 0.5; pointer-events: none; }
+.chat-review-composer {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 260px;
+  max-width: calc(100vw - 48px);
+  margin: 8px 0 0 -4px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow, 0 6px 24px rgb(0 0 0 / 35%));
+  pointer-events: auto;
+  cursor: auto;
+}
+.chat-review-composer[data-flip-x] { transform: translateX(-100%); margin-left: 4px; }
+.chat-review-composer[data-flip-y] { margin-top: -30px; translate: 0 -100%; }
+.chat-review-composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 6px 8px;
+  resize: vertical;
+  border: 1px solid var(--border-mid);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.chat-review-composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-review-near {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--border-mid);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-soft);
+  font-size: 11.5px;
+}
+/* The full label wraps: the user sees exactly what will be sent. */
+.chat-review-near > span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.chat-review-near b { color: var(--text); font-weight: 600; }
+.chat-review-near > button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.chat-review-near > button:hover { background: var(--surface-hover); color: var(--text); }
+.chat-review-near > button svg { width: 12px; height: 12px; }
+.chat-review-composer-bar { display: flex; align-items: center; gap: 4px; }
+.chat-review-hint { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
