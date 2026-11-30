@@ -38,6 +38,7 @@ import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
 import { CursorCloudStrip, type CursorCloudCheckout } from './CursorCloudStrip'
 import type { TurnRecord } from '../../shared/turn-recap'
+import { conversationRecords } from './turnCards'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
@@ -425,6 +426,8 @@ function ChatColumn({
   const requests = useMemo(() => pendingRequests(chat.items), [chat.items])
   const todos = useMemo(() => latestTodos(chat.items), [chat.items])
   const working = chat.session.status === 'running'
+  // Each conversation keeps its own turns, as in Details.
+  const currentTurnRecords = useMemo(() => conversationRecords(turnRecords, chat.session), [turnRecords, chat.session.provider, chat.session.sessionId])
   const turnFlow = hostTakesTurnFlow(chat.session) && Boolean(flow)
   // The pane shows main or one subagent (by its Agent call's id).
   const [viewing, setViewing] = useState<string | undefined>()
@@ -697,7 +700,7 @@ function ChatColumn({
           {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
           {...(focusMessage ? { focusMessage } : {})}
           {...(onFocusMessageHandled ? { onFocusMessageHandled } : {})}
-          {...(turnRecords ? { turnRecords } : {})}
+          {...(currentTurnRecords ? { turnRecords: currentTurnRecords } : {})}
           {...(turnCardActions ? { turnCardActions } : {})}
         />
       )}

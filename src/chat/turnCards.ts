@@ -3,6 +3,18 @@ import type { QuietTimelineRow } from '../../shared/chat-timeline'
 import type { TurnRecord } from '../../shared/turn-recap'
 
 /**
+ * The records of the chat's current conversation, as Details shows them: a record names the
+ * conversation it ran in (a chat pane's provider and session id). Records from before turns
+ * named theirs are kept and placed by time; until the chat has a session id, none that name one show.
+ */
+export function conversationRecords(records: readonly TurnRecord[] | undefined, session: { provider: string; sessionId?: string }): readonly TurnRecord[] | undefined {
+  if (!records?.length) return records
+  const own = records.filter((record) => !record.agentSession
+    || (record.agentSession.provider === session.provider && record.agentSession.id === session.sessionId))
+  return own.length === records.length ? records : own
+}
+
+/**
  * Where each turn record's card goes in a chat timeline.
  *
  * A chat pane's record is keyed by the daemon's turn (working → done), which ends at the
