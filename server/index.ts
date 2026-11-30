@@ -2593,11 +2593,7 @@ async function main(): Promise<void> {
       if (windowId) await tmux.releaseWindowPaneResizes(windowId)
     },
     refreshSnapshot: refreshSnapshotFresh,
-    restoreWorktree: async ({ candidates, branch, path }) => {
-      const mainRoot = await gitWorktrees.mainCheckoutFor(candidates, path, branch)
-      if (!mainRoot) throw new Error(`could not tell which repository ${path} belonged to`)
-      await gitWorktrees.createWorktree({ mainRoot, branch, path, existingBranchOnly: true })
-    },
+    restoreWorktree: ({ candidates, branch, path }) => gitWorktrees.restoreDeletedWorktree(candidates, path, branch),
   })
   const chatHandoffApi = new ChatHandoffApi({
     chatSession: (paneId) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
