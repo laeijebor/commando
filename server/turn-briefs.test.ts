@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '../shared/protocol.js'
-import { parseTurnBrief, TurnBriefs } from './turn-briefs.js'
+import type { ChatItem } from '../shared/agent-chat.js'
+import { parseTurnBrief, TurnBriefs, type TurnWindow } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 const dirs: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); vi.useRealTimers(); await Promise.all(dirs.splice(0).map((d) => rm(d, { force: true, recursive: true }))) })
 async function setup(port = 4400, spawn = vi.fn(async () => '{"brief":"Finished the fix","kind":"done"}')) {
@@ -179,8 +181,7 @@ describe('turn records', () => {
   const records = (store: TurnBriefs, target = 'target') => store.recordsFor([target])
   it('keeps a bounded, persisted history per target with the first sentence as fallback and each turn\'s own window', async () => {
     const s = await setup()
-    // Each turn ends in a chat turn named after its window, so the next one can start after it.
-    const details = vi.fn(async (_turn: unknown, since: number | undefined, _previousTurnId: string | undefined) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2, turnId: `turn-${since}` }))
+    const details = vi.fn(async (_turn: unknown, _window: TurnWindow) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2 }))
     Object.assign(s.options, { details })
     const store = new TurnBriefs(s.options); await store.load()
     store.observe(s.turn(0, 'working'))
@@ -191,20 +192,70 @@ describe('turn records', () => {
     await store.saved()
     expect(records(store)).toEqual([expect.objectContaining({
       targetId: 'target', paneId: '%1', turnKey: '2', outcome: 'Merged all five PRs.', outcomeSource: 'fallback', kind: 'done',
-      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }], turnId: 'turn-0',
+      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }],
     })])
     // The first turn has no predecessor, so its window opens when it started working.
-    expect(details).toHaveBeenLastCalledWith(expect.anything(), 0, undefined)
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), { since: 0, until: 2, previousTurnId: undefined, items: undefined })
     for (let time = 3; time <= 60; time++) { store.observe(s.turn(time - 0.5, 'working')); store.observe(s.turn(time)) }
     await store.saved()
-    // Later turns are bounded by the previous one's end and by the chat turn it ended in.
-    expect(details).toHaveBeenLastCalledWith(expect.anything(), 59, 'turn-58')
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), { since: 59, until: 60, previousTurnId: undefined, items: undefined })
     expect(records(store)).toHaveLength(50)
-    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2, turnId: 'turn-59' })
+    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2 })
+    expect(records(store)[0]).not.toHaveProperty('turnId')
     expect(records(store).at(-1)?.turnKey).toBe('11')
     const restarted = new TurnBriefs(s.options); await restarted.load()
     expect(records(restarted)).toEqual(records(store))
     expect(restarted.recordsFor(['other'])).toEqual([])
+  })
+  it('reads a chat turn\'s timeline when it ends, so a slow earlier record cannot pull in later turns', async () => {
+    const s = await setup()
+    const uuid = (n: number) => `turn-00000000-0000-4000-8000-00000000000${n}`
+    const items: ChatItem[] = []
+    const add = (id: string, turnId: string, at: number, fields: Record<string, unknown>) =>
+      items.push({ id, turnId, status: 'completed', createdAt: at, updatedAt: at, ...fields } as ChatItem)
+    // The first record's details are held up (a slow PR lookup); later ones resolve at once.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const details = vi.fn(async (turn: { status: AgentStatus }, window: TurnWindow) => {
+      if (details.mock.calls.length === 1) await held
+      return gatherTurnDetails({ status: turn.status, ...window })
+    })
+    Object.assign(s.options, { details, chatItems: () => items })
+    const store = new TurnBriefs(s.options); await store.load()
+    const chat = (status: string, at: number, settledAt?: number) => ({ targetId: 'target', title: 'Chat', chat: true, finalMessage: `Reply at ${at}`,
+      status: { paneId: '%1', status, source: 'hook', provider: 'claude', updatedAt: at, ...(settledAt !== undefined ? { settledAt } : {}) } as AgentStatus })
+    store.observe(chat('done', 0, 0))
+    store.observe(chat('working', 10)); add('u1', uuid(1), 11, { kind: 'user_message', text: 'First ask' })
+    add('f1', uuid(1), 12, { kind: 'file_change', toolUseId: 'a', toolName: 'Edit', path: 'one.ts', additions: 1, deletions: 0 })
+    store.observe(chat('done', 20, 20))
+    store.observe(chat('working', 30)); add('u2', uuid(2), 31, { kind: 'user_message', text: 'Second ask' })
+    add('f2', uuid(2), 32, { kind: 'file_change', toolUseId: 'b', toolName: 'Edit', path: 'two.ts', additions: 2, deletions: 0 })
+    store.observe(chat('done', 40, 40))
+    // A third turn is running by the time the first record's details come back.
+    store.observe(chat('working', 50)); add('u3', uuid(3), 51, { kind: 'user_message', text: 'Third ask' })
+    add('f3', uuid(3), 52, { kind: 'file_change', toolUseId: 'c', toolName: 'Edit', path: 'three.ts', additions: 3, deletions: 0 })
+    release()
+    await store.saved()
+    expect(details.mock.calls[1]![1]).toMatchObject({ since: 20, until: 40, previousTurnId: uuid(1) })
+    expect(details.mock.calls[1]![1].items!.map((item) => item.id)).toEqual(['u1', 'f1', 'u2', 'f2'])
+    expect(records(store).map(({ turnKey, turnId, prompt, files }) => ({ turnKey, turnId, prompt, paths: files?.paths?.map((file) => file.path) }))).toEqual([
+      { turnKey: '40', turnId: uuid(2), prompt: 'Second ask', paths: ['two.ts'] },
+      { turnKey: '20', turnId: uuid(1), prompt: 'First ask', paths: ['one.ts'] },
+    ])
+  })
+  it('records no turn id for a provider whose ids change when the host replays (Cursor)', async () => {
+    const s = await setup()
+    const items = [{ id: 'u1', turnId: 'turn-1', status: 'completed', createdAt: 11, updatedAt: 11, kind: 'user_message', text: 'Ask' }] as ChatItem[]
+    const details = vi.fn(async (_turn: unknown, _window: TurnWindow) => ({}))
+    Object.assign(s.options, { details, chatItems: () => items })
+    const store = new TurnBriefs(s.options); await store.load()
+    const chat = (status: string, at: number, settledAt?: number) => ({ targetId: 'target', title: 'Chat', chat: true, finalMessage: 'Done.',
+      status: { paneId: '%1', status, source: 'hook', provider: 'cursor', updatedAt: at, ...(settledAt !== undefined ? { settledAt } : {}) } as AgentStatus })
+    store.observe(chat('done', 0, 0)); store.observe(chat('working', 10)); store.observe(chat('done', 20, 20))
+    store.observe(chat('working', 30)); store.observe(chat('done', 40, 40))
+    await store.saved()
+    expect(records(store).map((record) => record.turnId)).toEqual([undefined, undefined])
+    expect(details.mock.calls.map(([, window]) => window.previousTurnId)).toEqual([undefined, undefined])
   })
   it('replaces a fallback outcome with the model\'s, even for a turn a newer one already followed', async () => {
     let release!: (s: string) => void
