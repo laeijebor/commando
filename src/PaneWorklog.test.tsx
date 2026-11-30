@@ -103,7 +103,7 @@ describe('PaneWorklog', () => {
     expect(earlier).toHaveTextContent('Login fix')
     expect(earlier).toHaveTextContent('Claude · ended')
     expect(earlier).toHaveTextContent('1/1 tasks')
-    expect(screen.getByLabelText('Activity for Tests')).not.toHaveTextContent('Refresh tokens eagerly')
+    expect(screen.getByLabelText('Recap for Tests')).not.toHaveTextContent('Refresh tokens eagerly')
     fireEvent.click(earlier.querySelector('summary')!)
     expect(earlier).toHaveTextContent('Refresh tokens eagerly')
     fireEvent.click(within(earlier).getByRole('button', { name: /claudep --resume/ }))
@@ -318,7 +318,7 @@ describe('PaneWorklog', () => {
     expect(window.localStorage.getItem('commando.pane-worklog.$1:%12')).toContain('"visibilitySet":true')
   })
 
-  it('shows the current plan and newest-first activity in its source pane', () => {
+  it('shows the current plan and a newest-first recap in its source pane', () => {
     render(<PaneWorklog brief={brief} paneLabel="Tests" />)
     fireEvent.click(screen.getByRole('button', { name: 'Expand worklog for Tests' }))
 
@@ -329,13 +329,14 @@ describe('PaneWorklog', () => {
     expect(worklog).toHaveTextContent('Discard old direction')
     expect(worklog).toHaveTextContent('Verify the running app')
 
-    const events = screen.getByLabelText('Activity for Tests').querySelectorAll('.pane-worklog-event')
-    expect(events[0]).toHaveTextContent('Keep it chat-like')
-    expect(events[0]).toHaveTextContent('You')
-    expect(events[0]).toHaveClass('is-user')
-    expect(events[1]).toHaveTextContent('Use a pane-local split')
-    expect(events[1]).not.toHaveClass('is-user')
-    expect(events[2]).toHaveTextContent('Current flow mapped')
+    // No turn has finished yet: the running turn leads with the prompt, and older rows keep rows of their own.
+    const recap = screen.getByLabelText('Recap for Tests')
+    const running = within(recap).getByRole('article', { name: 'Working: Building pane worklog' })
+    expect(running).toHaveTextContent('You: Keep it chat-like')
+    const rows = recap.querySelectorAll('.turn-recap-updates.is-loose')
+    expect(rows[0]).toHaveTextContent('Use a pane-local split')
+    expect(rows[1]).toHaveTextContent('Current flow mapped')
+    expect(recap.compareDocumentPosition(screen.getByLabelText('Personal notes for Tests')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('persists the minimized and plan-collapse controls per pane identity', () => {
@@ -438,8 +439,8 @@ describe('PaneWorklog', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Published shots/ }))
     expect(onOpenScreenshot).toHaveBeenCalledWith(folder, undefined, expect.any(HTMLElement))
-    expect(screen.getByText('Published old shots').closest('article')).not.toHaveAttribute('role')
-    expect(screen.getAllByText('Published shots')[1].closest('article')).not.toHaveAttribute('role')
+    expect(screen.getByText('Published old shots').closest('button')).toBeNull()
+    expect(screen.getAllByText('Published shots')[1].closest('button')).toBeNull()
   })
 
   it('shows an open pull request indicator while minimized', async () => {
