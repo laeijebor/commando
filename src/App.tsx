@@ -185,6 +185,7 @@ import { AgentHudCard, type AgentHudAnswerState } from './AgentHudCard'
 import { HudPinnedNote } from './HudPinnedNote'
 import { BoardTile } from './BoardTile'
 import { turnRecordsByTarget, upsertTurnRecord, type TurnRecordsByTarget } from './turnRecapItems'
+import type { TurnRecord } from '../shared/turn-recap'
 import { publishBoardChange } from './boardsApi'
 import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
 import type { ChatHandoffTarget } from './chat/ComposerControls'
@@ -436,6 +437,8 @@ type TerminalPaneProps = {
   chat?: ChatState
   externalRuns?: readonly ExternalAgentRun[]
   tileEvents?: readonly ChatCardEvent[]
+  /** The pane's finished-turn records, for the chat's turn cards. */
+  turnRecords?: readonly TurnRecord[]
   onOpenTile?: (webPaneId: string) => boolean
   chatView?: 'chat' | 'terminal'
   onChatView?: (view: 'chat' | 'terminal') => void
@@ -534,6 +537,7 @@ export function TerminalPaneCard({
   prsApi,
   paneManagementApi,
   onOpenPath,
+  onOpenScreenshot,
   onFocus,
   onOpenChanges,
   onOpenMenu,
@@ -541,6 +545,7 @@ export function TerminalPaneCard({
   chat,
   externalRuns,
   tileEvents,
+  turnRecords,
   onOpenTile,
   chatView = 'chat',
   onChatView,
@@ -879,6 +884,12 @@ export function TerminalPaneCard({
             {...(onDismissChatActionError ? { onDismissActionError: onDismissChatActionError } : {})}
             {...(chatFocusMessage ? { focusMessage: chatFocusMessage } : {})}
             {...(onChatFocusMessageHandled ? { onFocusMessageHandled: onChatFocusMessageHandled } : {})}
+            {...(turnRecords ? { turnRecords } : {})}
+            turnCardActions={{
+              ...(brief?.screenshots ? { folders: brief.screenshots } : {}),
+              ...(onOpenScreenshot ? { onOpenScreenshot: (folder, file, restoreFocus) => onOpenScreenshot({ folder, ...(file ? { file } : {}), restoreFocus }) } : {}),
+              ...(onOpenChanges ? { onOpenChanges: () => { onFocus(); onOpenChanges() } } : {}),
+            }}
           />
         ) : <TerminalPaneRenderer
           paneId={pane.id}
@@ -3161,6 +3172,7 @@ function HostApp() {
       // Not given registerFocusable: the agent's own pane keeps that.
       ? <ChatPane key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
           onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={tileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
+          {...(turnRecords[row.targetId] ? { turnRecords: turnRecords[row.targetId] } : {})}
           focused={false} onFocus={() => {}}
           onSend={(text, images, options) => sendChat(row.paneId, text, images, options)}
           onInterrupt={(dropQueued) => interruptChat(row.paneId, dropQueued)}
@@ -4764,6 +4776,7 @@ function HostApp() {
                             chat={chats[pane.id]}
                             externalRuns={externalRuns[pane.id]}
                             {...(tileEvents[pane.id] ? { tileEvents: tileEvents[pane.id] } : {})}
+                            {...(turnRecords[pane.targetId] ? { turnRecords: turnRecords[pane.targetId] } : {})}
                             onOpenTile={revealWebPaneTab}
                             chatView={chatViews[pane.id] ?? 'chat'}
                             onChatView={(view) => setChatViews((current) => ({ ...current, [pane.id]: view }))}
