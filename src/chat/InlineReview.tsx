@@ -116,12 +116,12 @@ export type InlineReview = ReturnType<typeof useInlineReview>
 
 /**
  * The pins over a block's content box. It fills its positioned parent, or,
- * given `content`, sits on that element's box (the image inside a padded
- * picture, a scaled canvas frame). In comment mode a transparent capture
+ * given `content` (a selector within that parent), sits on that element's box
+ * (the image inside a padded picture, a scaled canvas frame). In comment mode a transparent capture
  * layer covers the content, so clicks over a live frame land here, not in
  * the page.
  */
-export function ReviewLayer({ review, content, label }: { review: InlineReview; content?: () => Element | null | undefined; label: string }) {
+export function ReviewLayer({ review, content, label }: { review: InlineReview; content?: string; label: string }) {
   const { active, drafts, editing, groups, place, closeNote, edit, setNote, remove } = review.layer
   const layer = useRef<HTMLSpanElement>(null)
   const capture = useRef<HTMLButtonElement>(null)
@@ -132,8 +132,9 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
     const node = layer.current
     const parent = node?.parentElement
     if (!node || !parent || !content) return
+    const find = () => parent.querySelector(content)
     const measure = () => {
-      const target = content()
+      const target = find()
       if (!target) return setBox(undefined)
       const outer = parent.getBoundingClientRect()
       const inner = target.getBoundingClientRect()
@@ -146,7 +147,7 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(parent)
-    const target = content()
+    const target = find()
     if (target) observer.observe(target)
     return () => observer.disconnect()
   }, [content, shown])

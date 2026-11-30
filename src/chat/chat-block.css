@@ -247,29 +247,29 @@ svg.chat-block-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--ac
   position: absolute;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   margin: 0;
   padding: 0;
-  border: 2px solid var(--surface-deep);
+  border: 2px solid #fff;
   border-radius: 50% 50% 50% 0;
   background: var(--accent);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 35%);
-  color: var(--accent-contrast, #fff);
-  font: 600 11px/1 var(--mono, ui-monospace, monospace);
+  box-shadow: 0 1px 5px rgb(0 0 0 / 45%);
+  color: var(--surface-deep);
+  font: 700 11px/1 var(--mono, ui-monospace, monospace);
+  /* The point (bottom-left corner) sits on the pinned spot. */
   transform: translate(0, -100%);
   cursor: pointer;
   pointer-events: auto;
 }
-.chat-review-pin[aria-pressed='true'] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-review-pin[aria-pressed='true'] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent), 0 1px 5px rgb(0 0 0 / 45%); }
 .chat-review-pin.is-sent {
-  border-color: var(--surface);
-  background: color-mix(in srgb, var(--muted) 75%, var(--surface));
-  color: var(--surface);
-  opacity: 0.85;
+  border-color: color-mix(in srgb, #fff 80%, transparent);
+  background: #6b6578;
+  color: #fff;
   cursor: default;
 }
-.chat-review-layer[data-active] .chat-review-pin.is-sent { opacity: 0.55; pointer-events: none; }
+.chat-review-layer[data-active] .chat-review-pin.is-sent { opacity: 0.5; pointer-events: none; }
 .chat-review-composer {
   position: absolute;
   z-index: 1;
