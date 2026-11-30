@@ -3,6 +3,7 @@ import { expect as baseExpect, test, type Locator, type Page } from '@playwright
 import { createServer, type ViteDevServer } from 'vite'
 import type { ChatItem, ChatReplyEmbed, ChatState } from '../shared/agent-chat'
 import type { CommandoSnapshot, TmuxPane } from '../shared/protocol'
+import { sha256Hex } from '../shared/pr-diagram'
 
 // Real cockpit, CSS, Mermaid and sandboxed frames; daemon traffic and the artifact route are fulfilled locally.
 const port = Number(process.env.COMMANDO_E2E_VITE_PORT ?? 5297)
@@ -27,6 +28,8 @@ const mockup: ChatReplyEmbed = {
   src: '.redline/settings/Accounts.html', kind: 'html', path: `${cwd}/.redline/settings/Accounts.html`,
   url: '/redline/artifacts/0123456789abcdef/settings/Accounts.html',
 }
+
+const mermaidSource = 'flowchart LR\n  A[Settings] --> B[Connect] --> C[OAuth] --> D[Synced]'
 
 /** A point on a box as the rounded percentages the message carries. */
 const percentAt = (box: { x: number; y: number; width: number; height: number }, x: number, y: number) =>
@@ -99,8 +102,7 @@ test('pins comments on a mock-up and a diagram, sends them and keeps them as sen
     'And how an account connects:',
     '',
     '```mermaid',
-    'flowchart LR',
-    '  A[Settings] --> B[Connect] --> C[OAuth] --> D[Synced]',
+    mermaidSource,
     '```',
   ].join('\n'), [mockup])
 
@@ -164,7 +166,7 @@ test('pins comments on a mock-up and a diagram, sends them and keeps them as sen
   await shot('chat-inline-review-diagram-composer.png', diagram)
   await page.keyboard.press('ControlOrMeta+Enter')
   const [dx, dy] = percentAt(drawing, point.x, point.y)
-  const diagramMessage = `Comments on Flowchart (mermaid):\n1. (at ${dx}% across, ${dy}% down) Name this step "Open settings"`
+  const diagramMessage = `Comments on Flowchart (mermaid flowchart · ${sha256Hex(mermaidSource).slice(0, 4)}):\n1. (at ${dx}% across, ${dy}% down) Name this step "Open settings"`
   await expect.poll(() => sent.filter((message) => message.type === 'chat_send').map((message) => message.text)).toEqual([embedMessage, diagramMessage])
   await expect(diagram.getByTestId('chat-review-sent-pin')).toHaveCount(1)
   await expect(diagram).toHaveAttribute('aria-label', 'Flowchart')

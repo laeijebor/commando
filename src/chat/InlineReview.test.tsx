@@ -14,9 +14,9 @@ beforeEach(() => { vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mock
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const image = { src: '.pr/arch.svg', id: `${'a'.repeat(64)}.svg`, path: '/work/.pr/arch.svg' }
-const reply = (createdAt = 2): ChatItem => ({
+const reply = (createdAt = 2, extra: { id?: string; text?: string; images?: typeof image[] } = {}): ChatItem => ({
   id: 'a1', turnId: 't1', kind: 'assistant_message', status: 'completed', createdAt, updatedAt: createdAt,
-  text: 'Here is the architecture:\n\n![Architecture](.pr/arch.svg)', images: [image],
+  text: 'Here is the architecture:\n\n![Architecture](.pr/arch.svg)', images: [image], ...extra,
 })
 const user = (id: string, text: string, createdAt: number): ChatItem => ({ id, turnId: 't2', kind: 'user_message', status: 'completed', createdAt, updatedAt: createdAt, text })
 const target = { name: 'arch.svg', source: '.pr/arch.svg' }
@@ -78,6 +78,15 @@ describe('inline review', () => {
     expect(screen.queryAllByTestId('chat-review-sent-pin')).toHaveLength(0)
     fireEvent.click(within(block()).getByRole('button', { name: 'Show sent comments' }))
     expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(2)
+  })
+
+  it('gives a review to the latest copy of the block before it', () => {
+    const round = (note: string) => formatReviewMessage(target, [{ x: 0.5, y: 0.5, note }])
+    const again = reply(4, { id: 'a2', text: 'Updated:\n\n![Architecture](.pr/arch.svg)' })
+    render(timeline([user('u1', 'Draw it', 1), reply(2), user('u2', round('First round'), 3), again, user('u3', round('Second round'), 5)], () => 'r1'))
+    const [older, newer] = screen.getAllByRole('figure', { name: 'Architecture' })
+    expect(within(older).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: First round'])
+    expect(within(newer).getAllByTestId('chat-review-sent-pin').map((pin) => pin.getAttribute('aria-label'))).toEqual(['Sent comment 1: Second round'])
   })
 
   it('counts a queued review as sent', () => {

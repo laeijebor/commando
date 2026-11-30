@@ -1,13 +1,14 @@
 import { use, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import { Eye, EyeOff, MessageSquarePlus, Send, X } from 'lucide-react'
 import {
-  formatReviewMessage, parseReviewMessage, pinPoint, reviewHeader, settledReviews, REVIEW_LIMITS,
+  formatReviewMessage, ownedReviewTexts, parseReviewMessage, pinPoint, reviewHeader, settledReviews, REVIEW_LIMITS,
   type ReviewPin, type ReviewTarget,
 } from '../../shared/chat-inline-review'
-import { CommandoUiActionsContext, CommandoUiReplyContext, useAnswerTexts, useOptimisticSend } from './CommandoUiBlock'
+import { CommandoUiActionsContext, CommandoUiReplyContext, useOptimisticSend } from './CommandoUiBlock'
 import type { ChatBlockAction } from './ChatBlock'
 
 type Draft = ReviewPin & { id: number }
+const NO_OWNERS = new Map<string, readonly number[]>()
 
 /** Reads the text under a pin (fractions of the content box), where a block can; undefined when it can't. */
 export type ReviewLocate = (x: number, y: number) => Promise<string | undefined>
@@ -16,15 +17,19 @@ export type ReviewLocate = (x: number, y: number) => Promise<string | undefined>
  * Comment mode for a chat block that shows a visual: the user pins numbered
  * notes on it and sends them to the agent as one message through the pane's
  * send path (as commando-ui answers go). Sent pins are parsed back from the
- * transcript, so they stay on the block, muted, across reloads.
+ * transcript, so they stay on the block, muted, across reloads; a message
+ * belongs to the latest copy of the block before it.
  * Without a send path (another host, a closed chat) there is no Comment action.
  */
 export function useInlineReview(target: ReviewTarget | undefined, locate?: ReviewLocate) {
-  const { onAnswer } = use(CommandoUiActionsContext)
-  const { answerable } = use(CommandoUiReplyContext)
+  const { onAnswer, positions, queued, reviewOwners } = use(CommandoUiActionsContext)
+  const { itemId, answerable } = use(CommandoUiReplyContext)
   const header = target ? reviewHeader(target) : undefined
-  const texts = useAnswerTexts()
-  const settled = useMemo(() => header ? settledReviews(header, texts) : [], [header, texts])
+  const settled = useMemo(() => {
+    if (!header) return []
+    const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
+    return settledReviews(header, ownedReviewTexts(header, order, positions.userMessages, queued, reviewOwners ?? NO_OWNERS))
+  }, [header, itemId, positions, queued, reviewOwners])
   const { sent, sentText, send } = useOptimisticSend<ReviewPin[]>((text) => settled.some((entry) => entry.text === text))
   const [active, setActive] = useState(false)
   const [drafts, setDrafts] = useState<readonly Draft[]>([])

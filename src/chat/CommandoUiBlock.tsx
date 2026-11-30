@@ -5,6 +5,7 @@ import {
   COMMANDO_UI_LIMITS, formatApproveAnswer, formatChoiceAnswer, parseCommandoUi, settledAnswer,
   type ApproveVerdict, type CommandoUiBlock as Block,
 } from '../../shared/commando-ui'
+import type { ReviewOwners } from '../../shared/chat-inline-review'
 import { cn } from './cn'
 import { Button } from './ui/button'
 
@@ -20,6 +21,8 @@ export type CommandoUiActions = {
   queued: readonly string[]
   /** Request ids of sends the host refused. */
   refused: readonly string[]
+  /** Which replies show each commentable block, so a review message goes to the latest copy before it (InlineReview). */
+  reviewOwners?: ReviewOwners
 }
 export const CommandoUiActionsContext = createContext<CommandoUiActions>({ positions: NO_POSITIONS, queued: [], refused: [] })
 
