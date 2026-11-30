@@ -184,6 +184,7 @@ import { openPortUrl, PortsSection } from './PortsSection'
 import { AgentHudCard, type AgentHudAnswerState } from './AgentHudCard'
 import { HudPinnedNote } from './HudPinnedNote'
 import { BoardTile } from './BoardTile'
+import { turnRecordsByTarget, upsertTurnRecord, type TurnRecordsByTarget } from './turnRecapItems'
 import { publishBoardChange } from './boardsApi'
 import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
 import type { ChatHandoffTarget } from './chat/ComposerControls'
@@ -1191,6 +1192,7 @@ function HostApp() {
   const [snapshot, setSnapshot] = useState<CommandoSnapshot | null>(null)
   const [agentStatuses, setAgentStatuses] = useState<Record<string, AgentStatus>>({})
   const [paneBriefs, setPaneBriefs] = useState<Record<string, SessionBrief>>({})
+  const [turnRecords, setTurnRecords] = useState<TurnRecordsByTarget>({})
   const [paneMarks, setPaneMarks] = useState<Record<string, PaneMark>>({})
   const [paneSeen, setPaneSeen] = useState<Record<string, number>>({})
   const [paneActivity, setPaneActivity] = useState<Record<string, number>>({})
@@ -1606,6 +1608,12 @@ function HostApp() {
         setPaneBriefs(Object.fromEntries(
           message.briefs.map((brief) => [brief.paneId, brief]),
         ))
+        break
+      case 'turn_record':
+        setTurnRecords((current) => upsertTurnRecord(current, message.record))
+        break
+      case 'turn_record_snapshot':
+        setTurnRecords(turnRecordsByTarget(message.records))
         break
       case 'turn_brief':
       case 'turn_brief_snapshot':
@@ -4180,7 +4188,7 @@ function HostApp() {
       paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: pane.sessionId,
       state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Board', headlineSource: 'hook', updates: [], updatedAt: 0,
     }
-    return <BoardTile token={token} panePrs={data.prs} key={pane.targetId} brief={worklogBrief} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
+    return <BoardTile token={token} panePrs={data.prs} key={pane.targetId} brief={worklogBrief} turns={turnRecords[pane.targetId]} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
       fullWidth visible={visible} onAttentionChange={reportSessionAttention}
       empty={!brief || brief.updatedAt === 0} hookConnected={agentStatuses[pane.id]?.source === 'hook'}
       simsApi={local ? simsApi : undefined} onShowSimulator={(udid) => { void showSimulator(udid, pane.id) }} prsApi={prsApi} connected={connected}

@@ -6,12 +6,9 @@ import {
   ChevronRight,
   ChevronUp,
   Circle,
-  CircleAlert,
   CircleDot,
   CloudUpload,
   Copy,
-  FileDiff,
-  Lightbulb,
   Images,
   GitPullRequest,
   Flag,
@@ -30,8 +27,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import type { AgentProvider, AgentResume, AgentTaskStatus, ClosedWebPane, EarlierAgentSession, SessionBrief, SessionBriefUpdateKind, SessionReference } from '../shared/protocol'
+import type { AgentProvider, AgentResume, AgentTaskStatus, ClosedWebPane, EarlierAgentSession, SessionBrief, SessionReference } from '../shared/protocol'
 import { SESSION_AGENT_CHOICES } from '../shared/tmux-create'
+import type { TurnRecord } from '../shared/turn-recap'
+import { TurnRecap } from './TurnRecap'
 import { usePanePullRequests } from './PanePullRequests'
 import { WorklogPullRequests } from './WorklogPullRequests'
 import type { PrsApiClient } from './prsApi'
@@ -52,6 +51,8 @@ type WorklogPreferences = {
   note: string
   screenshotsCollapsed: boolean
   screenshotsSeenAt: number
+  /** The Recap shows each turn's raw lifecycle rows. */
+  recapEvents: boolean
 }
 
 const MAX_NOTE_LENGTH = 4_000
@@ -83,9 +84,10 @@ function storedPreferences(brief: SessionBrief, host = 'local'): WorklogPreferen
       screenshotsSeenAt: typeof value.screenshotsSeenAt === 'number' && Number.isFinite(value.screenshotsSeenAt)
         ? value.screenshotsSeenAt
         : 0,
+      recapEvents: value.recapEvents === true,
     }
   } catch {
-    return { minimized: true, tasksCollapsed: false, visibilitySet: false, note: '', screenshotsCollapsed: false, screenshotsSeenAt: 0 }
+    return { minimized: true, tasksCollapsed: false, visibilitySet: false, note: '', screenshotsCollapsed: false, screenshotsSeenAt: 0, recapEvents: false }
   }
 }
 
@@ -106,17 +108,6 @@ function relativeAge(timestamp: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 48) return `${hours}h`
   return `${Math.floor(hours / 24)}d`
-}
-
-function updateIcon(kind: SessionBriefUpdateKind): ReactNode {
-  switch (kind) {
-    case 'changed': return <FileDiff aria-hidden="true" />
-    case 'decision': return <Lightbulb aria-hidden="true" />
-    case 'check': return <Check aria-hidden="true" />
-    case 'blocker': return <CircleAlert aria-hidden="true" />
-    case 'note': return <MessageSquareText aria-hidden="true" />
-    case 'screenshots': return <Images aria-hidden="true" />
-  }
 }
 
 function taskIcon(status: AgentTaskStatus): ReactNode {
@@ -311,7 +302,10 @@ export function PaneWorklog({
   onReopenClosedTab,
   onForgetClosedTab,
   processesApi,
+  turns = [],
 }: {
+  /** The pane's finished turns, newest first; the Recap folds the updates into them. */
+  turns?: readonly TurnRecord[]
   /** Recently closed side-panel tabs owned by this pane's target. */
   closedTabs?: readonly ClosedWebPane[]
   onReopenClosedTab?: (id: string) => Promise<void>
@@ -505,7 +499,24 @@ export function PaneWorklog({
             {empty ? <p>Publish screenshot folders with <code>commando-session-update.mjs --screenshots /absolute/path</code>.</p> : null}
           </div>
         ) : null}
-        {brief.recapMarkdown ? (
+        {!empty ? (
+          <TurnRecap
+            turns={turns}
+            updates={brief.updates}
+            state={displayState}
+            headline={brief.headline}
+            openAskKeys={brief.asks?.map((ask) => ask.key) ?? []}
+            paneLabel={paneLabel}
+            showEvents={preferences.recapEvents}
+            onShowEventsChange={(recapEvents) => setPreferences((current) => ({ ...current, recapEvents }))}
+            prList={prList}
+            folders={screenshotFolders}
+            onOpenPr={onOpenPr}
+            onOpenScreenshot={onOpenScreenshot}
+          />
+        ) : null}
+        {/* A hook's recap is the latest turn's outcome, which the Recap already leads with; an agent's handoff stays. */}
+        {brief.recapMarkdown && !(brief.recapSource === 'hook' && turns.length) ? (
           <div className="pane-worklog-recap">
             <ReactMarkdown components={markdownComponents} remarkPlugins={[remarkGfm]}>
               {brief.recapMarkdown}
@@ -634,41 +645,6 @@ export function PaneWorklog({
             onSeen={markScreenshotsSeen}
             onOpen={onOpenScreenshot}
           />
-        ) : null}
-
-        {brief.updates.length ? (
-          <section className="pane-worklog-activity" aria-label={`Activity for ${paneLabel}`}>
-            <header><strong>Activity</strong><small>{brief.updates.length}</small></header>
-            <div className="pane-worklog-timeline">
-              {brief.updates.map((update) => {
-                const folder = update.screenshotFolderId
-                  ? screenshotFolders.find((candidate) => candidate.id === update.screenshotFolderId)
-                  : undefined
-                return (
-                  <article
-                    className={`pane-worklog-event kind-${update.kind}${update.author === 'user' ? ' is-user' : ''}`}
-                    role={folder ? 'button' : undefined}
-                    tabIndex={folder ? 0 : undefined}
-                    onClick={folder ? (event) => onOpenScreenshot(folder, undefined, event.currentTarget) : undefined}
-                    onKeyDown={folder ? (event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
-                        event.currentTarget.click()
-                      }
-                    } : undefined}
-                    key={update.id}
-                  >
-                    <span className="pane-worklog-event-icon">{updateIcon(update.kind)}</span>
-                    <div>
-                      <strong>{update.text}</strong>
-                      {update.detail ? <p>{update.detail}</p> : null}
-                      <small>{update.author === 'user' ? 'You' : update.source === 'agent' ? 'Agent update' : 'Lifecycle'} · {relativeAge(update.createdAt)}</small>
-                    </div>
-                  </article>
-                )
-              })}
-            </div>
-          </section>
         ) : null}
 
         {brief.next ? (
