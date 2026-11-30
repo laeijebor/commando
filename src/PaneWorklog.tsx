@@ -55,6 +55,7 @@ type WorklogPreferences = {
 }
 
 const MAX_NOTE_LENGTH = 4_000
+const NO_TURNS: readonly TurnRecord[] = []
 
 const markdownComponents: Components = {
   a({ node: _node, ...props }) {
@@ -298,7 +299,7 @@ export function PaneWorklog({
   visible = true,
   onAttentionChange,
   processesApi,
-  turns = [],
+  turns = NO_TURNS,
 }: {
   /** The pane's finished turns, newest first; the Recap folds the updates into them. */
   turns?: readonly TurnRecord[]
@@ -491,11 +492,12 @@ export function PaneWorklog({
             {empty ? <p>Publish screenshot folders with <code>commando-session-update.mjs --screenshots /absolute/path</code>.</p> : null}
           </div>
         ) : null}
-        {!empty ? (
+        {/* A chat pane can have finished turns before any hook wrote it a brief. */}
+        {!empty || turns.length ? (
           <TurnRecap
             turns={turns}
             updates={brief.updates}
-            state={displayState}
+            state={empty ? 'unknown' : displayState}
             headline={brief.headline}
             openAskKeys={brief.asks?.map((ask) => ask.key) ?? []}
             paneLabel={paneLabel}
