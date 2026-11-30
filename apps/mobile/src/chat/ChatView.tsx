@@ -420,6 +420,7 @@ function SubagentTimeline({ active, agent, items, transcript, provider, cwd, bas
   return (
     <ChatTimeline
       active={active}
+      answerable={false}
       baseUrl={baseUrl}
       cwd={cwd}
       emptyText={error ? '' : loading ? "Loading the subagent's transcript…" : agent.state === 'running' ? 'The subagent is starting…' : 'This subagent left no transcript.'}
