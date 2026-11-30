@@ -73,11 +73,12 @@ test('a card follows each finished turn with a record, expands to its files and 
       ] },
       prs: [{ repo: 'acme/commando', number: 253, relation: 'created' }],
       checks: [{ label: 'tests', status: 'passed' }, { label: 'e2e', status: 'failed' }] },
-    { ...base, turnKey: String(at(37)), outcome: 'Merged all three generative-UI PRs and promoted next to main', startedAt: at(80), endedAt: at(37), tools: 9,
+    // Records name their chat turn; the one above predates that and goes by time.
+    { ...base, turnId: 't2', turnKey: String(at(37)), outcome: 'Merged all three generative-UI PRs and promoted next to main', startedAt: at(80), endedAt: at(37), tools: 9,
       prs: [247, 248, 253].map((number) => ({ repo: 'acme/commando', number, relation: 'pushed' as const })),
       checks: [{ label: 'typecheck', status: 'passed' }, { label: 'tests', status: 'passed' }] },
-    // Settled mid-turn while the running turn waited on a tool: it stays unshown, and doesn't land on t3.
-    { ...base, turnKey: String(at(3)), outcome: 'Paused while reading the timeline', startedAt: at(5), endedAt: at(3) },
+    // Named for a turn no longer loaded: no card, rather than a guess by time.
+    { ...base, turnId: 't0', turnKey: String(at(26.5)), outcome: 'From a turn that scrolled out', endedAt: at(26.5) },
     // Another conversation's turn never shows in this chat.
     { ...base, agentSession: { provider: 'claude', id: 'conv-earlier' }, turnKey: String(at(26)), outcome: 'From an earlier conversation', endedAt: at(26) },
   ]
@@ -129,7 +130,7 @@ test('a card follows each finished turn with a record, expands to its files and 
   expect(await precedes(reply('All three PRs are merged and next is promoted to main.'), second)).toBe(true)
   expect(await precedes(second, prompt('What else would be useful?'))).toBe(true)
   // t3's record hasn't arrived, the running turn t4 has none, and another conversation's never shows.
-  await expect(timeline.getByText('Paused while reading the timeline')).toHaveCount(0)
+  await expect(timeline.getByText('From a turn that scrolled out')).toHaveCount(0)
   await expect(timeline.getByText('From an earlier conversation')).toHaveCount(0)
   await expect(first).toContainText('26m · 6 tools')
   await expect(first.getByText(/3 files/)).toHaveText('3 files +61 −8')
@@ -158,7 +159,7 @@ test('a card follows each finished turn with a record, expands to its files and 
   await expect(second.getByRole('button', { name: /#248 pushed/ })).toBeVisible()
 
   // A record arriving for t3 adds its card after t3's reply, and still none on the running turn.
-  socketSend?.({ type: 'turn_record', record: { ...base, turnKey: String(at(24)), outcome: 'Suggested a turn recap for chat and Details', startedAt: at(30), endedAt: at(24), tools: 2,
+  socketSend?.({ type: 'turn_record', record: { ...base, turnId: 't3', turnKey: String(at(24)), outcome: 'Suggested a turn recap for chat and Details', startedAt: at(30), endedAt: at(24), tools: 2,
     asks: [{ key: 'pick', question: 'Which should I build first?' }] } satisfies TurnRecord })
   await expect(cards).toHaveCount(3)
   const third = cards.nth(2)
