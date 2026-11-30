@@ -1,4 +1,4 @@
-import { createContext, memo, use, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, FlatList, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
 import * as Clipboard from 'expo-clipboard'
@@ -30,6 +30,8 @@ import { ImageViewer, type ViewableImage } from './ImageViewer'
 import { chatImageUri } from './images'
 import { VideoTile } from './VideoTile'
 import { Markdown } from './Markdown'
+import { RenderBoundary } from './RenderBoundary'
+import { AnswerPositionsContext, NO_POSITIONS, stableAnswerPositions } from './replyContext'
 import { SubagentGroup, useNow, type SubagentTask } from './Subagents'
 import { ChatEventCard } from './TileEventCard'
 import { isNearTimelineEnd, shouldFollowTimeline, type TimelineScrollReason } from './timelineScroll'
@@ -44,7 +46,9 @@ const TimelineContext = createContext<{
   onOpenTile?: ((webPaneId: string) => void) | undefined
   onOpenReport?: ((report: AsideReport) => void) | undefined
   openTileIds?: ReadonlySet<string> | undefined
-}>({ baseUrl: '', cwd: '', provider: 'Agent' })
+  /** Whether replies' commando-ui blocks take answers; a subagent's never do. */
+  answerable: boolean
+}>({ baseUrl: '', cwd: '', provider: 'Agent', answerable: true })
 
 /**
  * What subagent rows need: every item (their metrics read the subagent's own),
@@ -68,8 +72,13 @@ type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
  * follows the newest turn on open/send and while already near the bottom.
  * A reader who scrolls up keeps their place while the agent streams.
  */
-export function ChatTimeline({ active = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport }: {
+export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport }: {
   active?: boolean
+  /**
+   * Whether the replies' commando-ui blocks take answers. A subagent's view
+   * passes false: an answer would go to the main agent, which never asked.
+   */
+  answerable?: boolean
   sendVersion?: number
   /** Older items the daemon left on the Mac (a bounded replay), and how to fetch them. */
   omittedItems?: number
@@ -104,9 +113,12 @@ export function ChatTimeline({ active = true, items, cwd, baseUrl, working, prov
     const entries: Entry[] = rows.slice()
     return working && !streaming && !liveWork ? [...entries, { kind: 'working', id: 'working' }] : entries
   }, [rows, working, streaming, liveWork])
-  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport])
+  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport, answerable }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport, answerable])
   const now = useNow(rows.some((row) => row.kind === 'subagents' && row.live))
   const subagents = useMemo(() => ({ items, now, provider: context.provider, onOpenSubagent, onTask, controlsDisabled }), [items, now, context.provider, onOpenSubagent, onTask, controlsDisabled])
+  // Where each reply sits among the user's messages, so a commando-ui block finds the answer given after it.
+  const lastPositions = useRef(NO_POSITIONS)
+  const positions = useMemo(() => (lastPositions.current = stableAnswerPositions(lastPositions.current, items)), [items])
   const list = useRef<FlatList<Entry>>(null)
   const [scrolledBack, setScrolledBack] = useState(false)
   const following = useRef(true)
@@ -160,6 +172,7 @@ export function ChatTimeline({ active = true, items, cwd, baseUrl, working, prov
   return (
     <TimelineContext value={context}>
       <SubagentContext value={subagents}>
+      <AnswerPositionsContext value={positions}>
       <View testID="chat-timeline-viewport" style={styles.viewport}>
         <FlatList
           contentContainerStyle={[styles.content, data.length === 0 && styles.emptyContent]}
@@ -215,15 +228,49 @@ export function ChatTimeline({ active = true, items, cwd, baseUrl, working, prov
           </Pressable>
         ) : null}
       </View>
+      </AnswerPositionsContext>
       </SubagentContext>
     </TimelineContext>
   )
 }
 
-/** A reply, with the local images it shows (stored by the daemon) loaded from the paired Mac. */
+/** How long a reply's status line ("Path copied") stays. */
+const REPLY_NOTICE_MS = 2_500
+
+/**
+ * A reply, with what the daemon attached to it: local images loaded from the
+ * paired Mac, path chips, diagrams, embeds and commando-ui blocks. A chip's
+ * action reports back in a short line under the reply.
+ */
 function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_message' }> }) {
-  const { baseUrl } = use(TimelineContext)
-  return <View style={styles.assistant}><Markdown text={item.text} images={item.images} baseUrl={baseUrl} running={item.status === 'running'} /></View>
+  const theme = useTheme()
+  const { baseUrl, cwd, answerable } = use(TimelineContext)
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), REPLY_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [notice])
+  return (
+    <View style={styles.assistant}>
+      <RenderBoundary fallback={<Text selectable style={[styles.replyFallback, { color: theme.textSoft }]}>{item.text}</Text>} resetKey={item.text} what="A reply">
+      <Markdown
+        text={item.text}
+        images={item.images}
+        resources={item.resources}
+        diagrams={item.diagrams}
+        embeds={item.embeds}
+        baseUrl={baseUrl}
+        cwd={cwd}
+        running={item.status === 'running'}
+        itemId={item.id}
+        answerable={answerable}
+        notify={setNotice}
+      />
+      </RenderBoundary>
+      {notice ? <Text accessibilityLiveRegion="polite" accessibilityRole="text" style={[styles.replyNotice, { color: theme.muted }]} testID="chat-reply-notice">{notice}</Text> : null}
+    </View>
+  )
 }
 
 const Row = memo(function Row({ entry }: { entry: Entry }) {
@@ -616,6 +663,8 @@ const styles = StyleSheet.create({
   images: { gap: 6 },
   image: { width: 72, height: 72, borderRadius: 10, borderWidth: 1 },
   assistant: { paddingBottom: 24 },
+  replyNotice: { fontSize: 12, marginTop: 6 },
+  replyFallback: { fontSize: 15, lineHeight: 21 },
   notice: { flexDirection: 'row', gap: 6, paddingBottom: 10 },
   noticeIcon: { marginTop: 2 },
   noticeText: { flex: 1, fontSize: 12.5, lineHeight: 18 },

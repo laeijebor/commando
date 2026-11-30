@@ -36,9 +36,13 @@ import { chatParent, parentLabel, stripTaskPreamble, type LineageSnapshot } from
 import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
-import { AskTray } from './AskTray'
+import type { TurnRecord } from '../../shared/turn-recap'
+import { conversationRecords } from './turnCards'
+import { RichLinksContext } from './RichLinks'
+import { useRichLinkServices } from './useRichLinkServices'
+import { AskTray, type AskAnswer } from './AskTray'
 import { askAnchors, askMarkerCounts } from './sessionAsks'
-import { askAnswerText } from '../../shared/session-asks'
+import { askAnswerText, askAnswersText } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
@@ -330,7 +334,12 @@ function ChatColumn({
   onRemoveReportReference,
   onReportsSent,
   onOpenReport,
+  turnRecords,
+  turnCardActions,
 }: {
+  /** This pane's finished-turn records, shown as a card after each turn. */
+  turnRecords?: readonly TurnRecord[]
+  turnCardActions?: Parameters<typeof ChatTimeline>[0]['turnCardActions']
   onAsideFromHere?: (item: ChatItem) => void
   asideMarkers?: Parameters<typeof ChatTimeline>[0]['asideMarkers']
   onQuickAside?: (text?: string, images?: ChatImageRef[]) => Promise<boolean>
@@ -397,13 +406,14 @@ function ChatColumn({
   const openTileRef = useRef(onOpenTile)
   openTileRef.current = onOpenTile
   const resourcePaneId = paneId ?? hostChat.paneId
-  const resourceAction = useCallback<ResourceActionHandler>(async (path, action, line) => {
+  const resourceAction = useCallback<ResourceActionHandler>(async (path, action, line, options) => {
     if (!paneManagementApi) throw new Error('Resource actions are unavailable')
-    const result = await paneManagementApi.resourceAction(resourcePaneId, path, action, line)
+    const result = await paneManagementApi.resourceAction(resourcePaneId, path, action, line, options)
     if (result.webPaneId) openTileRef.current?.(result.webPaneId)
     return result
   }, [paneManagementApi, resourcePaneId])
   const onResourceAction = paneManagementApi ? resourceAction : undefined
+  const richLinks = useRichLinkServices({ prsApi, paneId: resourcePaneId, connected, linearIssue: services?.linearIssue, onOpenPr })
   const items = useMemo(() => externalRuns.length ? withExternalAgentRuns(hostChat.items, externalRuns) : hostChat.items, [hostChat.items, externalRuns])
   const chat = useMemo(() => items === hostChat.items ? hostChat : { ...hostChat, items }, [hostChat, items])
   // Cards only join the timeline; plan follow-ups and the opening task read the conversation itself.
@@ -412,6 +422,8 @@ function ChatColumn({
   const requests = useMemo(() => pendingRequests(chat.items), [chat.items])
   const todos = useMemo(() => latestTodos(chat.items), [chat.items])
   const working = chat.session.status === 'running'
+  // Each conversation keeps its own turns, as in Details.
+  const currentTurnRecords = useMemo(() => conversationRecords(turnRecords, chat.session), [turnRecords, chat.session.provider, chat.session.sessionId])
   const turnFlow = hostTakesTurnFlow(chat.session) && Boolean(flow)
   // The pane shows main or one subagent (by its Agent call's id).
   const [viewing, setViewing] = useState<string | undefined>()
@@ -529,13 +541,25 @@ function ChatColumn({
   const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
   const asksDisabled = !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
     || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
-  const answerAsk = (ask: SessionAsk, option: string) => {
-    onSend(askAnswerText(ask, option), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
+  const answerAsks = (answers: readonly AskAnswer[]) => {
+    const keys = answers.map(({ ask }) => ask.key)
+    onSend(askAnswersText(answers), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
   }
+  // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
+  // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
+  const uiSend = useRef({ onSend, queue: false })
+  uiSend.current = { onSend, queue: askBusy && hostTakesTurnFlow(chat.session) }
+  const answerUi = useCallback((text: string) => uiSend.current.onSend(text, undefined, uiSend.current.queue ? { delivery: 'queue' as const } : undefined), [])
+  const refusedAnswers = useMemo(() => sendError?.refused.map((entry) => entry.requestId), [sendError])
+  const queuedTexts = chat.session.queue
+  const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
   // An answer goes to the main agent, never to a subagent picked for a relay.
-  const replyToAsk = (ask: SessionAsk) => {
+  // Answers already picked in the tray come along, above the line being written.
+  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
     setRelay(undefined)
-    setComposerInsert((current) => ({ id: (current?.id ?? 0) + 1, text: askAnswerText(ask, ''), answersAsk: ask.key }))
+    const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
+    const answersAsk = [...picked.map(({ ask: other }) => other), ask].map((other) => ({ key: other.key, prefix: askAnswerText(other, '').trim() }))
+    setComposerInsert((previous) => ({ id: (previous?.id ?? 0) + 1, text, answersAsk }))
   }
   const jumpToAsk = (ask: SessionAsk) => {
     const itemId = anchors.get(ask.key)
@@ -606,7 +630,8 @@ function ChatColumn({
         pressedRange.current = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
       }
       onFocus()
-    }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane">
+    }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane" data-chat-overlay-root="">
+      <RichLinksContext value={richLinks}>
       {!connected ? (
         <div className="flex items-center gap-1.5 border-b border-border bg-warning-surface px-3 py-1.5 text-xs text-warning" role="status">
           <PlugZap className="size-3.5" aria-hidden="true" />
@@ -650,6 +675,9 @@ function ChatColumn({
           onAsideFromHere={onAsideFromHere} asideMarkers={asideMarkers}
           provider={chat.session.provider}
           onResourceAction={onResourceAction}
+          {...(asksDisabled ? {} : { onUiAnswer: answerUi })}
+          queuedAnswers={queuedAnswers}
+          {...(refusedAnswers ? { refusedAnswers } : {})}
           items={timelineItems}
           {...(onOpenTile ? { onOpenTile } : {})}
           {...(onOpenPr ? { onOpenPr } : {})}
@@ -666,6 +694,8 @@ function ChatColumn({
           {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
           {...(focusMessage ? { focusMessage } : {})}
           {...(onFocusMessageHandled ? { onFocusMessageHandled } : {})}
+          {...(currentTurnRecords ? { turnRecords: currentTurnRecords } : {})}
+          {...(turnCardActions ? { turnCardActions } : {})}
         />
       )}
       {commander?.state.paneId && commander.state.paneId === paneId ? (
@@ -685,7 +715,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsk} onReply={replyToAsk} onJump={jumpToAsk} />
+      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}
@@ -717,6 +747,7 @@ function ChatColumn({
         {...(flow?.setUploading ? { onUploadingChange: flow.setUploading } : {})}
         {...(composerInsert ? { insert: composerInsert } : {})}
       />
+      </RichLinksContext>
     </section>
   )
 }

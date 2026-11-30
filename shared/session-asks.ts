@@ -61,3 +61,8 @@ export function parseSessionAsk(value: unknown, askedAt?: number): SessionAsk | 
 export function askAnswerText(ask: Pick<SessionAsk, 'question'>, answer: string): string {
   return `Re: ${ask.question} → ${answer}`
 }
+
+/** One message answering several asks at once, a line per ask. */
+export function askAnswersText(answers: readonly { ask: Pick<SessionAsk, 'question'>; answer: string }[]): string {
+  return answers.map(({ ask, answer }) => askAnswerText(ask, answer)).join('\n')
+}

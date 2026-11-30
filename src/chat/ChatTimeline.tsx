@@ -1,26 +1,37 @@
-import { Fragment, Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ArrowDown, ChevronRight, CircleAlert, Diamond, FilePen, Info, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquareShare, Search, ShieldCheck, ShieldX, SquareTerminal, Wrench, Rabbit } from 'lucide-react'
-import { PLAN_IMPLEMENTATION_PREFIX, parseAsideReports, type AsideReport, chatPlanTitle, stripAttachmentNotes, type ChatItem, type ChatProvider, type ChatReplyImage, type ChatReplyResource, type ChatTaskAction } from '../../shared/agent-chat'
+import { PLAN_IMPLEMENTATION_PREFIX, parseAsideReports, type AsideReport, chatPlanTitle, stripAttachmentNotes, type ChatItem, type ChatProvider, type ChatReplyDiagram, type ChatReplyEmbed, type ChatReplyImage, findChatReplyEmbed, type ChatReplyResource, type ChatTaskAction } from '../../shared/agent-chat'
 import { handoffDividerLabel, isHandoffNotice } from '../../shared/chat-handoff'
 import { normalizeMessageSearchText } from '../../shared/chat-messages'
 import { ImageStrip } from './ChatImages'
 import { cn } from './cn'
 import { Button } from './ui/button'
 import { providerLabel } from './ComposerControls'
-import { MarkdownPre } from '../MarkdownCode'
+import { MarkdownPre, fenceLanguage, textOf, type HastNode } from '../MarkdownCode'
+import { COMMANDO_UI_FENCE } from '../../shared/commando-ui'
+import { replyReviewHeaders, reviewOwners } from '../../shared/chat-inline-review'
+import { CommandoUiActionsContext, CommandoUiFence, CommandoUiReplyContext, stableAnswerPositions } from './CommandoUiBlock'
 import { PlanCard, type SavePlan } from './PlanCard'
 import type { ResourceActionHandler } from '../paneManagementApi'
 import { ResourceChip, ResourceCardList } from './ResourceChip'
+import { RichLinkCardList, RichLinkChip } from './RichLinks'
+import { parseRichLink } from '../../shared/rich-links'
 import { ReplyImage } from './ReplyImage'
+import { EmbedFrame } from './EmbedFrame'
+import { ReplyDiagramsContext } from './DiagramBlock'
 import { SubagentGroup, useNow } from './Subagents'
 import { TileEventCard } from './TileEventCard'
 import { AutofixCard } from './AutofixCard'
 import type { PrQuickLookTab } from '../PrQuickLook'
+import type { OpenPaneScreenshot } from '../PaneScreenshots'
 import { activitySummary, deriveTimelineRows, isWork, mergeActivityRows, patchLines, shortPath, thoughtLabel, type ActivityRow, type ActivitySummary, type QuietTimelineRow, type ReasoningItem, type SubagentItem, type WorkItem } from '../../shared/chat-timeline'
 import { elapsedLabel } from './turnFlow'
 import { WorkLogDetails, WorkLogList, WorkLogRow, WorkLogResourceActions } from './WorkLog'
+import type { TurnRecord } from '../../shared/turn-recap'
+import { TurnCard, TurnCardActionsContext, type TurnCardActions } from './TurnCard'
+import { recordsByChatTurn, turnCardRows } from './turnCards'
 
 const markdownPlugins = [remarkGfm]
 const CODE_URL = /^https?:\/\/\S+$/
@@ -50,17 +61,23 @@ const markdownComponents: Components = {
 const TimelineContext = createContext<{ items: readonly ChatItem[]; now: number; provider: string; onOpenSubagent?: (toolUseId: string) => void; onSavePlan?: SavePlan; onTask?: (action: ChatTaskAction, agent: SubagentItem) => void; controlsDisabled?: boolean; onOpenTile?: (webPaneId: string) => boolean; onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void; askMarkers?: ReadonlyMap<string, number>; onShowAsks?: () => void; onOpenReport?: (report: AsideReport) => void; onAsideFromHere?: (item: ChatItem) => void }>({ items: [], now: 0, provider: 'Claude' })
 
 /** Resource actions stay stable while timeline items and clocks update. */
+const NO_QUEUED: readonly string[] = []
+const NO_CARDS: ReadonlyMap<number, TurnRecord> = new Map()
 const ResourceActionsContext = createContext<{ cwd: string; onResourceAction?: ResourceActionHandler }>({ cwd: '' })
 
 /** Image addresses reach `ReplyImage` as written: it decides what loads, and a local path is never a link. */
 const keepImageSources: UrlTransform = (url, key, node) => (key === 'src' && node.tagName === 'img') || (key === 'href' && /^(?:\/(?!\/)|~\/|\.\.?\/|file:\/\/)/i.test(url)) ? url : defaultUrlTransform(url)
 
 /** The reply a Markdown image belongs to; context keeps `img` one component, so images don't reload as a reply streams. */
-const ReplyImagesContext = createContext<{ images?: readonly ChatReplyImage[]; running?: boolean }>({})
+const ReplyImagesContext = createContext<{ images?: readonly ChatReplyImage[]; embeds?: readonly ChatReplyEmbed[]; running?: boolean }>({})
 
 function MarkdownImage({ src, alt }: { src?: unknown; alt?: string }) {
-  const { images, running } = use(ReplyImagesContext)
-  return <ReplyImage src={typeof src === 'string' ? src : ''} alt={alt ?? ''} images={images} running={running} />
+  const { images, embeds, running } = use(ReplyImagesContext)
+  const { onAction, cwd } = use(ReplyResourcesContext)
+  // HTML mock-ups and canvas boards use image syntax too.
+  const embed = typeof src === 'string' ? findChatReplyEmbed(embeds, src) : undefined
+  if (embed) return <EmbedFrame embed={embed} alt={alt ?? ''} cwd={cwd} onAction={onAction} />
+  return <ReplyImage src={typeof src === 'string' ? src : ''} alt={alt ?? ''} images={images} running={running} onAction={onAction} />
 }
 
 const ReplyResourcesContext = createContext<{ resources?: readonly ChatReplyResource[]; text: string; cwd: string; onAction?: ResourceActionHandler }>({ text: '', cwd: '' })
@@ -68,11 +85,16 @@ const InlineResourceContext = createContext(true)
 function resourceForHref(resources: readonly ChatReplyResource[] | undefined, href: string | undefined) {
   return resources?.find((resource) => resource.ref === href || encodeURI(resource.ref) === href)
 }
-function MarkdownLink({ href, children, node: _node, ...props }: ComponentProps<'a'> & ExtraProps) {
+type ReplyHastNode = NonNullable<ExtraProps['node']>['children'][number]
+const hastText = (node: ReplyHastNode | NonNullable<ExtraProps['node']>): string => node.type === 'text' ? node.value : 'children' in node ? node.children.map(hastText).join('') : ''
+function MarkdownLink({ href, children, node, ...props }: ComponentProps<'a'> & ExtraProps) {
   const { resources, onAction } = use(ReplyResourcesContext)
   const resource = resourceForHref(resources, href)
-  return resource ? <ResourceChip resource={resource} onAction={onAction}><InlineResourceContext value={false}>{children}</InlineResourceContext></ResourceChip>
-    : <a {...props} href={href} target="_blank" rel="noreferrer"><InlineResourceContext value={false}>{children}</InlineResourceContext></a>
+  if (resource) return <ResourceChip resource={resource} onAction={onAction}><InlineResourceContext value={false}>{children}</InlineResourceContext></ResourceChip>
+  const { running } = use(ReplyImagesContext)
+  const rich = parseRichLink(href)
+  if (rich) return <RichLinkChip link={rich} label={node ? hastText(node) : undefined} running={running} />
+  return <a {...props} href={href} target="_blank" rel="noreferrer"><InlineResourceContext value={false}>{children}</InlineResourceContext></a>
 }
 function MarkdownCode({ children, node, ...props }: ComponentProps<'code'> & ExtraProps) {
   const { resources, onAction, text } = use(ReplyResourcesContext)
@@ -82,6 +104,8 @@ function MarkdownCode({ children, node, ...props }: ComponentProps<'code'> & Ext
   return resource ? <ResourceChip resource={resource} onAction={onAction}>{children}</ResourceChip> : <code {...props}>{children}</code>
 }
 function MarkdownResourcePre(props: Parameters<typeof MarkdownPre>[0]) {
+  const hast = props.node as HastNode | undefined
+  if (hast && fenceLanguage(hast) === COMMANDO_UI_FENCE) return <CommandoUiFence source={textOf(hast).trimEnd()} />
   return <InlineResourceContext value={false}><MarkdownPre {...props} /></InlineResourceContext>
 }
 
@@ -97,12 +121,16 @@ function resourceDescription(children: ReactNode): ReactNode {
 }
 function MarkdownResourceList({ ordered, node, children, ...props }: ExtraProps & { ordered?: boolean; children?: ReactNode; className?: string; start?: number }) {
   const { resources, cwd, onAction, text: replyText } = use(ReplyResourcesContext)
+  const { running } = use(ReplyImagesContext)
   const listItems = node?.children.filter((child) => child.type === 'element' && child.tagName === 'li') ?? []
-  const matches = listItems.map((item) => {
+  const firsts = listItems.map((item) => {
     if (item.type !== 'element') return undefined
     let first = item.children.find((child) => child.type !== 'text' || child.value.trim())
     if (first?.type === 'element' && first.tagName === 'p') first = first.children.find((child) => child.type !== 'text' || child.value.trim())
-    if (first?.type !== 'element') return undefined
+    return first?.type === 'element' ? first : undefined
+  })
+  const matches = firsts.map((first) => {
+    if (!first) return undefined
     if (first.tagName === 'a') return resourceForHref(resources, String(first.properties.href ?? ''))
     if (first.tagName === 'code' && first.children[0]?.type === 'text') {
       const raw = replyText.slice(first.position?.start.offset, first.position?.end.offset)
@@ -112,8 +140,14 @@ function MarkdownResourceList({ ordered, node, children, ...props }: ExtraProps 
     return undefined
   })
   const rendered = Children.toArray(children).filter((child) => isValidElement(child))
-  if (matches.length >= 2 && matches.every((match) => match !== undefined) && rendered.length === matches.length) {
-    return <ResourceCardList cwd={cwd} onAction={onAction} rows={matches.map((resource, index) => ({ resource: resource!, description: isValidElement<{ children?: ReactNode }>(rendered[index]) ? resourceDescription(rendered[index].props.children) : null }))} />
+  const description = (index: number) => isValidElement<{ children?: ReactNode }>(rendered[index]) ? resourceDescription(rendered[index].props.children) : null
+  // One deck alone still earns its slides card.
+  if ((matches.length >= 2 || (matches.length === 1 && matches[0] && 'deck' in matches[0])) && matches.every((match) => match !== undefined) && rendered.length === matches.length) {
+    return <ResourceCardList cwd={cwd} onAction={onAction} rows={matches.map((resource, index) => ({ resource: resource!, description: description(index) }))} />
+  }
+  const links = firsts.map((first) => first?.tagName === 'a' ? parseRichLink(String(first.properties.href ?? '')) : null)
+  if (links.length >= 2 && links.every((link) => link !== null) && rendered.length === links.length) {
+    return <RichLinkCardList running={running} rows={links.map((link, index) => ({ link: link!, label: hastText(firsts[index]!), description: description(index) }))} />
   }
   return ordered ? <ol {...props}>{children}</ol> : <ul {...props}>{children}</ul>
 }
@@ -123,20 +157,26 @@ const replyComponents: Components = {
 }
 
 /** Local images and resources are attached by the daemon while a reply streams. */
-export const Markdown = memo(function Markdown({ text, images, resources, running }: { text: string; images?: readonly ChatReplyImage[]; resources?: readonly ChatReplyResource[]; running?: boolean }) {
+export const Markdown = memo(function Markdown({ text, images, resources, diagrams, embeds, running, itemId, answerable = false }: { text: string; images?: readonly ChatReplyImage[]; resources?: readonly ChatReplyResource[]; diagrams?: readonly ChatReplyDiagram[]; embeds?: readonly ChatReplyEmbed[]; running?: boolean; /** The assistant reply this text is; only its commando-ui blocks take answers. */ itemId?: string; answerable?: boolean }) {
   const actions = use(ResourceActionsContext)
-  const reply = useMemo(() => ({ images, running }), [images, running])
+  const reply = useMemo(() => ({ images, embeds, running }), [images, embeds, running])
   const resourceReply = useMemo(() => ({ resources, text, cwd: actions.cwd, onAction: actions.onResourceAction }), [resources, text, actions])
+  const uiReply = useMemo(() => ({ itemId, answerable, running }), [itemId, answerable, running])
+  const diagramReply = useMemo(() => ({ diagrams, running }), [diagrams, running])
   return (
+    <CommandoUiReplyContext value={uiReply}>
     <ReplyImagesContext value={reply}>
       <ReplyResourcesContext value={resourceReply}>
-        <div className="chat-markdown">
-          <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={rehypePlugins} components={replyComponents} urlTransform={keepImageSources}>
-            {text}
-          </ReactMarkdown>
-        </div>
+        <ReplyDiagramsContext value={diagramReply}>
+          <div className="chat-markdown">
+            <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={rehypePlugins} components={replyComponents} urlTransform={keepImageSources}>
+              {text}
+            </ReactMarkdown>
+          </div>
+        </ReplyDiagramsContext>
       </ReplyResourcesContext>
     </ReplyImagesContext>
+    </CommandoUiReplyContext>
   )
 })
 
@@ -274,7 +314,7 @@ function ThoughtEntry({ item, defaultOpen = false }: { item: ReasoningItem; defa
     >
       {open ? (
         <WorkLogDetails>
-          <div className="chat-thought italic text-muted-foreground"><Markdown text={item.text} /></div>
+          <div className="chat-thought italic text-muted-foreground"><Markdown text={item.text} running={item.status === 'running'} /></div>
         </WorkLogDetails>
       ) : null}
     </WorkLogRow>
@@ -373,6 +413,30 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+type TurnCardHandlers = Omit<TurnCardActions, 'onOpenPr' | 'onOpenTile'> & {
+  onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  onOpenTile?: (webPaneId: string) => boolean
+}
+
+/**
+ * The turn cards' openers, as a value that changes only when an opener appears or goes
+ * (or the screenshot folders change), so the memoised cards skip the timeline's re-renders.
+ */
+function useTurnCardActions(handlers: TurnCardHandlers): TurnCardActions {
+  const latest = useRef(handlers)
+  latest.current = handlers
+  const { onOpenPr, onOpenTile, onShowAsks, onOpenChanges, onOpenScreenshot, onResourceAction, folders } = handlers
+  return useMemo<TurnCardActions>(() => ({
+    ...(onOpenPr ? { onOpenPr: (repo: string, number: number) => latest.current.onOpenPr?.(repo, number, 'Description') } : {}),
+    ...(onOpenTile ? { onOpenTile: (id: string) => { latest.current.onOpenTile?.(id) } } : {}),
+    ...(onShowAsks ? { onShowAsks: () => latest.current.onShowAsks?.() } : {}),
+    ...(onOpenChanges ? { onOpenChanges: () => latest.current.onOpenChanges?.() } : {}),
+    ...(onOpenScreenshot ? { onOpenScreenshot: (...args: Parameters<OpenPaneScreenshot>) => latest.current.onOpenScreenshot?.(...args) } : {}),
+    ...(onResourceAction ? { onResourceAction: (...args: Parameters<ResourceActionHandler>) => latest.current.onResourceAction!(...args) } : {}),
+    ...(folders ? { folders } : {}),
+  }), [Boolean(onOpenPr), Boolean(onOpenTile), Boolean(onShowAsks), Boolean(onOpenChanges), Boolean(onOpenScreenshot), Boolean(onResourceAction), folders])
+}
+
 export interface ChatFocusMessageRequest {
   itemId?: string
   text?: string
@@ -434,7 +498,7 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
       const asks = context.askMarkers?.get(row.item.id)
       return (
         <div className="chat-reply pb-3" data-chat-item-id={row.item.id} {...(asks ? { 'data-ask-anchor': row.item.id } : {})}>
-          <Markdown text={row.item.text} images={row.item.images} resources={row.item.resources} running={row.item.status === 'running'} />
+          <Markdown text={row.item.text} images={row.item.images} resources={row.item.resources} diagrams={row.item.diagrams} embeds={row.item.embeds} running={row.item.status === 'running'} itemId={row.item.id} answerable />
           {asks ? (
             <button type="button" className="chat-ask-marker" onClick={context.onShowAsks}>
               <span className="chat-ask-marker-diamond" aria-hidden="true">◆</span>
@@ -472,7 +536,11 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
   }
 }
 
-export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, askMarkers, onShowAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers }: {
+export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers, turnRecords, turnCardActions }: {
+  /** This pane's finished-turn records; each gets a card after its turn. */
+  turnRecords?: readonly TurnRecord[]
+  /** Openers the turn cards need beyond the timeline's own. */
+  turnCardActions?: Pick<TurnCardActions, 'onOpenChanges' | 'folders' | 'onOpenScreenshot'>
   onOpenReport?: (report: AsideReport) => void
   onAsideFromHere?: (item: ChatItem) => void
   asideMarkers?: { itemId: string; id: string; title: string; status: string; onSelect: () => void }[]
@@ -494,6 +562,12 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   /** Brings a redline/canvas card's tile forward; false when it is gone. */
   onOpenTile?: (webPaneId: string) => boolean
   onResourceAction?: ResourceActionHandler
+  /** Sends a commando-ui answer as a chat message; absent while the pane can't send, which disables the blocks. */
+  onUiAnswer?: (text: string) => string | void
+  /** Request ids of answers the host refused. */
+  refusedAnswers?: readonly string[]
+  /** Texts queued to send when the turn ends; a queued answer already counts as given. */
+  queuedAnswers?: readonly string[]
   /** Opens an auto-fix card's PR in the side panel. */
   onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
   /** Replies where the agent raised asks that are still open, by item id, with how many. */
@@ -518,10 +592,21 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
     })
     if (last >= 0) markersByRow.set(last, [...(markersByRow.get(last) ?? []), marker])
   }
+  // Cards sit outside the rows too, so a record arriving re-renders only its card.
+  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords)),
+    [rows, items, turnRecords, scope])
+  const cardActions = useTurnCardActions({ onOpenPr, onOpenTile, onShowAsks, onResourceAction, ...turnCardActions })
   const live = rows.some((row) => (row.kind === 'subagents' || row.kind === 'activity') && row.live)
   const now = useNow(live)
   const context = useMemo(() => ({ items, now, onOpenReport, onAsideFromHere, provider: providerLabel({ provider }), onTask, controlsDisabled, ...(onOpenSubagent ? { onOpenSubagent } : {}), ...(onSavePlan ? { onSavePlan } : {}), ...(onOpenTile ? { onOpenTile } : {}), ...(onOpenPr ? { onOpenPr } : {}), ...(askMarkers?.size ? { askMarkers } : {}), ...(onShowAsks ? { onShowAsks } : {}) }), [items, now, provider, onOpenReport, onAsideFromHere, onOpenSubagent, onSavePlan, onTask, controlsDisabled, onOpenTile, onOpenPr, askMarkers, onShowAsks])
   const resourceActions = useMemo(() => ({ cwd, onResourceAction }), [cwd, onResourceAction])
+  const positionsRef = useRef<ReturnType<typeof stableAnswerPositions>>({ replyOrder: new Map(), userMessages: [], keys: [] })
+  const positions = (positionsRef.current = stableAnswerPositions(positionsRef.current, items))
+  // Rebuilt only when user or assistant messages come or go (positions keeps its identity otherwise), so streaming flushes
+  // don't rescan replies. A reply's blocks only matter against a user message after it, which changes positions anyway.
+  const reviewOwnersMap = useMemo(() => reviewOwners(items.flatMap((item) => item.kind === 'assistant_message' && positions.replyOrder.has(item.id)
+    ? [{ order: positions.replyOrder.get(item.id)!, headers: replyReviewHeaders(item) }] : [])), [positions])
+  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED, reviewOwners: reviewOwnersMap }), [onUiAnswer, positions, queuedAnswers, refusedAnswers, reviewOwnersMap])
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const lastTop = useRef(0)
@@ -555,7 +640,8 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [rows, working])
+    // A turn card can arrive after the last reply and the idle status; it grows the end like a row does.
+  }, [rows, working, cardsByRow])
 
   useEffect(() => {
     const element = scroller.current
@@ -601,18 +687,27 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
         <div className="mx-auto w-full max-w-[var(--chat-content-max-width)]">
           {header}
           <ResourceActionsContext value={resourceActions}>
+            <CommandoUiActionsContext value={uiActions}>
             <TimelineContext value={context}>
+            <TurnCardActionsContext value={cardActions}>
               {rows.length === 0 && !header ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">{emptyText ?? `Ask ${providerLabel({ provider })} anything about this folder.`}</div>
-              ) : rows.map((row, index) => <Fragment key={row.id}>
-                <div className="chat-message-row">
-                  {row.kind === 'user' && row.item.id === userMessageCard?.itemId
-                    ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
-                    : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
-                </div>
-                {markersByRow.get(index)?.map((marker) => <button key={marker.id} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>)}
-              </Fragment>)}
+              ) : rows.flatMap((row, index) => {
+                // One flat keyed list, so a card whose turn grows a row moves without remounting (and keeps its expanded state).
+                const card = cardsByRow.get(index)
+                return [
+                  <div key={row.id} className="chat-message-row">
+                    {row.kind === 'user' && row.item.id === userMessageCard?.itemId
+                      ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
+                      : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
+                  </div>,
+                  ...(markersByRow.get(index) ?? []).map((marker) => <button key={`aside-marker:${marker.id}`} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>),
+                  ...(card ? [<TurnCard key={`turn-card:${card.turnKey}`} record={card} cwd={cwd} />] : []),
+                ]
+              })}
+            </TurnCardActionsContext>
             </TimelineContext>
+            </CommandoUiActionsContext>
           </ResourceActionsContext>
           {working && !streaming && !liveWork ? (
             <div className="flex items-center gap-1.5 pb-3 text-sm text-muted-foreground">

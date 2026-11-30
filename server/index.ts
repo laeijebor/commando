@@ -1,3 +1,5 @@
+import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
+import { isReadOnlyWebPane } from '../shared/protocol.js'
 import { AgentChatsApi } from './agent-chats-api.js'
 import { HostRegistry } from './hosts.js'
 import { HostsApi } from './hosts-api.js'
@@ -29,6 +31,7 @@ import { CommanderApi } from './commander-api.js'
 import { CommanderRelays } from './commander-relays.js'
 import { CommanderStalls } from './commander-stalls.js'
 import { TurnBriefs } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 import { defaultGuideStatePath, GuideStateStore, Guides } from './guides.js'
 import { cursorAssociationIsCurrent, cursorForegroundIsCurrent, cursorProducerIdentity, verifyCursorHookAssociation, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -73,7 +76,7 @@ import { TmuxClient } from './tmux.js'
 import { normalizeCaptureLineEndings } from './tmux-control.js'
 import { buildPaneSeed } from './terminal-seed.js'
 import { WorkspaceStore } from './workspaces.js'
-import { buildWebPanesMessage, WebPaneService } from './web-panes.js'
+import { buildWebPanesMessage, WebPaneError, WebPaneService } from './web-panes.js'
 import { WebPanesApi } from './web-panes-api.js'
 import { WebPaneFeedbackStore } from './web-pane-feedback.js'
 import { WebPaneAgentRequests } from './web-pane-agent-requests.js'
@@ -90,7 +93,8 @@ import { handleLinearApi } from './linear-api.js'
 import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
 import { handlePrsApi } from './prs-api.js'
-import { PanePrRecords, defaultPanePrRecordsPath } from './pane-pr-records.js'
+import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
+import type { PrImpactReport } from './pane-pr-impacts.js'
 import { CloudTaskStore } from './cloud-task-store.js'
 import { CloudTaskService } from './cloud-task-service.js'
 import { CloudDiscoveryService } from './cloud-discovery.js'
@@ -159,6 +163,8 @@ import { agentHostBuild } from './agent-host/build.js'
 import { ChatImageStore, handleChatImage, handleChatImageUpload, handleChatVideoUpload } from './chat-images.js'
 import { ChatReplyResources } from './chat-reply-resources.js'
 import { ChatReplyImages } from './chat-reply-images.js'
+import { ChatReplyDiagrams } from './chat-reply-diagrams.js'
+import { ChatReplyEmbeds } from './chat-reply-embeds.js'
 import { ChatStashStore, defaultChatStashPath, handleChatStashApi } from './chat-stash.js'
 import { asideSessionIds, isMainChatKey, PersistedAsideSessions } from './chat-main-key.js'
 import { AGENT_HOST_WS_PATH, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
@@ -193,6 +199,7 @@ import { answerAgentRequest, IdempotencyKeyMemory } from './agent-request-answer
 import { CompanionHub } from './companion.js'
 import { captureRenderedCompanionOutput } from './companion-output.js'
 import { ProviderUsageService } from './provider-usage.js'
+import { ClaudePlanUsage } from './claude-plan-usage.js'
 import { handleUsageApi } from './usage-api.js'
 import { ExpoPushSender } from './expo-push.js'
 import { PushApi } from './push-api.js'
@@ -652,11 +659,14 @@ async function main(): Promise<void> {
     pendingJournal,
     releaseAttachment,
     new SentAnswerStore(),
+    (id, url) => !readOnlyPane(webPanes.get(id)) && !isReadOnlyArtifactUrl(url, (artifactId) => redlineArtifacts.isReadOnly(artifactId)),
   )
+  const readOnlyPane = (pane: WebPane | undefined) => isReadOnlyArtifactPane(pane, (id) => redlineArtifacts.isReadOnly(id))
   const chromiumEngine = new ChromiumEngine({
     boardCapture: { daemonOrigins: [...networkAccess.trustedOrigins, authBaseURL], daemonPorts: [port] },
     classify: (url) => webPanes.classify(url),
     onExternalNavigation: (webPaneId, navigatedUrl) => {
+      if (readOnlyPane(webPanes.get(webPaneId))) return
       const pane = webPanes.repend(webPaneId, navigatedUrl)
       if (pane?.status === 'pending') publishWebPanes()
     },
@@ -667,25 +677,23 @@ async function main(): Promise<void> {
     },
     // Page answers land in the daemon's pending store first — a tile with no
     // connected viewer (hidden tab, other session focused) must not drop them.
-    onPageResponse: (webPaneId, response, pageUrl) => {
-      const pane = webPanes.get(webPaneId)
-      if (!pane) return
-      webTileRelay.broadcastPending(
-        webPaneId,
-        webPanePending.addResponse(webPaneId, pageUrl, response),
-      )
-    },
+    onPageResponse: createPageResponseHandler({
+      pane: (id) => webPanes.get(id), readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id), pending: webPanePending,
+      publish: (id, pending) => webTileRelay.broadcastPending(id, pending),
+    }),
     onPageNavigated: (webPaneId, pageUrl) => {
-      if (!webPanes.get(webPaneId)) return
+      const pane = webPanes.get(webPaneId)
+      if (!pane || readOnlyPane(pane) || isReadOnlyArtifactUrl(pageUrl, (id) => redlineArtifacts.isReadOnly(id))) return
       webTileRelay.broadcastPending(webPaneId, webPanePending.setPage(webPaneId, pageUrl))
     },
     onPageQuestions: (webPaneId, snapshot, pageUrl) => {
-      if (webPanes.get(webPaneId)) webTileRelay.broadcastQuestions(webPaneId, pageUrl, snapshot)
+      if (webPanes.get(webPaneId) && !readOnlyPane(webPanes.get(webPaneId))) webTileRelay.broadcastQuestions(webPaneId, pageUrl, snapshot)
     },
   })
   const webTileRelay = new WebTileRelay({
     engine: chromiumEngine,
     service: webPanes,
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id),
     pendingNotes: (webPaneId) => webPanePending.snapshot(webPaneId),
   })
   const agentChatRequests = new AgentChatRequests(() => broadcast(webPanesMessage()))
@@ -713,12 +721,14 @@ async function main(): Promise<void> {
   const boardLinkHarvest = new BoardLinkHarvest(boards, port)
   boardOptions.onRead = (targetId) => boardThumbWorker.enqueue(targetId)
 
-  const redlineArtifacts = new RedlineArtifactRegistry({ statePath: defaultRedlineArtifactStatePath(port), retainedIds: [...boards.artifactIds(), ...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? [])] })
+  const redlineArtifacts = new RedlineArtifactRegistry({ readOnlyRoot: defaultBoardSnapshotsPath(port), statePath: defaultRedlineArtifactStatePath(port), retainedIds: [...boards.artifactIds(), ...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? [])] })
   boardOptions.artifacts = redlineArtifacts
-  /** Keeps artifact registrations alive while a live, parked or closed tab points at them. */
+  /** The registrations inline reply embeds show; set once the embed resolver exists (below). */
+  let embedArtifactIds = (): readonly string[] => []
+  /** Keeps artifact registrations alive while a live, parked or closed tab, a board or a chat reply points at them. */
   const retainTabArtifacts = (): void => {
     boards.prune()
-    redlineArtifacts.retain([...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []), ...boards.artifactIds()])
+    redlineArtifacts.retain([...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []), ...boards.artifactIds(), ...embedArtifactIds()])
   }
   /**
    * Single funnel for web-pane changes: closes engine targets and tile
@@ -737,7 +747,7 @@ async function main(): Promise<void> {
     const streamable = new Set(
       webPanes
         .list()
-        .filter((pane) => pane.engine === 'chromium' && pane.status === 'open')
+        .filter((pane) => pane.engine === 'chromium' && pane.status === 'open' && !readOnlyPane(pane))
         .map((pane) => pane.id),
     )
     chromiumEngine.syncTiles(streamable)
@@ -1134,6 +1144,22 @@ async function main(): Promise<void> {
   const chatImages = new ChatImageStore(undefined, (message) => console.warn(`[chat-images] ${message}`))
   const replyResources = new ChatReplyResources(undefined, (message) => console.warn(`[chat-resources] ${message}`))
   const replyImages = new ChatReplyImages(chatImages, undefined, (message) => console.warn(`[chat-images] ${message}`))
+  // A new embed is retained as it registers; the shared retain set catches up shortly after, once per burst.
+  let embedRetainTimer: ReturnType<typeof setTimeout> | undefined
+  const replyEmbeds = new ChatReplyEmbeds({
+    artifacts: redlineArtifacts,
+    log: (message) => console.warn(`[chat-embeds] ${message}`),
+    onRetainedChange: () => {
+      if (embedRetainTimer) return
+      embedRetainTimer = setTimeout(() => {
+        embedRetainTimer = undefined
+        try { retainTabArtifacts() } catch (error) { console.warn('[chat-embeds] Could not retain embed registrations', error) }
+      }, 1000)
+      embedRetainTimer.unref?.()
+    },
+  })
+  embedArtifactIds = () => replyEmbeds.retainedIds()
+  const replyDiagrams = new ChatReplyDiagrams(chatImages, { log: (message) => console.warn(`[chat-diagrams] ${message}`) })
   // A turn can launch a background run and finish between two external-run polls, so report it as it happens.
   let noteChatBusy: ((paneId: string) => void) | undefined
   const modelCatalog = new ModelCatalog()
@@ -1142,8 +1168,29 @@ async function main(): Promise<void> {
     imagePath: (image) => chatImages.path(image.id),
     fingerprint: (model) => loginFingerprint(model),
   })
+  // One plan-limits reading per Claude login for all its chats (the endpoint is rate limited per account).
+  const claudePlanUsage = new ClaudePlanUsage({
+    logins: () => agentHosts.claudeLogins(),
+    deliver: (configDir, usage) => agentHosts.deliverPlanUsage(configDir, usage),
+    log: (message) => console.warn(`[commando] ${message}`),
+  })
+  claudePlanUsage.start()
+  const recordCreatedPullRequests = (paneId: string, refs: PanePrRef[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (!targetId) return
+    try { for (const ref of refs) boards.capturePr(targetId, ref, sessionBriefs.get(paneId)?.agentSession) }
+    catch (error) { boardOptions.onError(error) }
+    void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
+  }
+  const recordImpactedPullRequests = (paneId: string, reports: PrImpactReport[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (targetId) void prs.recordPaneImpacts(targetId, reports).then(() => prs.listPanePullRequests(targetId)).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
+  }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
+    planUsage: claudePlanUsage,
     currentHostBuild,
     paneExists,
     targetIdFor: (paneId) => paneForId(paneId)?.targetId,
@@ -1172,7 +1219,9 @@ async function main(): Promise<void> {
     log: (message) => console.log(message),
     handoffs: chatHandoffs,
     replyResources: (items, cwd) => replyResources.attach(items, cwd),
-    replyImages: (items, cwd) => replyImages.attach(items, cwd),
+    // HTML mock-ups and canvas boards use image syntax too, so they resolve with the images.
+    replyImages: async (items, cwd) => replyEmbeds.attach(await replyImages.attach(items, cwd), cwd),
+    replyDiagrams: (items, cwd, wait) => replyDiagrams.attach(items, cwd, wait),
     onHandoffsChange: () => publishChatHandoffs(),
   })
   const prAutofix = new PrAutofixWatcher(new PrAutofixStore(), {
@@ -1254,7 +1303,7 @@ async function main(): Promise<void> {
       return
     }
     if (answersAsk && isMainChatKey(message.paneId)) {
-      const brief = await sessionBriefs.answerAsk(message.paneId, answersAsk)
+      const brief = await sessionBriefs.answerAsks(message.paneId, typeof answersAsk === 'string' ? [answersAsk] : answersAsk)
       if (brief) void publishSessionBrief(brief)
     }
   }
@@ -2065,7 +2114,8 @@ async function main(): Promise<void> {
     paneTargetId: (paneId) => paneForId(paneId)?.targetId,
     screenshots: paneScreenshots,
     artifacts: redlineArtifacts,
-    openResourceTile: (paneId, url) => webPanesApi.open({ url: `http://127.0.0.1:${port}${url}`, anchor: paneId, engine: 'webkit' }, 'owner').pane.id,
+    onDeckReplaced: (artifactId) => canvasWatch.replaced(artifactId),
+    openResourceTile: (paneId, url, content, engine = 'webkit') => webPanesApi.open({ url: `http://127.0.0.1:${port}${url}`, anchor: paneId, ...(content ? { engine: 'webkit', content } : { engine }) }, 'owner').pane.id,
     setPaneMark: (targetId, input) => paneMarks.set(targetId, input),
     acknowledgePaneMark: (targetId) => paneMarks.acknowledge(targetId),
     clearPaneMark: (targetId) => paneMarks.remove(targetId),
@@ -2096,7 +2146,12 @@ async function main(): Promise<void> {
       await refreshSnapshot()
     },
   })
-  const providerUsage = new ProviderUsageService()
+  // The Island shows the default profile's Claude usage, from the same per-login reading.
+  const providerUsage = new ProviderUsageService({
+    readClaude: async () => claudePlanUsage.providerUsage(
+      defaultClaudeProfile(await agentProfilePreferences.claudeProfiles({ includeHidden: false }))?.configDir,
+    ),
+  })
   const pushDevices = new PushDeviceRegistry()
   await pushDevices.load().catch((error: unknown) => {
     console.error('[commando] failed to load persisted push devices', error)
@@ -2170,21 +2225,12 @@ async function main(): Promise<void> {
     paneExists,
     paneCommand: (paneId) => paneForId(paneId)?.command,
     onChange: publishAgentStatusChange,
-    onPullRequestsCreated: (paneId, refs) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) {
-        try { for (const ref of refs) boards.capturePr(targetId, ref, sessionBriefs.get(paneId)?.agentSession) }
-        catch (error) { boardOptions.onError(error) }
-      }
-      if (targetId) void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
-    },
-    onPullRequestsImpacted: (paneId, reports) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) void prs.recordPaneImpacts(targetId, reports).then(() => prs.listPanePullRequests(targetId)).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
-    },
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
     interactions,
     chatAsideSession: (paneId, sessionId) => agentHosts.isAsideSession(paneId, sessionId),
     chatOwnsPane: (paneId) => agentHosts.owns(paneId),
+    chatProvider: (paneId) => agentHosts.providerFor(paneId),
     verifyCursorAssociation: verifyCursorHookAssociation,
     cursorForeground: cursorForegroundIsCurrent,
   })
@@ -2296,6 +2342,7 @@ async function main(): Promise<void> {
     liveTargets: () => new Set(snapshot.panes.map((pane) => pane.targetId)),
     adopt: (closedId, liveId) => canvasThreads.reassign(closedId, liveId),
   }
+  boards.backfillClosedTabs()
   canvasPush = new CanvasPush({
     sending: agentPushes,
     repoRoot: fileURLToPath(new URL('../', import.meta.url)),
@@ -2397,13 +2444,25 @@ async function main(): Promise<void> {
     return status.agentSessionId ? (await chatConversations.find('claude', status.agentSessionId))?.configDir : undefined
   }
   const turnBriefs = new TurnBriefs({
-    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, port,
+    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, recordsPath: `${sessionBriefs.statePath}.turn-records.json`, port,
     commanderTarget: () => commander.state().targetId,
     configDir: async (id) => { const pane = paneForId(id); return pane ? commanderConfigDir(pane) : undefined },
     changed: (brief) => {
       broadcast({ type: 'turn_brief', brief })
       void commanderStalls.check().catch(commanderError)
     },
+    chatItems: (turn) => agentHosts.items(turn.status.paneId),
+    details: async (turn, { since, until, previousTurnId, items }) => {
+      // Tiles are read before the PR lookup yields, so the next turn's can't slip in.
+      const panes = webPanes.list()
+      return gatherTurnDetails({
+        status: turn.status, since, until, previousTurnId, items,
+        brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
+        prs: await prs.paneRecords(turn.targetId).catch(() => []),
+        webPanes: panes,
+      })
+    },
+    recordChanged: (record) => broadcast({ type: 'turn_record', record }),
   })
   await turnBriefs.load()
   const commanderStalls: CommanderStalls = new CommanderStalls({
@@ -2565,6 +2624,9 @@ async function main(): Promise<void> {
   })
   setTimeout(() => { void chatMessageIndex.triggerSync() }, 6_000).unref()
   const webPanesApi = new WebPanesApi({
+    restoreSnapshot: (id, destination) => boards.restoreSnapshot(id, destination),
+    onRestored: (pane) => invalidateRestoredWebPane(chromiumEngine, webTileRelay, pane),
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id),
     service: webPanes,
     guides,
     feedback: webPaneFeedback,
@@ -2620,25 +2682,26 @@ async function main(): Promise<void> {
     cdpInfo: (webPaneId) => {
       const pane = webPanes.get(webPaneId)
       if (!pane) return Promise.reject(new Error('Web pane does not exist'))
+      if (readOnlyPane(pane)) return Promise.reject(new WebPaneError(409, 'Saved copies cannot expose CDP'))
       chromiumEngine.updatePendingSnapshot(webPaneId, webPanePending.snapshot(webPaneId))
       return chromiumEngine.cdpInfo(webPaneId, pane.url)
     },
     onConfirmed: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       chromiumEngine.updatePendingSnapshot(pane.id, webPanePending.snapshot(pane.id))
       void chromiumEngine.navigate(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile navigation after confirm failed', error)
       })
     },
     onReopen: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       chromiumEngine.updatePendingSnapshot(pane.id, webPanePending.snapshot(pane.id))
       void chromiumEngine.navigate(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile navigation after reopen failed', error)
       })
     },
     onReload: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       void chromiumEngine.reload(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile reload failed', error)
       })
@@ -2661,6 +2724,7 @@ async function main(): Promise<void> {
   canvasWatch.sync(webPanes.list())
   canvasThreads.retain(new Set([...webPanes.list().map((pane) => pane.id), ...webPanes.retainedIds()]))
   const redlineApi = new RedlineApi({
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id) || webPanes.list().some((pane) => isReadOnlyWebPane(pane) && pane.content?.kind !== 'simulator' && pane.content?.artifactId === id),
     agentToken: agentHookToken,
     ownerAuthorized: (request, url) => requestIsAuthorized(request, url),
     artifacts: redlineArtifacts,
@@ -3248,6 +3312,7 @@ async function main(): Promise<void> {
     void queueBriefPublication(async () => {
       send(client, { type: 'session_brief_snapshot', briefs: await clientSessionBriefs() })
       send(client, { type: 'turn_brief_snapshot', briefs: turnBriefs.values() })
+      send(client, { type: 'turn_record_snapshot', records: turnBriefs.recordsFor(snapshot.panes.map((pane) => pane.targetId)) })
       send(client, { type: 'commander_relay_snapshot', relays: commanderRelays.values() })
       send(client, { type: 'commander_state', state: commander.state() })
     })
@@ -3681,6 +3746,7 @@ async function main(): Promise<void> {
     for (const socket of agentHostWebSocketServer.clients) socket.terminate()
     companion?.close()
     boardChanges.stop()
+    claudePlanUsage.stop()
     boardThumbWorker.stop()
     turnBriefs.stop()
     commanderRelays.stop()
