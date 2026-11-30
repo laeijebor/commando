@@ -97,6 +97,8 @@ export function useOptimisticSend<T>(settledFor: (text: string) => boolean) {
       const id = onAnswer?.(text)
       setSent({ value, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
     },
+    /** Forgets the send, once the transcript holds it. */
+    clear: () => setSent(undefined),
   }
 }
 

@@ -29,7 +29,7 @@ function timeline(items: ChatItem[], onUiAnswer?: (text: string) => string | voi
   return <ChatTimeline items={items} cwd="/work" working={false} {...(onUiAnswer ? { onUiAnswer } : {})} {...(queuedAnswers ? { queuedAnswers } : {})} />
 }
 const block = () => screen.getByRole('figure', { name: 'Architecture' })
-const pinAt = (x: number, y: number) => fireEvent.click(screen.getByRole('button', { name: 'Pin a comment on Architecture' }), { clientX: x, clientY: y, detail: 1 })
+const pinAt = (x: number, y: number, on = 'Architecture') => fireEvent.click(screen.getByRole('button', { name: `Pin a comment on ${on}` }), { clientX: x, clientY: y, detail: 1 })
 const note = (text: string) => {
   const field = screen.getByRole('textbox', { name: 'Comment' })
   fireEvent.change(field, { target: { value: text } })
@@ -218,5 +218,44 @@ describe('text a page reports under a pin', () => {
     expect(screen.queryByText('Connect')).toBeNull()
     fireEvent.keyDown(note('Plain'), { key: 'Enter', metaKey: true })
     expect(send).toHaveBeenLastCalledWith('Comments on A.html (m/A.html):\n1. (at 10% across, 10% down) Plain')
+  })
+})
+
+describe('pins just sent', () => {
+  function Board({ frame }: { frame: string }) {
+    const review = useInlineReview({ name: `Board › ${frame}`, source: `.canvas/b/${frame}.html` })
+    return (
+      <span style={{ position: 'relative' }}>
+        {review.actions.map((action) => <button key={action.key} type="button" onClick={action.onSelect}>{action.label}</button>)}
+        <ReviewLayer review={review} label={frame} />
+      </span>
+    )
+  }
+  const view = (send: (text: string) => string | void, frame: string, messages: string[] = []) => (
+    <CommandoUiActionsContext value={{ onAnswer: send, positions: { replyOrder: new Map([['a', 0]]), userMessages: messages.map((text, index) => ({ text, order: index + 1 })) }, queued: [], refused: [] }}>
+      <CommandoUiReplyContext value={{ itemId: 'a', answerable: true }}><Board frame={frame} /></CommandoUiReplyContext>
+    </CommandoUiActionsContext>
+  )
+
+  it('show only on the target they were sent for, and give way to the transcript', () => {
+    const send = vi.fn((_text: string) => 'r1')
+    const { rerender } = render(view(send, 'A'))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on this' }))
+    pinAt(40, 20, 'A')
+    fireEvent.keyDown(note('On frame A'), { key: 'Enter', metaKey: true })
+    expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(1)
+
+    // Another frame of the same board shows none of them; back on A they are there.
+    rerender(view(send, 'B'))
+    expect(screen.queryAllByTestId('chat-review-sent-pin')).toHaveLength(0)
+    rerender(view(send, 'A'))
+    expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(1)
+
+    // Settled from the transcript, the optimistic copy is dropped: the message alone decides.
+    const message = send.mock.calls[0][0]
+    rerender(view(send, 'A', [message]))
+    expect(screen.getAllByTestId('chat-review-sent-pin')).toHaveLength(1)
+    rerender(view(send, 'A'))
+    expect(screen.queryAllByTestId('chat-review-sent-pin')).toHaveLength(0)
   })
 })
