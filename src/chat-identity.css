@@ -1,0 +1,18 @@
+.chat-identity { min-width: 0; height: 20px; flex: 0 1 auto; display: inline-flex; overflow: hidden; border: 1px solid var(--border-mid); border-radius: 6px; font-size: 10px; line-height: 18px; white-space: nowrap; }
+.chat-identity-who { min-width: 0; padding: 0 7px; overflow: hidden; color: var(--text-soft); text-overflow: ellipsis; }
+.chat-identity-where { min-width: 0; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-left: 1px solid var(--border-mid); color: var(--muted); }
+.chat-identity-where span { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.chat-identity-where svg { width: 10px; height: 10px; flex: 0 0 auto; }
+/* Anywhere but this Mac is filled in, so it can't be missed. */
+.chat-identity-where:is(.is-host, .is-cloud) { color: var(--accent-ink); font-weight: 700; }
+.chat-identity-where.is-host { background: var(--amber); }
+.chat-identity-where.is-cloud { background: var(--cyan); }
+.pane-head.is-remote-host { box-shadow: inset 3px 0 var(--amber); }
+.pane-head.is-remote-cloud { box-shadow: inset 3px 0 var(--cyan); }
+/* Narrow panes keep the location: the agent goes first, then this Mac's name. */
+@container (max-width: 480px) { .chat-identity-who { display: none; } .chat-identity-where { border-left: 0; } }
+@container (max-width: 360px) { .chat-identity-where.is-local span { display: none; } .chat-identity-where span { max-width: 72px; } }
+
+.session-location { display: inline-flex; align-items: center; padding: 0 3px; }
+.session-location.is-host { color: var(--amber); }
+.session-location.is-cloud { color: var(--cyan); }

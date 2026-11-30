@@ -124,6 +124,26 @@ describe('SessionTree', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open IDE' }))
     expect(onOpenIde).toHaveBeenLastCalledWith('$2')
   })
+  it('marks only the sessions whose chat runs away from this Mac', () => {
+    const sessions = [
+      { id: '$1', name: 'cloud-work', attached: true, activeWindowId: '@1', windowIds: ['@1'] },
+      { id: '$2', name: 'local-work', attached: false, activeWindowId: '@1', windowIds: ['@1'] },
+    ]
+    const props = {
+      token: 'token', sessions, panes: [pane('%1', 0, 'Cloud'), { ...pane('%2', 0, 'Local'), sessionId: '$2' }],
+      displayedPaneIds: [], statuses: {}, selectedSessionId: null,
+      onSelectSession: vi.fn(), onSelectPane: vi.fn(), onSessionsChanged: vi.fn(), onPreferencesChanged: vi.fn(),
+    }
+    const { rerender } = render(<SessionTree {...props} cloudPaneIds={new Set(['%1'])} />)
+    expect(screen.getByRole('img', { name: 'cloud-work runs on Cursor Cloud' })).toHaveClass('session-location', 'is-cloud')
+    expect(screen.queryByRole('img', { name: /^local-work runs on/ })).toBeNull()
+
+    // On another Mac every session is remote; a cloud chat there still reads as cloud.
+    rerender(<SessionTree {...props} cloudPaneIds={new Set(['%1'])} remoteHostName="Studio" />)
+    expect(screen.getByRole('img', { name: 'cloud-work runs on Cursor Cloud' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'local-work runs on Studio' })).toHaveClass('is-host')
+  })
+
   it('keeps the selected session to a single row with a muted PR glyph', async () => {
     const open: PanePrSummary = {
       repo: 'acme/app', number: 12, title: 'Ship the feature', url: 'https://github.com/acme/app/pull/12',
