@@ -1,5 +1,6 @@
 import type { SessionCreation } from './tmux-create.js'
 import type { CommanderRelay, CommanderState, TurnBrief } from './commander.js'
+import type { TurnRecord } from './turn-recap.js'
 import type { DiffFilters } from './diff-filters.js'
 import type { AgentChatRequest } from './agent-chats.js'
 import type { ExternalAgentRun, ChatAsideAction, ChatAsideRecord, ChatAsideResult, ChatAnswer, ChatCommand, ChatFileSearchResult, ChatHandoffInfo, ChatImageRef, ChatItem, ChatQueueAction, ChatSendOptions, ChatSessionInfo, ChatSettingsChange, ChatState, ChatSubagentTranscript, ChatSwitchAction, ChatTaskAction } from './agent-chat.js'
@@ -871,6 +872,10 @@ export type ServerMessage =
   | { type: 'turn_brief'; brief: TurnBrief }
   /** Commander: every current turn brief, sent on connect. */
   | { type: 'turn_brief_snapshot'; briefs: TurnBrief[] }
+  /** Turn recap: one finished turn added to its pane's history, or its outcome revised. */
+  | { type: 'turn_record'; record: TurnRecord }
+  /** Turn recap: the turn histories of the live panes, sent on connect. */
+  | { type: 'turn_record_snapshot'; records: TurnRecord[] }
   /** Commander: one relay created or changed status. */
   | { type: 'commander_relay'; relay: CommanderRelay }
   /** Commander: recent relays (newest first, bounded), sent on connect. */

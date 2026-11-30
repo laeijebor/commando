@@ -403,3 +403,40 @@
 .commando-chat .chat-quick-question { padding: 0 12px; color: var(--muted); }
 .commando-chat .chat-quick-answer { padding: 8px 12px; max-height: 30vh; overflow: auto; }
 .commando-chat .chat-quick-aside input { flex: 1; min-width: 0; background: transparent; padding: 6px; color: var(--text); }
+
+/* Turn card: a finished turn's outcome and chips, after its last reply (TurnCard.tsx). */
+.commando-chat .chat-turn-card { margin: -4px 0 14px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow-anchor: none; }
+.commando-chat .chat-turn-card.is-expandable { cursor: pointer; }
+.commando-chat .chat-turn-card.is-expandable:hover { border-color: var(--border-mid); }
+.commando-chat .chat-turn-card-head { display: flex; width: 100%; align-items: flex-start; gap: 8px; text-align: left; cursor: inherit; }
+.commando-chat .chat-turn-card-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--green); }
+.commando-chat .chat-turn-card.is-needs_you .chat-turn-card-dot { background: var(--amber); }
+.commando-chat .chat-turn-card.is-stalled .chat-turn-card-dot { background: var(--red); }
+.commando-chat .chat-turn-card-outcome { flex: 1; min-width: 0; color: var(--text); font-size: 13px; font-weight: 500; line-height: 19px; overflow-wrap: anywhere; }
+.commando-chat .chat-turn-card-meta { flex: none; color: var(--muted); font: 11px/19px var(--mono); white-space: nowrap; }
+.commando-chat .chat-turn-card-chevron { flex: none; width: 13px; height: 13px; margin-top: 3px; color: var(--muted-dim); transition: transform 120ms; }
+.commando-chat .chat-turn-card.is-open .chat-turn-card-chevron { transform: rotate(90deg); }
+.commando-chat .chat-turn-card .turn-recap-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0 0 15px; }
+.commando-chat .chat-turn-card .turn-recap-chip {
+  display: inline-flex; max-width: 100%; height: 22px; align-items: center; gap: 5px; overflow: hidden; padding: 0 7px;
+  border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-raised); color: var(--text-soft);
+  font-size: 11.5px; line-height: 1; text-overflow: ellipsis; white-space: nowrap;
+}
+.commando-chat .chat-turn-card .turn-recap-chip svg { width: 12px; height: 12px; flex: none; }
+.commando-chat .chat-turn-card button.turn-recap-chip { cursor: pointer; }
+.commando-chat .chat-turn-card button.turn-recap-chip:hover, .commando-chat .chat-turn-card button.turn-recap-chip:focus-visible { border-color: var(--border-strong); color: var(--text); }
+.commando-chat .chat-turn-card .turn-recap-chip ins, .commando-chat .chat-turn-card-file ins { color: var(--green); font-family: var(--mono); font-size: 11px; text-decoration: none; }
+.commando-chat .chat-turn-card .turn-recap-chip del, .commando-chat .chat-turn-card-file del { color: var(--red); font-family: var(--mono); font-size: 11px; text-decoration: none; }
+.commando-chat .chat-turn-card .turn-recap-chip.is-pr svg { color: var(--accent); }
+.commando-chat .chat-turn-card .turn-recap-chip.is-merged svg { color: var(--purple); }
+.commando-chat .chat-turn-card .turn-recap-chip.is-passed { color: var(--green); }
+.commando-chat .chat-turn-card .turn-recap-chip.is-failed { color: var(--red); }
+.commando-chat .chat-turn-card .turn-recap-chip.is-screenshots svg { color: var(--cyan); }
+.commando-chat .chat-turn-card .turn-recap-chip.is-ask { border-color: color-mix(in srgb, var(--amber) 40%, var(--border)); color: var(--amber); }
+.commando-chat .chat-turn-card-files { margin: 8px 0 0 15px; padding-top: 6px; border-top: 1px solid var(--border); cursor: default; }
+.commando-chat .chat-turn-card-files .turn-recap-chips { margin: 0 0 6px; }
+.commando-chat .chat-turn-card-files ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.commando-chat .chat-turn-card-file { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 12px; line-height: 20px; }
+.commando-chat .chat-turn-card-file .chat-resource-inline { min-width: 0; flex: 0 1 auto; }
+.commando-chat .chat-turn-card-more { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.commando-chat .chat-turn-card-path { min-width: 0; overflow: hidden; color: var(--text-soft); font: 12px/1.3 var(--mono); text-overflow: ellipsis; white-space: nowrap; }

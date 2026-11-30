@@ -36,6 +36,8 @@ import { chatParent, parentLabel, stripTaskPreamble, type LineageSnapshot } from
 import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
+import type { TurnRecord } from '../../shared/turn-recap'
+import { conversationRecords } from './turnCards'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
@@ -332,7 +334,12 @@ function ChatColumn({
   onRemoveReportReference,
   onReportsSent,
   onOpenReport,
+  turnRecords,
+  turnCardActions,
 }: {
+  /** This pane's finished-turn records, shown as a card after each turn. */
+  turnRecords?: readonly TurnRecord[]
+  turnCardActions?: Parameters<typeof ChatTimeline>[0]['turnCardActions']
   onAsideFromHere?: (item: ChatItem) => void
   asideMarkers?: Parameters<typeof ChatTimeline>[0]['asideMarkers']
   onQuickAside?: (text?: string, images?: ChatImageRef[]) => Promise<boolean>
@@ -415,6 +422,8 @@ function ChatColumn({
   const requests = useMemo(() => pendingRequests(chat.items), [chat.items])
   const todos = useMemo(() => latestTodos(chat.items), [chat.items])
   const working = chat.session.status === 'running'
+  // Each conversation keeps its own turns, as in Details.
+  const currentTurnRecords = useMemo(() => conversationRecords(turnRecords, chat.session), [turnRecords, chat.session.provider, chat.session.sessionId])
   const turnFlow = hostTakesTurnFlow(chat.session) && Boolean(flow)
   // The pane shows main or one subagent (by its Agent call's id).
   const [viewing, setViewing] = useState<string | undefined>()
@@ -685,6 +694,8 @@ function ChatColumn({
           {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
           {...(focusMessage ? { focusMessage } : {})}
           {...(onFocusMessageHandled ? { onFocusMessageHandled } : {})}
+          {...(currentTurnRecords ? { turnRecords: currentTurnRecords } : {})}
+          {...(turnCardActions ? { turnCardActions } : {})}
         />
       )}
       {commander?.state.paneId && commander.state.paneId === paneId ? (
