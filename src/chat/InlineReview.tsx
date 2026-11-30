@@ -226,7 +226,7 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
           role="dialog" aria-label={`Comment ${drafts.indexOf(open) + 1}`}>
           {/* What the page says is under the pin: shown, and sent marked as the page's label, never as the user's words. */}
           {open.near ? (
-            <span className="chat-review-near" title="Reported by the page under this pin; sent as the element's label">
+            <span className="chat-review-near" title={`Reported by the page under this pin; sent as the element's label: ${open.near}`}>
               <span>Near the element labelled “<b>{open.near}</b>”</span>
               <button type="button" aria-label="Don't mention the element" onClick={() => dropNear(open.id)}><X aria-hidden="true" /></button>
             </span>
