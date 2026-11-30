@@ -50,8 +50,8 @@ title and slide count; a deck alone in a list still earns the card.
 
 A backticked path that does not exist stays plain code. A link to a missing path
 renders as a struck-through "not found" chip, so do not guess paths. Links to URLs are
-clickable too; write them bare or as `[Preview](http://127.0.0.1:4330/page)`,
-not in backticks.
+clickable too, whether written bare, as `[Preview](http://127.0.0.1:4330/page)`,
+or in backticks.
 
 ### PR and Linear links
 
