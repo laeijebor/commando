@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PaneMark } from '../shared/protocol'
-import { compactAge, isQuiet, paneAttention, QUIET_AFTER_MS, sessionAttention, sessionIndicator } from './sessionIndicator'
+import { compactAge, isQuiet, paneAttention, QUIET_AFTER_MS, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
 
 const status = (paneId: string, value: AgentStatus['status'], extra: Partial<AgentStatus> = {}): AgentStatus => ({
   paneId, provider: 'claude', status: value, summary: '', source: 'hook', confidence: 'high', reason: '', updatedAt: 1, ...extra,
@@ -48,6 +48,16 @@ describe('sessionIndicator', () => {
       .toEqual({ kind: 'status', paneId: '%2', status: 'review' })
     expect(sessionIndicator(panes, { '%2': ended('%2', 10) }, {}, { '%2': 10 }))
       .toEqual({ kind: 'status', paneId: '%2', status: 'idle' })
+  })
+
+  it('shows open asks over routine states and marks, below a blocked or failed agent', () => {
+    expect(sessionIndicator(panes, { '%1': status('%1', 'working'), '%2': ended('%2', 10) }, { t1: mark('t1', 3) }, {}, { '%3': 2 }))
+      .toEqual({ kind: 'asks', paneId: '%3', count: 2 })
+    expect(sessionIndicator(panes, { '%1': status('%1', 'needs_input') }, {}, {}, { '%2': 1 }))
+      .toEqual({ kind: 'status', paneId: '%1', status: 'needs_input' })
+    expect(sessionIndicator(panes, { '%1': status('%1', 'failed') }, {}, {}, { '%2': 1 }))
+      .toEqual({ kind: 'status', paneId: '%1', status: 'failed' })
+    expect(sessionIndicatorClass({ kind: 'asks', paneId: '%3', count: 2 })).toBe('session-indicator asks')
   })
 
   it('shows finished only when every agent in the session finished', () => {
@@ -105,6 +115,9 @@ describe('sessionAttention', () => {
     for (const attention of ['needs_input', 'failed', 'review', 'working'] as const) {
       expect(isQuiet({ attention, lastActivityAt: now - 5 * day }, now)).toBe(false)
     }
+    // Questions waiting on you keep it at full strength too.
+    expect(isQuiet({ attention: 'idle', lastActivityAt: now - 5 * day, asks: 1 }, now)).toBe(false)
+    expect(sessionAttention(panes, {}, {}, {}, { '%1': 1, '%3': 2 }).asks).toBe(3)
   })
 
   it('formats compact ages', () => {
