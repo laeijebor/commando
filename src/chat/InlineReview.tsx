@@ -60,6 +60,8 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   const [editing, setEditing] = useState<number | null>(null)
   const [showSent, setShowSent] = useState(true)
   const nextId = useRef(1)
+  /** The pin whose hit test may still answer: the one just placed, until its composer closes. */
+  const awaitingHit = useRef<number | null>(null)
   const available = Boolean(target && onAnswer && answerable)
 
   const groups = useMemo(() => {
@@ -74,6 +76,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   // list is kept when there is nothing to drop, so an idle block doesn't re-render.
   useEffect(() => {
     if (active) return
+    awaitingHit.current = null
     setDrafts((current) => current.length ? [] : current)
     setEditing(null)
   }, [active])
@@ -89,6 +92,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
 
   /** Closes the open note; a pin left without one goes. */
   const closeNote = () => {
+    awaitingHit.current = null
     setDrafts((current) => current.filter((draft) => draft.id !== editing || draft.note.trim()))
     setEditing(null)
   }
@@ -97,8 +101,11 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     const pin = nextId.current++
     setDrafts((current) => [...current.filter((draft) => draft.id !== editing || draft.note.trim()), { id: pin, x, y, note: '' }])
     setEditing(pin)
+    awaitingHit.current = pin
     locate?.(x, y).then((near) => {
-      if (near) setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, near } : draft))
+      // Only while this pin's composer is still open from placing it, where the chip shows; a late answer could
+      // otherwise add page text to a saved note that is then sent unseen.
+      if (near && awaitingHit.current === pin) setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, near } : draft))
     }, () => {})
   }
   const sendAll = () => {
@@ -149,10 +156,11 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     /** Starts comment mode, for a block that opens a view first (a canvas board maximises a frame). */
     start,
     cancel,
-    layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, handleKey, edit: setEditing,
+    layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, handleKey,
+      edit: (pin: number) => { if (pin !== awaitingHit.current) awaitingHit.current = null; setEditing(pin) },
       setNote: (pin: number, note: string) => setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, note: note.slice(0, REVIEW_LIMITS.note) } : draft)),
       dropNear: (pin: number) => setDrafts((current) => current.map((draft) => draft.id === pin ? { x: draft.x, y: draft.y, note: draft.note, id: draft.id } : draft)),
-      remove: (pin: number) => { setDrafts((current) => current.filter((draft) => draft.id !== pin)); setEditing(null) } },
+      remove: (pin: number) => { awaitingHit.current = null; setDrafts((current) => current.filter((draft) => draft.id !== pin)); setEditing(null) } },
   }
 }
 

@@ -8,7 +8,7 @@ import { formatReviewMessage } from '../../shared/chat-inline-review'
 import { ChatComposer, type ChatInputServices } from './ChatComposer'
 import { ChatTimeline } from './ChatTimeline'
 import { CommandoUiActionsContext, CommandoUiReplyContext } from './CommandoUiBlock'
-import { ReviewLayer, useInlineReview } from './InlineReview'
+import { ReviewLayer, useInlineReview, type ReviewLocate } from './InlineReview'
 
 const host = vi.hoisted(() => ({ local: true }))
 vi.mock('../HostContext', () => ({ useHost: () => host }))
@@ -190,8 +190,8 @@ describe('inline review alongside the rest of the chat', () => {
 })
 
 describe('text a page reports under a pin', () => {
-  function Harness() {
-    const review = useInlineReview({ name: 'A.html', source: 'm/A.html' }, async () => 'Connect')
+  function Harness({ locate = async () => 'Connect' }: { locate?: ReviewLocate }) {
+    const review = useInlineReview({ name: 'A.html', source: 'm/A.html' }, locate)
     return (
       <span style={{ position: 'relative' }}>
         {review.actions.map((action) => <button key={action.key} type="button" onClick={action.onSelect}>{action.label}</button>)}
@@ -218,6 +218,31 @@ describe('text a page reports under a pin', () => {
     expect(screen.queryByText('Connect')).toBeNull()
     fireEvent.keyDown(note('Plain'), { key: 'Enter', metaKey: true })
     expect(send).toHaveBeenLastCalledWith('Comments on A.html (m/A.html):\n1. (at 10% across, 10% down) Plain')
+  })
+
+  it('drops an answer that comes after the note was saved, so nothing is sent unseen', async () => {
+    const send = vi.fn((_text: string) => 'r1')
+    const answers: ((text: string) => void)[] = []
+    const locate: ReviewLocate = () => new Promise((resolve) => { answers.push(resolve) })
+    render(<CommandoUiActionsContext value={actions(send)}><CommandoUiReplyContext value={{ itemId: 'a', answerable: true }}><Harness locate={locate} /></CommandoUiReplyContext></CommandoUiActionsContext>)
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on this' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a comment on A' }), { clientX: 40, clientY: 20, detail: 1 })
+    fireEvent.keyDown(note('Saved early'), { key: 'Enter' })
+    // The second pin's answer arrives while its composer is open, so it shows.
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a comment on A' }), { clientX: 200, clientY: 100, detail: 1 })
+    await act(async () => { answers[1]('Shown label') })
+    expect(screen.getByRole('dialog', { name: 'Comment 2' })).toHaveTextContent('Near the element labelled “Shown label”')
+    // The first pin's answer comes late, even while it is open again for editing: it is dropped.
+    fireEvent.keyDown(note('Seen'), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment 1: Saved early' }))
+    await act(async () => { answers[0]('Late label') })
+    expect(screen.getByRole('dialog', { name: 'Comment 1' })).not.toHaveTextContent('Late label')
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Comment' }), { key: 'Enter', metaKey: true })
+    expect(send).toHaveBeenLastCalledWith([
+      'Comments on A.html (m/A.html):',
+      '1. (at 10% across, 10% down) Saved early',
+      '2. (at 50% across, 50% down, near the element labelled "Shown label") Seen',
+    ].join('\n'))
   })
 })
 
