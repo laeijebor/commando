@@ -2444,12 +2444,16 @@ async function main(): Promise<void> {
       void commanderStalls.check().catch(commanderError)
     },
     chatItems: (turn) => agentHosts.items(turn.status.paneId),
-    details: async (turn, { since, until, previousTurnId, items }) => gatherTurnDetails({
-      status: turn.status, since, until, previousTurnId, items,
-      brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
-      prs: await prs.paneRecords(turn.targetId).catch(() => []),
-      webPanes: webPanes.list(),
-    }),
+    details: async (turn, { since, until, previousTurnId, items }) => {
+      // Tiles are read before the PR lookup yields, so the next turn's can't slip in.
+      const panes = webPanes.list()
+      return gatherTurnDetails({
+        status: turn.status, since, until, previousTurnId, items,
+        brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
+        prs: await prs.paneRecords(turn.targetId).catch(() => []),
+        webPanes: panes,
+      })
+    },
     recordChanged: (record) => broadcast({ type: 'turn_record', record }),
   })
   await turnBriefs.load()

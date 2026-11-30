@@ -8,7 +8,7 @@ import {
   type TurnRecord, type TurnRecordDetails,
 } from '../shared/turn-recap.js'
 import type { ChatItem } from '../shared/agent-chat.js'
-import { chatTurnId } from './turn-recap-details.js'
+import { chatTurnId, stableChatTurnId } from './turn-recap-details.js'
 import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn } from './model-print.js'
 
 /**
@@ -155,7 +155,8 @@ export class TurnBriefs {
     // Everything that bounds the record is read now: gathering is async, and the next turn may already be running.
     const items = turn.chat ? this.options.chatItems?.(turn)?.slice() : undefined
     const turnId = chatTurnId(turn.status.provider, items, endedAt)
-    const previousTurnId = this.turnIds.has(targetId) ? this.turnIds.get(targetId) : this.records.get(targetId)?.[0]?.turnId
+    // After a restart the previous id comes from disk, where an older daemon may have kept one a resume doesn't keep.
+    const previousTurnId = this.turnIds.has(targetId) ? this.turnIds.get(targetId) : stableChatTurnId(turn.status.provider, this.records.get(targetId)?.[0]?.turnId)
     this.turnIds.set(targetId, turnId)
     this.startedAt.delete(targetId)
     this.endedAt.set(targetId, endedAt)
