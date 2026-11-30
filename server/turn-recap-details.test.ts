@@ -32,9 +32,34 @@ describe('gatherTurnDetails', () => {
       item({ kind: 'command', toolUseId: 'e', command: 'npm test' }, 65),
     ]
     expect(gatherTurnDetails({ since: 50, status: status(), items })).toEqual({
-      prompt: 'Make the cards wrap', tools: 4,
+      prompt: 'Make the cards wrap', tools: 4, turnId: 't',
       files: { count: 1, additions: 6, deletions: 1, paths: [{ path: 'src/card.tsx', additions: 6, deletions: 1 }] },
     })
+  })
+  it('finds a chat turn by the previous record\'s turn id after a resume rebuilt every time', () => {
+    // The resumed host stamped the whole history at 500, after the previous record ended at 100.
+    const rebuilt = (fields: Record<string, unknown>, turnId: string, id: string) => ({ ...item(fields, 500), id, turnId } as ChatItem)
+    const items = [
+      rebuilt({ kind: 'user_message', text: 'Old question' }, 'turn-1', 'u1'),
+      rebuilt({ kind: 'file_change', toolUseId: 'x', toolName: 'Edit', path: 'old.ts', additions: 9, deletions: 9 }, 'turn-1', 'f1'),
+      rebuilt({ kind: 'user_message', text: 'Make the cards wrap' }, 'turn-2', 'u2'),
+      rebuilt({ kind: 'file_change', toolUseId: 'a', toolName: 'Edit', path: 'src/card.tsx', additions: 4, deletions: 1 }, 'turn-2', 'f2'),
+    ]
+    expect(gatherTurnDetails({ since: 100, previousTurnId: 'turn-1', status: status(), items })).toEqual({
+      prompt: 'Make the cards wrap', tools: 1, turnId: 'turn-2',
+      files: { count: 1, additions: 4, deletions: 1, paths: [{ path: 'src/card.tsx', additions: 4, deletions: 1 }] },
+    })
+    // Without the previous turn's id, times are all there is, and the history counts again.
+    expect(gatherTurnDetails({ since: 100, status: status(), items }).files?.count).toBe(2)
+  })
+  it('takes only the new work when it resumed inside the previous record\'s turn', () => {
+    const items = [
+      { ...item({ kind: 'user_message', text: 'Run the slow suite' }, 10), turnId: 'turn-1' },
+      { ...item({ kind: 'command', toolUseId: 'a', command: 'npm run slow &' }, 20), turnId: 'turn-1' },
+      // The background job woke the agent after the previous record ended at 30.
+      { ...item({ kind: 'command', toolUseId: 'b', command: 'cat slow.log' }, 40), turnId: 'turn-1' },
+    ] as ChatItem[]
+    expect(gatherTurnDetails({ since: 30, previousTurnId: 'turn-1', status: status(), items })).toEqual({ tools: 1, turnId: 'turn-1' })
   })
   it('keeps the PRs, agent tiles, screenshots and asks of this turn only', () => {
     const details = gatherTurnDetails({

@@ -12,13 +12,17 @@ type Sources = {
   webPanes?: readonly WebPane[]
   /** Anything at or before this belongs to an earlier turn. */
   since: number | undefined
+  /** The chat turn the previous record ended in; chat items after it are this turn's, whatever their times. */
+  previousTurnId?: string | undefined
 }
 
 /** What a finished turn touched, from the state the daemon already holds when it ends. */
-export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [], since }: Sources): TurnRecordDetails {
+export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [], since, previousTurnId }: Sources): TurnRecordDetails {
   const inTurn = (at: number | undefined) => at !== undefined && (since === undefined || at > since)
   const paneId = status.paneId
-  const own = (items ?? []).filter((item) => !item.parentToolUseId && inTurn(item.createdAt))
+  const main = (items ?? []).filter((item) => !item.parentToolUseId)
+  const own = ownChatItems(main, inTurn, previousTurnId)
+  const turnId = main.at(-1)?.turnId
   const prompt = [...own].reverse().find((item) => item.kind === 'user_message')
   const byPath = new Map<string, TurnRecordFile>()
   for (const item of own) {
@@ -53,7 +57,22 @@ export function gatherTurnDetails({ status, items, brief, prs = [], webPanes = [
     ...(tiles.length ? { tiles } : {}),
     ...(screenshots.length ? { screenshots } : {}),
     ...(asks.length ? { asks } : {}),
+    ...(turnId ? { turnId } : {}),
   }
+}
+
+/**
+ * A resumed host rebuilds its history with fresh `createdAt`s, so a chat turn's items are
+ * found by turn where the previous record names one: everything after that turn's last item.
+ * Work that resumed inside that same turn (a background wakeup, no new message) falls back to
+ * times; so does a previous turn that has left the item window, or one recorded without an id.
+ */
+function ownChatItems(main: readonly ChatItem[], inTurn: (at: number) => boolean, previousTurnId: string | undefined): ChatItem[] {
+  let boundary = -1
+  if (previousTurnId) for (let index = main.length - 1; index >= 0; index--) if (main[index]!.turnId === previousTurnId) { boundary = index; break }
+  if (boundary < 0) return main.filter((item) => inTurn(item.createdAt))
+  const after = main.slice(boundary + 1)
+  return after.length ? after : main.filter((item) => item.turnId === previousTurnId && inTurn(item.createdAt))
 }
 
 function sum(files: readonly TurnRecordFile[], key: 'additions' | 'deletions'): number {

@@ -18,7 +18,7 @@ type Options = {
   recordsWriteDelayMs?: number
   changed: (brief: TurnBrief) => void; env?: NodeJS.ProcessEnv; now?: () => number
   /** What a finished turn touched since `since` (the previous turn's end, else when this one started). */
-  details?: (turn: Turn, since: number | undefined) => TurnRecordDetails | Promise<TurnRecordDetails>
+  details?: (turn: Turn, since: number | undefined, previousTurnId: string | undefined) => TurnRecordDetails | Promise<TurnRecordDetails>
   recordChanged?: (record: TurnRecord) => void
   spawn?: ModelPrintSpawn; resolveExecutable?: typeof resolveModelExecutable
   configDir?: (paneId: string) => Promise<string | undefined>
@@ -141,6 +141,7 @@ export class TurnBriefs {
     const { targetId, endedAt, turnKey } = brief
     const startedAt = this.startedAt.get(targetId)
     const since = this.endedAt.get(targetId) ?? this.records.get(targetId)?.[0]?.endedAt ?? startedAt
+    const previous = this.recording
     this.startedAt.delete(targetId)
     this.endedAt.set(targetId, endedAt)
     // A chat's details name the full message; a terminal hook only has the intent line.
@@ -148,7 +149,11 @@ export class TurnBriefs {
     const agentSession = turnAgentSession(turn.status.provider, turn.status.agentSessionId)
     const task = (async () => {
       let details: TurnRecordDetails = {}
-      try { details = await this.options.details?.(turn, since) ?? {} }
+      // A chat's previous turn, by id, bounds this one even after the host rebuilt its history;
+      // it is known once the previous record is in.
+      await previous
+      const previousTurnId = this.records.get(targetId)?.[0]?.turnId
+      try { details = await this.options.details?.(turn, since, previousTurnId) ?? {} }
       catch (error) { console.warn(`[commando] Could not gather turn recap details targetId=${targetId}`, error) }
       if (this.stopped) return
       // The model summary may have landed while the details were gathered.

@@ -7,7 +7,7 @@ const record: TurnRecord = {
   files: { count: 1, additions: 3, deletions: 1, paths: [{ path: 'src/a.ts', additions: 3, deletions: 1 }] },
   checks: [{ label: 'tests', status: 'passed' }], prs: [{ repo: 'acme/app', number: 248, relation: 'commented' }],
   tiles: [{ id: 'w-1', title: 'Proposal', kind: 'canvas' }], screenshots: [{ folderId: '0123456789abcdef', topic: 'Login', imageCount: 4 }],
-  asks: [{ key: 'pick', question: 'Which one next?' }],
+  asks: [{ key: 'pick', question: 'Which one next?' }], turnId: 'turn-0b6c7f2e-1d1e-4c55-9a43-5d7e3c2b1a00',
 }
 
 describe('firstSentence', () => {
@@ -42,6 +42,9 @@ describe('parseTurnRecord', () => {
     ['a bad tile kind', { tiles: [{ id: 'w', title: 'x', kind: 'iframe' }] }],
     ['a bad screenshot folder', { screenshots: [{ folderId: 'xyz', topic: 'x', imageCount: 1 }] }],
     ['negative counts', { files: { count: -1, additions: 0, deletions: 0 } }],
+    ['a turn id with spaces', { turnId: 'turn 1' }],
+    ['an overlong turn id', { turnId: 't'.repeat(129) }],
+    ['a non-string turn id', { turnId: 7 }],
   ])('rejects %s', (_name, patch) => expect(parseTurnRecord({ ...record, ...patch })).toBeNull())
 })
 
@@ -57,6 +60,8 @@ describe('boundTurnDetails', () => {
     expect(bounded.checks).toHaveLength(8)
     expect(bounded.asks![0]!.question.length).toBe(240)
     expect(bounded).not.toHaveProperty('tools')
+    expect(boundTurnDetails({ turnId: 'turn-1' }).turnId).toBe('turn-1')
+    expect(boundTurnDetails({ turnId: 'turn\n1' })).not.toHaveProperty('turnId')
     expect(bounded).not.toHaveProperty('files')
     expect(bounded).not.toHaveProperty('prs')
     expect(parseTurnRecord({ ...record, ...bounded, files: undefined, prs: undefined, tools: undefined, tiles: undefined, screenshots: undefined })).not.toBeNull()
