@@ -835,8 +835,15 @@ export function ChatComposer({
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
     const typedText = draft.trim()
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
-    const lines = typedText.split('\n').map((line) => line.trimStart())
-    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => lines.some((line) => line.startsWith(prefix)) ? [key] : [])
+    // A line starts with the ask's prefix; the prefix itself may span lines (questions can hold
+    // newlines), and indenting or CRLF line ends don't matter.
+    const lineText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
+    const draftLines = lineText(typedText)
+    const startsALine = (prefix: string) => {
+      const line = lineText(prefix)
+      return draftLines.startsWith(line) || draftLines.includes(`\n${line}`)
+    }
+    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => startsALine(prefix) ? [key] : [])
     replyingTo.current = new Map()
     const answersAsk = answered.length ? { answersAsk: answered.length === 1 ? answered[0]! : answered } : {}
     const options: ChatSendOptions = relayTarget
