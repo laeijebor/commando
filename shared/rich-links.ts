@@ -24,7 +24,7 @@ export function parseGithubPrLink(href: string | undefined): GithubPrLink | null
 export function parseLinearIssueLink(href: string | undefined): LinearIssueLink | null {
   if (!href || href.length > 2048) return null
   const match = LINEAR_ISSUE.exec(href)
-  return match ? { workspace: match[1], identifier: match[2].toUpperCase(), url: href } : null
+  return match ? { workspace: match[1]!, identifier: match[2]!.toUpperCase(), url: href } : null
 }
 
 export type RichLink = ({ kind: 'pr' } & GithubPrLink) | ({ kind: 'linear' } & LinearIssueLink)
