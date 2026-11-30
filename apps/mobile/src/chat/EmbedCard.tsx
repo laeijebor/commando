@@ -40,7 +40,7 @@ export function EmbedCard({ embed, alt }: { embed: ChatReplyEmbed; alt: string }
         <View style={styles.body}>
           <Text numberOfLines={2} style={[styles.title, { color: theme.text }]}>{title}</Text>
           <Text numberOfLines={1} style={[styles.detail, { color: theme.muted }]}>
-            {embedDetail(embed)}{path ? ` · ${resourceDirectory(path, cwd)}` : ''}
+            {embedDetail(embed)}{path ? ` · ${resourceDirectory(embed.kind === 'canvas' ? `${path}/` : path, cwd)}` : ''}
           </Text>
           {embed.error ? <Text style={[styles.detail, { color: theme.amber }]}>{EMBED_NOTES[embed.error]}</Text> : null}
         </View>
