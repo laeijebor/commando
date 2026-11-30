@@ -1,4 +1,4 @@
-import { use, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
+import { createContext, use, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from 'react'
 import { Eye, EyeOff, MessageSquarePlus, Send, X } from 'lucide-react'
 import {
   formatReviewMessage, ownedReviewTexts, parseReviewMessage, pinPoint, reviewHeader, settledReviews, REVIEW_LIMITS,
@@ -8,10 +8,25 @@ import { CommandoUiActionsContext, CommandoUiReplyContext, useOptimisticSend } f
 import type { ChatBlockAction } from './ChatBlock'
 
 type Draft = ReviewPin & { id: number }
-const NO_OWNERS = new Map<string, readonly number[]>()
 
 /** Reads the text under a pin (fractions of the content box), where a block can; undefined when it can't. */
 export type ReviewLocate = (x: number, y: number) => Promise<string | undefined>
+
+/** Which block is in comment mode. Only one is at a time: starting one ends the other. */
+export function createActiveReviewStore() {
+  let active: string | null = null
+  const listeners = new Set<() => void>()
+  return {
+    get: () => active,
+    set: (id: string | null) => { if (active === id) return; active = id; for (const listener of listeners) listener() },
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+}
+export type ActiveReviewStore = ReturnType<typeof createActiveReviewStore>
+/** Shared by every chat on the page unless a subtree provides its own; a store, so a change re-renders only the two blocks it affects. */
+export const ActiveReviewContext = createContext<ActiveReviewStore>(createActiveReviewStore())
+
+const NO_OWNERS = new Map<string, readonly number[]>()
 
 /**
  * Comment mode for a chat block that shows a visual: the user pins numbered
@@ -24,6 +39,8 @@ export type ReviewLocate = (x: number, y: number) => Promise<string | undefined>
 export function useInlineReview(target: ReviewTarget | undefined, locate?: ReviewLocate) {
   const { onAnswer, positions, queued, reviewOwners } = use(CommandoUiActionsContext)
   const { itemId, answerable } = use(CommandoUiReplyContext)
+  const store = use(ActiveReviewContext)
+  const id = useId()
   const header = target ? reviewHeader(target) : undefined
   const settled = useMemo(() => {
     if (!header) return []
@@ -31,7 +48,7 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     return settledReviews(header, ownedReviewTexts(header, order, positions.userMessages, queued, reviewOwners ?? NO_OWNERS))
   }, [header, itemId, positions, queued, reviewOwners])
   const { sent, sentText, send } = useOptimisticSend<ReviewPin[]>((text) => settled.some((entry) => entry.text === text))
-  const [active, setActive] = useState(false)
+  const active = useSyncExternalStore(store.subscribe, () => store.get() === id)
   const [drafts, setDrafts] = useState<readonly Draft[]>([])
   const [editing, setEditing] = useState<number | null>(null)
   const [showSent, setShowSent] = useState(true)
@@ -44,16 +61,24 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   }, [settled, sent, sentText])
   const ready = drafts.filter((draft) => draft.note.trim())
 
-  // Keeps the same (empty) list when there is nothing to drop, so cancelling an idle block doesn't re-render it.
-  const cancel = () => { setActive(false); setDrafts((current) => current.length ? [] : current); setEditing(null) }
-  // A block that can no longer send (the chat closed) or now shows another target drops its drafts.
+  const start = () => { if (available) { store.set(id); setShowSent(true) } }
+  const cancel = () => { if (store.get() === id) store.set(null) }
+  // Leaving comment mode, by Esc or because another block started it, drops the drafts. The same (empty)
+  // list is kept when there is nothing to drop, so an idle block doesn't re-render.
+  useEffect(() => {
+    if (active) return
+    setDrafts((current) => current.length ? [] : current)
+    setEditing(null)
+  }, [active])
+  useEffect(() => () => { if (store.get() === id) store.set(null) }, [store, id])
+  // A block that can no longer send (the chat closed) or now shows another target leaves comment mode.
   const key = available ? header : undefined
   const previousKey = useRef(key)
   useEffect(() => {
     if (previousKey.current === key) return
     previousKey.current = key
-    setActive(false); setDrafts((current) => current.length ? [] : current); setEditing(null)
-  }, [key])
+    if (store.get() === id) store.set(null)
+  }, [key, store, id])
 
   /** Closes the open note; a pin left without one goes. */
   const closeNote = () => {
@@ -62,11 +87,11 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
   }
   const place = (x: number, y: number) => {
     if (drafts.length >= REVIEW_LIMITS.pins) return
-    const id = nextId.current++
-    setDrafts((current) => [...current.filter((draft) => draft.id !== editing || draft.note.trim()), { id, x, y, note: '' }])
-    setEditing(id)
+    const pin = nextId.current++
+    setDrafts((current) => [...current.filter((draft) => draft.id !== editing || draft.note.trim()), { id: pin, x, y, note: '' }])
+    setEditing(pin)
     locate?.(x, y).then((near) => {
-      if (near) setDrafts((current) => current.map((draft) => draft.id === id ? { ...draft, near } : draft))
+      if (near) setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, near } : draft))
     }, () => {})
   }
   const sendAll = () => {
@@ -76,22 +101,27 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     setShowSent(true)
     cancel()
   }
+  /** Esc and Cmd+Enter while comment mode is on; true when the key was this block's. */
+  const handleKey = (event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'isComposing'>) => {
+    if (event.isComposing) return false
+    if (event.key === 'Escape') {
+      if (editing !== null) closeNote()
+      else cancel()
+      return true
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { sendAll(); return true }
+    return false
+  }
 
-  // Esc and Cmd+Enter belong to comment mode while it is on, ahead of a maximised block's Esc and the composer's.
-  const keys = useRef({ editing, closeNote, cancel, sendAll })
-  useLayoutEffect(() => { keys.current = { editing, closeNote, cancel, sendAll } })
+  // With focus nowhere (on the page body), the keys still reach comment mode, ahead of a maximised block's Esc.
+  // Keys typed anywhere else (the chat composer, another block) are left alone.
+  const keys = useRef(handleKey)
+  useLayoutEffect(() => { keys.current = handleKey })
   useEffect(() => {
     if (!active) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing) return
-      const current = keys.current
-      if (event.key === 'Escape') {
-        if (current.editing !== null) current.closeNote()
-        else current.cancel()
-      } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) current.sendAll()
-      else return
-      event.preventDefault()
-      event.stopPropagation()
+      if (event.target !== document.body && event.target !== document.documentElement) return
+      if (keys.current(event)) { event.preventDefault(); event.stopPropagation() }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -103,19 +133,19 @@ export function useInlineReview(target: ReviewTarget | undefined, locate?: Revie
     { key: 'comment', label: 'Cancel comments (Esc)', text: 'Cancel', icon: X, onSelect: cancel },
   ] : [
     ...(groups.length ? [{ key: 'comment-sent', label: showSent ? 'Hide sent comments' : 'Show sent comments', icon: showSent ? Eye : EyeOff, pressed: showSent, onSelect: () => setShowSent((value) => !value) }] : []),
-    { key: 'comment', label: 'Comment on this', text: 'Comment', icon: MessageSquarePlus, onSelect: () => { setActive(true); setShowSent(true) } },
+    { key: 'comment', label: 'Comment on this', text: 'Comment', icon: MessageSquarePlus, onSelect: start },
   ]
 
   return {
     available, active, actions,
     status: active && !drafts.length ? 'Click to pin a comment · Esc to cancel' : undefined,
     /** Starts comment mode, for a block that opens a view first (a canvas board maximises a frame). */
-    start: () => { if (available) { setActive(true); setShowSent(true) } },
+    start,
     cancel,
-    layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, edit: setEditing,
-      dropNear: (id: number) => setDrafts((current) => current.map((draft) => draft.id === id ? { x: draft.x, y: draft.y, note: draft.note, id: draft.id } : draft)),
-      setNote: (id: number, note: string) => setDrafts((current) => current.map((draft) => draft.id === id ? { ...draft, note: note.slice(0, REVIEW_LIMITS.note) } : draft)),
-      remove: (id: number) => { setDrafts((current) => current.filter((draft) => draft.id !== id)); setEditing(null) } },
+    layer: { active, drafts, editing, groups: showSent ? groups : [], place, closeNote, handleKey, edit: setEditing,
+      setNote: (pin: number, note: string) => setDrafts((current) => current.map((draft) => draft.id === pin ? { ...draft, note: note.slice(0, REVIEW_LIMITS.note) } : draft)),
+      dropNear: (pin: number) => setDrafts((current) => current.map((draft) => draft.id === pin ? { x: draft.x, y: draft.y, note: draft.note, id: draft.id } : draft)),
+      remove: (pin: number) => { setDrafts((current) => current.filter((draft) => draft.id !== pin)); setEditing(null) } },
   }
 }
 
@@ -124,12 +154,13 @@ export type InlineReview = ReturnType<typeof useInlineReview>
 /**
  * The pins over a block's content box. It fills its positioned parent, or,
  * given `content` (a selector within that parent), sits on that element's box
- * (the image inside a padded picture, a scaled canvas frame). In comment mode a transparent capture
- * layer covers the content, so clicks over a live frame land here, not in
- * the page.
+ * (the image inside a padded picture, a scaled canvas frame). In comment mode
+ * a transparent capture layer covers the content, so clicks over a live frame
+ * land here, not in the page. Esc and Cmd+Enter are handled here, for keys
+ * typed in this layer only.
  */
 export function ReviewLayer({ review, content, label }: { review: InlineReview; content?: string; label: string }) {
-  const { active, drafts, editing, groups, place, closeNote, edit, setNote, dropNear, remove } = review.layer
+  const { active, drafts, editing, groups, place, closeNote, handleKey, edit, setNote, dropNear, remove } = review.layer
   const layer = useRef<HTMLSpanElement>(null)
   const capture = useRef<HTMLButtonElement>(null)
   const [box, setBox] = useState<CSSProperties>()
@@ -170,10 +201,14 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
     const point = pinPoint(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY)
     place(point.x, point.y)
   }
+  // Ahead of a maximised block's Esc, which skips a handled (default-prevented) key.
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    if (active && handleKey(event.nativeEvent)) { event.preventDefault(); event.stopPropagation() }
+  }
   const at = (pin: ReviewPin): CSSProperties => ({ left: `${pin.x * 100}%`, top: `${pin.y * 100}%` })
   const open = drafts.find((draft) => draft.id === editing)
   return (
-    <span ref={layer} className="chat-review-layer" data-active={active ? '' : undefined} style={box} onClick={(event) => event.stopPropagation()}>
+    <span ref={layer} className="chat-review-layer" data-active={active ? '' : undefined} style={box} onClick={(event) => event.stopPropagation()} onKeyDown={onKeyDown}>
       {active ? (
         <button ref={capture} type="button" className="chat-review-capture" aria-label={`Pin a comment on ${label}`} onClick={onCapture} />
       ) : null}
@@ -201,6 +236,7 @@ export function ReviewLayer({ review, content, label }: { review: InlineReview; 
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return
               event.preventDefault()
+              event.stopPropagation()
               closeNote()
             }} />
           <span className="chat-review-composer-bar">
