@@ -37,6 +37,11 @@ export function demoResponse(path: string, _init: DaemonFetchInit): Response {
     body = { ok: true }
   }
   else if (url.pathname.startsWith('/api/push/')) body = { ok: true }
+  // Opening a reply's file on the Mac: the demo has no Mac, so it says the tile opened.
+  else if (/^\/api\/pane-management\/panes\/[^/]+\/resource$/.test(url.pathname) && _init.method === 'POST') {
+    const action = (_init.body as { action?: unknown } | undefined)?.action
+    body = { ok: true, performed: action === 'slides' ? 'slides' : 'tile', webPaneId: 'demo-browser' }
+  }
   else return new Response(JSON.stringify({ error: 'This action is unavailable in the demo host.' }), { status: 409, headers: { 'Content-Type': 'application/json' } })
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
