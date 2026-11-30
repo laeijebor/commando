@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import type { AgentProvider, AgentResume, AgentTaskStatus, ClosedWebPane, EarlierAgentSession, SessionBrief, SessionReference } from '../shared/protocol'
+import type { AgentProvider, AgentResume, AgentTaskStatus, EarlierAgentSession, SessionBrief, SessionReference } from '../shared/protocol'
 import { SESSION_AGENT_CHOICES } from '../shared/tmux-create'
 import type { TurnRecord } from '../shared/turn-recap'
 import { TurnRecap } from './TurnRecap'
@@ -39,7 +39,6 @@ import { PaneScreenshots, type OpenPaneScreenshot } from './PaneScreenshots'
 import type { PaneManagementApiClient } from './paneManagementApi'
 import type { PaneScreenshotsApiClient } from './paneScreenshotsApi'
 import type { SimsApiClient } from './simsApi'
-import { WorklogClosedTabs } from './WorklogClosedTabs'
 import type { TrackedProcessesApiClient } from './trackedProcessesApi'
 import { WorklogProcesses } from './WorklogProcesses'
 
@@ -312,18 +311,11 @@ export function PaneWorklog({
   fullWidth = false,
   visible = true,
   onAttentionChange,
-  closedTabs = [],
-  onReopenClosedTab,
-  onForgetClosedTab,
   processesApi,
   turns = NO_TURNS,
 }: {
   /** The pane's finished turns, newest first; the Recap folds the updates into them. */
   turns?: readonly TurnRecord[]
-  /** Recently closed side-panel tabs owned by this pane's target. */
-  closedTabs?: readonly ClosedWebPane[]
-  onReopenClosedTab?: (id: string) => Promise<void>
-  onForgetClosedTab?: (id: string) => Promise<void>
   fullWidth?: boolean
   visible?: boolean
   onAttentionChange?: (paneId: string, unseen: boolean, warning?: boolean) => void
@@ -617,10 +609,6 @@ export function PaneWorklog({
         <WorklogPullRequests paneId={brief.paneId} paneLabel={paneLabel} list={prList} repoForPane={prsApi?.repoForPane} onOpen={onOpenPr} />
 
         <WorklogProcesses api={processesApi} targetId={brief.targetId} paneLabel={paneLabel} connected={connected} visible={visible} />
-
-        {onReopenClosedTab && onForgetClosedTab ? (
-          <WorklogClosedTabs tabs={closedTabs} paneLabel={paneLabel} connected={connected} onReopen={onReopenClosedTab} onForget={onForgetClosedTab} />
-        ) : null}
 
         {tasks.length ? (
           <section className="pane-worklog-plan" aria-label={`Plan for ${paneLabel}`}>
