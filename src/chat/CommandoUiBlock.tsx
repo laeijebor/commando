@@ -161,9 +161,20 @@ function ChoiceBlock({ block }: { block: Extract<Block, { component: 'choice' }>
   return answerable ? <LiveChoice block={block} /> : <ReadOnlyAsk prompt={block.prompt} labels={block.options} />
 }
 
+/** The options an answer to a multi-select lists, also when it came from elsewhere ("Waiting on you"); in option order, as sent. */
+function answeredOptions(block: Extract<Block, { component: 'choice' }>, answer: string | undefined): readonly string[] {
+  if (answer === undefined) return []
+  for (let mask = 1; mask < 1 << block.options.length; mask++) {
+    const chosen = block.options.filter((_, i) => mask & (1 << i))
+    if (chosen.join(', ') === answer) return chosen
+  }
+  return []
+}
+
 function LiveChoice({ block }: { block: Extract<Block, { component: 'choice' }> }) {
   const { answer, disabled, send } = useAnswer(block)
-  const [picked, setPicked] = useState<readonly string[]>([])
+  const [pickedHere, setPicked] = useState<readonly string[]>([])
+  const picked = answer === undefined ? pickedHere : answeredOptions(block, answer)
   return (
     <div className="chat-ui-card" role="group" aria-label={block.prompt}>
       <div className="chat-ui-title">{block.prompt}</div>
