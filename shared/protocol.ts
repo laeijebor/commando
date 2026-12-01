@@ -221,6 +221,13 @@ export type SessionAsk = {
   recommend?: number
   link?: string
   askedAt: number
+  /** Several options may be picked; the answer lists them in option order, joined with `, `. */
+  multiple?: boolean
+  /**
+   * Set on a `ui:`-keyed ask the daemon derives from an unanswered commando-ui block in the
+   * agent's latest reply; never stored, it closes once answered or the agent replies again.
+   */
+  block?: { itemId: string; component: 'choice' | 'approve' }
 }
 
 /** The agent conversation a worklog belongs to. */

@@ -3,7 +3,7 @@ import type { SessionBrief, TmuxPane } from '../shared/protocol.js'
 import { SimLeaseRegistry } from './sim-leases.js'
 import { PaneRepoResolver } from './pane-repos.js'
 import { parseSessionBrief } from './session-briefs.js'
-import { assembleClientSessionBriefs, withSimulatorClaim } from './session-brief-sims.js'
+import { assembleClientSessionBriefs, withBlockAsks, withSimulatorClaim } from './session-brief-sims.js'
 
 const pane = { id: '%1', targetId: '550e8400-e29b-41d4-a716-446655440000', sessionId: '$1' }
 const target = { sessionId: '$1', sessionName: 'Session', repo: { root: '/repo', name: 'repo', branch: 'old', isWorktree: false } }
@@ -112,5 +112,29 @@ describe('client device lock claims', () => {
   it('drops locks the pane no longer has', async () => {
     const [only] = await assembleClientSessionBriefs([{ ...brief, devices: [{ resourceId: 'pixel', name: 'Pixel 5', state: 'held', task: 'x' }] }], dependencies(new Map()))
     expect(only.devices).toBeUndefined()
+  })
+})
+
+describe('client block asks', () => {
+  const agentAsk = { key: 'push', question: 'Push?', options: ['Yes', 'No'], askedAt: 1 }
+  const blockAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 2, block: { itemId: 'a', component: 'choice' as const } }
+
+  it('lists the chat\'s block asks after the agent\'s own without storing them', () => {
+    const stored = { ...brief, asks: [agentAsk] }
+    expect(withBlockAsks(stored, [blockAsk]).asks).toEqual([agentAsk, blockAsk])
+    expect(stored.asks).toEqual([agentAsk])
+    expect(withBlockAsks(stored, [])).toBe(stored)
+    expect(withBlockAsks(stored, [{ ...blockAsk, key: 'push' }]).asks).toEqual([agentAsk])
+  })
+
+  it('gives a pane with block asks but no stored brief one, and joins them into stored briefs', async () => {
+    const panes = [{ ...pane, path: '/repo' }, { ...pane, id: '%2', path: '/repo' }] as unknown as TmuxPane[]
+    const briefs = await assembleClientSessionBriefs([brief], {
+      panes, leases: () => [], resolveRepos: async () => new Map(),
+      blockAsks: (paneId) => paneId === '%2' ? [blockAsk] : [],
+      blockAskPanes: () => [{ paneId: '%2', sessionName: 'Session' }],
+    })
+    expect(briefs.map((entry) => [entry.paneId, entry.asks?.map((ask) => ask.key)])).toEqual([['%1', undefined], ['%2', ['ui:storage']]])
+    expect(briefs[1]).toMatchObject({ headline: 'Pane worklog', sessionName: 'Session' })
   })
 })

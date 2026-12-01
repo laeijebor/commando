@@ -8,7 +8,7 @@ import { isCursorEnvironmentName } from './cursor-cloud-agents.js'
 
 import { parseChatMcpRequest, parseChatMcpResult, type ChatMcpRequest, type ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
-import { ASK_KEY, MAX_ASKS } from './session-asks.js'
+import { isAnswerableAskKey, MAX_ASKS } from './session-asks.js'
 
 export const AGENT_HOST_PROTOCOL_VERSION = 11
 /**
@@ -1252,11 +1252,10 @@ function parseRelayTarget(value: unknown): { agentId: string; label: string } | 
   return { agentId: value.agentId, label: value.label.replace(/[\r\n"]/g, ' ').slice(0, RELAY_LABEL_MAX) }
 }
 
-const isAskKey = (value: unknown): value is string => typeof value === 'string' && ASK_KEY.test(value)
-
 function isAskKeys(value: unknown): value is string | string[] {
-  if (!Array.isArray(value)) return isAskKey(value)
-  return value.length > 0 && value.length <= MAX_ASKS && value.every(isAskKey) && new Set(value).size === value.length
+  if (!Array.isArray(value)) return isAnswerableAskKey(value)
+  // The agent's asks and as many derived from blocks.
+  return value.length > 0 && value.length <= 2 * MAX_ASKS && value.every(isAnswerableAskKey) && new Set(value).size === value.length
 }
 
 /** The optional delivery fields of a send; null when one is malformed. */

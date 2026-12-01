@@ -1,4 +1,4 @@
-import type { DeviceLockClaim, PaneRepo, SessionBrief, TmuxPane } from '../shared/protocol.js'
+import type { DeviceLockClaim, PaneRepo, SessionAsk, SessionBrief, TmuxPane } from '../shared/protocol.js'
 import type { SimLease } from './sim-leases.js'
 
 /** Client-only projection: neither claims nor empty fallback briefs enter the store. */
@@ -31,6 +31,10 @@ export async function assembleClientSessionBriefs(
     resolveRepos: (paths: string[]) => Promise<Map<string, PaneRepo | undefined>>
     /** Device locks by pane; panes absent from the map have none. */
     devices?: () => Map<string, { sessionName: string; claims: DeviceLockClaim[] }>
+    /** The commando-ui questions a pane's chat waits on, listed after the agent's own asks. */
+    blockAsks?: (paneId: string) => readonly SessionAsk[]
+    /** Panes with any, so a pane without a stored brief still shows them. */
+    blockAskPanes?: () => { paneId: string; sessionName: string }[]
   },
   includeLeaseOnly = true,
 ): Promise<SessionBrief[]> {
@@ -48,6 +52,10 @@ export async function assembleClientSessionBriefs(
       const pane = panes.find((candidate) => candidate.id === paneId)
       if (pane && !briefs.has(pane.id)) briefs.set(pane.id, withSimulatorClaim(null, pane, sessionName))
     }
+    for (const { paneId, sessionName } of dependencies.blockAskPanes?.() ?? []) {
+      const pane = panes.find((candidate) => candidate.id === paneId)
+      if (pane && !briefs.has(pane.id)) briefs.set(pane.id, withSimulatorClaim(null, pane, sessionName))
+    }
   }
   return [...briefs.values()].map((brief) => {
     const pane = panes.find((candidate) => candidate.id === brief.paneId)
@@ -55,6 +63,15 @@ export async function assembleClientSessionBriefs(
     const lease = leases.find((entry) => entry.paneId === pane.id)
     const { devices: _previous, ...withClaim } = withSimulatorClaim(brief, pane, brief.sessionName, lease, repos.get(pane.path) ?? pane.repo)
     const claims = devices.get(pane.id)?.claims
-    return claims?.length ? { ...withClaim, devices: claims } : withClaim
+    const withDevices = claims?.length ? { ...withClaim, devices: claims } : withClaim
+    return withBlockAsks(withDevices, dependencies.blockAsks?.(pane.id) ?? [])
   })
+}
+
+/** The brief with the chat's block asks after the agent's own; a key the agent raised itself wins. */
+export function withBlockAsks(brief: SessionBrief, blockAsks: readonly SessionAsk[]): SessionBrief {
+  if (!blockAsks.length) return brief
+  const stored = brief.asks ?? []
+  const keys = new Set(stored.map((ask) => ask.key))
+  return { ...brief, asks: [...stored, ...blockAsks.filter((ask) => !keys.has(ask.key))] }
 }
