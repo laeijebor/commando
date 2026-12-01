@@ -95,6 +95,16 @@ describe('buildAgentRows', () => {
     expect(row?.activity).toBe('2 files changed')
   })
 
+  it('puts an agent with open asks under Needs you, with the count on its row', () => {
+    const asks = [{ key: 'layout', question: 'Which layout?', options: ['A', 'B'], askedAt: 1 }, { key: 'name', question: 'What name?', options: [], askedAt: 2, multiple: true }]
+    const [row] = buildAgentRows({ statuses: { '%40': DONE_STATUS }, snapshot: SNAPSHOT, briefs: { '%40': { ...BRIEFS['%40']!, asks } } })
+    expect(row).toMatchObject({ asks: 2, group: 'needs_you', activity: 'Waiting on you · 2 questions', pendingQuestionCount: 0 })
+    expect(agentGroupFor(DONE_STATUS, 0)).toBe('done')
+    // A brief left behind by an earlier pane with the same id carries none for this one.
+    const [stale] = buildAgentRows({ statuses: { '%40': DONE_STATUS }, snapshot: SNAPSHOT, briefs: { '%40': { ...BRIEFS['%40']!, targetId: '%gone', asks } } })
+    expect(stale).toMatchObject({ asks: 0, group: 'done' })
+  })
+
   it('counts a pending request exactly when one can be answered', () => {
     // The row card shows "Answer" on `pendingQuestionCount`, the screen routes
     // to the answer screen on `pendingRequest`; they must agree on every row.

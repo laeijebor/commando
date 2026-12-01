@@ -16,12 +16,12 @@ import { usePanePrs } from '../pane/usePanePrs'
 import { readPreference, writePreference } from '../prefs'
 import { useTheme } from '../theme'
 import { relativeTime } from '../time'
-import { buildChatGroups, chatPaneAttention, placeSessionCreations, type Attention } from './chatListModel'
+import { buildChatGroups, chatPaneAttention, paneAskCounts, placeSessionCreations, type Attention } from './chatListModel'
 import { createChatRowSelector } from './chatRowMetadata'
 import { chatListDestination } from './chatListSelection'
 import { SessionAvatar } from './SessionAvatar'
 import { useSessionPreferences } from './sessionPreferences'
-import { ChatIndicator } from './ChatIndicator'
+import { AsksIndicator, ChatIndicator } from './ChatIndicator'
 import { ProviderMark } from './ProviderMark'
 import { Button, EmptyState, ProgressBar, withAlpha } from './primitives'
 
@@ -36,7 +36,7 @@ type SessionRow = {
   indicator: ReturnType<typeof buildChatGroups>[number]['sessions'][number]['indicator']
   subtitle: string; provider?: string; updatedAt?: number; pending: boolean; openPaneId?: string
   paneIds: string[]; selected: boolean
-  children: { id: string; title: string; provider?: string; attention: Attention; selected: boolean }[]
+  children: { id: string; title: string; provider?: string; attention: Attention; asks?: number; selected: boolean }[]
 }
 type Entry = { kind: 'header'; key: string; name: string; count: number; collapsed: boolean; repoRoot?: string } | { kind: 'session'; key: string; row: SessionRow } | { kind: 'creation'; key: string; creation: SessionCreation }
 
@@ -54,6 +54,7 @@ export function ChatList({ state, hostId, selectedPaneId, onSelectPane, onSelect
   const seen = useSessionPreferences((store) => store.seen[hostId ?? ''] ?? EMPTY_SEEN)
   const host = useHostsStore((store) => store.hosts.find((candidate) => candidate.id === hostId))
   const groups = useMemo(() => buildChatGroups(state, chats, identities, seen), [state, chats, identities, seen])
+  const asks = useMemo(() => paneAskCounts(state), [state.briefs, state.snapshot])
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ background: true })
   const collapseRef = useRef(collapsed)
   const touched = useRef(false)
@@ -105,11 +106,11 @@ export function ChatList({ state, hostId, selectedPaneId, onSelectPane, onSelect
           id: row.session.id, name: row.session.name, identity: row.identity, indicator: row.indicator,
           subtitle: row.subtitle, provider: row.provider, updatedAt: row.updatedAt, pending: row.pending, openPaneId: row.openPaneId,
           paneIds: row.agents.map((pane) => pane.id), selected: row.openPaneId === selectedPaneId || row.agents.some((pane) => pane.id === selectedPaneId),
-          children: row.agents.length > 1 ? row.agents.map((pane) => ({ id: pane.id, title: chatMessageSummary(chats[pane.id]?.session.title || pane.title || 'Agent'), provider: chats[pane.id]?.session.provider ?? state.agentStatuses[pane.id]?.provider, attention: chatPaneAttention(state.agentStatuses[pane.id], chats[pane.id], seen[pane.id]), selected: pane.id === selectedPaneId })) : [],
+          children: row.agents.length > 1 ? row.agents.map((pane) => ({ id: pane.id, title: chatMessageSummary(chats[pane.id]?.session.title || pane.title || 'Agent'), provider: chats[pane.id]?.session.provider ?? state.agentStatuses[pane.id]?.provider, attention: chatPaneAttention(state.agentStatuses[pane.id], chats[pane.id], seen[pane.id]), ...(asks[pane.id] ? { asks: asks[pane.id] } : {}), selected: pane.id === selectedPaneId })) : [],
         } })) : []),
       ]),
     ]
-  }, [groups, creations, collapsed, selectedPaneId, chats, state.agentStatuses, seen])
+  }, [groups, creations, collapsed, selectedPaneId, chats, state.agentStatuses, seen, asks])
   const viewability = useRef({ itemVisiblePercentThreshold: 1 }).current
   const onVisible = useRef(({ viewableItems }: { viewableItems: { item: Entry; isViewable: boolean }[] }) => {
     setVisible(new Set(viewableItems.filter((entry) => entry.isViewable && entry.item.kind === 'session').map((entry) => entry.item.key)))
@@ -163,7 +164,7 @@ const SessionListRow = memo(function SessionListRow({ row, host, active, select 
   }, [active])
   return <View>
     <Pressable accessibilityRole="button" accessibilityLabel={row.name} accessibilityState={{ selected: row.selected }} disabled={!row.openPaneId} onPress={() => row.openPaneId && select(row.openPaneId)} style={({ pressed }) => [styles.row, { backgroundColor: row.selected ? theme.surfaceSoft : pressed ? theme.surfaceHover : 'transparent' }]}>
-      <View style={styles.indicator}>{row.indicator?.mark ? <Feather name="flag" size={12} color={theme[row.indicator.mark.tone === 'purple' ? 'accent' : row.indicator.mark.tone]} /> : <ChatIndicator attention={row.indicator?.attention ?? 'unknown'} />}</View>
+      <View style={styles.indicator}>{row.indicator?.asks ? <AsksIndicator count={row.indicator.asks} /> : row.indicator?.mark ? <Feather name="flag" size={12} color={theme[row.indicator.mark.tone === 'purple' ? 'accent' : row.indicator.mark.tone]} /> : <ChatIndicator attention={row.indicator?.attention ?? 'unknown'} />}</View>
       <SessionAvatar identity={row.identity} />
       <View style={styles.text}>
         <Text numberOfLines={1} style={[styles.name, { color: theme.text }]}>{row.name}</Text>
@@ -177,7 +178,7 @@ const SessionListRow = memo(function SessionListRow({ row, host, active, select 
     </Pressable>
     {row.children.length > 0 ? <View style={[styles.children, { borderLeftColor: theme.border }]}>{row.children.map((child) =>
       <Pressable key={child.id} accessibilityRole="button" accessibilityState={{ selected: child.selected }} onPress={() => select(child.id)} style={({ pressed }) => [styles.child, { backgroundColor: child.selected ? theme.surfaceSoft : pressed ? theme.surfaceHover : 'transparent' }]}>
-        <ProviderMark provider={child.provider} /><Text numberOfLines={1} style={[styles.childName, { color: theme.textSoft }]}>{child.title}</Text><ChatIndicator attention={child.attention} />
+        <ProviderMark provider={child.provider} /><Text numberOfLines={1} style={[styles.childName, { color: theme.textSoft }]}>{child.title}</Text>{child.asks && child.attention !== 'needs_input' && child.attention !== 'failed' ? <AsksIndicator count={child.asks} /> : <ChatIndicator attention={child.attention} />}
       </Pressable>)}</View> : null}
   </View>
 }, (a, b) => a.host === b.host && a.active === b.active && a.select === b.select && JSON.stringify(a.row) === JSON.stringify(b.row))

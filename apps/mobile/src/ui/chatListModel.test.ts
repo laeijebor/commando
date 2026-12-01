@@ -1,8 +1,8 @@
 import { deriveSessionIdentity } from '@commando/session-identity'
 import { asideReportText } from '@commando/agent-chat'
 import { EMPTY_HOST_STATE } from '../daemon/state'
-import { SNAPSHOT, NEEDS_INPUT_STATUS, WORKING_STATUS, DONE_STATUS } from '../testing/fixtures'
-import { buildChatGroups, paneAttention, placeSessionCreations, sessionIndicator } from './chatListModel'
+import { SNAPSHOT, NEEDS_INPUT_STATUS, WORKING_STATUS, DONE_STATUS, BRIEFS } from '../testing/fixtures'
+import { buildChatGroups, paneAskCounts, paneAttention, placeSessionCreations, sessionIndicator } from './chatListModel'
 
 const state = { ...EMPTY_HOST_STATE, snapshot: SNAPSHOT, agentStatuses: { '%14': NEEDS_INPUT_STATUS, '%20': WORKING_STATUS } }
 it('cleans report envelopes from native chat titles and status summary fallbacks', () => {
@@ -40,6 +40,31 @@ it('matches desktop attention semantics and ranking including marks', () => {
   expect(sessionIndicator(panes, { '%14': review, '%15': working }, {})?.attention).toBe('review')
   const mark = { targetId: '%14', label: 'Follow up', tone: 'amber' as const, markedAt: 1, activityCount: 1 }
   expect(sessionIndicator(panes, { '%15': working }, { '%14': mark })?.mark).toBe(mark)
+})
+it('ranks open asks below a blocked or failed agent and above everything routine, as src/sessionIndicator.ts does', () => {
+  const panes = SNAPSHOT.panes.slice(0, 2)
+  const working = { ...WORKING_STATUS, paneId: '%15' }
+  const review = { ...DONE_STATUS, paneId: '%14', settledAt: 200, details: undefined }
+  const failed = { ...WORKING_STATUS, paneId: '%14', status: 'failed' as const }
+  const mark = { targetId: '%14', label: 'Follow up', tone: 'amber' as const, markedAt: 1, activityCount: 1 }
+  expect(sessionIndicator(panes, { '%14': review, '%15': working }, { '%14': mark }, {}, {}, { '%15': 2 })).toMatchObject({ paneId: '%15', asks: 2 })
+  const blocked = sessionIndicator(panes, { '%14': NEEDS_INPUT_STATUS, '%15': working }, {}, {}, {}, { '%15': 2 })
+  expect(blocked?.attention).toBe('needs_input')
+  expect(blocked?.asks).toBeUndefined()
+  expect(sessionIndicator(panes, { '%14': failed, '%15': working }, {}, {}, {}, { '%15': 1 })?.attention).toBe('failed')
+  expect(sessionIndicator(panes, { '%15': working }, {}, {}, {}, {})?.asks).toBeUndefined()
+})
+it('counts a pane\'s open asks from its brief, ignoring a brief left by an earlier pane with the same id', () => {
+  const ask = (key: string) => ({ key, question: `Question ${key}?`, options: ['Yes', 'No'], askedAt: 1 })
+  const briefs = {
+    '%14': { ...BRIEFS['%40']!, paneId: '%14', targetId: '%14', asks: [ask('a'), ask('b')] },
+    '%15': { ...BRIEFS['%40']!, paneId: '%15', targetId: '%old', asks: [ask('c')] },
+  }
+  const withAsks = { ...state, agentStatuses: { '%14': { ...DONE_STATUS, paneId: '%14', details: undefined } }, briefs }
+  expect(paneAskCounts(withAsks)).toEqual({ '%14': 2 })
+  const row = buildChatGroups(withAsks).flatMap((group) => group.sessions).find((entry) => entry.session.id === '$1')!
+  expect(row.indicator).toMatchObject({ paneId: '%14', asks: 2 })
+  expect(row.asks).toBe(2)
 })
 it('moves auxiliary worktree sessions into Background at the bottom', () => {
   const snapshot = { ...SNAPSHOT, sessions: SNAPSHOT.sessions.map((s) => s.id === '$2' ? { ...s, name: 'native_app-lavish' } : s), panes: SNAPSHOT.panes.map((p) => p.sessionId === '$2' ? { ...p, repo: { ...p.repo!, worktreeRoot: p.path } } : p) }
