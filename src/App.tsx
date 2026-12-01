@@ -90,6 +90,7 @@ import type {
   SessionIde,
   SpecialKey,
   TmuxPane,
+  TmuxSession,
   WebPane,
   WebPaneEngine,
   WebPaneFeedbackInfo,
@@ -115,6 +116,7 @@ import { decodeBase64Bytes, PaneStreamRegistry, type PaneTerminalSink } from './
 import { dispatchBoundedPaste } from './terminalInput'
 import { THEMES, activeTheme, applyTheme, onThemeChange, storedTheme, type ThemeName } from './theme'
 import { type ConnectionPhase, useDaemon } from './useDaemon'
+import { useStableCallback, useStableIds } from './useStableCallback'
 import { useChatPaneMeasurement } from './chatPaneMeasurement'
 import { TerminalPaneRenderer, type TerminalRendererKind } from './TerminalPaneRenderer'
 import { PaneShellTab } from './PaneShellTab'
@@ -197,7 +199,7 @@ import { PaneAgentSwitch, paneChatHandoff } from './PaneAgentSwitch'
 import { handoffChatPane, openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
 import { loadChatLaunch } from './chatLaunchPreferences'
 import { availableProviderModels } from '../shared/chat-handoff'
-import { chatLaunchPermission, chatProfileConfigDir, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
+import { chatLaunchPermission, chatProfileConfigDir, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation, type TmuxCreatedTarget } from '../shared/tmux-create'
 import { EmptyPane, type EmptyPaneChoice } from './EmptyPane'
 import {
   asideKey,
@@ -357,6 +359,9 @@ function storeLeftPanelWidth(width: number): void {
 }
 
 let requestSequence = 0
+
+const NO_SESSIONS: TmuxSession[] = []
+const NO_PANES: TmuxPane[] = []
 
 function requestId(prefix: string) {
   requestSequence += 1
@@ -2835,7 +2840,7 @@ function HostApp() {
     return !chats[paneId] && Boolean(paneChatHandoff(paneId, agentStatuses[paneId], chatHandoffEntries, chatHandoffs))
   }
   const failedResumeCount = Object.values(agentResumes).filter((resume) => resume.state === 'failed').length
-  const tmuxCreateApi = createTmuxHttpApi(token, daemonFetch)
+  const tmuxCreateApi = useMemo(() => createTmuxHttpApi(token, daemonFetch), [token, daemonFetch])
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   useEffect(() => {
     if (!connected) return
@@ -4025,6 +4030,30 @@ function HostApp() {
     contextRendererControl?.manualXterm || contextRendererControl?.actual === 'xterm',
   )
 
+  // The session tree is memoised: stable props keep it from re-rendering for updates it does not show.
+  const treeDisplayedPaneIds = useStableIds(allVisiblePaneIds)
+  const treeOpenCommander = useStableCallback(openCommander)
+  const treeSelectSession = useStableCallback(selectSession)
+  const treeSelectPane = useStableCallback(jumpToPane)
+  const treeRefresh = useStableCallback(refresh)
+  const treeResumeChat = useStableCallback(resumeSessionChat)
+  const treeShowDevices = useStableCallback(() => { setArea('devices'); setLeftPanelOpen(false) })
+  const treeShowSimulator = useStableCallback((udid: string, paneId: string) => { void showSimulator(udid, paneId) })
+  const treeOpenIde = useStableCallback((sessionId: string) => { void openSessionIde(sessionId) })
+  const treeSessionCreated = useStableCallback((created: TmuxCreatedTarget) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() })
+  const treeCreation = useMemo(() => ({
+    disabled: !connected,
+    onCreateSession: tmuxCreateApi.createSession,
+    onStartSession: tmuxCreateApi.startSession,
+    onRetryCreation: tmuxCreateApi.retrySessionCreation,
+    onDismissCreation: tmuxCreateApi.dismissSessionCreation,
+    probeRepo: (directory: string) => gitDiffApi.repo(directory),
+    loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
+    loadModelCatalogs: tmuxCreateApi.models,
+    naming: sessionNamingApi,
+    onCreated: treeSessionCreated,
+  }), [connected, tmuxCreateApi, gitDiffApi, sessionNamingApi, treeSessionCreated])
+
   if (authPending && (!token || localAuthRejected)) {
     return (
       <main className="auth-screen">
@@ -4435,12 +4464,12 @@ function HostApp() {
               commanderNeedsYou={commanderGroups.needs_you.length}
               commanderUnreadFinished={commanderGroups.finished.some((row) => row.unread)}
               commanderOpening={commanderOpening}
-              onCreateCommander={openCommander}
+              onCreateCommander={treeOpenCommander}
               prsApi={prsApi}
               connected={connected}
-              sessions={snapshot?.sessions ?? []}
-              panes={snapshot?.panes ?? []}
-              displayedPaneIds={allVisiblePaneIds}
+              sessions={snapshot?.sessions ?? NO_SESSIONS}
+              panes={snapshot?.panes ?? NO_PANES}
+              displayedPaneIds={treeDisplayedPaneIds}
               statuses={agentStatuses}
               asks={openAsks}
               agentChatRequests={agentChatRequests}
@@ -4449,31 +4478,20 @@ function HostApp() {
               activity={paneActivity}
               simulators={paneSimulators}
               devices={paneDevices}
-              onShowDevices={local ? () => { setArea('devices'); setLeftPanelOpen(false) } : undefined}
+              onShowDevices={local ? treeShowDevices : undefined}
               selectedSessionId={selectedSessionId}
-              onSelectSession={selectSession}
-              onSelectPane={jumpToPane}
-              onShowSimulator={(udid, paneId) => { void showSimulator(udid, paneId) }}
-              onSessionsChanged={refresh}
+              onSelectSession={treeSelectSession}
+              onSelectPane={treeSelectPane}
+              onShowSimulator={treeShowSimulator}
+              onSessionsChanged={treeRefresh}
               onPreferencesChanged={setSessionTreePreferences}
               ides={sessionIdes}
               ideSessionId={area === 'ide' ? selectedSessionId : null}
-              onOpenIde={local ? (sessionId) => { void openSessionIde(sessionId) } : undefined}
-              onResumeChat={resumeSessionChat}
+              onOpenIde={local ? treeOpenIde : undefined}
+              onResumeChat={treeResumeChat}
               actionsRef={sessionActionsRef}
               creations={sessionCreations}
-              creation={{
-                disabled: !connected,
-                onCreateSession: tmuxCreateApi.createSession,
-                onStartSession: tmuxCreateApi.startSession,
-                onRetryCreation: tmuxCreateApi.retrySessionCreation,
-                onDismissCreation: tmuxCreateApi.dismissSessionCreation,
-                probeRepo: (directory) => gitDiffApi.repo(directory),
-                loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
-                loadModelCatalogs: tmuxCreateApi.models,
-                naming: sessionNamingApi,
-                onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
-              }}
+              creation={treeCreation}
             />
           </div>
           <PortsSection
