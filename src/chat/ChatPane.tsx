@@ -561,7 +561,11 @@ function ChatColumn({
   const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
     setRelay(undefined)
     const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
-    const answersAsk = [...picked.map(({ ask: other }) => other), ask].map((other) => ({ key: other.key, prefix: askAnswerText(other, '').trim() }))
+    // A block's pick comes along as its whole line (`Approved: Q` has no `Re: Q →` to match); the ask replied to is never a block.
+    const answersAsk = [
+      ...picked.map(({ ask: other, answer }) => ({ key: other.key, prefix: other.block ? askAnswerText(other, answer) : askAnswerText(other, '').trim() })),
+      { key: ask.key, prefix: askAnswerText(ask, '').trim() },
+    ]
     setComposerInsert((previous) => ({ id: (previous?.id ?? 0) + 1, text, answersAsk }))
   }
   const jumpToAsk = (ask: SessionAsk) => {

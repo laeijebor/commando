@@ -297,6 +297,19 @@ describe('block asks in a chat', () => {
     expect(screen.getAllByTestId('commando-ui-also-waiting')).toHaveLength(1)
   })
 
+  it('carries a picked approve block into a reply to an agent ask, still naming its key', () => {
+    const ship: SessionAsk = { key: 'ui:#ship', question: 'Ship the migration', options: ['Ship it', 'Hold'], askedAt: 50, block: { itemId: 'a1', component: 'approve' } }
+    const onSend = vi.fn()
+    render(view(items, [push, ship], onSend))
+    fireEvent.click(inTray('Hold'))
+    fireEvent.click(inTray('Reply…'))
+    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
+    expect(input.value).toBe(`Rejected: Ship the migration\nRe: ${push.question} → `)
+    fireEvent.change(input, { target: { value: `${input.value}after the release` } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).toHaveBeenCalledWith(`Rejected: Ship the migration\nRe: ${push.question} → after the release`, [], { answersAsk: [ship.key, push.key] })
+  })
+
   it('jumps from the tray to the reply that holds the block', () => {
     render(view(items, [storage]))
     const node = document.querySelector<HTMLElement>('.chat-reply[data-chat-item-id="a1"]')!
