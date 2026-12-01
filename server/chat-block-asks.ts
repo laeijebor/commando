@@ -34,6 +34,19 @@ function toAsk(block: Interactive, item: ChatItem): SessionAsk | null {
   }
 }
 
+/** The block an ask was derived from, as far as answering it goes. */
+function askBlock(ask: SessionAsk): Interactive | null {
+  if (ask.block?.component === 'choice') return { component: 'choice', prompt: ask.question, options: ask.options, multiple: Boolean(ask.multiple) }
+  if (ask.block?.component === 'approve' && ask.options.length === 2) return { component: 'approve', prompt: ask.question, approveLabel: ask.options[0]!, rejectLabel: ask.options[1]! }
+  return null
+}
+
+/** True when `text` holds this block ask's answer in the block's own format, so the transcript or queue will settle it. */
+export function blockAskSettledBy(ask: SessionAsk, text: string): boolean {
+  const block = askBlock(ask)
+  return block !== null && settledAnswer(block, [text]) !== undefined
+}
+
 /**
  * The open asks the main conversation's latest replies carry as `choice` and `approve`
  * commando-ui blocks. "Latest" is the run of finished assistant replies since the user's last

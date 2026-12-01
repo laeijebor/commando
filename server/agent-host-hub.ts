@@ -41,7 +41,7 @@ import type { AgentInteractionAnswer, ServerMessage, SessionAsk } from '../share
 import type { ChatResumeSettings } from './agent-resume-command.js'
 import type { ChatHandoffStore } from './chat-handoffs.js'
 import type { ChatHostReport } from './agent-status-registry.js'
-import { chatBlockAsks } from './chat-block-asks.js'
+import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
 import { blockAskId } from '../shared/session-asks.js'
 import { chatAnswerFor, chatHostReport, chatRequestOpen, type ChatRequestItem } from './chat-interactions.js'
 import { extractChatItemPullRequests, seedSeenPullRequestItems } from './chat-pr-tracker.js'
@@ -464,6 +464,7 @@ export class AgentHostHub {
         if (!entry) return
         entry.state = { ...entry.state, items: mergeChatItems(message.replace ? [] : entry.state.items, items) }
         if (message.replace) {
+          // A cleared conversation (/clear) asks nothing any more.
           entry.answeredBlocks.clear()
           entry.processedPrItems.clear()
           seedSeenPullRequestItems(items, entry.processedPrItems)
@@ -480,7 +481,7 @@ export class AgentHostHub {
           if (message.replace) this.closeRequests(message.paneId, entry)
           this.syncInteractions(message.paneId, entry, items)
           if (startsTurn || items.some((item) => item.kind === 'user_message' && !item.parentToolUseId)) this.reportStatus(message.paneId, entry)
-          if (items.some((item) => item.kind === 'user_message' || item.kind === 'assistant_message')) this.refreshBlockAsks(message.paneId, entry)
+          if (message.replace || items.some((item) => item.kind === 'user_message' || item.kind === 'assistant_message')) this.refreshBlockAsks(message.paneId, entry)
         }
         return
       }
@@ -612,12 +613,16 @@ export class AgentHostHub {
     return [...this.chats].flatMap(([paneId, entry]) => entry.visible && entry.reportedBlockAsks.length ? [paneId] : [])
   }
 
-  /** A send named these keys as answered; the block asks among them close, whatever the text said. */
-  answerBlockAsks(paneId: string, keys: readonly string[]): void {
+  /**
+   * A send named these keys as answered. A block whose own answer is in `text` needs nothing:
+   * the transcript or queue settles it, and it reopens if a queued answer is taken back or
+   * refused. One answered some other way (free text) is remembered as closed.
+   */
+  answerBlockAsks(paneId: string, keys: readonly string[], text: string): void {
     const entry = this.chats.get(paneId)
     if (!entry) return
     const named = new Set(keys)
-    const closing = entry.blockAsks.filter((ask) => named.has(ask.key) && ask.block)
+    const closing = entry.blockAsks.filter((ask) => named.has(ask.key) && !blockAskSettledBy(ask, text))
     if (!closing.length) return
     for (const ask of closing) entry.answeredBlocks.add(blockAskId(ask.block!.itemId, ask.key))
     this.refreshBlockAsks(paneId, entry)

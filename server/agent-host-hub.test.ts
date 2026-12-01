@@ -1056,7 +1056,8 @@ describe('AgentHostHub block asks', () => {
     const { hub, socket, reported } = blockSetup()
     socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
     await opened()
-    hub.answerBlockAsks('%1', ['push-1', 'ui:storage'])
+    // Free text has no block form, so naming the key is what closes it.
+    hub.answerBlockAsks('%1', ['push-1', 'ui:storage'], 'Re: Archive storage → whichever is simpler')
     expect(hub.blockAsks('%1')).toEqual([])
     socket.host({ type: 'items', paneId: '%1', items: [item('b', choice)] })
     await opened()
@@ -1066,5 +1067,37 @@ describe('AgentHostHub block asks', () => {
     await settle()
     expect(hub.blockAsks('%1')).toEqual([])
     expect(reported.map((entry) => entry.keys)).toEqual([['ui:storage'], [], ['ui:storage'], []])
+  })
+
+  it('leaves a block answered in its own format to the queue, so it reopens when the queued answer is removed or edited', async () => {
+    const { hub, socket } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1', { status: 'running' }), items: [item('a', choice)] })
+    await opened()
+    const answer = 'Re: Push? → Yes\nArchive storage: JSONL'
+    hub.answerBlockAsks('%1', ['push', 'ui:storage'], answer)
+    // Still open until the host queues it.
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
+    socket.host({ type: 'session_update', session: session('%1', { status: 'running', queue: [{ id: 'q', text: answer }] }) })
+    await settle()
+    expect(hub.blockAsks('%1')).toEqual([])
+    socket.host({ type: 'session_update', session: session('%1', { status: 'running', queue: [] }) })
+    await opened()
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
+    socket.host({ type: 'session_update', session: session('%1', { status: 'running', queue: [{ id: 'q', text: answer }] }) })
+    await settle()
+    expect(hub.blockAsks('%1')).toEqual([])
+    socket.host({ type: 'session_update', session: session('%1', { status: 'running', queue: [{ id: 'q', text: 'actually, hold on' }] }) })
+    await opened()
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
+  })
+
+  it('drops block asks when the conversation is cleared', async () => {
+    const { hub, socket, reported } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await opened()
+    socket.host({ type: 'items', paneId: '%1', replace: true, items: [item('n', 'Conversation cleared', { kind: 'notice', level: 'info' } as Partial<ChatItem>)] })
+    await settle()
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(reported.at(-1)).toEqual({ paneId: '%1', keys: [] })
   })
 })

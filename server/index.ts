@@ -1320,7 +1320,7 @@ async function main(): Promise<void> {
     }
     if (answersAsk && isMainChatKey(message.paneId)) {
       const keys = typeof answersAsk === 'string' ? [answersAsk] : answersAsk
-      agentHosts.answerBlockAsks(message.paneId, keys)
+      agentHosts.answerBlockAsks(message.paneId, keys, message.text)
       const brief = await sessionBriefs.answerAsks(message.paneId, keys)
       if (brief) void publishSessionBrief(brief)
     }
