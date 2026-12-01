@@ -76,6 +76,10 @@ export class DemoDaemonClient extends DaemonClient {
       this.emit({ type: 'chat_aside_result', paneId: chat.paneId, requestId, ok: true, asideId: record.id })
     } else if (message.type === 'chat_send') {
       this.emit({ type: 'chat_items', paneId: chat.paneId, items: [item('user_message', { text: message.text, images: message.images, ...(message.relayTo ? { relayTo: message.relayTo } : {}) })] })
+      // The daemon closes the asks an answer names, as it would for a real agent.
+      const answered = message.answersAsk === undefined ? [] : [message.answersAsk].flat()
+      const brief = useDaemonStore.getState().byHost[this.hostId]?.briefs[chat.paneId]
+      if (answered.length && brief?.asks?.length) this.later(() => this.emit({ type: 'session_brief', brief: { ...brief, asks: brief.asks!.filter((ask) => !answered.includes(ask.key)) } }), 300)
       this.emit({ type: 'chat_session', paneId: chat.paneId, session: { ...chat.session, status: 'running' }, hostConnected: true })
       const reply = item('assistant_message', { text: 'I’m on it.', status: 'running' })
       const chunks = message.relayTo
