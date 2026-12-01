@@ -1,3 +1,4 @@
+import { FlatList } from 'react-native'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 
 import type { SessionAsk, SessionBrief } from '@commando/protocol'
@@ -22,17 +23,21 @@ function seed(asks: SessionAsk[]) {
   useDaemonStore.setState({ byHost: { [HOST.id]: { ...EMPTY_HOST_STATE, phase: 'live', snapshot: SNAPSHOT, briefs: { [PANE]: brief } } } })
 }
 
-function renderChat(client = fakeClient()) {
-  const chat = chatState({
+function chatWithAsk(extra: ReturnType<typeof item>[] = []) {
+  return chatState({
     paneId: PANE,
     session: session({ paneId: PANE }),
     items: [
       item('user_message', { text: 'Bring the chat to the phone', createdAt: 1_000 }),
       item('assistant_message', { id: 'reply', text: 'Two things to settle before I go on.', createdAt: 1_500 }),
+      ...extra,
     ],
   })
-  render(<ThemeProvider><ChatView chat={chat} client={client} host={HOST} phase="live" /></ThemeProvider>)
-  return client
+}
+
+function renderChat(client = fakeClient()) {
+  const view = render(<ThemeProvider><ChatView chat={chatWithAsk()} client={client} host={HOST} phase="live" /></ThemeProvider>)
+  return Object.assign(client, { view })
 }
 
 const settle = () => act(async () => undefined)
@@ -133,5 +138,19 @@ describe('the asks tray', () => {
     renderChat()
     await settle()
     expect(screen.queryByTestId('ask-tray')).toBeNull()
+  })
+
+  it('jumps back to where it asked once; later updates don\'t scroll there again', async () => {
+    const toIndex = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => undefined)
+    seed([layout])
+    const client = renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Jump to where I asked ↑'))
+    await settle()
+    expect(toIndex).toHaveBeenCalledTimes(1)
+    client.view.rerender(<ThemeProvider><ChatView chat={chatWithAsk([item('user_message', { text: 'More', createdAt: 3_000 })])} client={client} host={HOST} phase="live" /></ThemeProvider>)
+    await settle()
+    expect(toIndex).toHaveBeenCalledTimes(1)
+    toIndex.mockRestore()
   })
 })

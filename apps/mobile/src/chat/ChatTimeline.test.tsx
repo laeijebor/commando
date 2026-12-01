@@ -142,3 +142,16 @@ it('lays out a cyan report header above its growing markdown body and keeps the 
   fireEvent.press(screen.getByLabelText('Open aside Layout report'))
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ body, title: 'Layout report' }))
 })
+it('jumps to an asked-in reply once, in place of the open scroll, and says the jump was used', async () => {
+  const toEnd = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => undefined)
+  const toIndex = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => undefined)
+  const onFocused = jest.fn()
+  const items = [item('user_message', { text: 'Bring it to the phone' }), item('assistant_message', { id: 'asked', text: 'Two things to settle.' }), item('user_message', { text: 'Later' })]
+  render(<ThemeProvider><ChatTimeline baseUrl="http://studio" cwd="/tmp" items={items} working={false} focusItem={{ id: 'asked', nonce: 1 }} onFocused={onFocused} /></ThemeProvider>)
+  await act(async () => undefined)
+  act(() => jest.advanceTimersByTime(30))
+  expect(toIndex).toHaveBeenCalledTimes(1)
+  expect(toIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }))
+  expect(toEnd).not.toHaveBeenCalled()
+  expect(onFocused).toHaveBeenCalledTimes(1)
+})
