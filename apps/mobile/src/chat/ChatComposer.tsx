@@ -38,6 +38,7 @@ import { chatImageUri } from './images'
 import { attachmentKey, AttachmentStrip, pickFromSheet, useAttachmentUploads, type Attachment } from './attachments'
 import { PasteImageBar } from './PasteImageBar'
 import { RelayChip } from './Subagents'
+import { answeredAskKeys, answersAskOption, type AskReplyInsert } from './asks'
 
 /** A pane's unsent draft, kept while the chat is off screen so it comes back on return. */
 type Draft = { text: string; attachments: Attachment[] }
@@ -113,8 +114,10 @@ function menuFor(
  * queue while Claude works), Steer and Stop, the queue, images, the `/` and
  * `@` menus and the settings pills. Open requests sit above it.
  */
-export function ChatComposer({ active = true, host, session, hostConnected, commands, carried, channel, sendError, onDismissSendError, actionError, onDismissActionError, onSend, relayTarget, onClearRelay, onStartAside, newAside = false, composerDisabled = false, reportDraft, onReportDraftTaken }: {
+export function ChatComposer({ active = true, host, session, hostConnected, commands, carried, channel, sendError, onDismissSendError, actionError, onDismissActionError, onSend, relayTarget, onClearRelay, onStartAside, newAside = false, composerDisabled = false, reportDraft, onReportDraftTaken, askReply }: {
   active?: boolean
+  /** A free-text reply the asks tray started; its asks close on send while their lines stay in the draft. */
+  askReply?: AskReplyInsert | undefined
   onStartAside?: (text: string, images: ChatImageRef[]) => Promise<boolean>
   newAside?: boolean
   composerDisabled?: boolean
@@ -292,6 +295,20 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
     rewriteDraft((current) => [current.trim(), reportDraft.text].filter(Boolean).join('\n\n'))
     onReportDraftTaken?.()
   }, [reportDraft])
+  // Asks a reply started from the tray answers: each one whose line is still in the draft when
+  // it's sent, however many replies were started or lines edited (the web composer's rule).
+  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
+  const takenReply = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!askReply || takenReply.current === askReply.id) return
+    takenReply.current = askReply.id
+    replyingTo.current = new Map([...replyingTo.current, ...askReply.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
+    rewriteDraft((current) => [askReply.text, current.trim()].filter(Boolean).join('\n\n'))
+    const caret = askReply.text.length
+    setSelection({ start: caret, end: caret })
+    setForcedSelection({ start: caret, end: caret })
+    input.current?.focus()
+  }, [askReply])
   const canDictate = active && dictation.available && !closed && !switching
   // The mic leaves mid-hold when the session ends or switches; its release would never come.
   useEffect(() => {
@@ -374,7 +391,9 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
       finally { setOpeningAside(false) }
       return
     }
-    const requestId = channel.send(sent, images, options)
+    const answered = relayTarget ? [] : answeredAskKeys(sent, replyingTo.current)
+    replyingTo.current = new Map()
+    const requestId = channel.send(sent, images, { ...options, ...answersAskOption(answered) })
     onSend?.()
     const now = Date.now()
     for (const [id, draft] of sentDrafts.current) if (now - draft.at > CHAT_SEND_REFUSAL_MS) sentDrafts.current.delete(id)
