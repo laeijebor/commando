@@ -4,6 +4,7 @@ import { SimLeaseRegistry } from './sim-leases.js'
 import { PaneRepoResolver } from './pane-repos.js'
 import { parseSessionBrief } from './session-briefs.js'
 import { assembleClientSessionBriefs, withBlockAsks, withSimulatorClaim } from './session-brief-sims.js'
+import { isEmptyPlaceholderBrief } from '../shared/session-brief-placeholder.js'
 
 const pane = { id: '%1', targetId: '550e8400-e29b-41d4-a716-446655440000', sessionId: '$1' }
 const target = { sessionId: '$1', sessionName: 'Session', repo: { root: '/repo', name: 'repo', branch: 'old', isWorktree: false } }
@@ -136,5 +137,13 @@ describe('client block asks', () => {
     })
     expect(briefs.map((entry) => [entry.paneId, entry.asks?.map((ask) => ask.key)])).toEqual([['%1', undefined], ['%2', ['ui:storage']]])
     expect(briefs[1]).toMatchObject({ headline: 'Pane worklog', sessionName: 'Session' })
+  })
+
+  it('marks a made-up brief whose block asks all closed as empty, so a client drops it', () => {
+    const placeholder = withSimulatorClaim(null, pane, 'Session')
+    expect(isEmptyPlaceholderBrief(placeholder)).toBe(true)
+    expect(isEmptyPlaceholderBrief(withBlockAsks(placeholder, [blockAsk]))).toBe(false)
+    expect(isEmptyPlaceholderBrief(brief)).toBe(false)
+    expect(isEmptyPlaceholderBrief({ ...placeholder, updatedAt: 5 })).toBe(false)
   })
 })
