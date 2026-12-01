@@ -144,12 +144,12 @@ import { useSentMessageSearch } from './useSentMessageSearch'
 import type { SentMessageMatch } from '../shared/chat-messages'
 import type { ChatFocusMessageRequest } from './chat/ChatTimeline'
 import { ConversationPicker } from './ConversationPicker'
-import type { ConversationTargets } from './ConversationRows'
+import { confirmOpenPane, type ConversationTargets } from './ConversationRows'
 import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './PanePalette'
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey, isChatConversationSessionId, type ChatConversation } from '../shared/chat-conversations'
+import { chatConversationKey, isChatConversationSessionId, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
 import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
@@ -3737,6 +3737,12 @@ function HostApp() {
   const cachedConversations = panePalette && conversationList
     ? conversationList.map(({ openPaneId, ...conversation }) => openPaneId && paneMap.has(openPaneId) ? { ...conversation, openPaneId } : conversation)
     : conversationList
+  const resumeConversation = async (conversation: ChatConversation, placement: ChatConversationPlacement) => {
+    if (!conversationPane) return
+    const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
+    setPanePalette(null)
+    setPendingPaneFocus({ paneId, waitForCreation: true })
+  }
   const conversationTargets: ConversationTargets | undefined = conversationPane ? {
     sessionIdentities: sessionTreePreferences.sessionIdentities,
     sessionName: sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId,
@@ -3748,14 +3754,12 @@ function HostApp() {
     },
     canReplace: Boolean(conversationChat || conversationPane.empty),
     busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
-    onPick: async (conversation, placement) => {
-      const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
+    onPick: resumeConversation,
+    onJump: async (paneId, conversation, placement) => {
+      const confirmed = await confirmOpenPane(paneId, conversation, paneChats, conversationsLoading.current)
+      if (!confirmed) return resumeConversation(conversation, placement)
       setPanePalette(null)
-      setPendingPaneFocus({ paneId, waitForCreation: true })
-    },
-    onJump: (paneId) => {
-      setPanePalette(null)
-      jumpToPane(paneId, undefined, true)
+      jumpToPane(confirmed, undefined, true)
     },
   } : undefined
   const conversationPicker = conversationPane && conversationTargets ? (

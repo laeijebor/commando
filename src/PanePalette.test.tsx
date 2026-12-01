@@ -118,7 +118,7 @@ describe('PanePaletteMenu', () => {
       const { input, onJump, onPick } = renderMenu()
       fireEvent.change(input, { target: { value: 'vercel' } })
       fireEvent.keyDown(input, { key: 'Enter' })
-      expect(onJump).toHaveBeenCalledWith('%4')
+      expect(onJump).toHaveBeenCalledWith('%4', expect.anything(), expect.anything())
       fireEvent.keyDown(input, { key: 'ArrowDown' })
       expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Open in its session')
       expect(screen.getByRole('contentinfo')).not.toHaveTextContent('⌥Enter')
