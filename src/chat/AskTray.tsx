@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, ChevronRight, ExternalLink } from 'lucide-react'
 import type { SessionAsk } from '../../shared/protocol'
+import { joinAskOptions } from '../../shared/session-asks'
 import { relativeTime } from '../relativeTime'
 import { cn } from './cn'
 import { Button } from './ui/button'
@@ -27,14 +28,15 @@ export type AskTrayProps = {
 
 /**
  * Pinned above the composer: every question the agent is waiting on, until it is answered or
- * the agent resolves it. It opens whenever a new question arrives; collapsed, it's one line with
- * the count and the first question. Options are picked per question and sent together.
+ * the agent resolves it, including the choice and approve blocks of its latest reply. It opens
+ * whenever a new question arrives; collapsed, it's one line with the count and the first
+ * question. Options are picked per question (several for a `multiple` one) and sent together.
  */
 export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps) {
   const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
-  // Picked options by ask key, until they are sent.
-  const [picked, setPicked] = useState<ReadonlyMap<string, string>>(new Map())
+  // Picked options by ask key, until they are sent; one each unless the ask takes several.
+  const [picked, setPicked] = useState<ReadonlyMap<string, readonly string[]>>(new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
   // A refused send leaves the ask open, so its options come back after a while.
   const [sent, setSent] = useState<ReadonlyMap<string, string>>(new Map())
@@ -43,12 +45,11 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   useEffect(() => {
     if (asks.some((ask) => !known.current.has(ask.key))) setOpen(true)
     known.current = new Set(asks.map((ask) => ask.key))
-    const keep = (current: ReadonlyMap<string, string>) => {
-      // An ask that closed or was raised again without the option drops its answer.
-      const kept = [...current].filter(([key, answer]) => asks.some((ask) => ask.key === key && ask.options.includes(answer)))
+    // An ask that closed or was raised again without an option drops its picks.
+    setPicked((current) => {
+      const kept = [...current].filter(([key, options]) => asks.some((ask) => ask.key === key && options.every((option) => ask.options.includes(option))))
       return kept.length === current.size ? current : new Map(kept)
-    }
-    setPicked(keep)
+    })
     setSent((current) => {
       const kept = [...current].filter(([key]) => asks.some((ask) => ask.key === key))
       return kept.length === current.size ? current : new Map(kept)
@@ -59,13 +60,15 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
   const choices: AskAnswer[] = waiting.flatMap((ask) => {
-    const answer = picked.get(ask.key)
-    return answer === undefined ? [] : [{ ask, answer }]
+    const options = picked.get(ask.key)
+    return options?.length ? [{ ask, answer: joinAskOptions(ask, options) }] : []
   })
   const pick = (ask: SessionAsk, option: string) => setPicked((current) => {
     const next = new Map(current)
-    if (next.get(ask.key) === option) next.delete(ask.key)
-    else next.set(ask.key, option)
+    const options = current.get(ask.key) ?? []
+    const toggled = options.includes(option) ? options.filter((entry) => entry !== option) : ask.multiple ? [...options, option] : [option]
+    if (toggled.length) next.set(ask.key, toggled)
+    else next.delete(ask.key)
     return next
   })
   const unpick = (keys: readonly string[]) => setPicked((current) => {
@@ -86,7 +89,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
     window.setTimeout(() => setSent((current) => {
       const stale = choices.filter(({ ask, answer }) => current.get(ask.key) === answer)
       if (!stale.length) return current
-      setPicked((picks) => new Map([...picks, ...stale.map(({ ask, answer }) => [ask.key, answer] as const)]))
+      setPicked((picks) => new Map([...picks, ...stale.map(({ ask }) => [ask.key, picked.get(ask.key) ?? []] as const)]))
       const next = new Map(current)
       for (const { ask } of stale) next.delete(ask.key)
       return next
@@ -94,7 +97,8 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   }
   const reply = (ask: SessionAsk) => {
     const others = choices.filter((choice) => choice.ask.key !== ask.key)
-    onReply(ask, others, picked.get(ask.key))
+    const own = picked.get(ask.key)
+    onReply(ask, others, own?.length ? joinAskOptions(ask, own) : undefined)
     unpick([ask.key, ...others.map((choice) => choice.ask.key)])
   }
   const sendLabel = choices.length > 1 ? `Send ${choices.length} answers` : 'Send answer'
@@ -114,7 +118,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
             <ul className="chat-ask-list" aria-label="Questions waiting on you">
               {asks.map((ask) => {
                 const answered = sent.get(ask.key)
-                const choice = picked.get(ask.key)
+                const choice = picked.get(ask.key) ?? []
                 const showWhy = whyOpen.has(ask.key)
                 return (
                   <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
@@ -125,8 +129,9 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                       <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
                     ) : (
                       <div className="chat-ask-options" role="group" aria-label={ask.question}>
+                        {ask.multiple ? <span className="chat-ask-hint text-2xs text-muted-foreground">Pick any</span> : null}
                         {ask.options.map((option, index) => {
-                          const chosen = choice === option
+                          const chosen = choice.includes(option)
                           const recommended = index === ask.recommend
                           return (
                             <Button key={option} size="xs" variant={chosen ? 'default' : 'outline'} disabled={disabled} aria-pressed={chosen}
@@ -138,7 +143,8 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                             </Button>
                           )
                         })}
-                        <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>
+                        {/* A block takes only its own options, as it does in the reply. */}
+                        {ask.block ? null : <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>}
                       </div>
                     )}
                     {ask.why || anchored.has(ask.key) || ask.link ? (

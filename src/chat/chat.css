@@ -273,6 +273,7 @@
 /* The inline marker left on the reply where the agent asked. */
 .commando-chat .chat-ask-marker { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .commando-chat .chat-ask-marker:hover { color: var(--text-soft); }
+.commando-chat .chat-ask-hint { align-self: center; margin-right: 2px; }
 .commando-chat .chat-ask-flash { animation: chat-ask-flash 1.2s; border-radius: 6px; }
 @keyframes chat-ask-flash { from { background: color-mix(in srgb, #a78bfa 30%, transparent); } to { background: transparent; } }
 
@@ -356,6 +357,9 @@
 .chat-ui-note { box-sizing: border-box; width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-raised); color: var(--text); font-size: 12px; }
 .chat-ui-note:focus { outline: none; border-color: var(--accent); }
 .chat-ui-foot { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.chat-ui-also-waiting { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; font-size: 11px; color: var(--muted); cursor: pointer; }
+.chat-ui-also-waiting:hover { color: var(--text-soft); }
+.chat-ui-also-waiting > span { color: #b59bea; }
 .chat-ui-invalid { margin: 0 0 8px; font-size: 11px; color: var(--muted); }
 .chat-markdown .chat-ui-checklist { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 !important; list-style: none; font-size: 13px; }
 .chat-markdown .chat-ui-checklist li { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 0; }

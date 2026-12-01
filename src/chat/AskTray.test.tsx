@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -212,5 +212,95 @@ describe('asks in a chat', () => {
     fireEvent.change(input, { target: { value: `${input.value}decline` } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them\nRe: ${decline.question} → decline`, [], { answersAsk: [push.key, decline.key] })
+  })
+})
+
+describe('asks from commando-ui blocks', () => {
+  const targets: SessionAsk = { key: 'ui:targets', question: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true, askedAt: 60, block: { itemId: 'a1', component: 'choice' } }
+  const storage: SessionAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 60, block: { itemId: 'a1', component: 'choice' } }
+  const ship: SessionAsk = { key: 'ui:#ship', question: 'Ship the migration', options: ['Ship it', 'Hold'], askedAt: 60, block: { itemId: 'a1', component: 'approve' } }
+
+  it('toggles several options of a multi-select ask, keeps single-select asks to one, and sends them in option order', () => {
+    const { onAnswer } = renderTray({ asks: [push, targets, storage] })
+    fireEvent.click(screen.getByRole('button', { name: 'Web' }))
+    fireEvent.click(screen.getByRole('button', { name: 'iOS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Android' }))
+    // Picking a picked option again takes it off.
+    fireEvent.click(screen.getByRole('button', { name: 'Android' }))
+    expect(screen.getByRole('button', { name: 'Web' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'iOS' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Android' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'SQLite' }))
+    fireEvent.click(screen.getByRole('button', { name: 'JSONL' }))
+    expect(screen.getByRole('button', { name: 'SQLite' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText(/^2 of 3 picked/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: targets, answer: 'iOS, Web' }, { ask: storage, answer: 'JSONL' }])
+    expect(screen.getByText('Sent “iOS, Web”')).toBeInTheDocument()
+  })
+
+  it('offers no free reply for a block, which takes only its own options, and lists an approve block\'s two labels', () => {
+    renderTray({ asks: [push, ship] })
+    expect(screen.getAllByRole('button', { name: 'Reply…' })).toHaveLength(1)
+    expect(screen.getByRole('group', { name: ship.question })).toHaveTextContent('Ship itHold')
+  })
+})
+
+describe('block asks in a chat', () => {
+  const session: ChatSessionInfo = { paneId: '%5', provider: 'claude', cwd: '/work', status: 'idle', hostPid: 1, hostVersion: 3 }
+  const base = { status: 'completed' as const, turnId: 't1' }
+  const fence = (json: unknown) => `\`\`\`commando-ui\n${JSON.stringify(json)}\n\`\`\``
+  const reply = `Two calls:\n\n${fence({ component: 'choice', id: 'storage', prompt: 'Archive storage', options: ['SQLite', 'JSONL'] })}\n\n${fence({ component: 'choice', id: 'targets', prompt: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true })}`
+  const items: ChatItem[] = [
+    { ...base, id: 'u1', kind: 'user_message', text: 'Plan it', createdAt: 10, updatedAt: 10 },
+    { ...base, id: 'a1', kind: 'assistant_message', text: reply, createdAt: 50, updatedAt: 50 },
+  ]
+  const storage: SessionAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
+  const targets: SessionAsk = { key: 'ui:targets', question: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true, askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
+  const view = (chatItems: ChatItem[], asks: SessionAsk[], onSend = vi.fn()) => (
+    <ChatPane chat={{ paneId: '%5', session, items: chatItems, hostConnected: true }} asks={asks} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />
+  )
+  const tray = () => screen.getByTestId('ask-tray')
+  const inTray = (name: string) => within(tray()).getByRole('button', { name })
+
+  it('answers agent and block asks in one message, in the block\'s format, and the blocks then show as answered', () => {
+    const onSend = vi.fn()
+    const { rerender } = render(view(items, [push, storage, targets], onSend))
+    // The inline blocks point at the tray rather than repeat a marker for them.
+    expect(screen.getAllByTestId('commando-ui-also-waiting')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Asked you 1 thing: see Waiting on you' })).toBeInTheDocument()
+    fireEvent.click(inTray('Leave them'))
+    fireEvent.click(inTray('JSONL'))
+    fireEvent.click(inTray('Web'))
+    fireEvent.click(inTray('iOS'))
+    fireEvent.click(inTray('Send 3 answers'))
+    const text = `Re: ${push.question} → Leave them\nArchive storage: JSONL\nTargets: iOS, Web`
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith(text, undefined, { answersAsk: [push.key, storage.key, targets.key] })
+    // The message arrives and the daemon closes the asks: the blocks read as answered.
+    rerender(view([...items, { ...base, id: 'u2', kind: 'user_message', text, createdAt: 60, updatedAt: 60 }], []))
+    expect(screen.queryByTestId('ask-tray')).toBeNull()
+    expect(screen.getAllByTestId('commando-ui-settled').map((node) => node.textContent)).toEqual(['Sent · JSONL', 'Sent · iOS, Web'])
+  })
+
+  it('sends an inline answer as the block does, and the tray loses the ask once the daemon closes it', () => {
+    const onSend = vi.fn()
+    const { rerender } = render(view(items, [storage, targets], onSend))
+    const block = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Archive storage' })
+    fireEvent.click(within(block).getByRole('button', { name: 'SQLite' }))
+    expect(onSend).toHaveBeenCalledWith('Archive storage: SQLite', undefined, undefined)
+    rerender(view([...items, { ...base, id: 'u2', kind: 'user_message', text: 'Archive storage: SQLite', createdAt: 60, updatedAt: 60 }], [targets]))
+    expect(within(tray()).queryByRole('heading', { name: 'Archive storage' })).toBeNull()
+    expect(within(tray()).getByRole('heading', { name: 'Targets' })).toBeInTheDocument()
+    expect(screen.getAllByTestId('commando-ui-also-waiting')).toHaveLength(1)
+  })
+
+  it('jumps from the tray to the reply that holds the block', () => {
+    render(view(items, [storage]))
+    const node = document.querySelector<HTMLElement>('.chat-reply[data-chat-item-id="a1"]')!
+    node.scrollIntoView = vi.fn()
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => { callback(0); return 0 })
+    fireEvent.click(within(tray()).getByRole('button', { name: /Jump to where I asked/ }))
+    expect(node.scrollIntoView).toHaveBeenCalled()
   })
 })

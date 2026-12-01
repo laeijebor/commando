@@ -6,6 +6,7 @@ import {
   type ApproveVerdict, type CommandoUiBlock as Block,
 } from '../../shared/commando-ui'
 import type { ReviewOwners } from '../../shared/chat-inline-review'
+import { blockAskId, blockAskKey } from '../../shared/session-asks'
 import { cn } from './cn'
 import { Button } from './ui/button'
 
@@ -23,6 +24,9 @@ export type CommandoUiActions = {
   refused: readonly string[]
   /** Which replies show each commentable block, so a review message goes to the latest copy before it (InlineReview). */
   reviewOwners?: ReviewOwners
+  /** Blocks also listed in "Waiting on you", by `blockAskId`, and how to open it. */
+  openAsks?: ReadonlySet<string>
+  onShowAsks?: () => void
 }
 export const CommandoUiActionsContext = createContext<CommandoUiActions>({ positions: NO_POSITIONS, queued: [], refused: [] })
 
@@ -126,6 +130,18 @@ function useAnswer(block: Block) {
   return { answer, disabled: answer !== undefined || !onAnswer || !answerable, send }
 }
 
+/** A compact pointer for a block whose question is also pinned in "Waiting on you"; answering either place answers both. */
+function AlsoWaiting({ block }: { block: Extract<Block, { component: 'choice' | 'approve' }> }) {
+  const { openAsks, onShowAsks } = use(CommandoUiActionsContext)
+  const { itemId } = use(CommandoUiReplyContext)
+  if (itemId === undefined || !openAsks?.has(blockAskId(itemId, blockAskKey(block)))) return null
+  return (
+    <button type="button" className="chat-ui-also-waiting" data-testid="commando-ui-also-waiting" onClick={onShowAsks}>
+      <span aria-hidden="true">◆</span> Also in Waiting on you
+    </button>
+  )
+}
+
 function Settled({ answer }: { answer: string }) {
   return <div className="chat-ui-foot" data-testid="commando-ui-settled"><Check aria-hidden="true" className="size-3" />Sent · {answer}</div>
 }
@@ -168,7 +184,7 @@ function LiveChoice({ block }: { block: Extract<Block, { component: 'choice' }> 
       {block.multiple && answer === undefined ? (
         <div><Button size="sm" disabled={disabled || picked.length === 0} onClick={() => send(formatChoiceAnswer(block, picked), block.options.filter((o) => picked.includes(o)).join(', '))}>Send</Button></div>
       ) : null}
-      {answer !== undefined ? <Settled answer={answer} /> : null}
+      {answer !== undefined ? <Settled answer={answer} /> : <AlsoWaiting block={block} />}
     </div>
   )
 }
@@ -193,7 +209,7 @@ function LiveApprove({ block }: { block: Extract<Block, { component: 'approve' }
         <Button size="sm" disabled={disabled} onClick={() => decide('Approved')}>{block.approveLabel}</Button>
         <Button size="sm" variant="outline" disabled={disabled} onClick={() => decide('Rejected')}>{block.rejectLabel}</Button>
       </div>
-      {answer !== undefined ? <Settled answer={answer} /> : null}
+      {answer !== undefined ? <Settled answer={answer} /> : <AlsoWaiting block={block} />}
     </div>
   )
 }
