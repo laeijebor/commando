@@ -75,6 +75,10 @@
       "^\\./tile-inspect\\.js$": "<rootDir>/../../shared/tile-inspect.ts",
       "^\\./protocol\\.js$": "<rootDir>/../../shared/protocol.ts",
       "^\\./canvas-manifest\\.js$": "<rootDir>/../../shared/canvas-manifest.ts",
+      "^\\./turn-recap\\.js$": "<rootDir>/../../shared/turn-recap.ts",
+      "^\\./commander\\.js$": "<rootDir>/../../shared/commander.ts",
+      "^\\./session-repositories\\.js$": "<rootDir>/../../shared/session-repositories.ts",
+      "^\\./chat-timeline\\.js$": "<rootDir>/../../shared/chat-timeline.ts",
       "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js",
       "^@/(.*)$": "<rootDir>/src/$1",
       "^@commando/session-identity$": "<rootDir>/../../shared/session-identity.ts",
@@ -85,7 +89,12 @@
       "^@commando/pr-conversation$": "<rootDir>/../../shared/pr-conversation.ts",
       "^@commando/commando-ui$": "<rootDir>/../../shared/commando-ui.ts",
       "^@commando/pr-diagram$": "<rootDir>/../../shared/pr-diagram.ts",
-      "^@commando/rich-links$": "<rootDir>/../../shared/rich-links.ts"
+      "^@commando/rich-links$": "<rootDir>/../../shared/rich-links.ts",
+      "^@commando/turn-recap$": "<rootDir>/../../shared/turn-recap.ts",
+      "^@commando/turn-recap-items$": "<rootDir>/../../shared/turn-recap-items.ts",
+      "^@commando/turn-cards$": "<rootDir>/../../shared/turn-cards.ts",
+      "^@commando/pane-asks$": "<rootDir>/../../shared/pane-asks.ts",
+      "^@commando/session-asks$": "<rootDir>/../../shared/session-asks.ts"
     },
     "testPathIgnorePatterns": [
       "/node_modules/",
