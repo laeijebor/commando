@@ -16,7 +16,6 @@ import { useRouter } from 'expo-router'
 import type {
   AgentStatus,
   OpenPort,
-  PaneScreenshotFolder,
   SessionBrief,
   TmuxPane,
 } from '@commando/protocol'
@@ -25,10 +24,9 @@ import {
   fetchGitSummary,
   fetchFileDiff,
   fetchRepoPrs,
-  fetchScreenshotFolder,
   screenshotImageSource,
-  type PaneScreenshotListing,
 } from '../daemon/paneApi'
+import { useScreenshotViewer } from '../pane/ScreenshotViewer'
 import { useAppActive } from '../daemon/useAppActive'
 import { usePollingQuery } from '../daemon/usePollingQuery'
 import { usePanePrs } from '../pane/usePanePrs'
@@ -123,8 +121,7 @@ export function PaneInfoSections({
   const [prDetails, setPrDetails] = useState<Record<number, PrDetail>>({})
   const [diff, setDiff] = useState<{ file: string; diff: string } | null>(null)
   const [diffError, setDiffError] = useState<string | null>(null)
-  const [viewer, setViewer] = useState<PaneScreenshotListing | null>(null)
-  const [viewerIndex, setViewerIndex] = useState(0)
+  const { open: openFolder, viewer: screenshotViewer } = useScreenshotViewer(host)
   const [tileNote, setTileNote] = useState<string | null>(null)
 
   const worklog = useMemo(() => (brief ? buildWorklogView(brief) : null), [brief])
@@ -161,17 +158,6 @@ export function PaneInfoSections({
       setDiffError(error instanceof Error ? error.message : 'File diff failed')
     }
   }, [host, paneId])
-
-  const openFolder = useCallback(async (folder: PaneScreenshotFolder, index = 0) => {
-    setViewerIndex(index)
-    setViewer({ ...folder, files: folder.preview })
-    try {
-      const listing = await fetchScreenshotFolder(host, folder.id)
-      setViewer(listing)
-    } catch {
-      // The preview files the brief already carries stay on screen.
-    }
-  }, [host])
 
   const openAsTile = useCallback(async (port: number) => {
     setTileNote(null)
@@ -514,46 +500,7 @@ export function PaneInfoSections({
         </View>
       </Modal>
 
-      <Modal animationType="fade" onRequestClose={() => setViewer(null)} visible={viewer !== null}>
-        <View style={[styles.viewer, { backgroundColor: theme.surfaceDeep }]}>
-          <View style={styles.modalHead}>
-            <Text numberOfLines={1} style={[styles.modalTitle, { color: theme.text }]}>
-              {viewer?.files[viewerIndex]?.name ?? viewer?.topic ?? ''}
-            </Text>
-            <Pressable accessibilityRole="button" onPress={() => setViewer(null)}>
-              <Text style={[styles.backLabel, { color: theme.accent }]}>Done</Text>
-            </Pressable>
-          </View>
-          {viewer && viewer.files[viewerIndex] ? (
-            <Image
-              resizeMode="contain"
-              source={screenshotImageSource(host, viewer.id, viewer.files[viewerIndex])}
-              style={styles.viewerImage}
-            />
-          ) : (
-            <View style={styles.viewerImage} />
-          )}
-          <View style={styles.viewerControls}>
-            <Button
-              disabled={viewerIndex <= 0}
-              label="Previous"
-              onPress={() => setViewerIndex((index) => Math.max(0, index - 1))}
-              style={styles.viewerButton}
-            />
-            <Meta>
-              {viewer ? `${Math.min(viewerIndex + 1, viewer.files.length)} / ${viewer.files.length}` : ''}
-            </Meta>
-            <Button
-              disabled={!viewer || viewerIndex >= viewer.files.length - 1}
-              label="Next"
-              onPress={() => setViewerIndex((index) => (
-                Math.min((viewer?.files.length ?? 1) - 1, index + 1)
-              ))}
-              style={styles.viewerButton}
-            />
-          </View>
-        </View>
-      </Modal>
+      {screenshotViewer}
     </>
   )
 }
@@ -880,15 +827,4 @@ const styles = StyleSheet.create({
   modalTitle: { flex: 1, fontSize: 14, fontWeight: '600', fontFamily: mono },
   diffBody: { paddingHorizontal: 16, paddingBottom: 40 },
   diffLine: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
-  viewer: { flex: 1, paddingTop: 52 },
-  viewerImage: { flex: 1, width: '100%' },
-  viewerControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 20,
-  },
-  viewerButton: { minWidth: 110 },
 })
