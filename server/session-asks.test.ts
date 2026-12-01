@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentStatus } from '../shared/protocol.js'
 import { parseChatSendOptions } from '../shared/agent-chat.js'
-import { askAnswerText, askAnswersText, parseSessionAsk } from '../shared/session-asks.js'
+import { askAnswerText, askAnswersText, joinAskOptions, parseSessionAsk } from '../shared/session-asks.js'
 import { generatedSessionBriefCli } from './agent-hook-installer.js'
 import { parseSessionBriefPatch } from './session-brief-api.js'
 import { SessionBriefStore } from './session-briefs.js'
@@ -127,7 +127,10 @@ describe('parsing asks', () => {
     expect(parseChatSendOptions({ answersAsk: 'bad key' })).toBeNull()
     // One message can answer several asks.
     expect(parseChatSendOptions({ answersAsk: ['push-31226', 'decline-31225'] })).toEqual({ answersAsk: ['push-31226', 'decline-31225'] })
-    for (const answersAsk of [[], ['push-31226', 'push-31226'], ['push-31226', 'bad key'], Array.from({ length: 11 }, (_, index) => `ask-${index}`)]) {
+    // Keys derived from commando-ui blocks count too, beside the agent's own.
+    expect(parseChatSendOptions({ answersAsk: ['push-31226', 'ui:archive-storage', 'ui:#1x2y'] })).toEqual({ answersAsk: ['push-31226', 'ui:archive-storage', 'ui:#1x2y'] })
+    expect(parseChatSendOptions({ answersAsk: Array.from({ length: 20 }, (_, index) => `ask-${index}`) })).not.toBeNull()
+    for (const answersAsk of [[], ['push-31226', 'push-31226'], ['push-31226', 'bad key'], ['ui:'], ['ui:bad key'], ['xx:push'], Array.from({ length: 21 }, (_, index) => `ask-${index}`)]) {
       expect(parseChatSendOptions({ answersAsk })).toBeNull()
     }
   })
@@ -136,6 +139,17 @@ describe('parsing asks', () => {
     expect(askAnswerText(push, 'Leave them')).toBe('Re: Push the two small #31226 fixes as round 4? → Leave them')
     expect(askAnswersText([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'Decline' }]))
       .toBe(`Re: Push the two small #31226 fixes as round 4? → Leave them\nRe: ${decline.question} → Decline`)
+  })
+
+  it('answers a block-derived ask in the block\'s own format, so the agent reads one format wherever it was answered', () => {
+    const choice = { question: 'Archive storage', options: ['SQLite', 'JSONL'], block: { itemId: 'a', component: 'choice' as const } }
+    const approve = { question: 'Ship the migration', options: ['Ship it', 'Hold'], block: { itemId: 'a', component: 'approve' as const } }
+    expect(askAnswerText(choice, 'JSONL')).toBe('Archive storage: JSONL')
+    expect(askAnswerText(choice, joinAskOptions(choice, ['JSONL', 'SQLite']))).toBe('Archive storage: SQLite, JSONL')
+    expect(askAnswerText(approve, 'Ship it')).toBe('Approved: Ship the migration')
+    expect(askAnswerText(approve, 'Hold')).toBe('Rejected: Ship the migration')
+    // Free text has no block form, so it reads as a reply.
+    expect(askAnswerText(approve, 'after the release')).toBe('Re: Ship the migration → after the release')
   })
 })
 

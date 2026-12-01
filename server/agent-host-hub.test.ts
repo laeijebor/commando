@@ -3,7 +3,7 @@ import type { WebSocket } from 'ws'
 import { describe, expect, it } from 'vitest'
 import { AGENT_HOST_PROTOCOL_VERSION, CHAT_PLAN_USAGE_HOST_VERSION, type ChatItem, type ChatPlanUsage, type ChatSessionInfo } from '../shared/agent-chat.js'
 import type { ServerMessage } from '../shared/protocol.js'
-import { AgentHostHub, hostRunsInPane } from './agent-host-hub.js'
+import { AgentHostHub, BLOCK_ASK_OPEN_DELAY_MS, hostRunsInPane } from './agent-host-hub.js'
 
 class FakeSocket extends EventEmitter {
   readonly OPEN = 1
@@ -1015,5 +1015,56 @@ describe('aside hub routing', () => {
     expect(hub.states()[0]?.asidesError).toBeUndefined()
     expect(broadcasts.at(-1)).toEqual({ type: 'chat_asides', paneId: '%1', asides: [] })
     socket.close()
+  })
+})
+
+describe('AgentHostHub block asks', () => {
+  const choice = '```commando-ui\n{"component":"choice","id":"storage","prompt":"Archive storage","options":["SQLite","JSONL"]}\n```'
+  const opened = () => new Promise((resolve) => setTimeout(resolve, BLOCK_ASK_OPEN_DELAY_MS + 50))
+  function blockSetup() {
+    const reported: { paneId: string; keys: string[] }[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: () => undefined, broadcast: () => undefined,
+      onBlockAsks: (paneId, asks) => reported.push({ paneId, keys: asks.map((ask) => ask.key) }),
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    return { hub, socket, reported }
+  }
+
+  it('reports the latest reply\'s open block asks and closes them when the answer is queued, without reopening as the queue empties', async () => {
+    const { hub, socket, reported } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await settle()
+    // An opening is reported a moment later.
+    expect(reported).toEqual([])
+    await opened()
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
+    expect(hub.blockAskPanes()).toEqual(['%1'])
+    socket.host({ type: 'session_update', session: session('%1', { status: 'running', queue: [{ id: 'q', text: 'Archive storage: JSONL' }] }) })
+    await settle()
+    expect(hub.blockAsks('%1')).toEqual([])
+    // The host empties its queue, then sends the queued text as a message.
+    socket.host({ type: 'session_update', session: session('%1') })
+    socket.host({ type: 'items', paneId: '%1', items: [item('u', 'Archive storage: JSONL', { kind: 'user_message' } as Partial<ChatItem>)] })
+    await opened()
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(reported).toEqual([{ paneId: '%1', keys: ['ui:storage'] }, { paneId: '%1', keys: [] }])
+  })
+
+  it('closes a block ask a send names, never an aside\'s, and reports none once the chat is gone', async () => {
+    const { hub, socket, reported } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await opened()
+    hub.answerBlockAsks('%1', ['push-1', 'ui:storage'])
+    expect(hub.blockAsks('%1')).toEqual([])
+    socket.host({ type: 'items', paneId: '%1', items: [item('b', choice)] })
+    await opened()
+    // A newer reply asking again is open again.
+    expect(hub.blockAsks('%1').map((ask) => ask.block?.itemId)).toEqual(['b'])
+    socket.host({ type: 'session_closed', paneId: '%1' })
+    await settle()
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(reported.map((entry) => entry.keys)).toEqual([['ui:storage'], [], ['ui:storage'], []])
   })
 })
