@@ -6,6 +6,8 @@ import { demoMessages, demoIdentities } from './seed'
 import { demoHost, isDemoHost, autoDemoEnabled } from './flags'
 import { demoResponse } from './http'
 import { DEMO_SUBAGENT_PANE } from './subagents'
+import { DEMO_TURNS_PANE } from './turns'
+import { recordsByChatTurn } from '@commando/turn-cards'
 import { useDaemonStore } from '../daemon/store'
 import { useChatStore } from '../chat/store'
 import { useSessionPreferences } from '../ui/sessionPreferences'
@@ -180,4 +182,21 @@ it('drafts a demo report when the shared report prompt is sent', () => {
   expect(aside.items.at(-1)).toMatchObject({ kind: 'assistant_message', status: 'completed', text: expect.stringContaining('Keyboard layout checked') })
   expect(aside.session.status).toBe('idle')
   channel.dispose(); client.stop()
+})
+
+it('seeds open asks and finished turns, and an answer naming an ask closes it', () => {
+  const client = new DemoDaemonClient({ host: demoHost() })
+  client.start()
+  const state = () => useDaemonStore.getState().byHost[client.hostId]!
+  const chat = useChatStore.getState().byHost[client.hostId]![DEMO_TURNS_PANE]!
+  expect(state().briefs[DEMO_TURNS_PANE]?.asks?.map((ask) => ask.key)).toEqual(['reply-density', 'card-files'])
+  const cards = recordsByChatTurn(chat.items, state().turnRecords[DEMO_TURNS_PANE])
+  expect([...cards.keys()].sort()).toEqual(['demo-layout-0', 'demo-layout-1', 'demo-layout-2', 'demo-layout-3', 't1'])
+  expect(cards.get('demo-layout-2')?.outcome).toBe('Reading position survives streaming; jump button added')
+  const groups = buildChatGroups(state(), useChatStore.getState().byHost[client.hostId]!)
+  expect(groups.flatMap((group) => group.sessions).find((row) => row.session.name === 'native-preview')?.indicator?.asks).toBe(2)
+  client.send({ type: 'chat_send', paneId: DEMO_TURNS_PANE, text: 'Re: How dense should replies read on the phone? → Compact', answersAsk: 'reply-density' })
+  jest.advanceTimersByTime(300)
+  expect(state().briefs[DEMO_TURNS_PANE]?.asks?.map((ask) => ask.key)).toEqual(['card-files'])
+  client.stop()
 })
