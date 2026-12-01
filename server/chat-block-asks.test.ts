@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../shared/agent-chat.js'
 import { askAnswersText, blockAskId, blockAskKey, isAnswerableAskKey } from '../shared/session-asks.js'
-import { chatBlockAsks } from './chat-block-asks.js'
+import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
 
 const fence = (json: unknown) => `Pick one:\n\n\`\`\`commando-ui\n${JSON.stringify(json)}\n\`\`\`\n`
 const storage = { component: 'choice', id: 'archive-storage', prompt: 'Archive storage', options: ['SQLite', 'JSONL'] }
@@ -69,5 +69,14 @@ describe('chatBlockAsks', () => {
     expect(blockAskKey({ ...spaced, multiple: false } as never)).toBe(blockAskKey({ ...spaced, multiple: false } as never))
     const items = [user('u', 'go'), reply('a', fence(storage)), reply('b', fence(storage))]
     expect(chatBlockAsks(items)).toEqual([expect.objectContaining({ key: 'ui:archive-storage', block: { itemId: 'b', component: 'choice' } })])
+  })
+
+  it('tells whether a sent text holds a block ask\'s own answer', () => {
+    const [choice, multi, approve] = chatBlockAsks([reply('a', `${fence(storage)}${fence(targets)}${fence(ship)}`)])
+    expect(blockAskSettledBy(choice!, 'Re: Deploy? → Yes\nArchive storage: SQLite')).toBe(true)
+    expect(blockAskSettledBy(choice!, 'Re: Archive storage → whichever')).toBe(false)
+    expect(blockAskSettledBy(multi!, 'Targets: iOS, Web')).toBe(true)
+    expect(blockAskSettledBy(approve!, 'Rejected: Ship the migration')).toBe(true)
+    expect(blockAskSettledBy(approve!, 'Re: Ship the migration → later')).toBe(false)
   })
 })
