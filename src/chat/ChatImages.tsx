@@ -1,5 +1,5 @@
 import { useHost } from '../HostContext'
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Film, ImageOff, LoaderCircle, Play, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { chatImageUrl, isChatVideoId, type ChatImageRef } from '../../shared/agent-chat'
@@ -16,7 +16,7 @@ export interface ViewableImage {
 }
 
 /** The full-size image over the app; Esc or a click outside closes it. It zooms and pans, or plays a video. */
-export function ImageViewer({ image, onClose }: { image: ViewableImage | null; onClose: () => void }) {
+export const ImageViewer = memo(function ImageViewer({ image, onClose }: { image: ViewableImage | null; onClose: () => void }) {
   const { local } = useHost()
   if (!local && image?.src.startsWith('/chat-images/')) return <span>Only on this Mac for now</span>
   return (
@@ -33,7 +33,7 @@ export function ImageViewer({ image, onClose }: { image: ViewableImage | null; o
       </Dialog.Portal>
     </Dialog.Root>
   )
-}
+})
 
 /** A video with the browser's own controls; a click beside it closes the viewer. */
 function VideoPlayer({ video, onClose }: { video: ViewableImage; onClose: () => void }) {

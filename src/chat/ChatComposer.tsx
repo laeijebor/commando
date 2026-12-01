@@ -961,6 +961,9 @@ export function ChatComposer({
   const asideHint = onOpenAside ? `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧↵' : 'Ctrl+Shift+Enter'} send as new aside` : ''
   const profile = profileLabel(session.configDir)
   const planUsage = usePlanUsage(session)
+  // Stable, so the memoised meter skips the re-render each keystroke causes.
+  const compact = useCallback(() => onSend('/compact'), [onSend])
+  const closeViewer = useCallback(() => setViewing(null), [])
   return (
     <div className="px-4 pb-3 pt-2">
       {quickAside}
@@ -1144,7 +1147,7 @@ export function ChatComposer({
           </span>
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
-            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={() => onSend('/compact')} />
+            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={compact} />
           ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
             <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}
@@ -1175,7 +1178,7 @@ export function ChatComposer({
           )}
         </div>
       </div>
-      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+      <ImageViewer image={viewing} onClose={closeViewer} />
     </div>
   )
 }
