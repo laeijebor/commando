@@ -259,6 +259,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
       {channel ? (
         <View testID="chat-composer-dock" style={styles.composerDock}><ChatComposer
           askReply={askReply}
+          openAsks={asks}
           active={active}
           newAside={threadOptions?.newAside}
           composerDisabled={threadOptions?.composerDisabled}
