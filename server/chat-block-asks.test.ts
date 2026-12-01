@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../shared/agent-chat.js'
-import { askAnswersText, blockAskKey, isAnswerableAskKey } from '../shared/session-asks.js'
-import { blockAskId, chatBlockAsks } from './chat-block-asks.js'
+import { askAnswersText, blockAskId, blockAskKey, isAnswerableAskKey } from '../shared/session-asks.js'
+import { chatBlockAsks } from './chat-block-asks.js'
 
 const fence = (json: unknown) => `Pick one:\n\n\`\`\`commando-ui\n${JSON.stringify(json)}\n\`\`\`\n`
 const storage = { component: 'choice', id: 'archive-storage', prompt: 'Archive storage', options: ['SQLite', 'JSONL'] }
