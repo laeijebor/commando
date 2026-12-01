@@ -351,6 +351,16 @@ describe('ChatConversationIndex', () => {
     // Past the limit, so the picker never offered it.
     expect(await conversations.find('claude', CLAUDE_ID)).toBeUndefined()
   })
+
+  it('shares one scan between overlapping lists and scans afresh after it', async () => {
+    await claudeTranscript(CLAUDE_ID, [user('Only')], 1_000_000)
+    const { index: conversations, resolveRepos } = index()
+    const [first, second] = await Promise.all([conversations.list(), conversations.list()])
+    expect(second).toBe(first)
+    expect(resolveRepos).toHaveBeenCalledTimes(1)
+    await conversations.list()
+    expect(resolveRepos).toHaveBeenCalledTimes(2)
+  })
 })
 
 type CursorRow = {
