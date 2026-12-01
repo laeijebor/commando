@@ -8,7 +8,13 @@ import { findSubagent, subagentLabel, subagentLive, switcherSubagents } from '@c
 import { pendingRequests, withExternalAgentRuns, type SubagentItem } from '@commando/chat-timeline'
 import { parseTileEventIds, withTileEvents, type ChatCardEvent } from '@commando/chat-tile-events'
 
+import type { PaneScreenshotFolder, SessionAsk } from '@commando/protocol'
+import { askAnchors, askMarkerCounts, paneAsks } from '@commando/pane-asks'
+import { conversationRecords } from '@commando/turn-cards'
+
 import type { DaemonClient } from '../daemon/client'
+import { useDaemonStore } from '../daemon/store'
+import { useScreenshotViewer } from '../pane/ScreenshotViewer'
 import type { ConnectionPhase } from '../daemon/state'
 import type { Host } from '../hosts/types'
 import { routeParams } from '../layout/routeParams'
@@ -26,6 +32,9 @@ import { AsideThreads, type ThreadOptions } from './AsideThreads'
 import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
 import { prKey, ReplyServicesContext, type KnownPr, type ReplyServices, type ResourceTileAction } from './replyContext'
 import { requestResourceAction } from './resourceActions'
+import { AskTray } from './AskTray'
+import { askAnswersMessage, askReplyInsert, type AskAnswer, type AskReplyInsert } from './asks'
+import { TurnCardActionsContext, type TurnCardActions } from './TurnCard'
 
 type TranscriptState = { loading: true } | ({ loading: false } & ChatSubagentTranscript)
 
@@ -103,6 +112,46 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
   const { agent, agents, relay } = view
   const request = requests[0]
   const replyServices = useReplyServices({ host, chat, mainPaneId, channel, connected, active, sendError: sendError?.refused, onSent: () => setSendVersion((version) => version + 1) })
+  const pane = usePaneContext(host.id, mainPaneId, !chat.session.aside && !threadOptions?.newAside)
+  const asks = pane.asks
+  const turnRecords = useMemo(() => conversationRecords(pane.turnRecords, chat.session), [pane.turnRecords, chat.session.provider, chat.session.sessionId])
+  const anchors = useMemo(() => askAnchors(items, asks), [items, asks])
+  const askMarkers = useMemo(() => askMarkerCounts(anchors), [anchors])
+  const anchored = useMemo(() => new Set(anchors.keys()), [anchors])
+  const [askTraySignal, setAskTraySignal] = useState(0)
+  const [askReply, setAskReply] = useState<AskReplyInsert>()
+  const [focusItem, setFocusItem] = useState<{ id: string; nonce: number }>()
+  const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
+  // Answers follow the composer's rules: none while the host would drop them, and while the
+  // turn runs (or waits on a request) they queue like a typed message would.
+  const asksDisabled = !channel || !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
+    || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
+  const answerAsks = (answers: readonly AskAnswer[]) => {
+    if (!channel) return
+    const { text, options } = askAnswersMessage(answers)
+    const queue = (chat.session.status === 'running' || chat.session.status === 'waiting') && hostTakesTurnFlow(chat.session)
+    channel.send(text, undefined, { ...(queue ? { delivery: 'queue' as const } : {}), ...options })
+    setSendVersion((version) => version + 1)
+  }
+  // An answer goes to the main agent, never to a subagent picked for a relay.
+  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
+    view.setRelay(undefined)
+    setAskReply((previous) => askReplyInsert((previous?.id ?? 0) + 1, ask, picked, current))
+  }
+  const jumpToAsk = (ask: SessionAsk) => {
+    const id = anchors.get(ask.key)
+    if (!id) return
+    view.select(undefined)
+    setFocusItem((previous) => ({ id, nonce: (previous?.nonce ?? 0) + 1 }))
+  }
+  const screenshots = useScreenshotViewer(host)
+  const cardActions = useMemo<TurnCardActions>(() => ({
+    onOpenPr: replyServices.openPr,
+    ...(onOpenTile && openTileIds ? { onOpenTile: (id: string) => { if (openTileIds.has(id)) onOpenTile(id) } } : {}),
+    ...(asks.length ? { onShowAsks: showAsks } : {}),
+    folders: pane.screenshots,
+    onOpenScreenshot: (folder) => { void screenshots.open(folder) },
+  }), [replyServices.openPr, onOpenTile, openTileIds, asks.length, showAsks, pane.screenshots, screenshots.open])
   // A reconnect that finishes within the grace period changes nothing on screen.
   const reconnecting = useLingering(!connected, RECONNECT_BANNER_DELAY_MS)
   const banner = reconnecting
@@ -113,6 +162,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
 
   return (
     <ReplyServicesContext value={replyServices}>
+    <TurnCardActionsContext value={cardActions}>
     <View style={styles.root} testID="chat-view">
       {banner ? <Banner icon="wifi-off" text={banner} tone="amber" /> : null}
       {chat.session.status === 'error' && chat.session.error ? <Banner icon="alert-circle" text={chat.session.error} tone="red" /> : null}
@@ -158,6 +208,9 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
           provider={chat.session.provider}
           sendVersion={sendVersion}
           working={working}
+          turnRecords={turnRecords}
+          {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
+          focusItem={focusItem}
         />
       )}
       {agents.length ? (
@@ -198,8 +251,12 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
           request={request}
         />
       ) : null}
+      {asks.length ? (
+        <AskTray anchored={anchored} asks={asks} disabled={asksDisabled} onAnswer={answerAsks} onJump={jumpToAsk} onReply={replyToAsk} openSignal={askTraySignal} />
+      ) : null}
       {channel ? (
         <View testID="chat-composer-dock" style={styles.composerDock}><ChatComposer
+          askReply={askReply}
           active={active}
           newAside={threadOptions?.newAside}
           composerDisabled={threadOptions?.composerDisabled}
@@ -222,9 +279,27 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
       ) : (
         <Text style={[styles.waiting, { color: theme.muted }]}>Connecting…</Text>
       )}
+      {screenshots.viewer}
     </View>
+    </TurnCardActionsContext>
     </ReplyServicesContext>
   )
+}
+
+const NO_ASKS: readonly SessionAsk[] = []
+const NO_FOLDERS: readonly PaneScreenshotFolder[] = []
+
+/**
+ * What the daemon knows about the chat's pane beyond the chat: its open asks,
+ * its finished turns and its screenshot folders. An aside has none of its own.
+ * Narrow selectors, so a status change elsewhere doesn't re-render the chat.
+ */
+function usePaneContext(hostId: string, paneId: string, main: boolean) {
+  const brief = useDaemonStore((state) => (main ? state.byHost[hostId]?.briefs[paneId] : undefined))
+  const targetId = useDaemonStore((state) => (main ? state.byHost[hostId]?.snapshot?.panes.find((pane) => pane.id === paneId)?.targetId : undefined))
+  const turnRecords = useDaemonStore((state) => (targetId ? state.byHost[hostId]?.turnRecords[targetId] : undefined))
+  const asks = useMemo(() => (brief ? paneAsks(brief, targetId ? { targetId } : undefined) : NO_ASKS), [brief, targetId])
+  return { asks, turnRecords, screenshots: brief?.screenshots ?? NO_FOLDERS }
 }
 
 const NO_PANES: readonly string[] = []
