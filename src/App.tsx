@@ -1238,7 +1238,9 @@ function HostApp() {
   const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
   // Pane consumers only see main chats. Aside states remain available to their chat column.
   const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
-  const cloudPaneIds = useMemo(() => cursorCloudPaneIds(paneChats), [paneChats])
+  // Keyed by the ids, so chat updates that leave them alone keep the memoised session tree quiet.
+  const cloudPaneIdsKey = [...cursorCloudPaneIds(paneChats)].sort().join('\u0000')
+  const cloudPaneIds = useMemo<ReadonlySet<string>>(() => new Set(cloudPaneIdsKey ? cloudPaneIdsKey.split('\u0000') : []), [cloudPaneIdsKey])
   /** Conversations running in Claude Code that started as a chat. */
   const [chatHandoffs, setChatHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [chatHandoffEntries, setChatHandoffEntries] = useState<ChatHandoffInfo[]>([])
