@@ -1,4 +1,5 @@
 import type { DeviceLockClaim, PaneRepo, SessionAsk, SessionBrief, TmuxPane } from '../shared/protocol.js'
+import { PLACEHOLDER_BRIEF_HEADLINE } from '../shared/session-brief-placeholder.js'
 import type { SimLease } from './sim-leases.js'
 
 /** Client-only projection: neither claims nor empty fallback briefs enter the store. */
@@ -11,7 +12,7 @@ export function withSimulatorClaim(
 ): SessionBrief {
   const base: SessionBrief = brief ?? {
     paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName,
-    state: 'unknown', headline: 'Pane worklog', headlineSource: 'hook', updates: [], updatedAt: 0,
+    state: 'unknown', headline: PLACEHOLDER_BRIEF_HEADLINE, headlineSource: 'hook', updates: [], updatedAt: 0,
   }
   const { simulator: _previousClaim, ...content } = base
   if (!lease) return content
