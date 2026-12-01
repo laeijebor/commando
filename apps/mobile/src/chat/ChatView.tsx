@@ -122,6 +122,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
   const [askReply, setAskReply] = useState<AskReplyInsert>()
   const [focusItem, setFocusItem] = useState<{ id: string; nonce: number }>()
   const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
+  const clearFocus = useCallback(() => setFocusItem(undefined), [])
   // Answers follow the composer's rules: none while the host would drop them, and while the
   // turn runs (or waits on a request) they queue like a typed message would.
   const asksDisabled = !channel || !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
@@ -211,6 +212,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
           turnRecords={turnRecords}
           {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
           focusItem={focusItem}
+          onFocused={clearFocus}
         />
       )}
       {agents.length ? (

@@ -85,15 +85,16 @@ function rowHolding(entries: readonly Entry[], itemId: string): number {
  * follows the newest turn on open/send and while already near the bottom.
  * A reader who scrolls up keeps their place while the agent streams.
  */
-export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport, turnRecords, askMarkers, onShowAsks, focusItem }: {
+export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport, turnRecords, askMarkers, onShowAsks, focusItem, onFocused }: {
   active?: boolean
   /** The current conversation's finished turns; each gets a card after its last reply. */
   turnRecords?: readonly TurnRecord[] | undefined
   /** Replies that asked the open questions, with how many each. */
   askMarkers?: ReadonlyMap<string, number> | undefined
   onShowAsks?: (() => void) | undefined
-  /** Scrolls to this item (a jump back to where the agent asked); a new nonce jumps again. */
+  /** Scrolls to this item (a jump back to where the agent asked) once; `onFocused` says it was used, so a remount doesn't jump again. */
   focusItem?: { id: string; nonce: number } | undefined
+  onFocused?: (() => void) | undefined
   /**
    * Whether the replies' commando-ui blocks take answers. A subagent's view
    * passes false: an answer would go to the main agent, which never asked.
@@ -161,8 +162,11 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
     })
   }, [active])
   const opened = useRef(false)
+  // A jump waiting to land (opened from a subagent's view) takes the place of the open scroll to the end.
+  const pendingJump = useRef(focusItem)
+  pendingJump.current = focusItem
   useLayoutEffect(() => {
-    if (active && !opened.current) { opened.current = true; follow('open') }
+    if (active && !opened.current) { opened.current = true; if (!pendingJump.current) follow('open') }
     // Cancel before a frame can scroll a thread that has just been hidden.
     return () => { if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null } }
   }, [follow])
@@ -180,6 +184,8 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
     if (!focusItem || !active) return
     const index = rowHolding(data, focusItem.id)
     if (index >= 0) jumpTo(index)
+    // Used up: the owner clears it, so a remount or coming back on screen doesn't jump again.
+    onFocused?.()
     // Only a new jump scrolls; the rows changing under it don't.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusItem?.nonce, focusItem?.id, active])
