@@ -27,6 +27,11 @@ import {
   screenshotImageSource,
 } from '../daemon/paneApi'
 import { useScreenshotViewer } from '../pane/ScreenshotViewer'
+import { Recap } from '../pane/Recap'
+import { mergedPrKeys } from '../pane/recapModel'
+import { useDaemonStore } from '../daemon/store'
+import { splitTurnsByConversation } from '@commando/turn-recap-items'
+import type { TurnRecord } from '@commando/turn-recap'
 import { useAppActive } from '../daemon/useAppActive'
 import { usePollingQuery } from '../daemon/usePollingQuery'
 import { usePanePrs } from '../pane/usePanePrs'
@@ -35,12 +40,7 @@ import { providerPresentation } from './providerPresentation'
 import { changesHeadline, gitSummaryView, parseDiffLines } from '../pane/gitSummary'
 import { prChips, type PrDetail } from '../pane/prs'
 import type { MarkdownBlock } from '../pane/markdown'
-import {
-  buildWorklogView,
-  hudDetailsView,
-  UPDATE_KIND_LABEL,
-  type TimelineEntry,
-} from '../pane/worklog'
+import { buildWorklogView, hudDetailsView } from '../pane/worklog'
 import { openTile } from '../tiles/api'
 import { routeParams } from '../layout/routeParams'
 import { relativeTime } from '../time'
@@ -58,6 +58,8 @@ import {
 
 /** How often the Changes section re-reads the diff, matching `src/PaneGitStats.tsx`. */
 const GIT_POLL_INTERVAL_MS = 15_000
+
+const NO_TURNS: readonly TurnRecord[] = []
 
 const SECTION_IDS = ['worklog', 'changes', 'pr', 'ports', 'screenshots'] as const
 
@@ -115,7 +117,7 @@ export function PaneInfoSections({
   const query = usePollingQuery(`git:${host.id}:${host.baseUrl}:${paneId}`, () => fetchGitSummary(host, paneId), foreground && (sections.includes('changes') || sections.includes('pr')), GIT_POLL_INTERVAL_MS)
   const summary = query.data ?? null
   const summaryError = query.error instanceof Error ? query.error.message : null
-  const prQuery = usePanePrs(host, [paneId], foreground && sections.includes('pr'))[0]
+  const prQuery = usePanePrs(host, [paneId], foreground && (sections.includes('pr') || sections.includes('worklog')))[0]
   const prs = prQuery?.data ?? null
   const prError = prQuery?.error
   const [prDetails, setPrDetails] = useState<Record<number, PrDetail>>({})
@@ -124,6 +126,10 @@ export function PaneInfoSections({
   const { open: openFolder, viewer: screenshotViewer } = useScreenshotViewer(host)
   const [tileNote, setTileNote] = useState<string | null>(null)
 
+  const targetId = pane?.targetId ?? brief?.targetId
+  const turns = useDaemonStore((daemon) => (targetId ? daemon.byHost[host.id]?.turnRecords[targetId] : undefined)) ?? NO_TURNS
+  // Each conversation keeps its own turns: a new one starts with an empty Recap.
+  const currentTurns = useMemo(() => splitTurnsByConversation(turns, brief ?? {}).current, [turns, brief?.agentSession, brief?.earlierSessions])
   const worklog = useMemo(() => (brief ? buildWorklogView(brief) : null), [brief])
   const hud = useMemo(() => (brief ? null : hudDetailsView(status)), [brief, status])
   const changes = useMemo(() => gitSummaryView(summary), [summary])
@@ -132,6 +138,7 @@ export function PaneInfoSections({
     [pane, paneId, ports],
   )
   const state = worklog?.state ?? status?.status ?? 'unknown'
+  const mergedPrs = useMemo(() => mergedPrKeys(prs?.pullRequests ?? []), [prs])
 
   useEffect(() => {
     if (!foreground || !sections.includes('pr')) return
@@ -178,6 +185,21 @@ export function PaneInfoSections({
   }
 
   const shows = (section: SectionId): boolean => sections.includes(section)
+  // A chat pane can have finished turns before any hook wrote it a brief.
+  const recap = brief || currentTurns.length ? (
+    <Recap
+      ended={brief?.agentSessionEnded === true}
+      folders={brief?.screenshots ?? []}
+      headline={brief?.headline ?? status?.summary ?? ''}
+      mergedPrs={mergedPrs}
+      onOpenPr={openPr}
+      onOpenScreenshot={(folder) => { void openFolder(folder) }}
+      openAskKeys={brief?.asks?.map((ask) => ask.key) ?? []}
+      state={brief ? state : 'unknown'}
+      turns={currentTurns}
+      updates={brief?.updates ?? []}
+    />
+  ) : null
 
   return (
     <>
@@ -197,7 +219,8 @@ export function PaneInfoSections({
                     </Text>
                   </View>
                 </View>
-                {worklog.recap.length ? <Markdown blocks={worklog.recap} /> : null}
+                {/* A hook's recap is the latest turn's outcome, which the Recap already leads with; an agent's handoff stays. */}
+                {worklog.recap.length && !(brief?.recapSource === 'hook' && currentTurns.length) ? <Markdown blocks={worklog.recap} /> : null}
                 {worklog.next ? (
                   <View style={[styles.nextRow, { borderTopColor: theme.border }]}>
                     <Text style={[styles.nextLabel, { color: theme.muted }]}>Next</Text>
@@ -205,6 +228,8 @@ export function PaneInfoSections({
                   </View>
                 ) : null}
               </Card>
+
+              {recap}
 
               {worklog.plan.tasks.length ? (
                 <>
@@ -235,16 +260,6 @@ export function PaneInfoSections({
                 </>
               ) : null}
 
-              {worklog.timeline.length ? (
-                <>
-                  <SectionHeader label="Activity" note={String(worklog.timeline.length)} />
-                  <View style={styles.timeline}>
-                    {worklog.timeline.map((entry) => (
-                      <TimelineRow entry={entry} key={entry.id} />
-                    ))}
-                  </View>
-                </>
-              ) : null}
             </>
           ) : hud ? (
             <Card raised style={styles.headlineCard}>
@@ -288,13 +303,14 @@ export function PaneInfoSections({
                 </View>
               ) : null}
             </Card>
-          ) : (
+          ) : currentTurns.length ? null : (
             <Card raised>
               <Text style={[styles.empty, { color: theme.muted }]}>
                 No worklog or HUD details for this pane yet.
               </Text>
             </Card>
           )}
+          {worklog ? null : recap}
         </View>
       ) : null}
 
@@ -658,43 +674,6 @@ function TaskBox({ status }: { status: 'pending' | 'in_progress' | 'completed' |
       {done ? <Text style={styles.taskTick}>✓</Text> : null}
     </View>
   )
-}
-
-function TimelineRow({ entry }: { entry: TimelineEntry }): React.JSX.Element {
-  const theme = useTheme()
-  const [background, color] = kindColors(theme, entry.kind)
-  return (
-    <View style={styles.timelineRow}>
-      <View style={[styles.kindBadge, { backgroundColor: background }]}>
-        <Text style={[styles.kindLabel, { color }]}>{UPDATE_KIND_LABEL[entry.kind]}</Text>
-      </View>
-      <View style={styles.timelineText}>
-        <Text style={[styles.timelineHeadline, { color: theme.textSoft }]}>{entry.text}</Text>
-        {entry.detail ? (
-          <Text style={[styles.timelineDetail, { color: theme.muted }]}>{entry.detail}</Text>
-        ) : null}
-        <Text style={[styles.timelineMeta, { color: theme.textDim }]}>{entry.author}</Text>
-      </View>
-      <Text style={[styles.timelineAge, { color: theme.textDim }]}>{relativeTime(entry.createdAt)}</Text>
-    </View>
-  )
-}
-
-function kindColors(theme: Theme, kind: TimelineEntry['kind']): [string, string] {
-  switch (kind) {
-    case 'check':
-      return [withAlpha(theme.cyan, 0.14), theme.cyan]
-    case 'decision':
-      return [withAlpha(theme.accent, 0.16), theme.accent]
-    case 'changed':
-      return [withAlpha(theme.green, 0.14), theme.green]
-    case 'blocker':
-      return [withAlpha(theme.red, 0.14), theme.red]
-    case 'screenshots':
-      return [withAlpha(theme.amber, 0.14), theme.amber]
-    default:
-      return [theme.surfaceSoft, theme.muted]
-  }
 }
 
 /** The recap, rendered from the blocks `parseMarkdown` produced. */
