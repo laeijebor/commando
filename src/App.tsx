@@ -144,11 +144,12 @@ import { useSentMessageSearch } from './useSentMessageSearch'
 import type { SentMessageMatch } from '../shared/chat-messages'
 import type { ChatFocusMessageRequest } from './chat/ChatTimeline'
 import { ConversationPicker } from './ConversationPicker'
+import { confirmOpenPane, type ConversationTargets } from './ConversationRows'
 import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './PanePalette'
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey, isChatConversationSessionId } from '../shared/chat-conversations'
+import { chatConversationKey, isChatConversationSessionId, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
 import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
@@ -1305,8 +1306,11 @@ function HostApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** The workspace pane whose conversation picker is open. */
   /** The ⌘P palette over one pane, and the screen it shows. */
-  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string } } | null>(null)
+  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string }; query?: string } | null>(null)
   const palettePaneId = panePalette?.paneId ?? null
+  /** The palette as it is now, for choices that finish after an await. */
+  const panePaletteRef = useRef(panePalette)
+  panePaletteRef.current = panePalette
   const reopeningConversation = useRef(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const [pendingChatMessageFocus, setPendingChatMessageFocus] = useState<{ paneId: string; itemId?: string; text?: string; seq: number } | null>(null)
@@ -2854,18 +2858,27 @@ function HostApp() {
   const sessionNamingSettings = useMemo(() => ({ api: sessionNamingApi, loadModels: createTmuxHttpApi(token, daemonFetch).models }), [sessionNamingApi, token])
   const chatConversationsApi = useMemo(() => createChatConversationsApi(token, daemonFetch), [token])
   const chatMessagesApi = useMemo(() => createChatMessagesApi(token, daemonFetch), [token])
-  const loadConversations = useCallback(async () => {
-    const conversations = await chatConversationsApi.list()
-    const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
-    try {
-      const preferences = await createSessionManagementApi(token, daemonFetch).ensureIdentities(names)
-      setSessionTreePreferences(preferences)
-    } catch {
-      // History stays usable if preference storage is temporarily unavailable;
-      // the picker can derive the same marks until the next successful load.
-    }
-    return conversations
+  // The last list shows at once in the ⌘P palette while a fresh one loads; callers share one request.
+  const [conversationList, setConversationList] = useState<ChatConversation[] | null>(null)
+  const conversationsLoading = useRef<Promise<ChatConversation[]> | null>(null)
+  const loadConversations = useCallback(() => {
+    conversationsLoading.current ??= chatConversationsApi.list().then((conversations) => {
+      setConversationList(conversations)
+      const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
+      // History doesn't wait on this: the picker derives the same marks until preferences arrive.
+      if (names.length) createSessionManagementApi(token, daemonFetch).ensureIdentities(names).then(setSessionTreePreferences, () => undefined)
+      return conversations
+    }).finally(() => { conversationsLoading.current = null })
+    return conversationsLoading.current
   }, [chatConversationsApi, token])
+  useEffect(() => {
+    if (connected) void loadConversations().catch(() => undefined)
+  }, [connected, loadConversations])
+  // The ⌘P menu searches conversations too, so it refreshes the list as it opens.
+  const paneMenuOpen = panePalette?.screen === 'menu'
+  useEffect(() => {
+    if (paneMenuOpen) void loadConversations().catch(() => undefined)
+  }, [paneMenuOpen, loadConversations])
   const paneManagementApi = useMemo(() => createPaneManagementApi(token, daemonFetch), [token])
   const paneScreenshotsApi = createPaneScreenshotsApi(token, daemonFetch)
   const sessionManagementApi = createSessionManagementApi(token, daemonFetch)
@@ -3723,31 +3736,48 @@ function HostApp() {
   const conversationChat = conversationKey ? chats[conversationKey] : undefined
   const conversationSessionFilter = panePalette?.sessionFilter
   const backToPaneMenu = () => setPanePalette((current) => current && { paneId: current.paneId, screen: 'menu' })
-  const conversationPicker = conversationPane ? (
+  // A pane that closed since the list loaded can't be jumped to; the server re-checks on resume.
+  const cachedConversations = panePalette && conversationList
+    ? conversationList.map(({ openPaneId, ...conversation }) => openPaneId && paneMap.has(openPaneId) ? { ...conversation, openPaneId } : conversation)
+    : conversationList
+  const resumeConversation = async (conversation: ChatConversation, placement: ChatConversationPlacement) => {
+    if (!conversationPane) return
+    const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
+    setPanePalette(null)
+    setPendingPaneFocus({ paneId, waitForCreation: true })
+  }
+  const conversationTargets: ConversationTargets | undefined = conversationPane ? {
+    sessionIdentities: sessionTreePreferences.sessionIdentities,
+    sessionName: sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId,
+    ...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {}),
+    chats: paneChats,
+    paneLabel: (paneId) => {
+      const pane = paneMap.get(paneId)
+      return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
+    },
+    canReplace: Boolean(conversationChat || conversationPane.empty),
+    busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
+    onPick: resumeConversation,
+    onJump: async (paneId, conversation, placement) => {
+      const asked = panePaletteRef.current
+      const confirmed = await confirmOpenPane(paneId, conversation, paneChats, conversationsLoading.current)
+      // Dismissed or moved on while the refresh ran (or another Enter acted first): the choice no longer stands.
+      if (panePaletteRef.current !== asked) return
+      panePaletteRef.current = null
+      if (!confirmed) return resumeConversation(conversation, placement)
+      setPanePalette(null)
+      jumpToPane(confirmed, undefined, true)
+    },
+  } : undefined
+  const conversationPicker = conversationPane && conversationTargets ? (
     <ConversationPicker
       key={`${conversationPane.id}:${conversationSessionFilter?.id ?? ''}`}
+      {...conversationTargets}
       pane={conversationPane}
-      sessionIdentities={sessionTreePreferences.sessionIdentities}
       {...(conversationSessionFilter ? { initialSessionFilter: conversationSessionFilter } : {})}
-      defaultPlacement={conversationSessionFilter ? 'session' : conversationChat || conversationPane.empty ? 'replace' : 'split'}
-      sessionName={sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId}
-      {...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {})}
-      chats={paneChats}
-      paneLabel={(paneId) => {
-        const pane = paneMap.get(paneId)
-        return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
-      }}
-      busy={conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting'}
+      {...(panePalette?.query ? { initialQuery: panePalette.query } : {})}
+      initial={cachedConversations}
       load={loadConversations}
-      onPick={async (conversation, placement) => {
-        const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
-        setPanePalette(null)
-        setPendingPaneFocus({ paneId, waitForCreation: true })
-      }}
-      onJump={(paneId) => {
-        setPanePalette(null)
-        jumpToPane(paneId, undefined, true)
-      }}
       onClose={() => setPanePalette(null)}
       onBack={backToPaneMenu}
     />
@@ -3772,6 +3802,11 @@ function HostApp() {
             hostConnected: conversationChat.hostConnected,
             takesMcp: hostTakesMcp(conversationChat.session),
           })}
+          {...(conversationTargets ? { conversations: {
+            ...conversationTargets,
+            list: cachedConversations,
+            onSearchAll: (query: string) => setPanePalette((current) => current && { paneId: current.paneId, screen: 'conversations', query }),
+          } } : {})}
           onOpen={(screen) => setPanePalette((current) => current && { paneId: current.paneId, screen })}
           onClose={() => setPanePalette(null)}
         />
