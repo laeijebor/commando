@@ -116,6 +116,8 @@ describe('the asks tray', () => {
     fireEvent.press(screen.getByText('Compact'))
     fireEvent.press(screen.getAllByText('Reply…')[1]!)
     await settle()
+    // The tray folds so the composer has the room to write in.
+    expect(screen.queryByText('Questions')).toBeNull()
     const input = screen.getByPlaceholderText('Ask Claude… / for commands, @ for files')
     expect(input.props.value).toBe('Re: Which reply layout? → Compact\nRe: What should the tray be called? → ')
     fireEvent.changeText(input, `${input.props.value}Asks`)
