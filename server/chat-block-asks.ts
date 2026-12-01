@@ -1,7 +1,7 @@
 import type { ChatItem } from '../shared/agent-chat.js'
 import { COMMANDO_UI_FENCE, parseCommandoUi, settledAnswer, type CommandoUiBlock } from '../shared/commando-ui.js'
 import type { SessionAsk } from '../shared/protocol.js'
-import { blockAskKey, MAX_ASKS } from '../shared/session-asks.js'
+import { blockAskId, blockAskKey, MAX_ASKS } from '../shared/session-asks.js'
 import { closedFences } from './markdown-fences.js'
 
 type Interactive = Extract<CommandoUiBlock, { component: 'choice' | 'approve' }>
@@ -18,11 +18,6 @@ function uiFences(text: string): string[] {
   if (fenceCache.size >= FENCE_CACHE_LIMIT) fenceCache.delete(fenceCache.keys().next().value as string)
   fenceCache.set(text, fences)
   return fences
-}
-
-/** How an explicitly answered block ask is remembered: by its reply and key, so a later reply reusing the key asks again. */
-export function blockAskId(itemId: string, key: string): string {
-  return `${itemId}\0${key}`
 }
 
 function toAsk(block: Interactive, item: ChatItem): SessionAsk | null {

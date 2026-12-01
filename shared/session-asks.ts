@@ -26,6 +26,11 @@ function hash(text: string): string {
   return (value >>> 0).toString(36)
 }
 
+/** One block ask: its reply and key, so a later reply asking again under the same key is a new question. */
+export function blockAskId(itemId: string, key: string): string {
+  return `${itemId}\0${key}`
+}
+
 /** The ask key of an interactive block: its id when that fits a key, else a hash of its id or its question and options. */
 export function blockAskKey(block: Extract<CommandoUiBlock, { component: 'choice' | 'approve' }>): string {
   if (block.id !== undefined && BLOCK_ID_KEY.test(block.id)) return `ui:${block.id}`
