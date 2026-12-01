@@ -46,15 +46,30 @@ function safeLink(link: string | undefined): string | null {
 export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps): React.JSX.Element | null {
   const theme = useTheme()
   const { height } = useWindowDimensions()
-  const [open, setOpen] = useState(true)
-  // The keyboard takes half the phone: an open tray then leaves the composer no room, so it folds.
-  const [keyboardUp, setKeyboardUp] = useState(false)
+  // The keyboard takes half the phone: an open tray then leaves the composer no room. So the tray
+  // folds while it is up, and anything that would open it (a new question, the reply's marker)
+  // opens it once the keyboard goes down instead.
+  const keyboardUp = useRef(Keyboard.isVisible())
+  const openWhenHidden = useRef(keyboardUp.current)
+  const [open, setOpen] = useState(() => !keyboardUp.current)
   useEffect(() => {
-    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true))
-    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardUp(false))
+    const shown = Keyboard.addListener('keyboardDidShow', () => {
+      keyboardUp.current = true
+      setOpen(false)
+    })
+    const hidden = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardUp.current = false
+      if (openWhenHidden.current) setOpen(true)
+      openWhenHidden.current = false
+    })
     return () => { shown.remove(); hidden.remove() }
   }, [])
-  useEffect(() => { if (keyboardUp) setOpen(false) }, [keyboardUp])
+  const reveal = (dismissKeyboard: boolean) => {
+    if (!keyboardUp.current) { setOpen(true); return }
+    openWhenHidden.current = true
+    // Asked for from the chat (the marker): put the keyboard away so the tray can open now.
+    if (dismissKeyboard) Keyboard.dismiss()
+  }
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
   const [picks, setPicks] = useState<AskPicks>(new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
@@ -62,9 +77,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   const known = useRef<ReadonlySet<string>>(new Set(asks.map((ask) => ask.key)))
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>())
   useEffect(() => () => { timers.current.forEach(clearTimeout) }, [])
-  useEffect(() => { if (openSignal) setOpen(true) }, [openSignal])
+  useEffect(() => { if (openSignal) reveal(true) }, [openSignal])
   useEffect(() => {
-    if (asks.some((ask) => !known.current.has(ask.key))) setOpen(true)
+    // A new question doesn't take the keyboard away from a message being written.
+    if (asks.some((ask) => !known.current.has(ask.key))) reveal(false)
     known.current = new Set(asks.map((ask) => ask.key))
     setPicks((current) => keepPicks(current, asks))
     setSent((current) => {
