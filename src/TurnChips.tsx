@@ -4,18 +4,15 @@ import type { ReactNode } from 'react'
 import type { PaneScreenshotFolder } from '../shared/protocol'
 import type { TurnRecordCheck, TurnRecordDetails, TurnRecordPr } from '../shared/turn-recap'
 import type { OpenPaneScreenshot } from './PaneScreenshots'
+import { checkMark, plural } from '../shared/turn-recap-items'
+
+export { checkMark, plural }
 
 /**
  * A finished turn's chips: its PRs, files ±, checks' final states, tiles, screenshots and
  * open questions. Shared by the Details Recap and the chat turn card; each surface styles
  * `.turn-recap-chip` itself. A chip whose opener is absent renders as a plain span with a tooltip.
  */
-
-export const plural = (count: number, word: string) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`
-
-export function checkMark(check: TurnRecordCheck): string {
-  return check.status === 'passed' ? '✓' : check.status === 'failed' ? '✗' : '…'
-}
 
 const prRef = (pr: TurnRecordPr) => `${pr.repo}#${pr.number}`
 const prLabel = (pr: TurnRecordPr, merged: boolean) => merged ? 'merged' : pr.relation === 'created' ? 'opened' : pr.relation

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionBriefUpdate } from '../shared/protocol'
-import type { TurnRecord } from '../shared/turn-recap'
-import { buildRecap, recapDay, splitTurnsByConversation, turnRecordsByTarget, upsertTurnRecord, type RecapItem } from './turnRecapItems'
+import type { SessionBriefUpdate } from './protocol.js'
+import type { TurnRecord } from './turn-recap.js'
+import { buildRecap, recapDay, splitTurnsByConversation, turnRecordsByTarget, upsertTurnRecord, type RecapItem } from './turn-recap-items.js'
 
 // Times are in seconds here; the fixtures turn them into the daemon's milliseconds.
 const record = (turnKey: string, endedAt: number, fields: Partial<TurnRecord> = {}): TurnRecord => ({
