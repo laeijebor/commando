@@ -23,7 +23,8 @@ export interface ConversationTargets {
   /** The chat is mid-turn: switching it away stops it. */
   busy?: boolean
   onPick: (conversation: ChatConversation, placement: ChatConversationPlacement) => Promise<void>
-  onJump: (paneId: string) => void
+  /** Shows the pane already running `conversation`; `placement` is for when it turns out not to be. */
+  onJump: (paneId: string, conversation: ChatConversation, placement: ChatConversationPlacement) => void | Promise<void>
   now?: number
 }
 
@@ -44,6 +45,25 @@ export function openConversationPanes(
     if (!parseAsideKey(paneId) && chat.session.sessionId) open.set(chatConversationKey(chat.session.provider, chat.session.sessionId), { paneId, label: label(paneId) })
   }
   return open
+}
+
+/**
+ * The pane to jump to for a conversation the palette lists as open, or null to resume it.
+ * A cached list can name a pane that has since moved on: a chat host reports its own
+ * conversation live, but any other pane waits for the refresh under way to confirm it.
+ */
+export async function confirmOpenPane(
+  paneId: string,
+  conversation: ChatConversation,
+  chats: Readonly<Record<string, ChatState>>,
+  refreshing: Promise<readonly ChatConversation[]> | null,
+): Promise<string | null> {
+  const key = chatConversationKey(conversation.provider, conversation.sessionId)
+  const hosted = chats[paneId]?.session
+  if (hosted?.sessionId && chatConversationKey(hosted.provider, hosted.sessionId) === key) return paneId
+  const fresh = refreshing && await refreshing.catch(() => null)
+  if (!fresh) return paneId
+  return fresh.find((entry) => chatConversationKey(entry.provider, entry.sessionId) === key)?.openPaneId ?? null
 }
 
 /**
@@ -84,7 +104,11 @@ export function useConversationPick({ current, open, onPick, onJump, onClose }: 
     const key = chatConversationKey(conversation.provider, conversation.sessionId)
     if (key === current) { onClose(); return }
     const where = open.get(key)
-    if (where) { onJump(where.paneId); return }
+    if (where) {
+      Promise.resolve(onJump(where.paneId, conversation, placement))
+        .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
+      return
+    }
     setPending(true)
     setError(null)
     try {

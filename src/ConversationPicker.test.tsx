@@ -8,6 +8,7 @@ import type { ChatConversation } from '../shared/chat-conversations'
 import type { TmuxPane } from '../shared/protocol'
 import { deriveSessionIdentity } from '../shared/session-identity'
 import { ConversationPicker, openConversationPanes } from './ConversationPicker'
+import { confirmOpenPane } from './ConversationRows'
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 afterEach(cleanup)
@@ -75,7 +76,7 @@ describe('ConversationPicker', () => {
     })
     expect(await screen.findByRole('option')).toHaveTextContent('Open in Review')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
     expect(onPick).not.toHaveBeenCalled()
   })
 
@@ -177,14 +178,14 @@ describe('ConversationPicker', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(input).toHaveAttribute('aria-activedescendant', 'conversation-claude-aaaaaaaa-0004')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
   })
 
   it('jumps to an open conversation with Enter and opens beside with ⌘Enter', async () => {
     const { input, onPick, onJump } = renderPicker()
     await screen.findAllByRole('group')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
     await waitFor(() => expect(onPick).toHaveBeenCalledWith(conversations[2], 'split'))
@@ -415,4 +416,26 @@ it('associates live Cursor chats with their pane in the picker', () => {
   const chat = { session: { provider: 'cursor', sessionId: 'agent-11111111-2222-3333-4444-555555555555' } } as ChatState
   expect(openConversationPanes({ '%8': chat }, [], () => 'Cursor pane').get('cursor:agent-11111111-2222-3333-4444-555555555555'))
     .toEqual({ paneId: '%8', label: 'Cursor pane' })
+})
+
+describe('confirmOpenPane', () => {
+  const listed = conversation('aaaaaaaa-0020', 'Listed open', pane.path, 1, { openPaneId: '%5' })
+  const hosting = (sessionId: string) => ({ '%5': { session: { provider: 'claude', sessionId } } }) as unknown as Record<string, ChatState>
+
+  it('trusts a chat host reporting the conversation, without waiting on a refresh', async () => {
+    expect(await confirmOpenPane('%5', listed, hosting('aaaaaaaa-0020'), new Promise(() => {}))).toBe('%5')
+  })
+
+  it('trusts the list when no refresh is under way or the refresh fails', async () => {
+    expect(await confirmOpenPane('%5', listed, {}, null)).toBe('%5')
+    expect(await confirmOpenPane('%5', listed, {}, Promise.reject(new Error('offline')))).toBe('%5')
+  })
+
+  it('follows the fresh list when the cached pane has moved on', async () => {
+    const moved = { ...listed, openPaneId: '%9' }
+    const { openPaneId: _closed, ...closed } = listed
+    // The chat in %5 now runs another conversation.
+    expect(await confirmOpenPane('%5', listed, hosting('aaaaaaaa-0099'), Promise.resolve([moved]))).toBe('%9')
+    expect(await confirmOpenPane('%5', listed, {}, Promise.resolve([closed]))).toBeNull()
+  })
 })
