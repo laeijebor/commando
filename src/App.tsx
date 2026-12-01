@@ -1308,6 +1308,9 @@ function HostApp() {
   /** The ⌘P palette over one pane, and the screen it shows. */
   const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string }; query?: string } | null>(null)
   const palettePaneId = panePalette?.paneId ?? null
+  /** The palette as it is now, for choices that finish after an await. */
+  const panePaletteRef = useRef(panePalette)
+  panePaletteRef.current = panePalette
   const reopeningConversation = useRef(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const [pendingChatMessageFocus, setPendingChatMessageFocus] = useState<{ paneId: string; itemId?: string; text?: string; seq: number } | null>(null)
@@ -3756,7 +3759,11 @@ function HostApp() {
     busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
     onPick: resumeConversation,
     onJump: async (paneId, conversation, placement) => {
+      const asked = panePaletteRef.current
       const confirmed = await confirmOpenPane(paneId, conversation, paneChats, conversationsLoading.current)
+      // Dismissed or moved on while the refresh ran (or another Enter acted first): the choice no longer stands.
+      if (panePaletteRef.current !== asked) return
+      panePaletteRef.current = null
       if (!confirmed) return resumeConversation(conversation, placement)
       setPanePalette(null)
       jumpToPane(confirmed, undefined, true)
