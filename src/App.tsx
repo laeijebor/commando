@@ -2845,12 +2845,12 @@ function HostApp() {
   useEffect(() => {
     if (!connected) return
     let cancelled = false
-    void createTmuxHttpApi(token, daemonFetch).models().then(
+    void tmuxCreateApi.models().then(
       (catalogs) => { if (!cancelled) setModelCatalogs(catalogs) },
       () => undefined,
     )
     return () => { cancelled = true }
-  }, [connected, token, daemonFetch])
+  }, [connected, tmuxCreateApi])
   const chatModelsKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.models?.length ?? 0}`).join(',')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const providerModels = useMemo(() => availableProviderModels(modelCatalogs, Object.values(chats).map((chat) => chat.session)), [modelCatalogs, chatModelsKey])
