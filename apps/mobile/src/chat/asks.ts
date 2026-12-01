@@ -65,10 +65,8 @@ export function askAnswersMessage(answers: readonly AskAnswer[]): { text: string
   return { text: askAnswersText(answers), options: answersAskOption(answers.map(({ ask }) => ask.key)) }
 }
 
-/** An ask a composer draft answers, closed on send if a draft line still starts with `prefix`. */
-export type AskReplyLine = { key: string; prefix: string }
 /** Text the tray puts in the composer for a free-text reply. */
-export type AskReplyInsert = { id: number; text: string; answersAsk: readonly AskReplyLine[] }
+export type AskReplyInsert = { id: number; text: string }
 
 /**
  * A free-text reply to `ask`: the answers already picked come along above its line, and its own
@@ -76,19 +74,24 @@ export type AskReplyInsert = { id: number; text: string; answersAsk: readonly As
  */
 export function askReplyInsert(id: number, ask: SessionAsk, picked: readonly AskAnswer[], current?: string): AskReplyInsert {
   const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
-  const answersAsk = [...picked.map(({ ask: other }) => other), ask].map((other) => ({ key: other.key, prefix: askAnswerText(other, '').trim() }))
-  return { id, text, answersAsk }
+  return { id, text }
+}
+
+/** The start of an answer's line to `ask` (`Re: question →`, or a block's own format), as the shared helper writes it. */
+export function askLinePrefix(ask: SessionAsk): string {
+  return askAnswerText(ask, '').trim()
 }
 
 /**
- * The asks a draft answers: each whose line still starts a line of it, however it was edited.
- * The prefix may span lines (questions can hold newlines); indenting and CRLF don't matter.
+ * The open asks a draft answers: each whose answer line starts a line of it, however it was
+ * edited. Read from the draft itself when it is sent, so a reply survives leaving the chat and
+ * coming back. The prefix may span lines (questions can hold newlines); indenting and CRLF don't matter.
  */
-export function answeredAskKeys(draft: string, replyingTo: ReadonlyMap<string, string>): string[] {
+export function answeredAskKeys(draft: string, asks: readonly SessionAsk[]): string[] {
   const lineText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
   const lines = lineText(draft.trim())
-  return [...replyingTo].flatMap(([key, prefix]) => {
-    const line = lineText(prefix)
-    return lines.startsWith(line) || lines.includes(`\n${line}`) ? [key] : []
+  return asks.flatMap((ask) => {
+    const line = lineText(askLinePrefix(ask))
+    return line && (lines.startsWith(line) || lines.includes(`\n${line}`)) ? [ask.key] : []
   })
 }

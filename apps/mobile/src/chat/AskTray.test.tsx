@@ -10,6 +10,8 @@ import { BRIEFS, SNAPSHOT } from '../testing/fixtures'
 import { ThemeProvider } from '../theme'
 import { ASK_SENT_RETRY_MS } from './AskTray'
 import { ChatView } from './ChatView'
+import { ChatChannel } from './channel'
+import { ChatComposer } from './ChatComposer'
 import { chatState, fakeClient, item, session } from './testing'
 
 const HOST: Host = { id: 'host-asks', name: 'studio', baseUrl: 'http://studio:4310', auth: { kind: 'token', token: 'secret' } }
@@ -152,5 +154,44 @@ describe('the asks tray', () => {
     await settle()
     expect(toIndex).toHaveBeenCalledTimes(1)
     toIndex.mockRestore()
+  })
+
+  it('still closes the asks a Reply… draft answers after leaving the chat and coming back', async () => {
+    seed([layout, naming])
+    const client = renderChat()
+    await settle()
+    fireEvent.press(screen.getAllByText('Reply…')[0]!)
+    await settle()
+    // Leaving the chat drops the composer; its draft is kept for when the chat opens again.
+    client.view.unmount()
+    render(<ThemeProvider><ChatView chat={chatWithAsk()} client={client} host={HOST} phase="live" /></ThemeProvider>)
+    await settle()
+    const input = screen.getByPlaceholderText('Ask Claude… / for commands, @ for files')
+    expect(input.props.value).toBe('Re: Which reply layout? → ')
+    fireEvent.changeText(input, `${input.props.value}Spacious, roomy`)
+    fireEvent.press(screen.getByLabelText('Send'))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Re: Which reply layout? → Spacious, roomy', answersAsk: 'layout' })
+  })
+
+  it('puts a tray reply in the composer once, even when the composer mounts again', async () => {
+    const channel = new ChatChannel(fakeClient(), '%reply-once', { sendRefused: () => undefined, actionRefused: () => undefined })
+    const reply = { id: 1, text: 'Re: Which reply layout? → ' }
+    const composer = (askReply?: typeof reply) => (
+      <ThemeProvider>
+        <ChatComposer actionError={null} askReply={askReply} channel={channel} host={HOST} hostConnected onDismissActionError={() => undefined}
+          onDismissSendError={() => undefined} sendError={null} session={session({ paneId: '%reply-once' })} />
+      </ThemeProvider>
+    )
+    const input = () => screen.getByPlaceholderText('Ask Claude… / for commands, @ for files')
+    const first = render(composer())
+    await settle()
+    first.rerender(composer(reply))
+    await settle()
+    expect(input().props.value).toBe('Re: Which reply layout? → ')
+    // The composer mounts again (the chat came back on screen) with the same reply still handed to it.
+    first.unmount()
+    render(composer(reply))
+    await settle()
+    expect(input().props.value).toBe('Re: Which reply layout? → ')
   })
 })

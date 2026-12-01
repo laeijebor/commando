@@ -47,18 +47,18 @@ describe('picking answers in the asks tray', () => {
 
 describe('replying to an ask in the composer', () => {
   it('carries the answers picked so far above the reply line, and its own pick to start it', () => {
-    const insert = askReplyInsert(3, name, [{ ask: layout, answer: 'Compact' }], 'Atlas')
-    expect(insert).toEqual({
+    expect(askReplyInsert(3, name, [{ ask: layout, answer: 'Compact' }], 'Atlas')).toEqual({
       id: 3,
       text: 'Re: Which layout? → Compact\nRe: Which name? → Atlas ',
-      answersAsk: [{ key: 'layout', prefix: 'Re: Which layout? →' }, { key: 'name', prefix: 'Re: Which name? →' }],
     })
   })
 
-  it('closes only the asks whose line still starts a line of the draft', () => {
-    const replying = new Map([['layout', 'Re: Which layout? →'], ['name', 'Re: Which name? →']])
-    expect(answeredAskKeys('Re: Which layout? → Compact\r\n  Re: Which name? → Atlas, but shorter', replying)).toEqual(['layout', 'name'])
-    expect(answeredAskKeys('Actually, Re: Which name? → never mind\nRe: Which layout? → Compact', replying)).toEqual(['layout'])
-    expect(answeredAskKeys('Something else entirely', replying)).toEqual([])
+  it('closes the open asks whose answer line still starts a line of the draft', () => {
+    const open = [layout, name, platforms]
+    expect(answeredAskKeys('Re: Which layout? → Compact\r\n  Re: Which name? → Atlas, but shorter', open)).toEqual(['layout', 'name'])
+    expect(answeredAskKeys('Actually, Re: Which name? → never mind\nRe: Which layout? → Compact', open)).toEqual(['layout'])
+    expect(answeredAskKeys('Something else entirely', open)).toEqual([])
+    // An ask that closed meanwhile isn't named again.
+    expect(answeredAskKeys('Re: Which layout? → Compact', [name])).toEqual([])
   })
 })

@@ -39,6 +39,9 @@ import { attachmentKey, AttachmentStrip, pickFromSheet, useAttachmentUploads, ty
 import { PasteImageBar } from './PasteImageBar'
 import { RelayChip } from './Subagents'
 import { answeredAskKeys, answersAskOption, type AskReplyInsert } from './asks'
+import type { SessionAsk } from '@commando/protocol'
+
+const NO_ASKS: readonly SessionAsk[] = []
 
 /** A pane's unsent draft, kept while the chat is off screen so it comes back on return. */
 type Draft = { text: string; attachments: Attachment[] }
@@ -114,10 +117,12 @@ function menuFor(
  * queue while Claude works), Steer and Stop, the queue, images, the `/` and
  * `@` menus and the settings pills. Open requests sit above it.
  */
-export function ChatComposer({ active = true, host, session, hostConnected, commands, carried, channel, sendError, onDismissSendError, actionError, onDismissActionError, onSend, relayTarget, onClearRelay, onStartAside, newAside = false, composerDisabled = false, reportDraft, onReportDraftTaken, askReply }: {
+export function ChatComposer({ active = true, host, session, hostConnected, commands, carried, channel, sendError, onDismissSendError, actionError, onDismissActionError, onSend, relayTarget, onClearRelay, onStartAside, newAside = false, composerDisabled = false, reportDraft, onReportDraftTaken, askReply, openAsks = NO_ASKS }: {
   active?: boolean
-  /** A free-text reply the asks tray started; its asks close on send while their lines stay in the draft. */
+  /** A free-text reply the asks tray started. */
   askReply?: AskReplyInsert | undefined
+  /** The pane's open asks; a sent draft closes each whose answer line it still holds. */
+  openAsks?: readonly SessionAsk[] | undefined
   onStartAside?: (text: string, images: ChatImageRef[]) => Promise<boolean>
   newAside?: boolean
   composerDisabled?: boolean
@@ -295,14 +300,11 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
     rewriteDraft((current) => [current.trim(), reportDraft.text].filter(Boolean).join('\n\n'))
     onReportDraftTaken?.()
   }, [reportDraft])
-  // Asks a reply started from the tray answers: each one whose line is still in the draft when
-  // it's sent, however many replies were started or lines edited (the web composer's rule).
-  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
-  const takenReply = useRef<number | undefined>(undefined)
+  // A reply from the tray goes in once; a composer that remounts with it already taken leaves it.
+  const takenReply = useRef<number | undefined>(askReply?.id)
   useEffect(() => {
     if (!askReply || takenReply.current === askReply.id) return
     takenReply.current = askReply.id
-    replyingTo.current = new Map([...replyingTo.current, ...askReply.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
     rewriteDraft((current) => [askReply.text, current.trim()].filter(Boolean).join('\n\n'))
     const caret = askReply.text.length
     setSelection({ start: caret, end: caret })
@@ -391,8 +393,8 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
       finally { setOpeningAside(false) }
       return
     }
-    const answered = relayTarget ? [] : answeredAskKeys(sent, replyingTo.current)
-    replyingTo.current = new Map()
+    // The draft's answer lines close their asks, however it got here (a reply, a restored draft, typing).
+    const answered = relayTarget ? [] : answeredAskKeys(sent, openAsks)
     const requestId = channel.send(sent, images, { ...options, ...answersAskOption(answered) })
     onSend?.()
     const now = Date.now()
