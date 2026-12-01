@@ -281,6 +281,8 @@ describe('block asks in a chat', () => {
     rerender(view([...items, { ...base, id: 'u2', kind: 'user_message', text, createdAt: 60, updatedAt: 60 }], []))
     expect(screen.queryByTestId('ask-tray')).toBeNull()
     expect(screen.getAllByTestId('commando-ui-settled').map((node) => node.textContent)).toEqual(['Sent · JSONL', 'Sent · iOS, Web'])
+    const targetsBlock = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Targets' })
+    expect(within(targetsBlock).getAllByRole('button').map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true'])
   })
 
   it('sends an inline answer as the block does, and the tray loses the ask once the daemon closes it', () => {
