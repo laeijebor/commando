@@ -1,5 +1,5 @@
 import { Keyboard } from 'react-native'
-import { act, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen } from '@testing-library/react-native'
 
 import type { SessionAsk } from '@commando/protocol'
 
@@ -70,6 +70,21 @@ describe('the asks tray and the keyboard', () => {
     await act(async () => undefined)
     keyboard('keyboardDidShow')
     keyboard('keyboardDidHide')
+    expect(isOpen()).toBe(false)
+  })
+  it('opens from its header only once the keyboard is down, putting the keyboard away first', async () => {
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => undefined)
+    render(tray([layout]))
+    await act(async () => undefined)
+    keyboard('keyboardDidShow')
+    expect(isOpen()).toBe(false)
+    act(() => { fireEvent.press(screen.getByText('Waiting on you')) })
+    expect(dismiss).toHaveBeenCalled()
+    expect(isOpen()).toBe(false)
+    keyboard('keyboardDidHide')
+    expect(isOpen()).toBe(true)
+    // Folding from the header is immediate and stays folded.
+    act(() => { fireEvent.press(screen.getByText('Waiting on you')) })
     expect(isOpen()).toBe(false)
   })
 })

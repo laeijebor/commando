@@ -70,6 +70,11 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
     // Asked for from the chat (the marker): put the keyboard away so the tray can open now.
     if (dismissKeyboard) Keyboard.dismiss()
   }
+  // The header: folding is immediate; opening goes through the keyboard like the marker does.
+  const toggle = () => {
+    if (open) { openWhenHidden.current = false; setOpen(false); return }
+    reveal(true)
+  }
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
   const [picks, setPicks] = useState<AskPicks>(new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
@@ -135,7 +140,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
         accessibilityLabel={`Waiting on you: ${waiting.length} open`}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((value) => !value)}
+        onPress={toggle}
         style={styles.head}
       >
         <Feather color={theme.muted} name={open ? 'chevron-down' : 'chevron-right'} size={14} />
