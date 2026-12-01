@@ -157,7 +157,10 @@ sideways. Cells are plain text.
 - **At most one interactive block (`choice` or `approve`) per reply**, and put it
   last. Wait for the answer before moving on.
 - **Never ask the same question twice.** If a `choice` or `approve` block carries
-  the question, do not repeat it in prose; one lead-in sentence is enough.
+  the question, do not repeat it in prose or raise it as an `--ask` too; one
+  lead-in sentence is enough. Until it is answered (or you reply again), the
+  block also shows in the chat's "Waiting on you" tray and the sidebar, and an
+  answer from there arrives in the same format as one from the block.
 - Keep prompts and option labels short and self-explanatory, with the
   recommended option first and marked `(recommended)`.
 - Interactive answers come back as ordinary user messages, so treat them as
