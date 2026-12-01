@@ -97,6 +97,16 @@ describe('PanePaletteMenu', () => {
       expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Jump to it')
     })
 
+    it('puts conversations named by the search before ones matching only by folder', () => {
+      const { input } = renderMenu({ list: [
+        chat('aaaaaaaa-0011', 'Recent but elsewhere', 1, { cwd: '/work/vercel-migration' }),
+        chat('aaaaaaaa-0012', 'Vercel exit plan', 90),
+      ] })
+      fireEvent.change(input, { target: { value: 'vercel' } })
+      expect(screen.getAllByRole('option').map((option) => option.querySelector('strong')?.textContent).slice(0, 2))
+        .toEqual(['Vercel exit plan', 'Recent but elsewhere'])
+    })
+
     it('keeps pane actions first when they match too', () => {
       const { input } = renderMenu({ list: [chat('aaaaaaaa-0009', 'Fix the MCP server', 1)] })
       fireEvent.change(input, { target: { value: 'mcp' } })

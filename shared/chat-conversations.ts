@@ -78,6 +78,14 @@ export function matchesChatConversation(conversation: ChatConversation, query: s
   return words.every((word) => haystack.includes(word))
 }
 
+/** Every query word is in what the conversation is called, not only in where it ran. */
+export function namesChatConversation(conversation: ChatConversation, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const name = [conversation.session?.name, conversation.headline, conversation.agentTitle, conversation.title,
+    ...(conversation.refs ?? []).map((ref) => ref.label)].filter(Boolean).join(' ').toLowerCase()
+  return words.every((word) => name.includes(word))
+}
+
 export type ChatConversationGroup = { id: string; label: string; conversations: ChatConversation[] }
 
 /** The current session first, other sessions by recency, then conversations outside Commando. */

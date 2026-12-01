@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { ChevronLeft, Command, History, LoaderCircle, Plug, Search } from 'lucide-react'
-import { matchesChatConversation, type ChatConversation } from '../shared/chat-conversations'
+import { matchesChatConversation, namesChatConversation, type ChatConversation } from '../shared/chat-conversations'
 import { assignSessionIdentities, sessionIdentityForName } from '../shared/session-identity'
 import {
   ConversationOption,
@@ -107,9 +107,13 @@ export function PanePaletteMenu({ entries, conversations: search, onOpen, onClos
   const needle = query.trim()
   const searching = Boolean(search) && needle.length >= INLINE_CONVERSATION_QUERY
   const list = search?.list ?? null
-  const matches = useMemo(() => !searching || !list ? []
-    : list.filter((conversation) => matchesChatConversation(conversation, needle)).sort((a, b) => b.updatedAt - a.updatedAt),
-  [searching, list, needle])
+  // Conversations named by the search come first, then ones matching only by folder or branch; newest first within each.
+  const matches = useMemo(() => {
+    if (!searching || !list) return []
+    const rank = (conversation: ChatConversation) => namesChatConversation(conversation, needle) ? 0 : 1
+    return list.filter((conversation) => matchesChatConversation(conversation, needle))
+      .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
+  }, [searching, list, needle])
   const rows = useMemo((): MenuRow[] => {
     // By word starts, so a conversation search like "ve" doesn't also match "conversation".
     const query = needle.toLowerCase().split(/\s+/).filter(Boolean)
