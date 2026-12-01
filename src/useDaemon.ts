@@ -115,6 +115,10 @@ export function useDaemon(
         })
       })
 
+      const ignoreMalformed = () => setConnection((current) => ({
+        ...current,
+        detail: 'Live, but ignored a malformed daemon message',
+      }))
       socket.addEventListener('message', (event) => {
         if (cancelled || typeof event.data !== 'string') return
         try {
@@ -128,13 +132,17 @@ export function useDaemon(
             if (local && message.type === 'web_panes') publishCanvasSpotlights(message.spotlightRequests ?? {})
             // Daemon updates re-render most of the app. As a transition that render yields to
             // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
-            startTransition(() => receiveMessage(message))
+            // startTransition swallows errors from its callback, so catch them inside it.
+            startTransition(() => {
+              try {
+                receiveMessage(message)
+              } catch {
+                ignoreMalformed()
+              }
+            })
           }
         } catch {
-          setConnection((current) => ({
-            ...current,
-            detail: 'Live, but ignored a malformed daemon message',
-          }))
+          ignoreMalformed()
         }
       })
 
