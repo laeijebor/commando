@@ -193,9 +193,10 @@ install_dependencies() {
     for candidate in "$current_link" "$root"; do
         [[ -d "$candidate/node_modules" ]] || continue
         cmp -s "$candidate/package-lock.json" "$dir/package-lock.json" || continue
-        candidate="$(cd -P "$candidate" && pwd)"
-        log "Cloning node_modules from $candidate"
-        cp -c -R "$candidate/node_modules" "$dir/node_modules"
+        # Resolve it: a worktree's node_modules is often a link, which cp would copy as one.
+        candidate="$(cd -P "$candidate/node_modules" && pwd)"
+        log "Cloning $candidate"
+        cp -c -R "$candidate" "$dir/node_modules"
         return 0
     done
     log "Installing dependencies (package-lock.json changed)"
