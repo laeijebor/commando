@@ -183,7 +183,7 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
     `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
     'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
     'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
-    `When you end a turn needing the user's decision or input, also raise each question with node ${JSON.stringify(sessionBriefCliPath)} --ask "question?" --key short-id --context "what it refers to, readable on its own" [--option "choice"]... [--recommend N (0-based option index)] [--why "reasoning"] [--link URL], not only in prose. Commando pins it as "Waiting on you" until the user answers (you then get "Re: <question> → <answer>" and the ask closes). Raise the same --key again to update it, and run --resolve-ask KEY once you no longer need the answer.`,
+    `When you end a turn needing the user's decision or input, also raise each question with node ${JSON.stringify(sessionBriefCliPath)} --ask "question?" --key short-id --context "what it refers to, readable on its own" [--option "choice"]... [--recommend N (0-based option index)] [--why "reasoning"] [--link URL], not only in prose. Commando pins it as "Waiting on you" until the user answers (you then get "Re: <question> → <answer>" and the ask closes). Raise the same --key again to update it, and run --resolve-ask KEY once you no longer need the answer. The user may dismiss an ask without answering; you are told on your next turn or in this command's output, and --asks lists open and dismissed asks. Don't ask a dismissed question again unless it becomes necessary: raising its --key with the same question keeps it dismissed.`,
     `Lease iOS simulators through node ${JSON.stringify(simCliPath)} lease --task "your task" --metro <port> --backend <port> so they are slim and labelled with the session and task, with declared ports. If the user asks to use an already-running simulator, use node ${JSON.stringify(simCliPath)} adopt <udid> instead; it does not reboot or slim the device, and release leaves it running. Otherwise always lease. Run node ${JSON.stringify(simCliPath)} update when purpose, ports, or branch change. Release them with node ${JSON.stringify(simCliPath)} release when done. Commando shows a leased simulator in this pane's tabs, so keep it headless: never open Simulator.app, and pass headless: true if you call Argent boot-device. expo run:ios always opens Simulator.app; install builds with xcrun simctl install instead.`,
     `Before using a physical phone, the Android emulator, or running a heavy Mac build or export that a device lock covers, take its lock with node ${JSON.stringify(deviceCliPath)} lock <device|any-android|any-ios> --task "what you are doing" [--as YOUR-NAME] [--estimate 15m] (list shows the locks). If you are queued, do other work or end your turn: Commando messages this pane when it is your turn, and you then run claim within 5 minutes. Never touch a device you do not hold. Follow its release steps, then run release when done. In scripts use lock --wait --pid $$ and release on exit.`,
     `When the user asks you to open or start another chat or agent (for example to fix something you found), run node ${JSON.stringify(chatCliPath)} open --title "<short title>" --prompt-file <brief.md> [--location pane] — default location is a new session on its own worktree; use --location pane only when the user asks for it beside you. Write a self-contained brief (goal, context, files, repo rules). Never open chats the user did not ask for. Use list to check chats you opened.`,
@@ -583,6 +583,23 @@ function resumeContext(sessionId, inheritedChat) {
   return '\\nResume command for this conversation: ' + profile + ' --resume ' + sessionId + ' (pin it once with the --session flag)'
 }
 
+// Asks the user dismissed without answering since the agent last heard; the daemon tells each once.
+async function dismissedAskNotices(port, token, pane) {
+  try {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/session-brief/asks', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': pane },
+      body: '{}',
+      signal: AbortSignal.timeout(1000),
+    })
+    if (!response.ok) return ''
+    const notices = asObject(await response.json()).notices
+    return Array.isArray(notices) ? notices.filter((notice) => typeof notice === 'string').map((notice) => '\\n' + notice).join('') : ''
+  } catch {
+    return ''
+  }
+}
+
 async function main() {
   if (process.env.COMMANDO_ASIDE) return
   try {
@@ -615,9 +632,10 @@ async function main() {
     const event = input.hook_event_name
     if (event === 'UserPromptSubmit' && isTaskNotification(input.prompt)) return
     if (event === 'SessionStart' || event === 'UserPromptSubmit') {
+      const dismissed = event === 'UserPromptSubmit' ? await dismissedAskNotices(port, token, pane) : ''
       process.stdout.write(JSON.stringify({ hookSpecificOutput: {
         hookEventName: event,
-        additionalContext: ${JSON.stringify(instructions)} + chatContext(inherited.chatResume) + (event === 'SessionStart' ? resumeContext(input.session_id, inherited.chatResume) : ''),
+        additionalContext: ${JSON.stringify(instructions)} + chatContext(inherited.chatResume) + (event === 'SessionStart' ? resumeContext(input.session_id, inherited.chatResume) : '') + dismissed,
       } }) + '\\n')
     }
     const toolState = event === 'PreToolUse'
@@ -828,7 +846,19 @@ const tokenPath = ${JSON.stringify(tokenPath)}
 const args = process.argv.slice(2)
 
 function usage() {
-  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--recommend N] [--link URL]] [--resolve-ask KEY] [--stdin]')
+  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--recommend N] [--link URL]] [--resolve-ask KEY] [--stdin] | --asks')
+}
+
+// Lists the pane's open asks and the ones the user dismissed without answering.
+function asksText(result) {
+  const line = (ask) => '  ' + ask.key + ': ' + ask.question
+  const open = Array.isArray(result.asks) ? result.asks : []
+  const dismissed = Array.isArray(result.dismissed) ? result.dismissed : []
+  return [
+    open.length ? 'Waiting on the user:' : 'No open asks.',
+    ...open.map(line),
+    ...(dismissed.length ? ['Dismissed by the user without an answer (do not ask again unless it becomes necessary):', ...dismissed.map(line)] : []),
+  ].join('\\n')
 }
 
 async function stdinJson() {
@@ -918,8 +948,21 @@ try {
   if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('COMMANDO_PORT is invalid')
-  const body = await bodyFromArgs()
-  if (Object.keys(body).length === 0) {
+  const asks = args[0] === '--asks'
+  if (asks && args.length > 1) throw new Error('--asks takes no other arguments')
+  const body = asks ? {} : await bodyFromArgs()
+  if (asks) {
+    const token = (await readFile(tokenPath, 'utf8')).trim()
+    const response = await fetch('http://127.0.0.1:' + port + '/api/session-brief/asks', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': paneId },
+      body: '{}',
+      signal: AbortSignal.timeout(3_000),
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.error ?? ('Commando returned ' + response.status))
+    console.log(asksText(result))
+  } else if (Object.keys(body).length === 0) {
     usage()
     process.exitCode = 2
   } else {
@@ -948,6 +991,8 @@ try {
       console.log(JSON.stringify({ captured: capture.captured, errors: capture.errors }))
     }
     console.log(JSON.stringify(result.brief))
+    // Dismissed asks the agent hasn't heard about, and an ask that stayed dismissed.
+    for (const notice of Array.isArray(result.notices) ? result.notices : []) console.error(notice)
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))

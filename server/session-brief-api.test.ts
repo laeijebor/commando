@@ -158,4 +158,44 @@ describe('SessionBriefApi', () => {
     await expect(post({ screenshots: { dir: 'relative/shots' } })).resolves.toMatchObject({ status: 400 })
     await expect(post({ screenshots: { dir: join(directory, 'missing') } })).resolves.toMatchObject({ status: 400 })
   })
+
+  it('tells the agent about a dismissed ask once, lists asks, and says when a dismissed question stays dismissed', async () => {
+    const push = { key: 'push', question: 'Push now?', options: ['Yes', 'No'] }
+    await post({ ask: push })
+    await post({ ask: { key: 'later', question: 'Rebase later?', options: [] } })
+    await store.dismissAsk('%1', 'push', undefined, 100)
+    const notice = 'The user dismissed your question "Push now?" (key push) without answering; don\'t ask it again unless it becomes necessary.'
+    const first = await (await post({ headline: 'Working' })).json()
+    expect(first.notices).toEqual([notice])
+    expect(await (await post({ headline: 'Still working' })).json()).not.toHaveProperty('notices')
+
+    const raisedAgain = await (await post({ ask: push })).json()
+    expect(raisedAgain.brief.asks.map((ask: { key: string }) => ask.key)).toEqual(['later'])
+    expect(raisedAgain.notices).toEqual(['Not pinned: the user already dismissed "Push now?" (key push). Reword the question to ask again.'])
+
+    const asks = await fetch(`${baseUrl}/api/session-brief/asks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Commando-Pane': '%1' },
+      body: '{}',
+    })
+    expect(await asks.json()).toEqual({
+      ok: true,
+      asks: [{ key: 'later', question: 'Rebase later?' }],
+      dismissed: [{ key: 'push', question: 'Push now?', dismissedAt: 100 }],
+      notices: [],
+    })
+  })
+
+  it('reports a new dismissal through the asks endpoint and requires the hook token there too', async () => {
+    await post({ ask: { key: 'push', question: 'Push now?', options: [] } })
+    await store.dismissAsk('%1', 'push', undefined, 100)
+    const read = (bearer: string) => fetch(`${baseUrl}/api/session-brief/asks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json', 'X-Commando-Pane': '%1' },
+      body: '{}',
+    })
+    expect((await read('wrong-token-that-is-long-enough-to-check')).status).toBe(401)
+    expect((await (await read(token)).json()).notices).toHaveLength(1)
+    expect((await (await read(token)).json()).notices).toEqual([])
+  })
 })

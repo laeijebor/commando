@@ -372,6 +372,38 @@ describe('agent hook installer', () => {
     }
   })
 
+  it('tells Claude on its next prompt about the asks the user dismissed', async () => {
+    const home = await temporaryHome()
+    const paths = await new AgentHookInstaller({ home }).install()
+    const settings = JSON.parse(await readFile(paths.claudeSettingsPath, 'utf8'))
+    const notice = 'The user dismissed your question "Push now?" (key push) without answering; don\'t ask it again unless it becomes necessary.'
+    const asked: Array<string | undefined> = []
+    const server = createServer((request, response) => {
+      asked.push(request.url)
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(request.url === '/api/session-brief/asks' ? JSON.stringify({ notices: [notice] }) : '{}')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind')
+    const run = async (event: string) => {
+      const command = settings.hooks[event][0].hooks[0]
+      const child = spawn(command.command, command.args, { env: { ...process.env, COMMANDO_PORT: String(address.port), TMUX_PANE: '%42' }, stdio: ['pipe', 'pipe', 'pipe'] })
+      let stdout = ''
+      child.stdout.on('data', (chunk) => { stdout += chunk })
+      child.stdin.end(JSON.stringify({ hook_event_name: event, session_id: 'test', prompt: 'next' }))
+      await new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject) })
+      return JSON.parse(stdout).hookSpecificOutput.additionalContext as string
+    }
+    expect(await run('UserPromptSubmit')).toContain(`\n${notice}`)
+    expect(asked).toContain('/api/session-brief/asks')
+    // Only a prompt reads them: the daemon marks each told once it hands it out.
+    asked.length = 0
+    expect(await run('SessionStart')).not.toContain(notice)
+    expect(asked).not.toContain('/api/session-brief/asks')
+  })
+
   it('keeps installer writes inside the test home when profile variables are inherited', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'commando-hook-outside-'))
     cleanup.push(() => rm(outside, { recursive: true, force: true }))
@@ -769,6 +801,12 @@ describe('agent hook installer', () => {
       void (async () => {
         let body = ''
         for await (const chunk of request) body += chunk
+        // A prompt also reads the asks the user dismissed; that is not a status hook.
+        if (request.url === '/api/session-brief/asks') {
+          response.writeHead(200, { 'Content-Type': 'application/json' })
+          response.end('{"notices":[]}')
+          return
+        }
         received.push({
           authorization: request.headers.authorization,
           body: JSON.parse(body),
