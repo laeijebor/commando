@@ -2,7 +2,7 @@ import type { PaneManagementApiClient, ResourceActionHandler } from '../paneMana
 import type { CommanderState } from '../../shared/commander'
 import { AgentsInbox, type AgentsInboxProps } from './AgentsInbox'
 import { CommanderSplit, type CommanderPeek } from './CommanderReadingPane'
-import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
 import { Bot, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
   hostTakesTurnFlow,
@@ -90,6 +90,11 @@ export class ChatErrorBoundary extends Component<{ children: ReactNode }, { erro
 
   static getDerivedStateFromError(error: Error) {
     return { error }
+  }
+
+  // The fallback shows only the message, which a production build minifies; log the component stack to find the cause.
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[commando] The chat view failed to render', error, info.componentStack)
   }
 
   render() {
