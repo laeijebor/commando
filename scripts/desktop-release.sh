@@ -353,6 +353,11 @@ run_daemon() {
     cd "$root"
     [[ -f dist/index.html ]] || fail "No built web UI in $root/dist; run: $script rebuild"
     export NODE_ENV=production
+    # Lets the UI offer updates when main moves on (server/release-updates.ts).
+    # A headless hub has no desktop app for rebuild to install, so it gets no offer.
+    if [[ -d "$app" ]]; then
+        export COMMANDO_RELEASE_SCRIPT="$script" COMMANDO_RELEASE_REPO="$root" COMMANDO_RELEASE_REBUILD_LOG="$rebuild_log"
+    fi
     exec node_modules/.bin/tsx server/index.ts
 }
 
