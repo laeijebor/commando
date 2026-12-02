@@ -11,6 +11,7 @@ import { Button } from './ui/button'
 import { providerLabel } from './ComposerControls'
 import { MarkdownPre, fenceLanguage, textOf, type HastNode } from '../MarkdownCode'
 import { COMMANDO_UI_FENCE } from '../../shared/commando-ui'
+import { replyReviewHeaders, reviewOwners } from '../../shared/chat-inline-review'
 import { CommandoUiActionsContext, CommandoUiFence, CommandoUiReplyContext, stableAnswerPositions } from './CommandoUiBlock'
 import { PlanCard, type SavePlan } from './PlanCard'
 import type { ResourceActionHandler } from '../paneManagementApi'
@@ -535,7 +536,7 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
   }
 }
 
-export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers, turnRecords, turnCardActions }: {
+export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, openBlockAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers, turnRecords, turnCardActions }: {
   /** This pane's finished-turn records; each gets a card after its turn. */
   turnRecords?: readonly TurnRecord[]
   /** Openers the turn cards need beyond the timeline's own. */
@@ -571,6 +572,8 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
   /** Replies where the agent raised asks that are still open, by item id, with how many. */
   askMarkers?: ReadonlyMap<string, number>
+  /** Blocks also listed in "Waiting on you", by `blockAskId`. */
+  openBlockAsks?: ReadonlySet<string>
   /** Opens the Waiting on you tray. */
   onShowAsks?: () => void
   /** Scrolls to and briefly highlights a specific user message. */
@@ -601,7 +604,14 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
   const resourceActions = useMemo(() => ({ cwd, onResourceAction }), [cwd, onResourceAction])
   const positionsRef = useRef<ReturnType<typeof stableAnswerPositions>>({ replyOrder: new Map(), userMessages: [], keys: [] })
   const positions = (positionsRef.current = stableAnswerPositions(positionsRef.current, items))
-  const uiActions = useMemo(() => ({ ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED }), [onUiAnswer, positions, queuedAnswers, refusedAnswers])
+  // Rebuilt only when user or assistant messages come or go (positions keeps its identity otherwise), so streaming flushes
+  // don't rescan replies. A reply's blocks only matter against a user message after it, which changes positions anyway.
+  const reviewOwnersMap = useMemo(() => reviewOwners(items.flatMap((item) => item.kind === 'assistant_message' && positions.replyOrder.has(item.id)
+    ? [{ order: positions.replyOrder.get(item.id)!, headers: replyReviewHeaders(item) }] : [])), [positions])
+  const uiActions = useMemo(() => ({
+    ...(onUiAnswer ? { onAnswer: onUiAnswer } : {}), positions, queued: queuedAnswers ?? NO_QUEUED, refused: refusedAnswers ?? NO_QUEUED, reviewOwners: reviewOwnersMap,
+    ...(openBlockAsks?.size ? { openAsks: openBlockAsks } : {}), ...(onShowAsks ? { onShowAsks } : {}),
+  }), [onUiAnswer, positions, queuedAnswers, refusedAnswers, reviewOwnersMap, openBlockAsks, onShowAsks])
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const lastTop = useRef(0)

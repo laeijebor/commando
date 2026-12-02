@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronLeft, Command, History, Plug } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { ChevronLeft, Command, History, LoaderCircle, Plug, Search } from 'lucide-react'
+import { matchesChatConversation, namesChatConversation, type ChatConversation } from '../shared/chat-conversations'
+import { assignSessionIdentities, sessionIdentityForName } from '../shared/session-identity'
+import {
+  ConversationOption,
+  conversationEnterHint,
+  conversationPlacement,
+  openConversationPanes,
+  replaceHint,
+  useConversationPick,
+  type ConversationTargets,
+} from './ConversationRows'
 import { usePaletteDismiss } from './usePaletteDismiss'
 
 /** ⌘P opens a pane's palette on its menu; each entry opens a screen in the same place. */
@@ -66,8 +77,26 @@ export function PanePaletteShell({ label, className = '', onClose, keepOnBlur, c
   )
 }
 
-export function PanePaletteMenu({ entries, onOpen, onClose }: {
+/** Typing this much into the menu also searches conversations. */
+export const INLINE_CONVERSATION_QUERY = 2
+const INLINE_CONVERSATIONS = 6
+
+/** The menu's search across past conversations, newest first. */
+export type InlineConversations = ConversationTargets & {
+  /** The last list; null until the first one loads. */
+  list: readonly ChatConversation[] | null
+  /** Opens the full conversation picker on this search. */
+  onSearchAll: (query: string) => void
+}
+
+type MenuRow =
+  | { kind: 'entry'; id: string; entry: PanePaletteEntry }
+  | { kind: 'conversation'; id: string; conversation: ChatConversation }
+  | { kind: 'search-all'; id: string }
+
+export function PanePaletteMenu({ entries, conversations: search, onOpen, onClose }: {
   entries: readonly PanePaletteEntry[]
+  conversations?: InlineConversations
   onOpen: (screen: PanePaletteEntry['screen']) => void
   onClose: () => void
 }) {
@@ -75,12 +104,46 @@ export function PanePaletteMenu({ entries, onOpen, onClose }: {
   const [chosen, setChosen] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => { input.current?.focus() }, [])
-  const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    return needle ? entries.filter((entry) => `${entry.label} ${entry.detail}`.toLowerCase().includes(needle)) : [...entries]
-  }, [entries, query])
+  const needle = query.trim()
+  const searching = Boolean(search) && needle.length >= INLINE_CONVERSATION_QUERY
+  const list = search?.list ?? null
+  // Conversations named by the search come first, then ones matching only by folder or branch; newest first within each.
+  const matches = useMemo(() => {
+    if (!searching || !list) return []
+    const rank = (conversation: ChatConversation) => namesChatConversation(conversation, needle) ? 0 : 1
+    return list.filter((conversation) => matchesChatConversation(conversation, needle))
+      .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
+  }, [searching, list, needle])
+  const rows = useMemo((): MenuRow[] => {
+    // By word starts, so a conversation search like "ve" doesn't also match "conversation".
+    const query = needle.toLowerCase().split(/\s+/).filter(Boolean)
+    const shown = entries.filter((entry) => {
+      const words = `${entry.label} ${entry.detail}`.toLowerCase().split(/[^a-z0-9]+/)
+      return query.every((part) => words.some((word) => word.startsWith(part)))
+    })
+    return [
+      ...shown.map((entry): MenuRow => ({ kind: 'entry', id: `pane-palette-${entry.screen}`, entry })),
+      ...matches.slice(0, INLINE_CONVERSATIONS).map((conversation): MenuRow => ({
+        kind: 'conversation', id: `pane-palette-conversation-${conversation.provider}-${conversation.sessionId}`, conversation,
+      })),
+      ...(searching ? [{ kind: 'search-all', id: 'pane-palette-search-all' } as const] : []),
+    ]
+  }, [entries, matches, needle, searching])
   const index = Math.min(chosen, Math.max(0, rows.length - 1))
-  const open = (entry: PanePaletteEntry | undefined) => { if (entry && !entry.unavailable) onOpen(entry.screen) }
+  const selected = rows[index]
+  const open = useMemo(() => search ? openConversationPanes(search.chats, list ?? [], search.paneLabel) : new Map(), [search, list])
+  const identities = useMemo(() => search ? assignSessionIdentities(search.sessionIdentities ?? {}, matches.slice(0, INLINE_CONVERSATIONS).flatMap((conversation) => conversation.session ? [conversation.session.name] : [])) : {},
+    [search, matches])
+  const { pick, pending, error } = useConversationPick({
+    ...(search?.current ? { current: search.current } : {}), open,
+    onPick: search?.onPick ?? (async () => undefined), onJump: search?.onJump ?? (() => undefined), onClose,
+  })
+
+  const activate = (row: MenuRow | undefined, event: KeyboardEvent | MouseEvent) => {
+    if (row?.kind === 'entry') { if (!row.entry.unavailable) onOpen(row.entry.screen) }
+    else if (row?.kind === 'conversation') void pick(row.conversation, conversationPlacement(event, search?.canReplace))
+    else if (row?.kind === 'search-all') search?.onSearchAll(needle)
+  }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -88,7 +151,7 @@ export function PanePaletteMenu({ entries, onOpen, onClose }: {
       if (rows.length) setChosen((index + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length)
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      open(rows[index])
+      activate(selected, event)
     }
   }
 
@@ -101,39 +164,77 @@ export function PanePaletteMenu({ entries, onOpen, onClose }: {
           value={query}
           onChange={(event) => { setQuery(event.target.value); setChosen(0) }}
           onKeyDown={onKeyDown}
-          placeholder="What do you want to do in this pane?"
+          placeholder={search ? 'Find a conversation, or what to do in this pane…' : 'What do you want to do in this pane?'}
           aria-label="Search pane actions"
           aria-controls="pane-palette-results"
-          aria-activedescendant={rows[index] ? `pane-palette-${rows[index]!.screen}` : undefined}
+          aria-activedescendant={selected?.id}
         />
+        {pending ? <LoaderCircle className="spin" aria-label="Switching" /> : null}
         <button type="button" className="conversation-picker-close" aria-label="Close palette" onClick={onClose}><kbd>Esc</kbd></button>
       </div>
+      {error ? <div className="conversation-picker-error" role="alert">{error}</div> : null}
       <div className="command-results" id="pane-palette-results" role="listbox">
         {rows.length ? null : <div className="palette-empty">Nothing matches "{query}".</div>}
-        {rows.map((entry, position) => (
-          <button
-            type="button"
-            role="option"
-            id={`pane-palette-${entry.screen}`}
-            key={entry.screen}
-            aria-selected={position === index}
-            aria-disabled={entry.unavailable ? true : undefined}
-            className={`${position === index ? 'active' : ''} ${entry.unavailable ? 'unavailable' : ''}`.trim()}
-            onMouseMove={() => { if (position !== index) setChosen(position) }}
-            onClick={() => open(entry)}
-          >
-            <span className="command-icon">{ICONS[entry.screen]}</span>
-            <span>
-              <strong>{entry.label}</strong>
-              <small>{entry.unavailable ?? entry.detail}</small>
-            </span>
-            <span className="command-kind">{entry.shortcut ? <kbd>{entry.shortcut}</kbd> : null}</span>
-          </button>
-        ))}
+        {rows.map((row, position) => {
+          const active = position === index
+          const onMouseMove = () => { if (!active) setChosen(position) }
+          if (row.kind === 'conversation') {
+            const session = row.conversation.session?.name
+            return (
+              <ConversationOption
+                key={row.id}
+                id={row.id}
+                conversation={row.conversation}
+                active={active}
+                identity={session ? sessionIdentityForName(identities, session) : null}
+                {...(search?.current ? { current: search.current } : {})}
+                open={open}
+                now={search?.now ?? Date.now()}
+                showSession
+                onMouseMove={onMouseMove}
+                onClick={(event) => activate(row, event)}
+              />
+            )
+          }
+          const entry = row.kind === 'entry' ? row.entry : undefined
+          return (
+            <button
+              type="button"
+              role="option"
+              id={row.id}
+              key={row.id}
+              aria-selected={active}
+              aria-disabled={entry?.unavailable ? true : undefined}
+              className={`${active ? 'active' : ''} ${entry?.unavailable ? 'unavailable' : ''}`.trim()}
+              onMouseMove={onMouseMove}
+              onClick={(event) => activate(row, event)}
+            >
+              <span className="command-icon">{entry ? ICONS[entry.screen] : <Search aria-hidden="true" />}</span>
+              {entry ? (
+                <span>
+                  <strong>{entry.label}</strong>
+                  <small>{entry.unavailable ?? entry.detail}</small>
+                </span>
+              ) : (
+                <span>
+                  <strong>Search all conversations for "{needle}"</strong>
+                  <small>{list === null ? 'Loading conversations…' : `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}</small>
+                </span>
+              )}
+              <span className="command-kind">{entry?.shortcut ? <kbd>{entry.shortcut}</kbd> : null}</span>
+            </button>
+          )
+        })}
       </div>
       <footer className="palette-footer">
-        <span><kbd>Enter</kbd> Open</span>
-        <span><kbd>⌘P</kbd> Resume conversation</span>
+        {selected?.kind === 'conversation' ? <>
+          <span><kbd>Enter</kbd> {conversationEnterHint(selected.conversation, open, search?.current)}</span>
+          <span><kbd>⌘Enter</kbd> Open beside</span>
+          {search?.canReplace ? <span><kbd>⌥Enter</kbd> {replaceHint(search.busy)}</span> : null}
+        </> : <>
+          <span><kbd>Enter</kbd> Open</span>
+          <span><kbd>⌘P</kbd> Resume conversation</span>
+        </>}
         <span><kbd>Esc</kbd> Close</span>
       </footer>
     </PanePaletteShell>

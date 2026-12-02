@@ -5,6 +5,7 @@ import { chatImageUrl, findChatReplyImage, type ChatReplyImage, type ChatReplyIm
 import type { ResourceActionHandler } from '../paneManagementApi'
 import { ImageViewer } from './ChatImages'
 import { DiagramBlock } from './DiagramBlock'
+import { imageTarget } from '../../shared/chat-inline-review'
 
 const NOTICES: Record<ChatReplyImageError | 'undrawable' | 'unresolved', string> = {
   missing: 'Image not found',
@@ -47,7 +48,8 @@ function StoredImage({ id, src, alt, path, onAction }: { id: string; src: string
   const name = alt || fileName(src)
   if (isDiagramImage(id, src, alt)) {
     return (
-      <DiagramBlock inline title={name} {...(alt ? { detail: fileName(src) } : {})} imageUrl={url} {...(path ? { file: { path, onAction } } : {})}>
+      <DiagramBlock inline title={name} {...(alt ? { detail: fileName(src) } : {})} imageUrl={url} {...(path ? { file: { path, onAction } } : {})}
+        review={imageTarget(src)}>
         <img src={url} alt={alt} loading="lazy" draggable={false} onError={() => setFailed(true)} />
       </DiagramBlock>
     )

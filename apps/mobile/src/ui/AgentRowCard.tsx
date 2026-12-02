@@ -57,6 +57,15 @@ export function AgentRowCard({
             {row.sessionName}
           </Text>
           <ProviderPill provider={row.provider} />
+          {row.asks ? (
+            <Text
+              accessibilityLabel={`Waiting on you: ${row.asks} ${row.asks === 1 ? 'question' : 'questions'}`}
+              style={[styles.asks, { color: theme.purple, backgroundColor: withAlpha(theme.purple, 0.12) }]}
+              testID="agent-row-asks"
+            >
+              ◆ {row.asks}
+            </Text>
+          ) : null}
         </View>
         <Text numberOfLines={1} style={[styles.headline, { color: theme.textSoft }]}>
           {row.headline}
@@ -111,4 +120,5 @@ const styles = StyleSheet.create({
   when: { alignItems: 'flex-end', gap: 6 },
   stamp: { fontSize: 12, fontVariant: ['tabular-nums'] },
   answer: { fontSize: 13, fontWeight: '600' },
+  asks: { fontSize: 11, fontWeight: '700', borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1, overflow: 'hidden' },
 })

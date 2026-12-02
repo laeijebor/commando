@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ChatItem } from '../../shared/agent-chat'
-import { deriveTimelineRows, mergeActivityRows } from '../../shared/chat-timeline'
-import type { TurnRecord } from '../../shared/turn-recap'
-import { conversationRecords, mergeTurnRecords, recordsByChatTurn, turnCardRows } from './turnCards'
+import type { ChatItem } from './agent-chat.js'
+import { deriveTimelineRows, mergeActivityRows } from './chat-timeline.js'
+import type { TurnRecord } from './turn-recap.js'
+import { conversationRecords, mergeTurnRecords, recordsByChatTurn, turnCardRows } from './turn-cards.js'
 
 const base = (id: string, turnId: string, createdAt: number) => ({ id, turnId, status: 'completed' as const, createdAt, updatedAt: createdAt })
 const user = (id: string, turnId: string, at: number, text = id): ChatItem => ({ ...base(id, turnId, at), kind: 'user_message', text })

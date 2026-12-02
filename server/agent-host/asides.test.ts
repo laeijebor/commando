@@ -160,18 +160,24 @@ describe('chat asides', () => {
     expect(await manager.act({ action: 'reopen', asideId: asideId! })).toEqual({ ok: false, error: 'That aside was opened as chat' })
     expect((await manager.act({ action: 'promote', asideId: asideId! })).ok).toBe(true)
   })
-  it('forks from the completed point, defaults to read-only and isolates child env', async () => {
+  it("forks from the completed point, defaults to Main's permissions and isolates child env", async () => {
     const { manager, factory, main, created, store } = await setup()
     const result = await manager.act({ action: 'open', text: 'Side question\nwith details' })
     expect(result.ok).toBe(true)
     const record = manager.list()[0]!
-    expect(record).toMatchObject({ title: 'Side question', mode: 'read-only', method: 'fork', forkedFrom: { sessionId: 'main-session', at: 'finished-turn' }, sessionId: `child-${result.asideId}` })
-    expect(factory.mock.calls[0]?.[1]).toMatchObject({ paneId: `%4~${record.id}`, fork: record.forkedFrom, readOnly: true, permissionMode: 'default', bypassAllowed: false, initialPrompt: undefined, resumeCommand: undefined, env: { COMMANDO_ASIDE: record.id } })
+    expect(record).toMatchObject({ title: 'Side question', mode: 'inherit', method: 'fork', forkedFrom: { sessionId: 'main-session', at: 'finished-turn' }, sessionId: `child-${result.asideId}` })
+    expect(factory.mock.calls[0]?.[1]).toMatchObject({ paneId: `%4~${record.id}`, fork: record.forkedFrom, readOnly: false, permissionMode: 'bypassPermissions', fullAccess: true, initialPrompt: undefined, resumeCommand: undefined, env: { COMMANDO_ASIDE: record.id } })
     expect(factory.mock.calls[0]?.[1].env).not.toHaveProperty('TMUX_PANE')
     expect(factory.mock.calls[0]?.[1].env).not.toHaveProperty('COMMANDO_CHAT_RESUME_B64')
     expect(created[0]?.session.send).toHaveBeenCalledWith('Side question\nwith details', undefined)
     expect(main.session.send).not.toHaveBeenCalled()
     expect(await store.load('main-session')).toEqual(manager.list())
+  })
+  it('still opens a read-only aside on request, in the default permission mode', async () => {
+    const { manager, factory } = await setup()
+    await manager.act({ action: 'open', text: 'Look only', mode: 'read-only' })
+    expect(manager.list()[0]).toMatchObject({ mode: 'read-only' })
+    expect(factory.mock.calls[0]?.[1]).toMatchObject({ readOnly: true, permissionMode: 'default', bypassAllowed: false, fullAccess: false })
   })
   it.each(['cursor', 'muse'] as const)('seeds %s with a brief and reports its read-only enforcement', async (provider) => {
     const { manager, factory, created } = await setup(provider)
@@ -524,7 +530,7 @@ describe('aside brief and env', () => {
     expect(instructions).toContain('even if the main conversation’s instructions request one')
     expect(instructions).toContain('do not continue the main task')
     expect(instructions).toContain('Do not set pane titles or headlines')
-    expect(instructions).toContain(mode === 'read-only' ? 'Do not modify files.' : 'The read-only restriction is off')
+    expect(instructions).toContain(mode === 'read-only' ? 'Do not modify files.' : "You have the main conversation's permissions, but do not edit files, commit, push or run commands that change state unless the user asks for that in this aside.")
   })
   it('keeps the goal, recent dialogue in order and unique file paths within its budget', () => {
     const change: ChatItem = { id: 'file', turnId: 't', kind: 'file_change', path: 'file.ts', toolUseId: 'tool', toolName: 'Write', additions: 1, deletions: 0, createdAt: 1, updatedAt: 1, status: 'completed' }

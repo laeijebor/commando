@@ -961,6 +961,9 @@ export function ChatComposer({
   const asideHint = onOpenAside ? `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧↵' : 'Ctrl+Shift+Enter'} send as new aside` : ''
   const profile = profileLabel(session.configDir)
   const planUsage = usePlanUsage(session)
+  // Stable, so the memoised meter skips the re-render each keystroke causes.
+  const compact = useCallback(() => onSend('/compact'), [onSend])
+  const closeViewer = useCallback(() => setViewing(null), [])
   return (
     <div className="px-4 pb-3 pt-2">
       {quickAside}
@@ -1118,9 +1121,13 @@ export function ChatComposer({
               open={modelMenuOpen}
               onOpenChange={setModelMenuOpen}
             />
-            {newAside || session.aside?.mode === 'read-only' ? (
+            {newAside ? (
+              <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title="The aside uses Main's permission mode; switch it to read-only from its tab">
+                Main’s permissions
+              </span>
+            ) : session.aside?.mode === 'read-only' ? (
               <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground">
-                {session.aside?.mode === 'read-only' && session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
+                {session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
               </span>
             ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
             {profile ? <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title={session.configDir}>{profile}</span> : null}
@@ -1144,7 +1151,7 @@ export function ChatComposer({
           </span>
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
-            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={() => onSend('/compact')} />
+            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={compact} />
           ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
             <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}
@@ -1175,7 +1182,7 @@ export function ChatComposer({
           )}
         </div>
       </div>
-      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+      <ImageViewer image={viewing} onClose={closeViewer} />
     </div>
   )
 }

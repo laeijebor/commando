@@ -31,6 +31,15 @@ describe('parseServerMessage', () => {
 })
 
 describe('applyServerMessage', () => {
+  it('files turn records by target, newest first, and revises one by its turn key', () => {
+    const record = (turnKey: string, endedAt: number, outcome = 'Fixed it') => ({ targetId: 't1', paneId: '%1', turnKey, outcome, outcomeSource: 'model' as const, kind: 'done' as const, endedAt })
+    let state = applyServerMessage(EMPTY_HOST_STATE, { type: 'turn_record_snapshot', records: [record('a', 1), record('b', 2), { nope: true } as never] })
+    expect(state.turnRecords.t1?.map((entry) => entry.turnKey)).toEqual(['b', 'a'])
+    state = applyServerMessage(state, { type: 'turn_record', record: record('a', 1, 'Fixed it properly') })
+    expect(state.turnRecords.t1?.map((entry) => entry.outcome)).toEqual(['Fixed it', 'Fixed it properly'])
+    expect(applyServerMessage(state, { type: 'turn_record', record: { targetId: 't1' } as never })).toBe(state)
+  })
+
   it('stores the snapshot', () => {
     const state = applyServerMessage(EMPTY_HOST_STATE, SNAPSHOT_MESSAGE)
     expect(state.snapshot?.revision).toBe(41)

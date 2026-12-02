@@ -1,5 +1,6 @@
 import type { AgentStatus, PaneMark, TmuxPane } from '@commando/protocol'
 import { chatMessageSummary } from '@commando/agent-chat'
+import { paneAsks } from '@commando/pane-asks'
 import { sessionIdentityForName, type SessionIdentities } from '@commando/session-identity'
 import type { SessionCreation } from '@commando/tmux-create'
 import type { HostDaemonState } from '../daemon/state'
@@ -16,16 +17,30 @@ export function paneAttention(status: AgentStatus | undefined, seenAt?: number):
 }
 // Mirrors src/sessionIndicator.ts: lower wins; marks sit between review and working.
 const RANK: Record<Attention, number> = { needs_input: 0, failed: 1, review: 2, working: 4, idle: 5, finished: 6, unknown: 7 }
-export function sessionIndicator(panes: readonly TmuxPane[], statuses: Record<string, AgentStatus>, marks: Record<string, PaneMark>, seen: Record<string, number> = {}, chats: Record<string, ListChat> = {}) {
-  const candidates = panes.flatMap((pane) => {
+/** Open asks come after a blocked or failed agent and before everything routine (src/sessionIndicator.ts ASKS_RANK). */
+const ASKS_RANK = 1.5
+export type SessionIndicator = { rank: number; attention: Attention; paneId: string; mark: PaneMark | undefined; asks?: number }
+export function sessionIndicator(panes: readonly TmuxPane[], statuses: Record<string, AgentStatus>, marks: Record<string, PaneMark>, seen: Record<string, number> = {}, chats: Record<string, ListChat> = {}, asks: Record<string, number> = {}): SessionIndicator | undefined {
+  const candidates = panes.flatMap((pane): SessionIndicator[] => {
     const attention = chatPaneAttention(statuses[pane.id], chats[pane.id], seen[pane.id])
     const mark = marks[pane.targetId]
+    const count = asks[pane.id]
     return [
-      { rank: RANK[attention], attention, paneId: pane.id, mark: undefined as PaneMark | undefined },
+      { rank: RANK[attention], attention, paneId: pane.id, mark: undefined },
+      ...(count ? [{ rank: ASKS_RANK, attention, paneId: pane.id, mark: undefined, asks: count }] : []),
       ...(mark ? [{ rank: mark.activityCount ? 3 : 3.5, attention, paneId: pane.id, mark }] : []),
     ]
   })
   return candidates.sort((a, b) => a.rank - b.rank)[0]
+}
+/** How many questions each pane's agent is waiting on you for ("Waiting on you" in its chat), by pane id. */
+export function paneAskCounts(state: Pick<HostDaemonState, 'briefs' | 'snapshot'>): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const pane of state.snapshot?.panes ?? []) {
+    const count = paneAsks(state.briefs[pane.id], pane).length
+    if (count) counts[pane.id] = count
+  }
+  return counts
 }
 export function chatPaneAttention(status: AgentStatus | undefined, chat: ListChat | undefined, seenAt?: number): Attention {
   if (status || !chat) return paneAttention(status, seenAt)
@@ -80,10 +95,11 @@ export function buildChatGroups(state: HostDaemonState, chats: Record<string, Li
     return true
   }) })).filter((group) => group.sessions.length)
   if (background.length) groups.push({ id: 'background', name: 'Background', sessions: background })
+  const asks = paneAskCounts(state)
   return groups.map((group) => ({ ...group, sessions: group.sessions.map((node) => {
     const panes = state.snapshot!.panes.filter((pane) => pane.sessionId === node.session.id)
     const agents = panes.filter((pane) => state.agentStatuses[pane.id] || chats[pane.id])
-    const indicator = sessionIndicator(panes, state.agentStatuses, state.marks, seen, chats)
+    const indicator = sessionIndicator(panes, state.agentStatuses, state.marks, seen, chats, asks)
     const latest = [...agents].sort((a, b) => (state.briefs[b.id]?.updatedAt ?? state.agentStatuses[b.id]?.updatedAt ?? rowUpdatedAt(chats[b.id]) ?? 0) - (state.briefs[a.id]?.updatedAt ?? state.agentStatuses[a.id]?.updatedAt ?? rowUpdatedAt(chats[a.id]) ?? 0))[0]
     const status = latest ? state.agentStatuses[latest.id] : undefined
     const identity = sessionIdentityForName(identities, node.session.name)
@@ -91,6 +107,7 @@ export function buildChatGroups(state: HostDaemonState, chats: Record<string, Li
       provider: latest ? chats[latest.id]?.session.provider ?? status?.provider : undefined,
       subtitle: chatMessageSummary((latest ? state.briefs[latest.id]?.headline : undefined) || status?.details?.currentActivity?.label || status?.summary || (latest ? chats[latest.id]?.session.title : undefined) || identity.codename),
       updatedAt: latest ? state.briefs[latest.id]?.updatedAt ?? status?.updatedAt ?? rowUpdatedAt(chats[latest.id]) : undefined,
+      asks: panes.reduce((total, pane) => total + (asks[pane.id] ?? 0), 0),
       pending: agents.some((pane) => state.agentStatuses[pane.id]?.details?.requests?.length || rowPending(chats[pane.id])),
     }
   }) }))

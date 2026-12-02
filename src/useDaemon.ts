@@ -1,7 +1,7 @@
 import { publishBoardRefresh } from './boardsApi'
 import { useHost } from './HostContext'
 import { daemonWebSocketUrl } from './hostPaths'
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
 import { publishCanvasSpotlights, publishCanvasChange, publishGuideStateChanged, publishCanvasThreadsChanged, publishCanvasPendingChanged, publishCanvasRefresh } from './webPanesApi'
 import type { ClientMessage, CommandoSnapshot, ServerMessage } from '../shared/protocol'
@@ -115,6 +115,10 @@ export function useDaemon(
         })
       })
 
+      const ignoreMalformed = () => setConnection((current) => ({
+        ...current,
+        detail: 'Live, but ignored a malformed daemon message',
+      }))
       socket.addEventListener('message', (event) => {
         if (cancelled || typeof event.data !== 'string') return
         try {
@@ -126,13 +130,19 @@ export function useDaemon(
           else if (message.type === 'guide_state_changed') publishGuideStateChanged(message)
           else {
             if (local && message.type === 'web_panes') publishCanvasSpotlights(message.spotlightRequests ?? {})
-            receiveMessage(message)
+            // Daemon updates re-render most of the app. As a transition that render yields to
+            // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
+            // startTransition swallows errors from its callback, so catch them inside it.
+            startTransition(() => {
+              try {
+                receiveMessage(message)
+              } catch {
+                ignoreMalformed()
+              }
+            })
           }
         } catch {
-          setConnection((current) => ({
-            ...current,
-            detail: 'Live, but ignored a malformed daemon message',
-          }))
+          ignoreMalformed()
         }
       })
 

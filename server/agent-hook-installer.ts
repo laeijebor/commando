@@ -191,8 +191,15 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
   ].join('\n')
 }
 
-/** Told to agents in a Commando chat, which renders Markdown images and links; a terminal pane would not. */
-export const CHAT_IMAGE_INSTRUCTIONS = 'This is a Commando chat, which shows Markdown images inline. When you make or capture an image the user should see (a screenshot, a render, a chart, a PR Lens diagram), show it in your reply as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png). PNG, JPEG, GIF, WebP and SVG are shown; a path in plain text or backticks is not. Keep listing paths of other files as text. Links are clickable: write a URL the user should open bare or as a Markdown link, for example [Preview](http://127.0.0.1:4330/page), not in backticks.'
+/** Told to agents in a Commando chat, which renders these Markdown conventions; a terminal pane would not. Keep it short: skills/commando-ui carries the detail. */
+export const CHAT_IMAGE_INSTRUCTIONS = [
+  'This is a Commando chat, which renders Markdown richly.',
+  'Show an image the user should see (a screenshot, a render, a chart; PNG, JPEG, GIF, WebP or SVG) as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png).',
+  'A backticked path that exists, or a [label](path) link, becomes a clickable file or folder card (add :line to open code at a line), and a list whose items all start with a path becomes a card list; URLs, including GitHub PR and Linear issue links, are clickable too, whether written bare, as [Preview](http://127.0.0.1:4330/page), or in backticks.',
+  'A ```mermaid or ```pr-diagram fence renders a diagram.',
+  'A ```commando-ui block gives a choice, approve, checklist, table or stats; use at most one interactive block per reply and never repeat its question in prose or as an --ask (an unanswered choice or approve already shows in Waiting on you).',
+  'Load the commando-ui skill for details.',
+].join(' ')
 
 /** Muse runs Claude Code-style hooks, so it shares the Claude bridge with a few differences. */
 type ClaudeBridgeProvider = 'claude' | 'muse'
@@ -821,7 +828,7 @@ const tokenPath = ${JSON.stringify(tokenPath)}
 const args = process.argv.slice(2)
 
 function usage() {
-  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--recommend N] [--link URL]] [--resolve-ask KEY] [--stdin]')
+  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--recommend N] [--link URL]] [--resolve-ask KEY] [--stdin]')
 }
 
 async function stdinJson() {
@@ -846,6 +853,7 @@ function valueAfter(index, flag) {
 async function bodyFromArgs() {
   if (args.includes('--stdin')) return stdinJson()
   const body = {}
+  let boardGroup
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index]
     if (flag === '--title') body.title = valueAfter(index++, flag)
@@ -854,6 +862,7 @@ async function bodyFromArgs() {
     else if (flag === '--next') body.next = valueAfter(index++, flag)
     else if (flag === '--clear-next') body.next = null
     else if (flag === '--state') body.state = valueAfter(index++, flag)
+    else if (flag === '--board-group') boardGroup = valueAfter(index++, flag)
     else if (flag === '--screenshots') body.screenshots = { dir: resolve(valueAfter(index++, flag)) }
     else if (['--feature-flag', '--url', '--issue', '--deployment', '--build', '--release', '--session',
       '--remove-feature-flag', '--remove-url', '--remove-issue', '--remove-deployment', '--remove-build', '--remove-release', '--remove-session'].includes(flag)) {
@@ -895,6 +904,11 @@ async function bodyFromArgs() {
       throw new Error('Unknown argument: ' + flag)
     }
   }
+  if (boardGroup !== undefined) {
+    if (!body.screenshots) throw new Error('--board-group requires --screenshots')
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(boardGroup) || ['__proto__', 'constructor', 'prototype'].includes(boardGroup)) throw new Error('Invalid --board-group')
+    body.screenshots.boardGroup = boardGroup
+  }
   return body
 }
 
@@ -922,6 +936,17 @@ try {
     })
     const result = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(result.error ?? ('Commando returned ' + response.status))
+    if (body.screenshots?.boardGroup) {
+      const grouped = await fetch('http://127.0.0.1:' + port + '/api/boards/by-pane/' + encodeURIComponent(paneId) + '/folders', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': paneId },
+        body: JSON.stringify({ dir: body.screenshots.dir, group: body.screenshots.boardGroup }),
+        signal: AbortSignal.timeout(3_000),
+      })
+      const capture = await grouped.json()
+      if (!grouped.ok || (capture.captured === 0 && capture.errors?.length)) throw new Error('Screenshots published; Board grouping failed: ' + (capture.error ?? capture.errors?.join('; ') ?? grouped.status))
+      console.log(JSON.stringify({ captured: capture.captured, errors: capture.errors }))
+    }
     console.log(JSON.stringify(result.brief))
   }
 } catch (error) {

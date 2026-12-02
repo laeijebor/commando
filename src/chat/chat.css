@@ -273,6 +273,7 @@
 /* The inline marker left on the reply where the agent asked. */
 .commando-chat .chat-ask-marker { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .commando-chat .chat-ask-marker:hover { color: var(--text-soft); }
+.commando-chat .chat-ask-hint { align-self: center; margin-right: 2px; }
 .commando-chat .chat-ask-flash { animation: chat-ask-flash 1.2s; border-radius: 6px; }
 @keyframes chat-ask-flash { from { background: color-mix(in srgb, #a78bfa 30%, transparent); } to { background: transparent; } }
 
@@ -311,6 +312,15 @@
   transition: box-shadow 0.35s ease;
 }
 
+.commando-chat .chat-cloud-strip { flex: none; min-width: 0; padding: 4px 16px; font-size: 11px; color: var(--muted); }
+.commando-chat .chat-cloud-strip > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-width: var(--chat-content-max-width); margin-inline: auto; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); }
+.commando-chat .chat-cloud-strip__label { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
+.commando-chat .chat-cloud-strip__repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commando-chat .chat-cloud-strip :is(a, button) { min-width: 0; max-width: 100%; padding: 2px 5px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text-soft); font: inherit; line-height: 1.4; text-decoration: none; overflow-wrap: anywhere; cursor: pointer; }
+.commando-chat .chat-cloud-strip :is(a, button):hover:not(:disabled) { color: var(--text); background: var(--surface-hover); border-color: var(--border-strong); }
+.commando-chat .chat-cloud-strip button:disabled { opacity: .5; cursor: default; }
+.commando-chat .chat-cloud-strip__message { flex-basis: 100%; }
+
 /* Asides share the chat column while keeping their own timeline and composer. */
 .chat-aside-column { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .chat-aside-column > .terminal-chat-shell { flex: 1; }
@@ -347,6 +357,9 @@
 .chat-ui-note { box-sizing: border-box; width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-raised); color: var(--text); font-size: 12px; }
 .chat-ui-note:focus { outline: none; border-color: var(--accent); }
 .chat-ui-foot { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.chat-ui-also-waiting { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; font-size: 11px; color: var(--muted); cursor: pointer; }
+.chat-ui-also-waiting:hover { color: var(--text-soft); }
+.chat-ui-also-waiting > span { color: #b59bea; }
 .chat-ui-invalid { margin: 0 0 8px; font-size: 11px; color: var(--muted); }
 .chat-markdown .chat-ui-checklist { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 !important; list-style: none; font-size: 13px; }
 .chat-markdown .chat-ui-checklist li { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 0; }

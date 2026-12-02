@@ -5,6 +5,8 @@ import {
   COMMANDO_UI_LIMITS, formatApproveAnswer, formatChoiceAnswer, parseCommandoUi, settledAnswer,
   type ApproveVerdict, type CommandoUiBlock as Block,
 } from '../../shared/commando-ui'
+import type { ReviewOwners } from '../../shared/chat-inline-review'
+import { blockAskId, blockAskKey } from '../../shared/session-asks'
 import { cn } from './cn'
 import { Button } from './ui/button'
 
@@ -20,6 +22,11 @@ export type CommandoUiActions = {
   queued: readonly string[]
   /** Request ids of sends the host refused. */
   refused: readonly string[]
+  /** Which replies show each commentable block, so a review message goes to the latest copy before it (InlineReview). */
+  reviewOwners?: ReviewOwners
+  /** Blocks also listed in "Waiting on you", by `blockAskId`, and how to open it. */
+  openAsks?: ReadonlySet<string>
+  onShowAsks?: () => void
 }
 export const CommandoUiActionsContext = createContext<CommandoUiActions>({ positions: NO_POSITIONS, queued: [], refused: [] })
 
@@ -69,31 +76,70 @@ function UiBlock({ block }: { block: Block }) {
   }
 }
 
-/** The answer already given (found in the transcript or queue) or just sent from this block, and whether answering is possible. */
-function useAnswer(block: Block) {
-  const { onAnswer, positions, queued, refused } = use(CommandoUiActionsContext)
-  const { itemId, answerable } = use(CommandoUiReplyContext)
-  const [sent, setSent] = useState<{ label: string; text: string; id?: string }>()
+/**
+ * A message just sent from a block, held until the transcript has it: the
+ * optimistic "Sent" holds while the send is in flight, queued or settled; a
+ * refusal or a queued message taken back clears it.
+ */
+export function useOptimisticSend<T>(settledFor: (text: string) => boolean) {
+  const { onAnswer, queued, refused } = use(CommandoUiActionsContext)
+  const [sent, setSent] = useState<{ value: T; text: string; id?: string }>()
   const wasQueued = useRef(false)
-  const settled = useMemo(() => {
-    const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
-    if (order === undefined) return settledAnswer(block, queued)
-    return settledAnswer(block, [...positions.userMessages.filter((message) => message.order > order).map((message) => message.text), ...queued])
-  }, [block, itemId, positions, queued])
-  // The optimistic "Sent" holds while the send is in flight, queued or settled; a refusal or a queued answer taken back clears it.
+  const settled = sent ? settledFor(sent.text) : false
   useEffect(() => {
     if (!sent) { wasQueued.current = false; return }
     if (sent.id !== undefined && refused.includes(sent.id)) { setSent(undefined); return }
     if (queued.includes(sent.text)) { wasQueued.current = true; return }
-    if (!wasQueued.current || settled !== undefined) return
+    if (!wasQueued.current || settled) return
     const timer = setTimeout(() => setSent(undefined), QUEUE_GRACE_MS)
     return () => clearTimeout(timer)
   }, [sent, queued, refused, settled])
-  const answer = settled ?? sent?.label
-  return { answer, disabled: answer !== undefined || !onAnswer || !answerable, send: (text: string, label: string) => {
-    const id = onAnswer?.(text)
-    setSent({ label, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
-  } }
+  return {
+    sent: sent?.value,
+    sentText: sent?.text,
+    /** Returns the request id a refusal would name. */
+    send: (text: string, value: T): string | undefined => {
+      const id = onAnswer?.(text)
+      setSent({ value, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
+      return typeof id === 'string' ? id : undefined
+    },
+    /** Forgets the send, once the transcript holds it. */
+    clear: () => setSent(undefined),
+  }
+}
+
+/** The user messages after this reply, then the queued ones: where its answers are found. */
+export function useAnswerTexts(): readonly string[] {
+  const { positions, queued } = use(CommandoUiActionsContext)
+  const { itemId } = use(CommandoUiReplyContext)
+  return useMemo(() => {
+    const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
+    if (order === undefined) return queued
+    return [...positions.userMessages.filter((message) => message.order > order).map((message) => message.text), ...queued]
+  }, [itemId, positions, queued])
+}
+
+/** The answer already given (found in the transcript or queue) or just sent from this block, and whether answering is possible. */
+function useAnswer(block: Block) {
+  const { onAnswer } = use(CommandoUiActionsContext)
+  const { answerable } = use(CommandoUiReplyContext)
+  const texts = useAnswerTexts()
+  const settled = useMemo(() => settledAnswer(block, texts), [block, texts])
+  const { sent, send } = useOptimisticSend<string>(() => settled !== undefined)
+  const answer = settled ?? sent
+  return { answer, disabled: answer !== undefined || !onAnswer || !answerable, send }
+}
+
+/** A compact pointer for a block whose question is also pinned in "Waiting on you"; answering either place answers both. */
+function AlsoWaiting({ block }: { block: Extract<Block, { component: 'choice' | 'approve' }> }) {
+  const { openAsks, onShowAsks } = use(CommandoUiActionsContext)
+  const { itemId } = use(CommandoUiReplyContext)
+  if (itemId === undefined || !openAsks?.has(blockAskId(itemId, blockAskKey(block)))) return null
+  return (
+    <button type="button" className="chat-ui-also-waiting" data-testid="commando-ui-also-waiting" onClick={onShowAsks}>
+      <span aria-hidden="true">◆</span> Also in Waiting on you
+    </button>
+  )
 }
 
 function Settled({ answer }: { answer: string }) {
@@ -115,9 +161,20 @@ function ChoiceBlock({ block }: { block: Extract<Block, { component: 'choice' }>
   return answerable ? <LiveChoice block={block} /> : <ReadOnlyAsk prompt={block.prompt} labels={block.options} />
 }
 
+/** The options an answer to a multi-select lists, also when it came from elsewhere ("Waiting on you"); in option order, as sent. */
+function answeredOptions(block: Extract<Block, { component: 'choice' }>, answer: string | undefined): readonly string[] {
+  if (answer === undefined) return []
+  for (let mask = 1; mask < 1 << block.options.length; mask++) {
+    const chosen = block.options.filter((_, i) => mask & (1 << i))
+    if (chosen.join(', ') === answer) return chosen
+  }
+  return []
+}
+
 function LiveChoice({ block }: { block: Extract<Block, { component: 'choice' }> }) {
   const { answer, disabled, send } = useAnswer(block)
-  const [picked, setPicked] = useState<readonly string[]>([])
+  const [pickedHere, setPicked] = useState<readonly string[]>([])
+  const picked = answer === undefined ? pickedHere : answeredOptions(block, answer)
   return (
     <div className="chat-ui-card" role="group" aria-label={block.prompt}>
       <div className="chat-ui-title">{block.prompt}</div>
@@ -138,7 +195,7 @@ function LiveChoice({ block }: { block: Extract<Block, { component: 'choice' }> 
       {block.multiple && answer === undefined ? (
         <div><Button size="sm" disabled={disabled || picked.length === 0} onClick={() => send(formatChoiceAnswer(block, picked), block.options.filter((o) => picked.includes(o)).join(', '))}>Send</Button></div>
       ) : null}
-      {answer !== undefined ? <Settled answer={answer} /> : null}
+      {answer !== undefined ? <Settled answer={answer} /> : <AlsoWaiting block={block} />}
     </div>
   )
 }
@@ -163,7 +220,7 @@ function LiveApprove({ block }: { block: Extract<Block, { component: 'approve' }
         <Button size="sm" disabled={disabled} onClick={() => decide('Approved')}>{block.approveLabel}</Button>
         <Button size="sm" variant="outline" disabled={disabled} onClick={() => decide('Rejected')}>{block.rejectLabel}</Button>
       </div>
-      {answer !== undefined ? <Settled answer={answer} /> : null}
+      {answer !== undefined ? <Settled answer={answer} /> : <AlsoWaiting block={block} />}
     </div>
   )
 }

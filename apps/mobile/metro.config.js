@@ -41,6 +41,14 @@ config.resolver.extraNodeModules = {
   '@commando/canvas-feedback': path.join(repoRoot, 'shared', 'canvas-feedback.ts'),
   '@commando/chat-subagents': path.join(repoRoot, 'shared', 'chat-subagents.ts'),
   '@commando/chat-tile-events': path.join(repoRoot, 'shared', 'chat-tile-events.ts'),
+  '@commando/commando-ui': path.join(repoRoot, 'shared', 'commando-ui.ts'),
+  '@commando/pr-diagram': path.join(repoRoot, 'shared', 'pr-diagram.ts'),
+  '@commando/rich-links': path.join(repoRoot, 'shared', 'rich-links.ts'),
+  '@commando/turn-recap': path.join(repoRoot, 'shared', 'turn-recap.ts'),
+  '@commando/turn-recap-items': path.join(repoRoot, 'shared', 'turn-recap-items.ts'),
+  '@commando/turn-cards': path.join(repoRoot, 'shared', 'turn-cards.ts'),
+  '@commando/pane-asks': path.join(repoRoot, 'shared', 'pane-asks.ts'),
+  '@commando/session-asks': path.join(repoRoot, 'shared', 'session-asks.ts'),
 }
 
 // The shared files import each other as `./agent-chat.js` (the daemon runs them

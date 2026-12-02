@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Bookmark,
   Bot,
+  CalendarCheck,
   Check,
   CircleDotDashed,
   Archive,
@@ -86,11 +87,12 @@ import type {
   PaneMarkTone,
   SavedWorkspace,
   ServerMessage,
+  SessionAsk,
   SessionBrief,
   SessionIde,
   SpecialKey,
   TmuxPane,
-  ClosedWebPane,
+  TmuxSession,
   WebPane,
   WebPaneEngine,
   WebPaneFeedbackInfo,
@@ -116,6 +118,7 @@ import { decodeBase64Bytes, PaneStreamRegistry, type PaneTerminalSink } from './
 import { dispatchBoundedPaste } from './terminalInput'
 import { THEMES, activeTheme, applyTheme, onThemeChange, storedTheme, type ThemeName } from './theme'
 import { type ConnectionPhase, useDaemon } from './useDaemon'
+import { useStableCallback, useStableIds } from './useStableCallback'
 import { useChatPaneMeasurement } from './chatPaneMeasurement'
 import { TerminalPaneRenderer, type TerminalRendererKind } from './TerminalPaneRenderer'
 import { PaneShellTab } from './PaneShellTab'
@@ -148,11 +151,12 @@ import { useSentMessageSearch } from './useSentMessageSearch'
 import type { SentMessageMatch } from '../shared/chat-messages'
 import type { ChatFocusMessageRequest } from './chat/ChatTimeline'
 import { ConversationPicker } from './ConversationPicker'
+import { confirmOpenPane, type ConversationTargets } from './ConversationRows'
 import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './PanePalette'
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey, isChatConversationSessionId } from '../shared/chat-conversations'
+import { chatConversationKey, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
 import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
@@ -173,9 +177,10 @@ import { createGitDiffApi, type GitDiffApiClient } from './gitApi'
 import { createDiffFiltersApi, resetDiffFilters, setDiffFilters, setDiffFiltersSaver } from './diffFilters'
 import { createPrsApi, type PanePrSummary, type PrsApiClient, type PrSummary } from './prsApi'
 import type { PrQuickLookTab } from './PrQuickLook'
-import { cachedPanePrs, refreshPanePrs } from './prStore'
+import { cachedPanePrs, refreshPanePrs, usePanePrLists } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
+import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
 import { TilesView } from './TilesView'
 import { TileVisibilityContext, createTileVisibility } from './tileVisibility'
@@ -192,7 +197,12 @@ import type { TurnRecord } from '../shared/turn-recap'
 import { publishBoardChange } from './boardsApi'
 import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
 import type { ChatHandoffTarget } from './chat/ComposerControls'
-import { paneAsks } from './chat/sessionAsks'
+import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
+import { chatTakesAskAnswers, paneAsks } from './chat/sessionAsks'
+import { isEmptyPlaceholderBrief } from '../shared/session-brief-placeholder'
+import { TodayDigest } from './TodayDigest'
+import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, todayAttention, withMergedPrs, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
+import { askAnswersText } from '../shared/session-asks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
 import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
 import { MAX_PANE_PROMPT_BYTES, implementPlanFilePrompt, launchPermissionMode } from './chat/turnFlow'
@@ -201,7 +211,7 @@ import { PaneAgentSwitch, paneChatHandoff } from './PaneAgentSwitch'
 import { handoffChatPane, openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
 import { loadChatLaunch } from './chatLaunchPreferences'
 import { availableProviderModels } from '../shared/chat-handoff'
-import { chatLaunchPermission, chatProfileConfigDir, type ClaudeProfile, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
+import { chatLaunchPermission, chatProfileConfigDir, type ClaudeProfile, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation, type TmuxCreatedTarget } from '../shared/tmux-create'
 import { EmptyPane, type EmptyPaneChoice } from './EmptyPane'
 import {
   asideKey,
@@ -226,6 +236,7 @@ import {
   type ChatSubagentTranscript,
   type ChatSwitchAction,
   type ChatProvider,
+  hostTakesTurnFlow,
   providerTuiLabel,
 } from '../shared/agent-chat'
 import type { ChatCardEvent } from '../shared/chat-tile-events'
@@ -362,6 +373,9 @@ function storeLeftPanelWidth(width: number): void {
 
 let requestSequence = 0
 
+const NO_SESSIONS: TmuxSession[] = []
+const NO_PANES: TmuxPane[] = []
+
 function requestId(prefix: string) {
   requestSequence += 1
   return `${prefix}-${Date.now()}-${requestSequence}`
@@ -453,6 +467,7 @@ type TerminalPaneProps = {
   onChatHandoff?: (target: ChatHandoffTarget) => Promise<void>
   onChatRestart?: () => void
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
   chatServices?: ChatInputServices
   chatAsides?: ChatAsideServices
@@ -560,6 +575,7 @@ export function TerminalPaneCard({
   onChatHandoff,
   onChatRestart,
   onChatOpenPr,
+  cloudCheckout,
   onChatDismissPrs,
   chatServices,
   chatFlow,
@@ -881,6 +897,7 @@ export function TerminalPaneCard({
             {...(onChatHandoff ? { onHandoff: onChatHandoff } : {})}
             {...(onChatRestart ? { onRestart: onChatRestart } : {})}
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
+            {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
@@ -1042,7 +1059,7 @@ export function runCommandFromQuery(query: string): string | null {
   return command || null
 }
 
-type CommandoArea = 'workspace' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
+type CommandoArea = 'workspace' | 'today' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
 
 function defaultOwnerName(email: string | null): string {
   const localPart = email?.split('@')[0] ?? 'Owner'
@@ -1260,7 +1277,6 @@ function HostApp() {
   const [pendingSimulatorTileId, setPendingSimulatorTileId] = useState<string | null>(null)
   const [panelRevealRequest, setPanelRevealRequest] = useState<{ tabId: string; onVisible: () => void; onUnavailable?: () => void } | null>(null)
   const [dismissedPrTabs, setDismissedPrTabs] = useState<Record<string, Record<string, string>>>({})
-  const [closedTabs, setClosedTabs] = useState<Record<string, ClosedWebPane[]>>({})
   // Impacted PRs only get a tab once opened from the worklog; created PRs always have one.
   const [openedPrTabs, setOpenedPrTabs] = useState<Record<string, string[]>>({})
   const [panelActiveTabs, setPanelActiveTabs] = useState<Record<string, string>>({})
@@ -1314,8 +1330,11 @@ function HostApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** The workspace pane whose conversation picker is open. */
   /** The ⌘P palette over one pane, and the screen it shows. */
-  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string } } | null>(null)
+  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string }; query?: string } | null>(null)
   const palettePaneId = panePalette?.paneId ?? null
+  /** The palette as it is now, for choices that finish after an await. */
+  const panePaletteRef = useRef(panePalette)
+  panePaletteRef.current = panePalette
   const reopeningConversation = useRef(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const [pendingChatMessageFocus, setPendingChatMessageFocus] = useState<{ paneId: string; itemId?: string; text?: string; seq: number } | null>(null)
@@ -1524,6 +1543,25 @@ function HostApp() {
   }, [])
 
   const [area, setArea] = useState<CommandoArea>('workspace')
+  const [digestMode, setDigestMode] = useState<DigestWindowMode>(DEFAULT_DIGEST_WINDOW)
+  // The look before this visit: "Since last look" counts from it while the page stays open.
+  const [digestLastLook, setDigestLastLook] = useState<number | null>(null)
+  const [digestNow, setDigestNow] = useState(() => Date.now())
+  const onTodayPage = area === 'today'
+  useEffect(() => {
+    if (!onTodayPage) return
+    setDigestLastLook(storedDigestLastLook(activeHost))
+    setDigestNow(Date.now())
+    const tick = window.setInterval(() => setDigestNow(Date.now()), 60_000)
+    // The look ends when the page is left or the window goes away.
+    const leave = () => storeDigestLastLook(Date.now(), activeHost)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.clearInterval(tick)
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [onTodayPage, activeHost])
   const [panesMode, setPanesMode] = useState<'tiles' | 'panes'>('tiles')
   const [selectedCloudTaskId, setSelectedCloudTaskId] = useState<string | null>(null)
   const [notesMounted, setNotesMounted] = useState(false)
@@ -1617,10 +1655,16 @@ function HostApp() {
         })
         break
       case 'session_brief':
-        setPaneBriefs((current) => ({
-          ...current,
-          [message.brief.paneId]: message.brief,
-        }))
+        setPaneBriefs((current) => {
+          // A made-up brief with nothing left to carry means the pane has no brief again.
+          if (isEmptyPlaceholderBrief(message.brief)) {
+            if (!(message.brief.paneId in current)) return current
+            const next = { ...current }
+            delete next[message.brief.paneId]
+            return next
+          }
+          return { ...current, [message.brief.paneId]: message.brief }
+        })
         break
       case 'session_brief_snapshot':
         setPaneBriefs(Object.fromEntries(
@@ -1788,7 +1832,6 @@ function HostApp() {
         }
         setPanelActiveTabs(message.activeTabs ?? {})
         setDismissedPrTabs(message.dismissedPrTabs ?? {})
-        setClosedTabs(message.closedTabs ?? {})
         setWebPanes(message.webPanes)
         setWebPaneFeedback(message.feedback ?? {})
         setWebPaneNavigateRequests(message.navigateRequests ?? {})
@@ -2845,17 +2888,17 @@ function HostApp() {
     return !chats[paneId] && Boolean(paneChatHandoff(paneId, agentStatuses[paneId], chatHandoffEntries, chatHandoffs))
   }
   const failedResumeCount = Object.values(agentResumes).filter((resume) => resume.state === 'failed').length
-  const tmuxCreateApi = createTmuxHttpApi(token, daemonFetch)
+  const tmuxCreateApi = useMemo(() => createTmuxHttpApi(token, daemonFetch), [token, daemonFetch])
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   useEffect(() => {
     if (!connected) return
     let cancelled = false
-    void createTmuxHttpApi(token, daemonFetch).models().then(
+    void tmuxCreateApi.models().then(
       (catalogs) => { if (!cancelled) setModelCatalogs(catalogs) },
       () => undefined,
     )
     return () => { cancelled = true }
-  }, [connected, token, daemonFetch])
+  }, [connected, tmuxCreateApi])
   const chatModelsKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.models?.length ?? 0}`).join(',')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const providerModels = useMemo(() => availableProviderModels(modelCatalogs, Object.values(chats).map((chat) => chat.session)), [modelCatalogs, chatModelsKey])
@@ -2864,18 +2907,27 @@ function HostApp() {
   const sessionNamingSettings = useMemo(() => ({ api: sessionNamingApi, loadModels: createTmuxHttpApi(token, daemonFetch).models }), [sessionNamingApi, token])
   const chatConversationsApi = useMemo(() => createChatConversationsApi(token, daemonFetch), [token])
   const chatMessagesApi = useMemo(() => createChatMessagesApi(token, daemonFetch), [token])
-  const loadConversations = useCallback(async () => {
-    const conversations = await chatConversationsApi.list()
-    const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
-    try {
-      const preferences = await createSessionManagementApi(token, daemonFetch).ensureIdentities(names)
-      setSessionTreePreferences(preferences)
-    } catch {
-      // History stays usable if preference storage is temporarily unavailable;
-      // the picker can derive the same marks until the next successful load.
-    }
-    return conversations
+  // The last list shows at once in the ⌘P palette while a fresh one loads; callers share one request.
+  const [conversationList, setConversationList] = useState<ChatConversation[] | null>(null)
+  const conversationsLoading = useRef<Promise<ChatConversation[]> | null>(null)
+  const loadConversations = useCallback(() => {
+    conversationsLoading.current ??= chatConversationsApi.list().then((conversations) => {
+      setConversationList(conversations)
+      const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
+      // History doesn't wait on this: the picker derives the same marks until preferences arrive.
+      if (names.length) createSessionManagementApi(token, daemonFetch).ensureIdentities(names).then(setSessionTreePreferences, () => undefined)
+      return conversations
+    }).finally(() => { conversationsLoading.current = null })
+    return conversationsLoading.current
   }, [chatConversationsApi, token])
+  useEffect(() => {
+    if (connected) void loadConversations().catch(() => undefined)
+  }, [connected, loadConversations])
+  // The ⌘P menu searches conversations too, so it refreshes the list as it opens.
+  const paneMenuOpen = panePalette?.screen === 'menu'
+  useEffect(() => {
+    if (paneMenuOpen) void loadConversations().catch(() => undefined)
+  }, [paneMenuOpen, loadConversations])
   const paneManagementApi = useMemo(() => createPaneManagementApi(token, daemonFetch), [token])
   const paneScreenshotsApi = createPaneScreenshotsApi(token, daemonFetch)
   const sessionManagementApi = createSessionManagementApi(token, daemonFetch)
@@ -3070,6 +3122,7 @@ function HostApp() {
     return () => { cancelled = true }
   }, [simulatorTabKey, connected, token])
   const cloudTasksApi = useMemo(() => createCloudTasksApi(token, daemonFetch), [token])
+  const cursorCloudAgents = useMemo(() => new CursorCloudAgentsStore(createCursorCloudAgentsApi(token, daemonFetch)), [token])
   const webPanesApi = createWebPanesApi(token, daemonFetch)
 
   const renameSelectedSession = async () => {
@@ -3221,6 +3274,38 @@ function HostApp() {
     const asks = paneAsks(paneBriefs[pane.id], pane)
     return asks.length ? [[pane.id, asks]] : []
   })), [paneBriefs, snapshot?.panes])
+  // Today digest: built only while its page is open; elsewhere only the nav badge's counts.
+  const digestSince = digestWindowStart(digestMode, digestNow, digestLastLook)
+  const digestInput = useMemo(() => ({
+    records: turnRecords, briefs: paneBriefs, statuses: agentStatuses, panes: snapshot?.panes ?? NO_PANES, sessions: snapshot?.sessions ?? NO_SESSIONS,
+  }), [turnRecords, paneBriefs, agentStatuses, snapshot?.panes, snapshot?.sessions])
+  const digestBase = useMemo(() => onTodayPage ? buildTodayDigest({ ...digestInput, since: digestSince }) : null, [onTodayPage, digestInput, digestSince])
+  const navAttention = useMemo(() => onTodayPage ? null : todayAttention(digestInput), [onTodayPage, digestInput])
+  // PR lists only for the sessions whose turns opened or pushed to a PR in the window.
+  const digestPaneIds = useMemo(() => digestBase?.groups.flatMap((group) => group.sessions.filter((session) => session.prsWorked.length).map((session) => session.paneId)) ?? [], [digestBase])
+  const digestPrLists = usePanePrLists(digestPaneIds, prsApi, { enabled: onTodayPage })
+  const todayDigest = useMemo(() => {
+    if (!digestBase) return null
+    const targets = new Map(digestInput.panes.map((pane) => [pane.id, pane.targetId]))
+    return withMergedPrs(digestBase, (paneId, repo, number) => {
+      const list = digestPrLists[paneId]
+      if (!list || list.targetId !== targets.get(paneId)) return false
+      return [...list.pullRequests, ...list.impacted ?? []].some((pr) => pr.state === 'merged' && pr.number === number && pr.repo.toLowerCase() === repo.toLowerCase())
+    })
+  }, [digestBase, digestInput.panes, digestPrLists])
+  const todayCounts = todayDigest?.counts ?? navAttention ?? { needYou: 0, questions: 0 }
+  const digestAnswerBlocked = (paneId: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat) return 'Answer in its pane: only chat panes take answers from here'
+    return chatTakesAskAnswers(chat, connected) ? null : 'This chat can’t take an answer right now'
+  }
+  /** Answers an ask the way the chat's tray does: one message that closes it, queued while the turn runs. */
+  const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat || !chatTakesAskAnswers(chat, connected)) return null
+    const busy = chat.session.status === 'running' || chat.session.status === 'waiting'
+    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...(busy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
+  }
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
     return local && brief?.simulator && (!brief.targetId || brief.targetId === pane.targetId) ? [[pane.id, brief.simulator]] : []
@@ -3751,31 +3836,48 @@ function HostApp() {
   const conversationChat = conversationKey ? chats[conversationKey] : undefined
   const conversationSessionFilter = panePalette?.sessionFilter
   const backToPaneMenu = () => setPanePalette((current) => current && { paneId: current.paneId, screen: 'menu' })
-  const conversationPicker = conversationPane ? (
+  // A pane that closed since the list loaded can't be jumped to; the server re-checks on resume.
+  const cachedConversations = panePalette && conversationList
+    ? conversationList.map(({ openPaneId, ...conversation }) => openPaneId && paneMap.has(openPaneId) ? { ...conversation, openPaneId } : conversation)
+    : conversationList
+  const resumeConversation = async (conversation: ChatConversation, placement: ChatConversationPlacement) => {
+    if (!conversationPane) return
+    const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
+    setPanePalette(null)
+    setPendingPaneFocus({ paneId, waitForCreation: true })
+  }
+  const conversationTargets: ConversationTargets | undefined = conversationPane ? {
+    sessionIdentities: sessionTreePreferences.sessionIdentities,
+    sessionName: sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId,
+    ...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {}),
+    chats: paneChats,
+    paneLabel: (paneId) => {
+      const pane = paneMap.get(paneId)
+      return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
+    },
+    canReplace: Boolean(conversationChat || conversationPane.empty),
+    busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
+    onPick: resumeConversation,
+    onJump: async (paneId, conversation, placement) => {
+      const asked = panePaletteRef.current
+      const confirmed = await confirmOpenPane(paneId, conversation, paneChats, conversationsLoading.current)
+      // Dismissed or moved on while the refresh ran (or another Enter acted first): the choice no longer stands.
+      if (panePaletteRef.current !== asked) return
+      panePaletteRef.current = null
+      if (!confirmed) return resumeConversation(conversation, placement)
+      setPanePalette(null)
+      jumpToPane(confirmed, undefined, true)
+    },
+  } : undefined
+  const conversationPicker = conversationPane && conversationTargets ? (
     <ConversationPicker
       key={`${conversationPane.id}:${conversationSessionFilter?.id ?? ''}`}
+      {...conversationTargets}
       pane={conversationPane}
-      sessionIdentities={sessionTreePreferences.sessionIdentities}
       {...(conversationSessionFilter ? { initialSessionFilter: conversationSessionFilter } : {})}
-      defaultPlacement={conversationSessionFilter ? 'session' : conversationChat || conversationPane.empty ? 'replace' : 'split'}
-      sessionName={sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId}
-      {...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {})}
-      chats={paneChats}
-      paneLabel={(paneId) => {
-        const pane = paneMap.get(paneId)
-        return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
-      }}
-      busy={conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting'}
+      {...(panePalette?.query ? { initialQuery: panePalette.query } : {})}
+      initial={cachedConversations}
       load={loadConversations}
-      onPick={async (conversation, placement) => {
-        const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
-        setPanePalette(null)
-        setPendingPaneFocus({ paneId, waitForCreation: true })
-      }}
-      onJump={(paneId) => {
-        setPanePalette(null)
-        jumpToPane(paneId, undefined, true)
-      }}
       onClose={() => setPanePalette(null)}
       onBack={backToPaneMenu}
     />
@@ -3800,6 +3902,11 @@ function HostApp() {
             hostConnected: conversationChat.hostConnected,
             takesMcp: hostTakesMcp(conversationChat.session),
           })}
+          {...(conversationTargets ? { conversations: {
+            ...conversationTargets,
+            list: cachedConversations,
+            onSearchAll: (query: string) => setPanePalette((current) => current && { paneId: current.paneId, screen: 'conversations', query }),
+          } } : {})}
           onOpen={(screen) => setPanePalette((current) => current && { paneId: current.paneId, screen })}
           onClose={() => setPanePalette(null)}
         />
@@ -4053,6 +4160,30 @@ function HostApp() {
     contextRendererControl?.manualXterm || contextRendererControl?.actual === 'xterm',
   )
 
+  // The session tree is memoised: stable props keep it from re-rendering for updates it does not show.
+  const treeDisplayedPaneIds = useStableIds(allVisiblePaneIds)
+  const treeOpenCommander = useStableCallback(openCommander)
+  const treeSelectSession = useStableCallback(selectSession)
+  const treeSelectPane = useStableCallback(jumpToPane)
+  const treeRefresh = useStableCallback(refresh)
+  const treeResumeChat = useStableCallback(resumeSessionChat)
+  const treeShowDevices = useStableCallback(() => { setArea('devices'); setLeftPanelOpen(false) })
+  const treeShowSimulator = useStableCallback((udid: string, paneId: string) => { void showSimulator(udid, paneId) })
+  const treeOpenIde = useStableCallback((sessionId: string) => { void openSessionIde(sessionId) })
+  const treeSessionCreated = useStableCallback((created: TmuxCreatedTarget) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() })
+  const treeCreation = useMemo(() => ({
+    disabled: !connected,
+    onCreateSession: tmuxCreateApi.createSession,
+    onStartSession: tmuxCreateApi.startSession,
+    onRetryCreation: tmuxCreateApi.retrySessionCreation,
+    onDismissCreation: tmuxCreateApi.dismissSessionCreation,
+    probeRepo: (directory: string) => gitDiffApi.repo(directory),
+    loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
+    loadModelCatalogs: tmuxCreateApi.models,
+    naming: sessionNamingApi,
+    onCreated: treeSessionCreated,
+  }), [connected, tmuxCreateApi, gitDiffApi, sessionNamingApi, treeSessionCreated])
+
   if (authPending && (!token || localAuthRejected)) {
     return (
       <main className="auth-screen">
@@ -4243,9 +4374,6 @@ function HostApp() {
       }}
       processesApi={trackedProcessesApi}
       {...local ? {
-        closedTabs: closedTabs[pane.targetId],
-        onReopenClosedTab: (id: string) => webPanesApi.reopenClosedTab(pane.targetId, id),
-        onForgetClosedTab: (id: string) => webPanesApi.forgetClosedTab(pane.targetId, id),
       } : {}} />
   }
 
@@ -4413,6 +4541,17 @@ function HostApp() {
               <span>Workspace</span>
               <span className="nav-count">{snapshot?.sessions.length ?? 0}</span>
             </button>
+            <button type="button" className={area === 'today' ? 'active' : ''} aria-current={area === 'today' ? 'page' : undefined} onClick={() => { setArea('today'); setLeftPanelOpen(false) }}
+              aria-label={['Today', todayCounts.needYou ? `${todayCounts.needYou} need you` : '', todayCounts.questions ? `${todayCounts.questions} open questions` : ''].filter(Boolean).join(', ')}>
+              <CalendarCheck aria-hidden="true" />
+              <span>Today</span>
+              {todayCounts.needYou || todayCounts.questions ? (
+                <span className="nav-attn" aria-hidden="true">
+                  {todayCounts.needYou ? <em className="is-needs" title={`${todayCounts.needYou} need you`}>{todayCounts.needYou}</em> : null}
+                  {todayCounts.questions ? <em className="is-ask" title={`${todayCounts.questions} open questions`}>◆{todayCounts.questions}</em> : null}
+                </span>
+              ) : null}
+            </button>
             <button type="button" className={area === 'panes' ? 'active' : ''} aria-current={area === 'panes' ? 'page' : undefined} onClick={() => { setArea('panes'); setLeftPanelOpen(false) }}>
               <Rows3 aria-hidden="true" />
               <span>Panes &amp; tiles</span>
@@ -4466,12 +4605,12 @@ function HostApp() {
               commanderNeedsYou={commanderGroups.needs_you.length}
               commanderUnreadFinished={commanderGroups.finished.some((row) => row.unread)}
               commanderOpening={commanderOpening}
-              onCreateCommander={openCommander}
+              onCreateCommander={treeOpenCommander}
               prsApi={prsApi}
               connected={connected}
-              sessions={snapshot?.sessions ?? []}
-              panes={snapshot?.panes ?? []}
-              displayedPaneIds={allVisiblePaneIds}
+              sessions={snapshot?.sessions ?? NO_SESSIONS}
+              panes={snapshot?.panes ?? NO_PANES}
+              displayedPaneIds={treeDisplayedPaneIds}
               statuses={agentStatuses}
               asks={openAsks}
               agentChatRequests={agentChatRequests}
@@ -4482,31 +4621,20 @@ function HostApp() {
               cloudPaneIds={cloudPaneIds}
               {...(local ? {} : { remoteHostName: hostName })}
               devices={paneDevices}
-              onShowDevices={local ? () => { setArea('devices'); setLeftPanelOpen(false) } : undefined}
+              onShowDevices={local ? treeShowDevices : undefined}
               selectedSessionId={selectedSessionId}
-              onSelectSession={selectSession}
-              onSelectPane={jumpToPane}
-              onShowSimulator={(udid, paneId) => { void showSimulator(udid, paneId) }}
-              onSessionsChanged={refresh}
+              onSelectSession={treeSelectSession}
+              onSelectPane={treeSelectPane}
+              onShowSimulator={treeShowSimulator}
+              onSessionsChanged={treeRefresh}
               onPreferencesChanged={setSessionTreePreferences}
               ides={sessionIdes}
               ideSessionId={area === 'ide' ? selectedSessionId : null}
-              onOpenIde={local ? (sessionId) => { void openSessionIde(sessionId) } : undefined}
-              onResumeChat={resumeSessionChat}
+              onOpenIde={local ? treeOpenIde : undefined}
+              onResumeChat={treeResumeChat}
               actionsRef={sessionActionsRef}
               creations={sessionCreations}
-              creation={{
-                disabled: !connected,
-                onCreateSession: tmuxCreateApi.createSession,
-                onStartSession: tmuxCreateApi.startSession,
-                onRetryCreation: tmuxCreateApi.retrySessionCreation,
-                onDismissCreation: tmuxCreateApi.dismissSessionCreation,
-                probeRepo: (directory) => gitDiffApi.repo(directory),
-                loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
-                loadModelCatalogs: tmuxCreateApi.models,
-                naming: sessionNamingApi,
-                onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
-              }}
+              creation={treeCreation}
             />
           </div>
           <PortsSection
@@ -4835,6 +4963,12 @@ function HostApp() {
                             onChatHandoff={(target) => handoffChat(pane.id, target)}
                             onChatRestart={() => restartChat(pane.id)}
                             onChatOpenPr={(repo, number, tab) => { void revealPrTab(pane.id, repo, number, tab) }}
+                            cloudCheckout={{
+                              startSession: tmuxCreateApi.startSession,
+                              creations: sessionCreations,
+                              onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
+                              dismissCreation: tmuxCreateApi.dismissSessionCreation,
+                            }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
@@ -5030,34 +5164,44 @@ function HostApp() {
               switcher={panesSwitcher}
             />
           ) : null}
+          {area === 'today' && todayDigest ? (
+            <TodayDigest
+              digest={todayDigest}
+              mode={digestMode}
+              onModeChange={setDigestMode}
+              now={digestNow}
+              briefs={paneBriefs}
+              statuses={agentStatuses}
+              prLists={digestPrLists}
+              local={local}
+              answerBlocked={digestAnswerBlocked}
+              onAnswer={answerFromDigest}
+              sendErrors={chatSendErrors}
+              onOpenPane={(paneId) => jumpToPane(paneId, paneMap.get(paneId)?.targetId, true)}
+              onOpenPr={(paneId, repo, number) => {
+                if (!paneMap.has(paneId)) return
+                jumpToPane(paneId)
+                const key = prPanelKey(repo, number)
+                setOpenedPrTabs((current) => current[paneId]?.includes(key) ? current : { ...current, [paneId]: [...current[paneId] ?? [], key] })
+                void revealPrTab(paneId, repo, number, 'Description')
+              }}
+              onOpenScreenshot={(paneId, folder, file, restoreFocus) => setScreenshotLightbox({ paneId, folder, file, restoreFocus })}
+            />
+          ) : null}
           {area === 'cloud' ? (
             <CloudTasksSection
               api={cloudTasksApi}
+              cursorAgents={cursorCloudAgents}
+              onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
               selectedTaskId={selectedCloudTaskId}
               onSelectTask={setSelectedCloudTaskId}
               onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {
-                if (agent.provider === 'cursor') {
-                  const imported = await cloudTasksApi.importDiscovered({
-                    provider: agent.provider,
-                    id: agent.id,
-                    title: agent.title,
-                    ...(agent.cwd ? { cwd: agent.cwd } : {}),
-                    ...(agent.url ? { url: agent.url } : {}),
-                  })
-                  if (imported.kind === 'chat' && isChatConversationSessionId(imported.launch.resume)) {
-                    const cwd = imported.launch.cwd ?? paneMap.get(effectivePaneId ?? '')?.path ?? snapshot?.panes[0]?.path
-                    const slug = imported.launch.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
-                    const name = slug || `cursor-${imported.launch.resume.slice(0, 8)}`
-                    const created = await tmuxCreateApi.createSession({
-                      name,
-                      autoName: true,
-                      ...(cwd ? { cwd } : {}),
-                      agent: { provider: 'cursor-chat', permissionMode: 'bypassPermissions', resume: imported.launch.resume },
-                    })
-                    setArea('workspace')
-                    setPendingPaneFocus({ paneId: created.created.paneId })
-                    return
-                  }
+                // Cursor cloud agents open as cloud chats in a local checkout of their repo.
+                if (agent.provider === 'cursor' && agent.id.startsWith('bc-')) {
+                  const paneId = await cursorCloudAgents.open(agent.id)
+                  setArea('workspace')
+                  setPendingPaneFocus({ paneId, waitForCreation: true })
+                  return
                 }
                 if (isSafeExternalUrl(agent.url)) {
                   window.open(agent.url, '_blank', 'noopener,noreferrer')
