@@ -240,14 +240,17 @@ previous_release() { readlink "$previous_link" 2>/dev/null || true; }
 # Deletes releases other than current and previous, except one a running process
 # still uses: a chat host keeps the release it started from until it restarts.
 collect_releases() {
-    local keep_current keep_previous dir name pattern
+    local keep_current keep_previous dir name physical pattern
     keep_current="$(current_release)"
     keep_previous="$(previous_release)"
     for dir in "$releases_dir"/*; do
         [[ -d "$dir" && ! -L "$dir" ]] || continue
         name="${dir##*/}"
         [[ "$name" == "$keep_current" || "$name" == "$keep_previous" ]] && continue
-        pattern="$(printf '%s/' "$dir" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+        # Chat hosts name their release by its physical path, which differs when
+        # ~/.commando sits behind a symlink, so look for both spellings.
+        physical="$(cd -P "$dir" && pwd)" || continue
+        pattern="$(printf '%s/\n%s/\n' "$dir" "$physical" | sed 's/[][\\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)"
         if pgrep -f -- "$pattern" >/dev/null 2>&1; then
             log "Keeping ${name:0:8}: a running process still uses it"
             continue
