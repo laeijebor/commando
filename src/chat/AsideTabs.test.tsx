@@ -369,7 +369,7 @@ describe('aside threads', () => {
   it.each([
     { mode: 'read-only' as const, readOnlyEnforced: true, label: 'Read-only', next: 'inherit' },
     { mode: 'read-only' as const, readOnlyEnforced: false, label: 'Read-only (advisory)', next: 'inherit' },
-    { mode: 'inherit' as const, readOnlyEnforced: true, label: 'Full access', next: 'read-only' },
+    { mode: 'inherit' as const, readOnlyEnforced: true, label: 'Main’s permissions', next: 'read-only' },
   ])('labels $label and toggles its mode', ({ mode, readOnlyEnforced, label, next }) => {
     const onAction = vi.fn()
     render(<AsideBanner aside={{ ...record, mode, readOnlyEnforced }} disabled={false} onAction={onAction} />)

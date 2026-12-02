@@ -8,7 +8,7 @@ export function asideInstructions(mode: ChatAsideMode, ephemeral = false): strin
 
 /** The card shown at the top of an aside's transcript; it mirrors what asideInstructions tells the agent. */
 export function asideCardText(mode: ChatAsideMode, readOnlyEnforced: boolean): string {
-  if (mode === 'inherit') return "This is an aside with Main's permissions. It won't change files or run state-changing commands unless you ask for that here."
+  if (mode === 'inherit') return "This is an aside with Main's permissions. It has been told not to change files or run state-changing commands unless you ask for that here."
   return readOnlyEnforced ? 'This is a read-only aside. Edit tools are blocked.' : "This is a read-only aside. It has been told not to change files, but this provider can't enforce it."
 }
 
