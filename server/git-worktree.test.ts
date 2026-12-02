@@ -633,6 +633,61 @@ describe('GitWorktreeService.removeWorktree', () => {
       expect(await service.mainCheckoutFor([plain, work, oss], linked, 'fix')).toBeUndefined()
       expect(await service.mainCheckoutFor([plain, work, solo], path.join(base, 'trees', 'api-worktrees', 'only'), 'only')).toBe(solo)
       expect(await service.mainCheckoutFor([path.join(work, 'sub'), plain], linked, 'fix')).toBeUndefined()
+      // The branch is gone too: only the main checkout beside the worktrees folder counts, never a same-named repo elsewhere.
+      expect(await service.mainCheckoutFor([plain, solo], path.join(base, 'solo', 'api-worktrees', 'gone'), 'gone')).toBe(solo)
+      expect(await service.mainCheckoutFor([solo], path.join(base, 'trees', 'api-worktrees', 'gone'), 'gone')).toBeUndefined()
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('puts a deleted worktree back from its branch, origin\'s copy, or the default branch', async () => {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), 'commando-worktree-')))
+    const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+    const commit = (cwd: string, message: string) => run(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', message)
+    const service = new GitWorktreeService()
+    try {
+      const origin = path.join(base, 'origin.git')
+      run(base, 'init', '-q', '--bare', '-b', 'main', origin)
+      const main = path.join(base, 'app')
+      run(base, 'clone', '-q', origin, main)
+      commit(main, 'init')
+      run(main, 'push', '-q', 'origin', 'HEAD:main')
+      run(main, 'remote', 'set-head', 'origin', 'main')
+      const tree = (name: string) => path.join(base, 'app-worktrees', name)
+
+      run(main, 'branch', 'kept')
+      await service.restoreDeletedWorktree([main], tree('kept'), 'kept')
+      expect(run(tree('kept'), 'branch', '--show-current')).toBe('kept')
+
+      // Pushed, then the local branch deleted: it comes back from origin's copy.
+      run(main, 'switch', '-q', '-c', 'pushed')
+      commit(main, 'pushed work')
+      const pushed = run(main, 'rev-parse', 'HEAD')
+      run(main, 'push', '-q', 'origin', 'pushed')
+      run(main, 'switch', '-q', 'main')
+      run(main, 'branch', '-q', '-D', 'pushed')
+      await service.restoreDeletedWorktree([main], tree('pushed'), 'pushed')
+      expect(run(tree('pushed'), 'rev-parse', 'HEAD')).toBe(pushed)
+
+      // Merged and deleted everywhere: it starts again from the default branch.
+      commit(main, 'merged')
+      run(main, 'push', '-q', 'origin', 'main')
+      await service.restoreDeletedWorktree([main], tree('merged'), 'merged')
+      expect(run(tree('merged'), 'branch', '--show-current')).toBe('merged')
+      expect(run(tree('merged'), 'rev-parse', 'HEAD')).toBe(run(main, 'rev-parse', 'origin/main'))
+
+      // Kept apart from its worktrees, origin still having the branch is the evidence.
+      const apart = path.join(base, 'trees', 'app-worktrees', 'pushed-again')
+      run(main, 'push', '-q', 'origin', 'main:pushed-again')
+      run(main, 'fetch', '-q', 'origin')
+      await service.restoreDeletedWorktree([main], apart, 'pushed-again')
+      expect(run(apart, 'branch', '--show-current')).toBe('pushed-again')
+      await expect(service.restoreDeletedWorktree([main], path.join(base, 'trees', 'app-worktrees', 'merged-apart'), 'merged-apart'))
+        .rejects.toMatchObject({ message: `could not tell which repository ${path.join(base, 'trees', 'app-worktrees', 'merged-apart')} belonged to` })
+
+      await expect(service.restoreDeletedWorktree([path.join(base, 'nowhere')], tree('x'), 'x'))
+        .rejects.toMatchObject({ message: `could not tell which repository ${tree('x')} belonged to` })
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
