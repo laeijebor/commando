@@ -94,3 +94,29 @@ it('keeps applying daemon messages while another component renders without end',
   }
   view.unmount()
 })
+
+it('passes terminal output through without rendering the app', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  const received: string[] = []
+  let renders = 0
+  function Harness() {
+    renders++
+    useDaemon('owner', false, (message) => { received.push(message.type) })
+    return null
+  }
+  render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  await waitFor(() => expect(received).toContain('snapshot'))
+  await act(async () => {})
+  const before = renders
+  received.length = 0
+  await act(async () => {
+    for (const type of ['pane_data', 'pane_reset'] as const) {
+      sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, paneId: '%1', data: '', revision: 1, cols: 80, rows: 24 }) }))
+    }
+  })
+  expect(received).toEqual(['pane_data', 'pane_reset'])
+  expect(renders).toBe(before)
+})

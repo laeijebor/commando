@@ -26,6 +26,9 @@ export type ConnectionState = {
 /** React renders a transition held back by input this long without yielding; longer means nothing will let it through. */
 export const TRANSITION_STARVED_MS = 5_000
 
+/** Terminal bytes go straight to the terminal sinks and never set React state, so they must not render the app. */
+const SINK_ONLY_MESSAGES: ReadonlySet<ServerMessage['type']> = new Set(['pane_data', 'pane_reset'])
+
 const INITIAL_CONNECTION: ConnectionState = {
   phase: 'signed-out',
   detail: 'Sign in required',
@@ -152,7 +155,9 @@ export function useDaemon(
               }
             }
             const pending = transitions.current
-            if (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS) {
+            if (SINK_ONLY_MESSAGES.has(message.type)) {
+              apply()
+            } else if (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS) {
               // Something is rendering without end; say so once, so the loop can be found.
               if (!pending.warned) console.warn(`Commando: daemon updates were held back for ${TRANSITION_STARVED_MS / 1000}s, probably by a component that keeps re-rendering. Applying them directly until it settles.`)
               pending.warned = true
