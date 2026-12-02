@@ -1113,7 +1113,10 @@ export class SessionBriefStore {
     const pending = brief?.dismissedAsks?.filter((ask) => ask.reportedAt === undefined) ?? []
     if (!brief || !pending.length) return []
     this.briefs.set(paneId, { ...brief, dismissedAsks: brief.dismissedAsks!.map((ask) => ask.reportedAt === undefined ? { ...ask, reportedAt: now } : ask) })
-    await this.persist()
+    // Answer without waiting behind other writes: the prompt hook gives up after a second, and a
+    // dismissal marked told that never reached the agent is lost. If this write fails instead, the
+    // agent only hears it twice.
+    void this.persist().catch(() => undefined)
     return pending.map((ask) => ({ ...ask }))
   }
 

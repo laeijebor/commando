@@ -137,6 +137,16 @@ describe('dismissing asks', () => {
     expect(briefs.get('%1')?.dismissedAsks?.map((ask) => ask.reportedAt)).toEqual([120, 150])
   })
 
+  it('tells the agent without waiting for the state file to be written', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.dismissAsk('%1', 'push-31226', undefined, 110)
+    // A write stuck behind others must not hold the answer past the prompt hook's one-second limit.
+    vi.spyOn(briefs as unknown as { writeState: () => Promise<void> }, 'writeState').mockReturnValue(new Promise(() => {}))
+    const told = await Promise.race([briefs.reportDismissedAsks('%1', 120), new Promise((resolve) => setTimeout(() => resolve('stuck'), 500))])
+    expect(told).toEqual([{ key: 'push-31226', question: push.question, dismissedAt: 110 }])
+  })
+
   it('keeps the same question dismissed when it is raised again, and pins a reworded one', async () => {
     const briefs = await store()
     await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
