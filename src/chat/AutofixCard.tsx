@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronRight, CircleX, GitMerge, Wrench } from 'lucide-react'
 
-import { autofixSummary, readableComment, type ChatAutofixEvent } from '../../shared/chat-tile-events'
+import { autofixSummary, parseAutofixPrompt, readableComment, withoutTileEventMarker, type ChatAutofixEvent } from '../../shared/chat-tile-events'
 import type { PrQuickLookTab } from '../PrQuickLook'
 import { cn } from './cn'
 
@@ -23,29 +23,46 @@ function Comment({ author, body, url }: ChatAutofixEvent['comments'][number]) {
   )
 }
 
+/**
+ * The quiet header Commando's own prompts share: a centred line across the
+ * chat, so they read as events rather than as messages the user typed.
+ */
+function CommandoEventHeader({ open, onToggle, title, children, testId }: { open: boolean; onToggle: () => void; title?: string; children: ReactNode; testId: string }) {
+  return (
+    <button
+      type="button"
+      className="group flex w-full items-center gap-2 py-0.5 text-left text-xs text-muted-foreground hover:text-secondary-label"
+      aria-expanded={open}
+      data-testid={testId}
+      {...(title ? { title } : {})}
+      onClick={onToggle}
+    >
+      <span className="h-px min-w-4 flex-1 bg-border" aria-hidden="true" />
+      <Wrench className="size-3 shrink-0" aria-hidden="true" />
+      <span className="flex min-w-0 max-w-[85%] items-center gap-1.5">{children}</span>
+      <ChevronRight className={cn('size-3 shrink-0 text-icon-muted transition-transform', open && 'rotate-90')} aria-hidden="true" />
+      <span className="h-px min-w-4 flex-1 bg-border" aria-hidden="true" />
+    </button>
+  )
+}
+
+const panel = 'mx-auto mt-1.5 w-full max-w-[85%] rounded-lg border border-border bg-card px-3 pb-2.5 pt-1 text-sm text-secondary-label'
+
 /** A PR auto-fix round Commando sent on the user's behalf. */
 export function AutofixCard({ event, onOpenPr }: { event: ChatAutofixEvent; onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void }) {
   const [open, setOpen] = useState(false)
   const name = `${event.repo.split('/').at(-1) ?? event.repo}#${event.number}`
   const summary = autofixSummary(event)
   return (
-    <div className="@container w-full max-w-[85%] rounded-lg border border-border bg-card text-sm text-secondary-label" data-testid="autofix-card">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left hover:bg-popover"
-        aria-expanded={open}
-        title={`${event.repo}#${event.number}`}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Wrench className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="min-w-0 truncate">Auto-fix · <span className="font-medium text-foreground">{name}</span></span>
+    <div className="@container w-full" data-testid="autofix-card">
+      <CommandoEventHeader open={open} onToggle={() => setOpen((value) => !value)} title={`${event.repo}#${event.number}`} testId="autofix-card-toggle">
+        <span className="min-w-0 truncate">Auto-fix · <span className="font-medium text-secondary-label">{name}</span></span>
         {/* Narrow chats drop the summary rather than squeeze the PR name; expanding shows it all. */}
-        {summary ? <span className="hidden min-w-0 shrink-[4] truncate text-muted-foreground @[400px]:inline">· {summary}</span> : null}
-        <span className="ml-auto shrink-0 pl-1 text-2xs text-muted-foreground">Round {event.round}/{event.maxRounds}</span>
-        <ChevronRight className={cn('size-3 shrink-0 text-icon-muted transition-transform', open && 'rotate-90')} aria-hidden="true" />
-      </button>
+        {summary ? <span className="hidden min-w-0 shrink-[4] truncate @[400px]:inline">· {summary}</span> : null}
+        <span className="shrink-0">· Round {event.round}/{event.maxRounds}</span>
+      </CommandoEventHeader>
       {open ? (
-        <div className="border-t border-border px-3 pb-2.5 pt-1">
+        <div className={panel}>
           {event.failingChecks.length ? (
             <div className="py-1.5">
               <div className="text-xs text-muted-foreground">Failing checks{event.headSha ? <> on <span className="font-mono text-2xs">{event.headSha.slice(0, 7)}</span></> : null}</div>
@@ -78,6 +95,30 @@ export function AutofixCard({ event, onOpenPr }: { event: ChatAutofixEvent; onOp
           </div>
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * A prompt Commando pushed whose card is no longer on record (older events
+ * are dropped). It still reads as Commando's, with the prompt one click away.
+ */
+export function CommandoPromptCard({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const body = withoutTileEventMarker(text)
+  const autofix = parseAutofixPrompt(body)
+  const firstLine = body.split('\n', 1)[0] ?? ''
+  return (
+    <div className="w-full" data-testid="commando-prompt-card">
+      <CommandoEventHeader open={open} onToggle={() => setOpen((value) => !value)} testId="commando-prompt-toggle" {...(autofix ? { title: `${autofix.repo}#${autofix.number}` } : {})}>
+        {autofix ? (
+          <>
+            <span className="min-w-0 truncate">Auto-fix · <span className="font-medium text-secondary-label">{autofix.repo.split('/').at(-1)}#{autofix.number}</span></span>
+            {autofix.round ? <span className="shrink-0">· Round {autofix.round}/{autofix.maxRounds}</span> : null}
+          </>
+        ) : <span className="min-w-0 truncate">Sent by Commando · {firstLine}</span>}
+      </CommandoEventHeader>
+      {open ? <div className={cn(panel, 'whitespace-pre-wrap break-words pt-2 text-xs')}>{body}</div> : null}
     </div>
   )
 }
