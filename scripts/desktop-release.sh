@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Run Commando day to day as a Release build: a launchd agent keeps a production
 # daemon serving the built web UI, the Release desktop app lives in
-# /Applications, and a Desktop "Rebuild Commando" icon rebuilds both from this
-# checkout.
+# /Applications, and a Desktop "Rebuild Commando" icon (or the UI's update
+# banner) rebuilds both from this checkout's local main.
 #
-#   desktop-release.sh install  build and install everything, then start it
-#   desktop-release.sh rebuild  rebuild from this checkout, restart the daemon, relaunch the app
-#   desktop-release.sh start    start the daemon agent and open the app
-#   desktop-release.sh stop     quit the app and disable the daemon agent (e.g. before npm run desktop:dev)
-#   desktop-release.sh daemon   run the production daemon in the foreground (what the agent executes)
+#   desktop-release.sh install   build and install everything, then start it
+#   desktop-release.sh rebuild   build local main as a new release, switch to it, restart
+#   desktop-release.sh rollback  switch back to the previous release and restart
+#   desktop-release.sh start     start the daemon agent and open the app
+#   desktop-release.sh stop      quit the app and disable the daemon agent (e.g. before npm run desktop:dev)
+#   desktop-release.sh daemon    run the production daemon in the foreground (what the agent executes)
+#
+# Each release is built in its own folder, ~/.commando/releases/<commit>, and
+# `current` links to the one the daemon runs. A build never touches the running
+# release or this checkout, so npm ci is safe and a failed build changes nothing.
 
 set -euo pipefail
 
@@ -36,6 +41,11 @@ service="gui/$(id -u)/$label"
 rebuild_lock="$state_dir/desktop-release.lock"
 rebuild_log="$log_dir/rebuild.log"
 web_staging="$root/.dist-staging"
+releases_dir="$state_dir/releases"
+current_link="$releases_dir/current"
+previous_link="$releases_dir/previous"
+# The commit whose apps/desktop the installed app was built from.
+app_commit_file="$state_dir/desktop-app.commit"
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 log() { printf '[desktop-release] %s\n' "$*"; }
@@ -54,6 +64,13 @@ ensure_env_file() {
     mkdir -p "$(dirname "$env_file")"
     # %q keeps the values literal when load_env sources the file.
     (umask 077 && printf 'COMMANDO_PORT=%q\nCOMMANDO_TOKEN=%q\n' "${COMMANDO_PORT:-4310}" "$token" >"$env_file")
+    # Same rule as npm run desktop:dev: reachable over Tailscale when this Mac is
+    # on a tailnet (a 100.64.0.0/10 address). Edit the file to change it later.
+    if [[ -n "${COMMANDO_TAILSCALE:-}" ]]; then
+        printf 'COMMANDO_TAILSCALE=%q\n' "$COMMANDO_TAILSCALE" >>"$env_file"
+    elif ifconfig 2>/dev/null | grep -qE 'inet 100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; then
+        printf 'COMMANDO_TAILSCALE=true\n' >>"$env_file"
+    fi
     log "Created $env_file"
 }
 
@@ -128,10 +145,13 @@ build_web() {
 # daemon URL and token go into its Info.plist as LSEnvironment. That happens on
 # a private copy: dist/ is served over HTTP without authentication.
 build_app() {
+    local source="${1:-$root}"
     log "Building the Release desktop app"
-    COMMANDO_DESKTOP_BUILD_MODE=release bash "$root/scripts/build-desktop-app.sh"
+    COMMANDO_DESKTOP_BUILD_MODE=release bash "$source/scripts/build-desktop-app.sh"
     app_staging="$(mktemp -d)/Commando.app"
-    mv "$root/dist/Commando.app" "$app_staging"
+    mv "$source/dist/Commando.app" "$app_staging"
+    # SwiftPM's build folder is only needed for this build, and it is large.
+    [[ "$source" == "$root" ]] || rm -rf "$source/apps/desktop/.build"
     chmod -R go-rwx "$(dirname "$app_staging")"
     local launch_env
     launch_env="$(COMMANDO_PORT="$port" node -e '
@@ -148,19 +168,96 @@ build_app() {
     codesign "${sign_args[@]}" "$app_staging"
 }
 
-# Everything is built before anything is swapped, and the swap is followed
-# straight away by the daemon restart, so the running UI never sees web assets
-# from a different build than the daemon serving them.
-install_builds() {
+# Swaps in the app built by build_app. The daemon serving the matching web UI is
+# already running, so the app never talks to a mismatched build for long.
+install_app() {
     quit_app
-    rm -rf "$root/dist"
-    mv "$web_staging" "$root/dist"
     mkdir -p "$install_dir"
     rm -rf "$app"
     mv "$app_staging" "$app"
     rmdir "$(dirname "$app_staging")"
     "$lsregister" -f "$app" >/dev/null 2>&1 || true
+    printf '%s\n' "$1" >"$app_commit_file"
     log "Installed $app"
+}
+
+# The commit a rebuild installs: local main, which the user promotes next into.
+release_commit() {
+    git -C "$root" rev-parse --verify --quiet 'refs/heads/main^{commit}' || fail "$root has no local main branch"
+}
+
+# Reuses the running release's node_modules as an APFS clone (instant, and it
+# shares disk blocks) when it was installed from the same lockfile, or runs npm ci.
+# The stamp, not a matching package-lock.json, says what a node_modules holds: a
+# checkout's tree may predate its lockfile or come from another package manager.
+install_dependencies() {
+    local dir="$1" stamp
+    stamp="$(shasum -a 256 "$dir/package-lock.json" | cut -d' ' -f1)"
+    if [[ "$(cat "$current_link/node_modules/.commando-lock" 2>/dev/null)" == "$stamp" ]]; then
+        log "Copying dependencies from the running release"
+        cp -c -R "$(cd -P "$current_link/node_modules" && pwd)" "$dir/node_modules"
+        return 0
+    fi
+    log "Installing dependencies"
+    # A daemon-started rebuild inherits NODE_ENV=production, which makes npm skip
+    # devDependencies, and tsc, vite and tsx are all devDependencies.
+    (cd "$dir" && npm ci --include=dev --no-audit --no-fund --loglevel=error)
+    printf '%s\n' "$stamp" >"$dir/node_modules/.commando-lock"
+}
+
+# Builds <commit> into releases/<commit>, unless an earlier rebuild already did.
+# Sets release_dir and app_commit.
+prepare_release() {
+    local commit="$1" partial
+    release_dir="$releases_dir/$commit"
+    app_commit="$(git -C "$root" log -1 --format=%H "$commit" -- apps/desktop)"
+    if [[ -f "$release_dir/dist/build.json" ]]; then
+        log "Reusing $release_dir"
+        return 0
+    fi
+    partial="$release_dir.partial"
+    rm -rf "$partial"
+    mkdir -p "$partial"
+    git -C "$root" archive "$commit" | tar -x -C "$partial"
+    install_dependencies "$partial"
+    log "Building the web UI"
+    (cd "$partial" && node_modules/.bin/tsc -b &&
+        COMMANDO_BUILD_COMMIT="$commit" COMMANDO_BUILD_APP_COMMIT="$app_commit" node_modules/.bin/vite build --logLevel warn)
+    rm -rf "$release_dir"
+    mv "$partial" "$release_dir"
+}
+
+# Repoints a link inside releases/ in one step: the daemon never sees it missing.
+point_link() {
+    local link="$1" target="$2"
+    ln -sfn "$target" "$link.new"
+    mv -fh "$link.new" "$link"
+}
+
+current_release() { readlink "$current_link" 2>/dev/null || true; }
+previous_release() { readlink "$previous_link" 2>/dev/null || true; }
+
+# Deletes releases other than current and previous, except one a running process
+# still uses: a chat host keeps the release it started from until it restarts.
+collect_releases() {
+    local keep_current keep_previous dir name physical pattern
+    keep_current="$(current_release)"
+    keep_previous="$(previous_release)"
+    for dir in "$releases_dir"/*; do
+        [[ -d "$dir" && ! -L "$dir" ]] || continue
+        name="${dir##*/}"
+        [[ "$name" == "$keep_current" || "$name" == "$keep_previous" ]] && continue
+        # Chat hosts name their release by its physical path, which differs when
+        # ~/.commando sits behind a symlink, so look for both spellings.
+        physical="$(cd -P "$dir" && pwd)" || continue
+        pattern="$(printf '%s/\n%s/\n' "$dir" "$physical" | sed 's/[][\\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)"
+        if pgrep -f -- "$pattern" >/dev/null 2>&1; then
+            log "Keeping ${name:0:8}: a running process still uses it"
+            continue
+        fi
+        rm -rf "$dir"
+        log "Removed release ${name:0:8}"
+    done
 }
 
 xml_escape() {
@@ -187,6 +284,17 @@ render_agent() {
     env_file_xml="$(xml_escape "$env_file")"
     state_dir_xml="$(xml_escape "$state_dir")"
     launchd_log_xml="$(xml_escape "$log_dir/daemon-launchd.log")"
+    # The daemon runs rebuild when the user clicks Update, so it needs the same
+    # install settings as the Rebuild icon (make_rebuild_icon). Optional ones go
+    # in only when set, so values from the login shell still apply.
+    local install_env="" name
+    if (( ! hub_command )); then
+        for name in COMMANDO_RELEASE_LABEL COMMANDO_DESKTOP_INSTALL_DIR COMMANDO_RELEASE_ICON_DIR COMMANDO_CODESIGN_IDENTITY COMMANDO_RELEASE_ALLOW_WORKTREE; do
+            [[ -z "${!name:-}" ]] || install_env+="
+        <key>$name</key>
+        <string>$(xml_escape "${!name}")</string>"
+        done
+    fi
     # A login, interactive zsh gives the daemon (and the agents it launches) the
     # same PATH and environment as a terminal. Without ProcessType launchd
     # applies background CPU and I/O limits.
@@ -209,7 +317,7 @@ render_agent() {
         <key>COMMANDO_RELEASE_ENV_FILE</key>
         <string>$env_file_xml</string>
         <key>COMMANDO_RELEASE_STATE_DIR</key>
-        <string>$state_dir_xml</string>
+        <string>$state_dir_xml</string>$install_env
     </dict>
     <key>ProcessType</key>
     <string>Interactive</string>
@@ -240,17 +348,21 @@ write_agent() {
 
 # Wait for a process other than the one that was running before: the old
 # daemon keeps answering while it shuts down.
+# With a commit, also wait until the daemon serves that build: launchd keeps
+# restarting a daemon that crashes, so "answers" alone can mean the old one.
 wait_for_daemon() {
-    local previous_pid="${1:-}" pid
+    local previous_pid="${1:-}" commit="${2:-}" pid
     for _ in {1..120}; do
         pid="$(agent_pid)"
         if [[ -n "$pid" && "$pid" != "$previous_pid" ]] &&
-            [[ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)" == 200 ]]; then
+            [[ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)" == 200 ]] &&
+            { [[ -z "$commit" ]] || curl -s --max-time 2 "http://127.0.0.1:$port/build.json" | grep -q "\"commit\": \"$commit\""; }; then
             return 0
         fi
         sleep 0.5
     done
-    fail "The daemon did not come up on port $port; see $log_dir/daemon.log"
+    log "The daemon did not come up on port $port${commit:+ with ${commit:0:8}}; see $log_dir/daemon.log"
+    return 1
 }
 
 restart_daemon() {
@@ -261,12 +373,12 @@ restart_daemon() {
         previous_pid="$(agent_pid)"
         log "Restarting the daemon"
         launchctl kickstart -k "$service"
-        wait_for_daemon "$previous_pid"
+        wait_for_daemon "$previous_pid" "${1:-}"
     else
         ensure_port_free
         log "Starting the daemon agent"
         launchctl bootstrap "gui/$(id -u)" "$agent_plist"
-        wait_for_daemon
+        wait_for_daemon "" "${1:-}"
     fi
 }
 
@@ -307,7 +419,7 @@ take_release_lock() {
 
 finish_rebuild() {
     local status=$?
-    (( status == 0 )) || notify "Rebuild failed. Log: $rebuild_log"
+    (( status == 0 )) || notify "Commando update failed. Log: $rebuild_log"
 }
 
 # install also (re)writes the agent once the builds succeed, so a failed first
@@ -318,25 +430,71 @@ rebuild() {
     trap finish_rebuild EXIT
     exec > >(tee "$rebuild_log") 2>&1
 
-    local revision
-    revision="$(git -C "$root" log -1 --format='%h %s')"
-    log "Rebuilding from $root at $revision"
-    notify "Rebuilding from ${revision%% *}…"
+    local commit revision
+    commit="$(release_commit)"
+    revision="$(git -C "$root" log -1 --format='%h %s' "$commit")"
+    log "Rebuilding main at $revision"
+    notify "Rebuilding ${revision%% *}…"
     load_env
     agent_loaded || ensure_port_free
-    build_web
-    build_app
-    install_builds
+    mkdir -p "$releases_dir"
+    prepare_release "$commit"
+    # The app only changes with apps/desktop; otherwise it stays open and its page reloads.
+    local new_app=""
+    if [[ ! -d "$app" || "$(cat "$app_commit_file" 2>/dev/null)" != "$app_commit" ]]; then
+        build_app "$release_dir"
+        new_app=1
+    fi
     if [[ -n "$installing" ]]; then
         # Build the plist and icon first, so a failure there leaves the running agent up.
         write_agent
         make_rebuild_icon
+    fi
+
+    local old
+    old="$(current_release)"
+    point_link "$current_link" "$commit"
+    if [[ -n "$installing" ]]; then
         unload_agent
         mv -f "$agent_plist.new" "$agent_plist"
     fi
-    restart_daemon
-    open "$app"
-    notify "Rebuilt ${revision%% *} and relaunched"
+    if ! restart_daemon "$commit"; then
+        [[ -z "$new_app" ]] || rm -rf "$(dirname "$app_staging")"
+        if [[ -n "$old" && "$old" != "$commit" ]]; then
+            point_link "$current_link" "$old"
+            restart_daemon "$old" || true
+            fail "${commit:0:8} did not start, so Commando is back on ${old:0:8}"
+        fi
+        # Before the first release the daemon ran from this checkout; go back to that.
+        [[ -n "$old" ]] || { rm -f "$current_link"; restart_daemon || true; }
+        fail "${commit:0:8} did not start"
+    fi
+    [[ -z "$old" || "$old" == "$commit" ]] || point_link "$previous_link" "$old"
+    [[ -z "$new_app" ]] || install_app "$app_commit"
+    [[ -n "$(app_pid)" ]] || open "$app"
+    notify "Running ${revision%% *}"
+    collect_releases
+    log "Done"
+}
+
+rollback() {
+    take_release_lock
+    trap finish_rebuild EXIT
+    exec > >(tee "$rebuild_log") 2>&1
+    load_env
+    local old previous
+    old="$(current_release)"
+    previous="$(previous_release)"
+    [[ -n "$previous" && -d "$releases_dir/$previous" ]] || fail "There is no previous release to go back to"
+    log "Rolling back from ${old:0:8} to ${previous:0:8}"
+    point_link "$current_link" "$previous"
+    if ! restart_daemon "$previous"; then
+        point_link "$current_link" "$old"
+        restart_daemon "$old" || true
+        fail "${previous:0:8} did not start, so Commando stays on ${old:0:8}"
+    fi
+    point_link "$previous_link" "$old"
+    notify "Rolled back to ${previous:0:8}"
     log "Done"
 }
 
@@ -350,9 +508,22 @@ run_daemon() {
     fi
     exec >>"$log_file" 2>&1
     printf '\n[desktop-release] %s starting daemon on port %s\n' "$(date '+%F %T')" "$port"
-    cd "$root"
-    [[ -f dist/index.html ]] || fail "No built web UI in $root/dist; run: $script rebuild"
+    # Without a release yet (a headless hub, or before the first rebuild), serve this checkout.
+    local release="$root"
+    if [[ -e "$current_link" ]]; then
+        release="$current_link"
+        # Launcher paths and prompts the daemon hands out use this link, not the
+        # folder it resolves to, so they outlive the release (server/commando-root.ts).
+        export COMMANDO_RELEASE_ROOT="$current_link"
+    fi
+    cd "$release"
+    [[ -f dist/index.html ]] || fail "No built web UI in $release/dist; run: $script rebuild"
     export NODE_ENV=production
+    # Lets the UI offer updates when main moves on (server/release-updates.ts).
+    # A headless hub has no desktop app for rebuild to install, so it gets no offer.
+    if [[ -d "$app" ]]; then
+        export COMMANDO_RELEASE_SCRIPT="$script" COMMANDO_RELEASE_REPO="$root" COMMANDO_RELEASE_LOG_DIR="$log_dir"
+    fi
     exec node_modules/.bin/tsx server/index.ts
 }
 
@@ -371,7 +542,7 @@ case "${1:-}" in
         write_agent
         unload_agent
         mv -f "$agent_plist.new" "$agent_plist"
-        restart_daemon
+        restart_daemon || fail "The daemon did not start"
         ;;
     daemon-uninstall)
         take_release_lock
@@ -385,13 +556,17 @@ case "${1:-}" in
         rebuild installing
         ;;
     rebuild)
-        # The agent serves the main checkout, so a worktree rebuild would mix builds.
+        # The agent and the Rebuild icon run this checkout's script.
         require_main_checkout
         rebuild
         ;;
+    rollback)
+        require_main_checkout
+        rollback
+        ;;
     start)
         load_env
-        if agent_loaded; then wait_for_daemon; else restart_daemon; fi
+        if agent_loaded; then wait_for_daemon; else restart_daemon; fi || fail "The daemon did not start"
         open "$app"
         ;;
     stop)
@@ -411,7 +586,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        sed -n '2,12p' "$script" | sed 's/^# \{0,1\}//'
+        sed -n '2,/^[^#]/p' "$script" | sed -e '$d' -e 's/^# \{0,1\}//'
         exit 2
         ;;
 esac
