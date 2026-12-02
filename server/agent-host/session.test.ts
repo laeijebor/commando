@@ -558,6 +558,32 @@ describe('AgentSession settings', () => {
     expect(sessions.at(-1)?.profileSwitch).toBe('/home/me/.claudep')
   })
 
+  it('refuses sends once the host starts moving the conversation', async () => {
+    const { fake, session, items } = started()
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    session.startProfileSwitch()
+    session.send('still there?')
+    await tick()
+    expect(fake.prompts).toEqual([])
+    expect([...items.values()].some((item) => item.kind === 'notice' && /switching to another profile.*still there\?/.test(item.text))).toBe(true)
+  })
+
+  it('keeps a profile switch and a switch to Claude Code apart', async () => {
+    const { session, sessions } = started({ resume: 'abcd1234-0000' })
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    await session.requestSwitch('after_turn')
+    expect(sessions.at(-1)).toMatchObject({ profileSwitch: '/home/me/.claudep' })
+    expect(sessions.at(-1)?.claudeCodeSwitch).toBeUndefined()
+
+    const other = started({ resume: 'abcd1234-0000' })
+    await tick()
+    await other.session.requestSwitch('after_turn')
+    await other.session.configure({ configDir: '/home/me/.claudep' })
+    expect(other.sessions.at(-1)?.profileSwitch).toBeUndefined()
+  })
+
   it("refuses a profile switch for DeepSeek, which has its own login", async () => {
     const { session, sessions, items } = started({ claudeProvider: 'deepseek', configDir: '/home/me/.commando/deepseek', env: { ANTHROPIC_AUTH_TOKEN: 'k' } })
     await tick()

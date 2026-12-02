@@ -397,6 +397,8 @@ export class AgentSession implements ChatProviderSession {
   private fastNotice: string | null = null
   /** Claude's own fastMode flag, which can lag the chat's pick when turning it off fails. */
   private fastFlag = false
+  /** Set once the host starts moving the conversation to another profile. */
+  private profileSwitching = false
   /**
    * Names the session's image folder. A new conversation is given this id up
    * front, so a resume (which keeps the id) finds the folder its notes name.
@@ -577,8 +579,9 @@ export class AgentSession implements ChatProviderSession {
       this.heldSends.push({ text: trimmed, images, options })
       return
     }
-    if (this.info.claudeCodeSwitch === 'switching') {
-      this.emitItems(this.mapper.notice('error', `The chat is switching to Claude Code, so your message wasn't sent.${trimmed ? ` It was: "${quote(trimmed)}"` : ''}`))
+    if (this.info.claudeCodeSwitch === 'switching' || this.profileSwitching) {
+      const target = this.profileSwitching ? 'another profile' : 'Claude Code'
+      this.emitItems(this.mapper.notice('error', `The chat is switching to ${target}, so your message wasn't sent.${trimmed ? ` It was: "${quote(trimmed)}"` : ''}`))
       return
     }
     if (options.delivery === 'queue' && this.turnOpen) {
@@ -721,6 +724,10 @@ export class AgentSession implements ChatProviderSession {
       return
     }
     if (current === action || (current === 'now' && action === 'after_turn')) return
+    if (this.info.profileSwitch) {
+      this.emitItems(this.mapper.notice('error', 'This chat is moving to another profile; switch to Claude Code once it has.'))
+      return
+    }
     this.info = { ...this.info, claudeCodeSwitch: action }
     this.emitSession()
     if (action === 'now' && (this.turnOpen || this.info.status === 'running' || this.info.status === 'waiting')) await this.interrupt()
@@ -1047,13 +1054,24 @@ export class AgentSession implements ChatProviderSession {
       this.emitItems(this.mapper.notice('error', this.spec.aside ? 'Switch the profile from Main: its asides move with it.' : 'DeepSeek chats use their own login.'))
       return
     }
+    if (this.profileSwitching) return
+    if (this.info.claudeCodeSwitch) {
+      this.emitItems(this.mapper.notice('error', 'This chat is switching to Claude Code; cancel that first to change its profile.'))
+      return
+    }
     const { profileSwitch: _previous, ...rest } = this.info
     this.info = configDir === claudeConfigDirOf(this.spec.configDir) ? rest : { ...rest, profileSwitch: configDir }
     this.emitSession()
   }
 
+  /** The host has started moving the conversation: sends are refused from now on. */
+  startProfileSwitch(): void {
+    this.profileSwitching = true
+  }
+
   /** The host couldn't switch profile: the chat carries on where it is. */
   cancelProfileSwitch(notice: string): void {
+    this.profileSwitching = false
     const { profileSwitch: _previous, ...rest } = this.info
     this.info = rest
     this.emitItems(this.mapper.notice('error', notice))
