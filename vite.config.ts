@@ -21,7 +21,8 @@ function git(args: string[]): string | undefined {
  * Stamps a production build with the commit it was built from: `build.json`
  * tells the release daemon which build it serves (server/release-updates.ts),
  * and `__COMMANDO_BUILD_COMMIT__` lets the page reload once the daemon serves
- * a newer one. Dev servers and tests get `dev`.
+ * a newer one. Dev servers and tests get `dev`. A release folder is a
+ * `git archive` with no `.git`, so desktop-release.sh passes both commits in.
  */
 function buildInfo(): Plugin {
   let commit = 'dev'
@@ -30,8 +31,8 @@ function buildInfo(): Plugin {
     name: 'commando-build-info',
     config(_config, { command }) {
       if (command === 'build') {
-        commit = git(['rev-parse', 'HEAD']) ?? 'dev'
-        appCommit = git(['log', '-1', '--format=%H', '--', 'apps/desktop'])
+        commit = process.env.COMMANDO_BUILD_COMMIT || git(['rev-parse', 'HEAD']) || 'dev'
+        appCommit = process.env.COMMANDO_BUILD_APP_COMMIT || git(['log', '-1', '--format=%H', '--', 'apps/desktop'])
       }
       return { define: { __COMMANDO_BUILD_COMMIT__: JSON.stringify(commit) } }
     },
