@@ -68,7 +68,7 @@ export function AsideBanner({ aside, disabled, onAction, onReport, reportDisable
   const now = useNow(true)
   const minutes = Math.max(0, Math.floor((now - aside.createdAt) / 60_000))
   const age = minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`
-  const mode = aside.mode === 'inherit' ? 'Full access' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
+  const mode = aside.mode === 'inherit' ? 'Main’s permissions' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
   return <div className="chat-aside-banner">
     <span className="min-w-0 flex-1"><strong>Aside</strong> · forked from Main {age} · {mode}{aside.lastError ? <small className="block text-destructive">{aside.lastError}</small> : null}</span>
     <Button size="xs" variant="ghost-muted" disabled={disabled} onClick={() => onAction({ action: 'promote', asideId: aside.id })}>Open as chat</Button>

@@ -3,8 +3,8 @@ import type { CommanderState } from '../shared/commander'
 import { isSessionGlyph, sessionIdentityForName } from '../shared/session-identity'
 import { SessionAvatar } from './SessionAvatar'
 import { Bot, Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, FolderGit2, FolderPlus, FolderX, ListTree, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Smartphone, SmartphoneCharging, Trash2, X } from 'lucide-react'
-import { type DragEvent, type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import type { AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
+import { type DragEvent, type KeyboardEvent, type Ref, memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import type { AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionAsk, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
 import { requireSessionAgentLaunch, type CreateTmuxSessionRequest, type SessionCreation, type TmuxCreatedTarget, type TmuxCreatedWorktree } from '../shared/tmux-create'
 import { SessionCreationRow } from './SessionCreationRow'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
@@ -22,7 +22,7 @@ import type { AgentChatRequest } from '../shared/agent-chats'
 import './session-ide.css'
 import type { PrsApiClient } from './prsApi'
 import { SessionPrCount } from './SessionPrCount'
-import { compactAge, isQuiet, isUnread, needsYou, paneAttention, paneAttentionLabels, sessionAttention, sessionIndicator } from './sessionIndicator'
+import { compactAge, isQuiet, isUnread, needsYou, paneAttention, paneAttentionLabels, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE } from './sessionProcesses'
 import type { TrackedProcess } from '../shared/tracked-processes'
 import { createTrackedProcessesApi, useTrackedProcesses } from './trackedProcessesApi'
@@ -58,8 +58,10 @@ type Props = {
   onCreateCommander?: () => Promise<void>
   sessions: TmuxSession[]
   panes: TmuxPane[]
-  displayedPaneIds: string[]
+  displayedPaneIds: readonly string[]
   statuses: Record<string, AgentStatus>
+  /** Questions each pane's agent is waiting on you to answer, by pane id. */
+  asks?: Record<string, readonly SessionAsk[]>
   marks?: Record<string, PaneMark>
   /** When the user last viewed each pane, by daemon clock. */
   seen?: Record<string, number>
@@ -105,6 +107,11 @@ function paneLabel(pane: TmuxPane): string {
 
 function statusLabel(status: AgentStatus, seenAt: number | undefined, pane: TmuxPane): string {
   return `${providerLabels[status.provider]}: ${paneAttentionLabels[paneAttention(status, seenAt)]} - ${paneLabel(pane)}`
+}
+
+function asksLabel(asks: readonly SessionAsk[], pane: TmuxPane): string {
+  const waiting = asks.length === 1 ? `Waiting on you: ${asks[0]!.question}` : `${asks.length} questions waiting on you: ${asks.map((ask) => ask.question).join(' / ')}`
+  return `${waiting} - ${paneLabel(pane)}`
 }
 
 function markLabel(mark: PaneMark, pane: TmuxPane): string {
@@ -181,7 +188,8 @@ function withoutUnsavedPausedIds(preferences: SessionTreePreferences): SessionTr
   }
 }
 
-export function SessionTree(props: Props) {
+/** Memoised: the app re-renders for every daemon update, and most leave the tree unchanged. */
+export const SessionTree = memo(function SessionTree(props: Props) {
   const { daemonFetch } = useHost()
   const api = useRef(createSessionManagementApi(props.token, daemonFetch)).current
   const processesApi = useRef(createTrackedProcessesApi(props.token, daemonFetch)).current
@@ -211,8 +219,16 @@ export function SessionTree(props: Props) {
   const marks = props.marks ?? {}
   const seen = props.seen ?? {}
   const activity = props.activity ?? {}
+  const asks = props.asks ?? {}
+  const askCounts = Object.fromEntries(Object.entries(asks).map(([paneId, open]) => [paneId, open.length]))
+  // Each pane's status, mark and open asks, for the status column's tooltip.
+  const indicatorLabel = (panes: readonly TmuxPane[]) => panes.flatMap((pane) => {
+    const status = props.statuses[pane.id]
+    const mark = marks[pane.targetId]
+    return [...(status ? [statusLabel(status, seen[pane.id], pane)] : []), ...(asks[pane.id]?.length ? [asksLabel(asks[pane.id]!, pane)] : []), ...(mark ? [markLabel(mark, pane)] : [])]
+  }).join('; ')
   const now = useMinuteClock()
-  const attentionOf = (sessionId: string) => sessionAttention(props.panes.filter((pane) => pane.sessionId === sessionId), props.statuses, seen, activity)
+  const attentionOf = (sessionId: string) => sessionAttention(props.panes.filter((pane) => pane.sessionId === sessionId), props.statuses, seen, activity, askCounts)
   const lineageSnapshot = { panes: props.panes, sessions: props.sessions }
   const displayedPaneOrder = new Map(props.displayedPaneIds.map((paneId, index) => [paneId, index]))
   const sessionMap = new Map(props.sessions.map((session) => [session.id, session]))
@@ -737,18 +753,14 @@ export function SessionTree(props: Props) {
           const sessionPanes = props.panes
             .filter((pane) => pane.sessionId === session.id)
             .sort((left, right) => (displayedPaneOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (displayedPaneOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER))
-          const indicator = sessionIndicator(sessionPanes, props.statuses, marks, seen)
-          const indicatorLabel = sessionPanes.flatMap((pane) => {
-            const status = props.statuses[pane.id]
-            const mark = marks[pane.targetId]
-            return [...(status ? [statusLabel(status, seen[pane.id], pane)] : []), ...(mark ? [markLabel(mark, pane)] : [])]
-          }).join('; ')
+          const indicator = sessionIndicator(sessionPanes, props.statuses, marks, seen, askCounts)
+          const sessionIndicatorLabel = indicatorLabel(sessionPanes)
           const simulatorPane = sessionPanes.find((pane) => props.simulators?.[pane.id])
           const simulator = simulatorPane && props.simulators?.[simulatorPane.id]
           const devices = sessionPanes.flatMap((pane) => props.devices?.[pane.id] ?? [])
           const holding = devices.filter((device) => device.state === 'held')
-          const attention = sessionAttention(sessionPanes, props.statuses, seen, activity)
-          const attentionClass = `${needsYou(attention.attention) ? ` needs-you attention-${attention.attention}` : ''}${isUnread(attention.attention) ? ' unread' : ''}${!selected && isQuiet(attention, now) ? ' quiet' : ''}`
+          const attention = sessionAttention(sessionPanes, props.statuses, seen, activity, askCounts)
+          const attentionClass = `${needsYou(attention.attention) ? ` needs-you attention-${attention.attention}` : ''}${isUnread(attention.attention) || attention.asks ? ' unread' : ''}${!selected && isQuiet(attention, now) ? ' quiet' : ''}`
           return <article
             className={`managed-session${selected ? ' selected' : ''}${attentionClass}${draggedSessionId === session.id ? ' dragging' : ''}${dropMarkerClass(session.id)}`}
             draggable={container.kind !== 'auxiliary'}
@@ -764,10 +776,10 @@ export function SessionTree(props: Props) {
             <div className="managed-session-row">
               {indicator ? <button
                 type="button"
-                className={`session-indicator ${indicator.kind === 'status' ? indicator.status : `mark tone-${indicator.mark.tone}${indicator.mark.activityCount ? ' has-activity' : ''}`}`}
+                className={sessionIndicatorClass(indicator)}
                 onClick={() => props.onSelectPane(indicator.paneId)}
-                aria-label={indicatorLabel}
-                title={indicatorLabel}
+                aria-label={sessionIndicatorLabel}
+                title={sessionIndicatorLabel}
               /> : <span className="session-indicator" aria-hidden="true" />}
               <button type="button" className="managed-session-main" onClick={() => props.onSelectSession(session.id)} onContextMenu={(event) => { event.preventDefault(); openMenu(session.id, event.clientX, event.clientY) }} onKeyDown={(event) => menuKey(event, session.id)} aria-current={selected || undefined} title={[`${session.name} — ${identity.codename}`, branch, `${plural(session.windowIds.length, 'window')} / ${plural(sessionPanes.length, 'pane')}`, attention.reason].filter(Boolean).join(' · ')}><SessionAvatar identity={identity} /><span className="session-row-text"><span className="session-identity-name">{session.name}</span>{attention.reason ? <span className="session-row-reason">{attention.reason}</span> : null}</span></button>
               <span className="session-row-meta">
@@ -825,12 +837,8 @@ export function SessionTree(props: Props) {
               const group = item.group
               const bodyId = `repository-group-${group.id}`
               const groupPanes = item.sessionIds.flatMap((id) => props.panes.filter((pane) => pane.sessionId === id))
-              const indicator = group.collapsed ? sessionIndicator(groupPanes, props.statuses, marks, seen) : null
-              const indicatorLabel = groupPanes.flatMap((pane) => {
-                const status = props.statuses[pane.id]
-                const mark = marks[pane.targetId]
-                return [...(status ? [statusLabel(status, seen[pane.id], pane)] : []), ...(mark ? [markLabel(mark, pane)] : [])]
-              }).join('; ')
+              const indicator = group.collapsed ? sessionIndicator(groupPanes, props.statuses, marks, seen, askCounts) : null
+              const groupIndicatorLabel = indicatorLabel(groupPanes)
               const updateGroup = (change: Partial<RepositorySessionGroup>) => {
                 const current = preferencesRef.current
                 save({ ...current, repositoryGroups: current.repositoryGroups?.map((candidate) => candidate.id === group.id ? { ...candidate, ...change } : candidate) })
@@ -857,7 +865,7 @@ export function SessionTree(props: Props) {
                     endDrag()
                   } : undefined}
                 >
-                  {indicator ? <button type="button" className={`session-indicator ${indicator.kind === 'status' ? indicator.status : `mark tone-${indicator.mark.tone}${indicator.mark.activityCount ? ' has-activity' : ''}`}`} onClick={() => props.onSelectPane(indicator.paneId)} aria-label={indicatorLabel} title={indicatorLabel} /> : <span className="session-indicator" aria-hidden="true" />}
+                  {indicator ? <button type="button" className={sessionIndicatorClass(indicator)} onClick={() => props.onSelectPane(indicator.paneId)} aria-label={groupIndicatorLabel} title={groupIndicatorLabel} /> : <span className="session-indicator" aria-hidden="true" />}
                   <button type="button" className="repository-group-toggle" aria-label={`${group.collapsed ? 'Expand' : 'Collapse'} ${group.name}`} aria-expanded={!group.collapsed} aria-controls={bodyId} onClick={() => updateGroup({ collapsed: !group.collapsed })}>{group.collapsed ? <ChevronRight /> : <ChevronDown />}<strong>{group.name}</strong><small>{item.sessionIds.length}</small></button>
                   {props.creation ? <button type="button" aria-label={`New session in ${group.name}`} title={`Create a new session in ${group.name}`} onClick={(event) => createSessionInContainer(container, event.currentTarget, group)}><Plus /></button> : null}
                   <button type="button" aria-label={`Rename ${group.name}`} onClick={() => { const name = window.prompt('Rename group', group.name)?.trim(); if (name) updateGroup({ name }) }}><Pencil /></button>
@@ -938,4 +946,4 @@ export function SessionTree(props: Props) {
       {closeRequest ? <SessionCloseDialog request={closeRequest} onCancel={() => finishClose(null)} onConfirm={finishClose} /> : null}
     </div>
   )
-}
+})

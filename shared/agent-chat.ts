@@ -8,7 +8,7 @@ import { isCursorEnvironmentName } from './cursor-cloud-agents.js'
 
 import { parseChatMcpRequest, parseChatMcpResult, type ChatMcpRequest, type ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
-import { ASK_KEY } from './session-asks.js'
+import { ASK_KEY, MAX_ASKS } from './session-asks.js'
 
 export const AGENT_HOST_PROTOCOL_VERSION = 11
 /**
@@ -834,8 +834,8 @@ export interface ChatSendOptions {
   /** Switch to this permission mode first (Implement leaves plan mode). */
   permissionMode?: ChatSessionPermissionMode
   relayTo?: { agentId: string; label: string }
-  /** The message answers the pane's open ask with this key; the daemon closes it once sent. */
-  answersAsk?: string
+  /** The message answers the pane's open asks with these keys (or this key); the daemon closes them once sent. */
+  answersAsk?: string | string[]
 }
 
 export type ChatQueueAction =
@@ -1252,13 +1252,20 @@ function parseRelayTarget(value: unknown): { agentId: string; label: string } | 
   return { agentId: value.agentId, label: value.label.replace(/[\r\n"]/g, ' ').slice(0, RELAY_LABEL_MAX) }
 }
 
+const isAskKey = (value: unknown): value is string => typeof value === 'string' && ASK_KEY.test(value)
+
+function isAskKeys(value: unknown): value is string | string[] {
+  if (!Array.isArray(value)) return isAskKey(value)
+  return value.length > 0 && value.length <= MAX_ASKS && value.every(isAskKey) && new Set(value).size === value.length
+}
+
 /** The optional delivery fields of a send; null when one is malformed. */
 export function parseChatSendOptions(value: Record<string, unknown>): ChatSendOptions | null {
   if (value.delivery !== undefined && value.delivery !== 'queue' && value.delivery !== 'steer') return null
   if (value.permissionMode !== undefined && !isChatPermissionMode(value.permissionMode)) return null
   const relayTo = parseRelayTarget(value.relayTo)
   if (relayTo === null) return null
-  if (value.answersAsk !== undefined && (typeof value.answersAsk !== 'string' || !ASK_KEY.test(value.answersAsk))) return null
+  if (value.answersAsk !== undefined && !isAskKeys(value.answersAsk)) return null
   return withOptional({} as ChatSendOptions, { delivery: value.delivery, permissionMode: value.permissionMode, relayTo, answersAsk: value.answersAsk })
 }
 

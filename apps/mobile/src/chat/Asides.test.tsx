@@ -213,7 +213,7 @@ it.each(['new', 'toggle', 'prefix'])('starts an aside using %s without sending t
   fireEvent.press(screen.getByLabelText(method === 'prefix' ? 'Send' : 'Send aside'))
   expect(client.last('chat_send')).toBeUndefined()
   const request = client.last('chat_aside')!
-  expect(request).toMatchObject({ paneId: '%7', action: { action: 'open', text: 'Check layout', mode: 'read-only' } })
+  expect(request).toMatchObject({ paneId: '%7', action: { action: 'open', text: 'Check layout', mode: 'inherit' } })
   emit({ type: 'chat_aside_result', paneId: '%7', requestId: request.requestId, ok: false, error: 'Fork failed' })
   await settle()
   expect(screen.getByTestId('chat-input').props.value).toContain('Check layout')

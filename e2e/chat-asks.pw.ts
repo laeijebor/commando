@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await vite?.close() })
 
-test('pins open asks above the composer, answers one with a tap and drops it once closed', async ({ page }, testInfo) => {
+test('pins open asks above the composer, marks the sidebar, and answers them all in one message', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
   const pane: TmuxPane = {
@@ -72,7 +72,8 @@ test('pins open asks above the composer, answers one with a tap and drops it onc
       if (message.type !== 'chat_send') return
       sent.push(message)
       // The daemon closes the ask once the host takes the answer.
-      open = open.filter((ask) => ask.key !== message.answersAsk)
+      const answered = new Set([message.answersAsk].flat())
+      open = open.filter((ask) => !answered.has(ask.key))
       socket.send(JSON.stringify({ type: 'session_brief', brief: { ...brief, asks: open } }))
     })
   })
@@ -91,16 +92,22 @@ test('pins open asks above the composer, answers one with a tap and drops it onc
 
   const tray = page.getByTestId('ask-tray')
   const head = tray.getByRole('button', { name: /^Waiting on you/ })
-  await expect(head).toHaveAttribute('aria-expanded', 'false')
+  // Open by default, and the sidebar shows the session has questions waiting.
+  await expect(head).toHaveAttribute('aria-expanded', 'true')
   await expect(head).toContainText('2')
-  await expect(head).toContainText('Push the two small #31226 fixes')
-  await page.screenshot({ path: testInfo.outputPath('1-collapsed.png') })
-
-  await head.click()
+  const indicator = page.locator('.managed-session .session-indicator.asks')
+  await expect(indicator).toBeVisible()
+  await expect(indicator).toHaveAttribute('title', /2 questions waiting on you/)
   await expect(tray.getByRole('heading', { name: 'Resolve the #31225 request for mocked driver tests as declined?' })).toBeVisible()
   await tray.getByRole('button', { name: 'Why it matters' }).click()
   await expect(tray.getByText('Pushing costs one more review loop')).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('2-open.png') })
+  await page.screenshot({ path: testInfo.outputPath('1-open.png') })
+
+  await head.click()
+  await expect(head).toHaveAttribute('aria-expanded', 'false')
+  await expect(head).toContainText('Push the two small #31226 fixes')
+  await page.screenshot({ path: testInfo.outputPath('2-collapsed.png') })
+  await head.click()
 
   // The reply where the agent asked has scrolled away; the tray jumps back to it.
   const marker = page.getByRole('button', { name: 'Asked you 2 things: see Waiting on you' })
@@ -109,17 +116,25 @@ test('pins open asks above the composer, answers one with a tap and drops it onc
   await expect(marker).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath('3-jumped.png') })
 
+  // Picking doesn't send; one Send answers both in a single message.
   await tray.getByRole('button', { name: 'Push as round 4 (recommended)' }).click()
+  await tray.getByRole('button', { name: 'Add the tests' }).click()
+  await expect(tray.getByText('2 of 2 picked')).toBeVisible()
+  expect(sent).toHaveLength(0)
+  // Settled, with the pointer away from the buttons.
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: testInfo.outputPath('4-picked.png') })
+  await tray.getByRole('button', { name: 'Send 2 answers' }).click()
   await expect.poll(() => sent.length).toBe(1)
-  expect(sent[0]).toMatchObject({ paneId: pane.id, text: 'Re: Push the two small #31226 fixes as an extra round? → Push as round 4', answersAsk: 'push-31226' })
-  await expect(tray.getByRole('heading', { name: 'Push the two small #31226 fixes as an extra round?' })).toHaveCount(0)
-  await expect(head).toContainText('1')
-  await expect(page.getByRole('button', { name: 'Asked you 1 thing: see Waiting on you' })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('4-answered.png') })
-
-  await tray.getByRole('button', { name: 'Decline (recommended)' }).click()
+  expect(sent[0]).toMatchObject({
+    paneId: pane.id,
+    text: 'Re: Push the two small #31226 fixes as an extra round? → Push as round 4\nRe: Resolve the #31225 request for mocked driver tests as declined? → Add the tests',
+    answersAsk: ['push-31226', 'decline-31225'],
+  })
   await expect(tray).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^Asked you/ })).toHaveCount(0)
+  await expect(indicator).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('5-all-answered.png') })
   expect(errors).toEqual([])
 })
