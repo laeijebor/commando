@@ -898,6 +898,20 @@ describe('SessionTree', () => {
       expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('• native_app-cleanup'))
     })
 
+    it('lists scheduled run sessions under Scheduled runs, out of their saved group', async () => {
+      const run = { id: '$21', name: 'daily-brief-run-3', attached: false, activeWindowId: '@21', windowIds: ['@21'] }
+      const other = { id: '$22', name: 'Feature', attached: false, activeWindowId: '@22', windowIds: ['@22'] }
+      sessionApi.loadPreferences.mockResolvedValue({ version: 1, groupingMode: 'manual', groups: [{ id: 'work', name: 'Work', sessionIds: [run.id, other.id] }], ungroupedSessionIds: [] })
+      renderTree({
+        sessions: [run, other], scheduledSessionIds: new Set([run.id]),
+        panes: [{ ...pane('%21', 0, 'agent'), sessionId: run.id, windowId: '@21' }, { ...pane('%22', 0, 'agent'), sessionId: other.id, windowId: '@22' }],
+      })
+      const scheduled = await screen.findByRole('button', { name: 'Collapse Scheduled runs' })
+      expect(scheduled.closest('section')).toHaveTextContent(run.name)
+      expect(screen.getByRole('button', { name: 'Collapse Work' }).closest('section')).not.toHaveTextContent(run.name)
+      expect(screen.getByRole('button', { name: 'Collapse Work' }).closest('section')).toHaveTextContent(other.name)
+    })
+
     it('keeps generated sessions in the collapsible background section in manual mode', async () => {
       const root = `${SAVE_ALL.root}-worktrees/cleanup`
       const repo: PaneRepo = { ...SAVE_ALL, worktreeRoot: root, branch: 'cleanup', isWorktree: true }

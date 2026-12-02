@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Trash2,
   Cloud,
+  CalendarClock,
   Command,
   Grid2X2,
   KeyRound,
@@ -177,6 +178,9 @@ import type { PrQuickLookTab } from './PrQuickLook'
 import { cachedPanePrs, refreshPanePrs, usePanePrLists } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
+import { SchedulesSection } from './SchedulesSection'
+import { createSchedulesApi, describeSchedule, useSchedules } from './schedulesApi'
+import type { Schedule } from '../shared/schedules'
 import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
 import { TilesView } from './TilesView'
@@ -1053,7 +1057,7 @@ export function runCommandFromQuery(query: string): string | null {
   return command || null
 }
 
-type CommandoArea = 'workspace' | 'today' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
+type CommandoArea = 'workspace' | 'today' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud' | 'schedules'
 
 function defaultOwnerName(email: string | null): string {
   const localPart = email?.split('@')[0] ?? 'Owner'
@@ -1557,6 +1561,10 @@ function HostApp() {
   }, [onTodayPage, activeHost])
   const [panesMode, setPanesMode] = useState<'tiles' | 'panes'>('tiles')
   const [selectedCloudTaskId, setSelectedCloudTaskId] = useState<string | null>(null)
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null)
+  const [schedulesVersion, setSchedulesVersion] = useState(0)
+  /** A schedule an agent just created, announced until dismissed or it times out. */
+  const [createdSchedule, setCreatedSchedule] = useState<Pick<Schedule, 'id' | 'name' | 'createdBy'> | null>(null)
   const [notesMounted, setNotesMounted] = useState(false)
   const paneRefs = useRef(new Map<string, HTMLElement>())
   const paneStreamsRef = useRef<PaneStreamRegistry | null>(null)
@@ -1678,6 +1686,10 @@ function HostApp() {
         break
       case 'diff_filters':
         setDiffFilters(message.filters)
+        break
+      case 'schedules_changed':
+        setSchedulesVersion((version) => version + 1)
+        if (message.created?.createdBy.kind === 'agent') setCreatedSchedule(message.created)
         break
       case 'commander_state':
         commanderStateVersion.current += 1
@@ -3115,6 +3127,18 @@ function HostApp() {
     return () => { cancelled = true }
   }, [simulatorTabKey, connected, token])
   const cloudTasksApi = useMemo(() => createCloudTasksApi(token, daemonFetch), [token])
+  const schedulesApi = useMemo(() => createSchedulesApi(token, daemonFetch), [token, daemonFetch])
+  const scheduleData = useSchedules(schedulesApi, schedulesVersion, connected)
+  const scheduledSessionIds = useMemo(() => {
+    const targets = new Set(scheduleData.runs.flatMap((run) => run.chat && !run.archivedAt ? [run.chat.targetId] : []))
+    return new Set((snapshot?.panes ?? []).filter((pane) => targets.has(pane.targetId)).map((pane) => pane.sessionId))
+  }, [scheduleData.runs, snapshot?.panes])
+  const schedulesNeedingYou = scheduleData.runs.filter((run) => run.status === 'needs_you').length
+  useEffect(() => {
+    if (!createdSchedule) return
+    const timer = window.setTimeout(() => setCreatedSchedule(null), 15_000)
+    return () => window.clearTimeout(timer)
+  }, [createdSchedule])
   const cursorCloudAgents = useMemo(() => new CursorCloudAgentsStore(createCursorCloudAgentsApi(token, daemonFetch)), [token])
   const webPanesApi = createWebPanesApi(token, daemonFetch)
 
@@ -4536,6 +4560,13 @@ function HostApp() {
               <Cloud aria-hidden="true" />
               <span>Cloud tasks</span>
             </button>
+            <button type="button" className={area === 'schedules' ? 'active' : ''} aria-current={area === 'schedules' ? 'page' : undefined} onClick={() => { setArea('schedules'); setLeftPanelOpen(false) }}
+              aria-label={['Schedules', schedulesNeedingYou ? `${schedulesNeedingYou} runs need you` : ''].filter(Boolean).join(', ')}>
+              <CalendarClock aria-hidden="true" />
+              <span>Schedules</span>
+              {schedulesNeedingYou ? <span className="nav-attn" aria-hidden="true"><em className="is-needs">{schedulesNeedingYou}</em></span>
+                : scheduleData.schedules.length ? <span className="nav-count">{scheduleData.schedules.length}</span> : null}
+            </button>
             <button type="button" className={area === 'linear' ? 'active' : ''} aria-current={area === 'linear' ? 'page' : undefined} onClick={() => { setArea('linear'); setLeftPanelOpen(false) }}>
               <CircleDotDashed aria-hidden="true" />
               <span>Linear</span>
@@ -4583,6 +4614,7 @@ function HostApp() {
               onCreateCommander={treeOpenCommander}
               prsApi={prsApi}
               connected={connected}
+              scheduledSessionIds={scheduledSessionIds}
               sessions={snapshot?.sessions ?? NO_SESSIONS}
               panes={snapshot?.panes ?? NO_PANES}
               displayedPaneIds={treeDisplayedPaneIds}
@@ -5161,6 +5193,17 @@ function HostApp() {
               onOpenScreenshot={(paneId, folder, file, restoreFocus) => setScreenshotLightbox({ paneId, folder, file, restoreFocus })}
             />
           ) : null}
+          {area === 'schedules' ? (
+            <SchedulesSection
+              api={schedulesApi}
+              data={scheduleData}
+              runPane={(run) => run.chat ? snapshot?.panes.find((pane) => pane.targetId === run.chat?.targetId)?.id : undefined}
+              onOpenChat={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }}
+              loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
+              selectedId={selectedScheduleId}
+              onSelect={setSelectedScheduleId}
+            />
+          ) : null}
           {area === 'cloud' ? (
             <CloudTasksSection
               api={cloudTasksApi}
@@ -5194,6 +5237,16 @@ function HostApp() {
             </Suspense>
           ) : null}
         </main>
+
+        {createdSchedule ? (() => {
+          const schedule = scheduleData.schedules.find((candidate) => candidate.id === createdSchedule.id)
+          return <div className="schedule-created-toast" role="status">
+            <span><strong>{createdSchedule.createdBy.kind === 'agent' ? createdSchedule.createdBy.label : 'You'}</strong> created the schedule <strong>“{createdSchedule.name}”</strong>{schedule ? ` · ${describeSchedule(schedule)}` : ''}. It is live.</span>
+            <button type="button" onClick={() => { setSelectedScheduleId(createdSchedule.id); setArea('schedules'); setCreatedSchedule(null) }}>Open</button>
+            {schedule?.enabled ? <button type="button" onClick={() => { void schedulesApi.update(createdSchedule.id, { enabled: false }).then(() => scheduleData.refresh()); setCreatedSchedule(null) }}>Pause</button> : null}
+            <button type="button" aria-label="Dismiss" onClick={() => setCreatedSchedule(null)}>✕</button>
+          </div>
+        })() : null}
 
         {area === 'workspace' ? <aside
           hidden={!local && connection.phase !== 'live'} className={`agent-hud${rightPanelOpen ? ' panel-open' : ''}`}
