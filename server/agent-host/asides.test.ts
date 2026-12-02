@@ -542,7 +542,14 @@ describe('aside brief and env', () => {
     expect(text).toContain('Do not modify files')
     expect(text).toContain('Do not set pane titles or headlines')
     const env = asideEnv({ TMUX_PANE: '%4', COMMANDO_CHAT_RESUME: 'x', COMMANDO_CHAT_RESUME_B64: 'eA==', PATH: '/bin' }, 'abcd1234')
-    expect(env).toMatchObject({ COMMANDO_ASIDE: 'abcd1234', PATH: '/bin' })
+    expect(env).toMatchObject({ COMMANDO_ASIDE: 'abcd1234', COMMANDO_ASIDE_PANE: '%4', PATH: '/bin' })
+    // Providers run it again on the env ChatAsides already cleaned; the main pane must survive,
+    // whether the daemon itself has no pane or a different one.
+    for (const daemonPane of [undefined, '%9']) {
+      vi.stubEnv('TMUX_PANE', daemonPane)
+      expect(asideEnv(env, 'abcd1234')).toMatchObject({ COMMANDO_ASIDE_PANE: '%4' })
+      vi.unstubAllEnvs()
+    }
     expect(env).not.toHaveProperty('TMUX_PANE')
     expect(env).not.toHaveProperty('COMMANDO_CHAT_RESUME')
   })

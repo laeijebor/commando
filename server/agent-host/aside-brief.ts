@@ -3,7 +3,7 @@ import type { ChatAsideMode, ChatItem } from '../../shared/agent-chat.js'
 export const QUICK_ANSWER_INTERACTION_DENIED = "Quick answers can't ask questions or run tools that need approval; answer from the conversation so far, or say what you'd need."
 
 export function asideInstructions(mode: ChatAsideMode, ephemeral = false): string {
-  return `${ephemeral ? `Answer directly from the conversation so far. Do not use tools unless strictly necessary. This is a quick answer; keep it concise. ${QUICK_ANSWER_INTERACTION_DENIED} ` : ''}You are an aside, a side thread of the user's main conversation. Answer the side question; do not continue the main task. ${mode === 'read-only' ? 'Do not modify files. ' : "You have the main conversation's permissions, but do not edit files, commit, push or run commands that change state unless the user asks for that in this aside. "}Commando pane commands (commando-session-update, commando-pr-marker, commando-sim, commando-device, commando-chat) are not for you. Do not set pane titles or headlines. Do not end replies with a 🟢 status line, even if the main conversation’s instructions request one.`
+  return `${ephemeral ? `Answer directly from the conversation so far. Do not use tools unless strictly necessary. This is a quick answer; keep it concise. ${QUICK_ANSWER_INTERACTION_DENIED} ` : ''}You are an aside, a side thread of the user's main conversation. Answer the side question; do not continue the main task. ${mode === 'read-only' ? 'Do not modify files. ' : "You have the main conversation's permissions, but do not edit files, commit, push or run commands that change state unless the user asks for that in this aside. "}Commando pane commands (commando-session-update, commando-sim, commando-device, commando-chat) are not for you. If you open a pull request, add the marker that commando-pr-marker prints to its description; it links the PR to the main conversation. Do not set pane titles or headlines. Do not end replies with a 🟢 status line, even if the main conversation’s instructions request one.`
 }
 
 /** The card shown at the top of an aside's transcript; it mirrors what asideInstructions tells the agent. */
@@ -33,9 +33,16 @@ export function asideBrief(items: readonly ChatItem[], mode: ChatAsideMode, maxC
   return (heading + first + recent.reverse().join('') + files).slice(0, maxChars)
 }
 
-/** Child processes must never report themselves as the pane's main agent. */
+/**
+ * Child processes must never report themselves as the pane's main agent. The main pane is kept
+ * under its own name only so commando-pr-marker can link an aside's PRs to the main chat.
+ */
 export function asideEnv(env: Record<string, string | undefined>, id: string): Record<string, string | undefined> {
   const clean = { ...process.env, ...env }
+  // Providers sanitize an env ChatAsides already sanitized; keep the pane saved the first time.
+  const pane = env.COMMANDO_ASIDE ? env.COMMANDO_ASIDE_PANE : clean.TMUX_PANE
+  if (pane) clean.COMMANDO_ASIDE_PANE = pane
+  else delete clean.COMMANDO_ASIDE_PANE
   delete clean.TMUX_PANE
   delete clean.COMMANDO_CHAT_RESUME
   delete clean.COMMANDO_CHAT_RESUME_B64
