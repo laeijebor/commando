@@ -67,10 +67,11 @@ export function useDaemon(
   // all back while it runs: answered asks, chat and briefs would stay as they were. So count
   // what has committed, and once none has for a while, apply messages directly until it catches up.
   const [committedTransition, setCommittedTransition] = useState(0)
-  const transitions = useRef({ sent: 0, waitingSince: 0 })
+  const transitions = useRef({ sent: 0, waitingSince: 0, warned: false })
   useLayoutEffect(() => {
     const current = transitions.current
     current.waitingSince = committedTransition === current.sent ? 0 : Date.now()
+    if (!current.waitingSince) current.warned = false
   }, [committedTransition])
 
   useEffect(() => {
@@ -152,6 +153,9 @@ export function useDaemon(
             }
             const pending = transitions.current
             if (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS) {
+              // Something is rendering without end; say so once, so the loop can be found.
+              if (!pending.warned) console.warn(`Commando: daemon updates were held back for ${TRANSITION_STARVED_MS / 1000}s, probably by a component that keeps re-rendering. Applying them directly until it settles.`)
+              pending.warned = true
               apply()
             } else {
               // Daemon updates re-render most of the app. As a transition that render yields to

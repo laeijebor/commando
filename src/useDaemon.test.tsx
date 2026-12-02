@@ -49,6 +49,7 @@ it('keeps applying daemon messages while another component renders without end',
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
   // React warns about the loop below in development; it is the point of the test.
   const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const starved = vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.useFakeTimers({ toFake: ['Date'] })
   let spin: (on: boolean) => void = () => {}
   // Sets state on every commit, like an effect whose dependency changes each render.
@@ -80,6 +81,7 @@ it('keeps applying daemon messages while another component renders without end',
     vi.setSystemTime(Date.now() + TRANSITION_STARVED_MS)
     deliver('second')
     await waitFor(() => expect(view.getByTestId('seen').textContent).toBe('second'))
+    expect(starved).toHaveBeenCalledOnce()
     spin(false)
     // Once the loop stops, the held-back message lands in its place.
     await waitFor(() => expect(view.getByTestId('seen').textContent).toBe('first,second'))
@@ -88,6 +90,7 @@ it('keeps applying daemon messages while another component renders without end',
     reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment
     vi.useRealTimers()
     warn.mockRestore()
+    starved.mockRestore()
   }
   view.unmount()
 })
