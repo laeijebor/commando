@@ -84,6 +84,7 @@ import type {
   PaneMark,
   AgentResume,
   PaneMarkTone,
+  ReleaseStatus,
   SavedWorkspace,
   ServerMessage,
   SessionBrief,
@@ -126,6 +127,7 @@ import { PrsSection } from './PrsSection'
 import { GitDiffView } from './GitDiffView'
 import { ResizablePaneLayout } from './ResizablePaneLayout'
 import { createAgentProfilesApi } from './agentProfilesApi'
+import { ReleaseUpdateBanner } from './ReleaseUpdateBanner'
 import { SessionTree, type SessionActions } from './SessionTree'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE, sessionProcesses, sessionProcessesWarning } from './sessionProcesses'
@@ -384,6 +386,25 @@ function connectionLabel(phase: ConnectionPhase) {
     case 'signed-out':
       return 'Sign in required'
   }
+}
+
+const RELOADED_FOR_BUILD_KEY = 'commando.reloadedForBuild'
+
+/**
+ * After a release update the daemon serves a newer build than this page runs.
+ * Reload once to pick it up; the session key stops a loop if the reload still
+ * lands on the old assets.
+ */
+function reloadsForNewBuild(builtCommit: string): boolean {
+  if (__COMMANDO_BUILD_COMMIT__ === 'dev' || builtCommit === __COMMANDO_BUILD_COMMIT__) return false
+  try {
+    if (sessionStorage.getItem(RELOADED_FOR_BUILD_KEY) === builtCommit) return false
+    sessionStorage.setItem(RELOADED_FOR_BUILD_KEY, builtCommit)
+  } catch {
+    return false
+  }
+  window.location.reload()
+  return true
 }
 
 function displayTime(timestamp: number) {
@@ -1353,6 +1374,8 @@ function HostApp() {
   const [paneActionError, setPaneActionError] = useState('')
   const [screenshotLightbox, setScreenshotLightbox] = useState<PaneScreenshotLightboxRequest | null>(null)
   const [revealInFinder, setRevealInFinder] = useState(false)
+  const [releaseStatus, setReleaseStatus] = useState<ReleaseStatus | null>(null)
+  const [releaseRequestError, setReleaseRequestError] = useState<string>()
   const [pinnedNote, setPinnedNote] = useState<PinnedNote | null>(() => storedPinnedNote(activeHost))
   const [requestedNote, setRequestedNote] = useState<NoteRequest | null>(null)
   const [resizeRetryVersion, setResizeRetryVersion] = useState(0)
@@ -1542,6 +1565,11 @@ function HostApp() {
         break
       case 'capabilities':
         setRevealInFinder(local && message.capabilities.revealInFinder)
+        break
+      case 'release_status':
+        if (!local) break
+        if (reloadsForNewBuild(message.status.builtCommit)) return
+        setReleaseStatus(message.status)
         break
       case 'snapshot':
         if (
@@ -2845,6 +2873,17 @@ function HostApp() {
   }
   const failedResumeCount = Object.values(agentResumes).filter((resume) => resume.state === 'failed').length
   const tmuxCreateApi = useMemo(() => createTmuxHttpApi(token, daemonFetch), [token, daemonFetch])
+  // The banner only shows for this Mac, so this goes to the local daemon.
+  const startReleaseUpdate = useCallback(() => {
+    setReleaseRequestError(undefined)
+    void fetch('/api/release/update', { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then(async (response) => {
+        if (response.ok) return
+        const body = await response.json().catch(() => null) as { error?: unknown } | null
+        setReleaseRequestError(typeof body?.error === 'string' ? body.error : `The update could not start (HTTP ${response.status}).`)
+      })
+      .catch(() => setReleaseRequestError('The update could not start: the daemon did not answer.'))
+  }, [token])
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   useEffect(() => {
     if (!connected) return
@@ -4372,11 +4411,16 @@ function HostApp() {
         </div>
       </header>
 
-      {local && connection.phase === 'reconnecting' ? (
-        <div className="connection-banner" role="status">
-          <WifiOff aria-hidden="true" />
-          <span>{connection.detail}. Pane snapshots remain visible; input resumes after reconnect.</span>
-          <strong>Attempt {connection.attempt}</strong>
+      {local && (connection.phase === 'reconnecting' || releaseStatus) ? (
+        <div className="cockpit-banners">
+          {connection.phase === 'reconnecting' ? (
+            <div className="connection-banner" role="status">
+              <WifiOff aria-hidden="true" />
+              <span>{connection.detail}. Pane snapshots remain visible; input resumes after reconnect.</span>
+              <strong>Attempt {connection.attempt}</strong>
+            </div>
+          ) : null}
+          {releaseStatus ? <ReleaseUpdateBanner status={releaseStatus} onUpdate={startReleaseUpdate} requestError={releaseRequestError} /> : null}
         </div>
       ) : null}
 

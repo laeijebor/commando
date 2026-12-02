@@ -216,7 +216,7 @@ pre {
   background: var(--bg);
 }
 
-.cockpit:not(:has(.connection-banner)) {
+.cockpit:not(:has(.cockpit-banners)) {
   grid-template-rows: 44px minmax(0, 1fr);
 }
 
@@ -461,6 +461,89 @@ kbd {
   font-family: var(--mono);
   font-size: 8px;
   font-weight: 700;
+}
+
+.release-banner {
+  min-height: 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(110, 168, 254, 0.24);
+  color: #b9cff5;
+  background: #111a29;
+  font-size: 11px;
+}
+
+.release-banner.failed {
+  border-bottom-color: rgba(240, 113, 120, 0.3);
+  color: #f0b3b6;
+  background: #241316;
+}
+
+.release-banner > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.release-banner > span {
+  min-width: 0;
+  flex: 1;
+}
+
+.release-banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.release-banner button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.release-banner .release-banner-update {
+  border-color: #6ea8fe;
+  color: #0d1420;
+  background: #6ea8fe;
+  font-weight: 600;
+}
+
+.release-banner .release-banner-dismiss {
+  border-color: transparent;
+  padding: 0 4px;
+}
+
+.release-banner-commits,
+.release-banner-log {
+  flex-basis: 100%;
+  max-height: 180px;
+  margin: 0 0 2px 23px;
+  overflow: auto;
+}
+
+.release-banner-commits {
+  padding: 0;
+  list-style: none;
+}
+
+.release-banner-commits code {
+  opacity: 0.7;
+}
+
+.release-banner-log {
+  white-space: pre-wrap;
+  font-size: 10px;
 }
 
 .connection-banner {
@@ -4549,7 +4632,7 @@ body.is-resizing-hud-pinned-note {
     transition: transform 180ms ease-out;
   }
 
-  .cockpit:has(.connection-banner) .agent-hud {
+  .cockpit:has(.cockpit-banners) .agent-hud {
     top: 78px;
   }
 
@@ -4616,7 +4699,7 @@ body.is-resizing-hud-pinned-note {
 
   .session-sidebar-resizer { display: none; }
 
-  .cockpit:has(.connection-banner) .session-sidebar {
+  .cockpit:has(.cockpit-banners) .session-sidebar {
     top: 78px;
   }
 
@@ -4643,7 +4726,7 @@ body.is-resizing-hud-pinned-note {
     grid-template-rows: 44px auto minmax(0, 1fr);
   }
 
-  .cockpit:not(:has(.connection-banner)) {
+  .cockpit:not(:has(.cockpit-banners)) {
     grid-template-rows: 44px minmax(0, 1fr);
   }
 
@@ -4686,8 +4769,8 @@ body.is-resizing-hud-pinned-note {
     top: 44px;
   }
 
-  .cockpit:has(.connection-banner) .session-sidebar,
-  .cockpit:has(.connection-banner) .agent-hud {
+  .cockpit:has(.cockpit-banners) .session-sidebar,
+  .cockpit:has(.cockpit-banners) .agent-hud {
     top: 78px;
   }
 
