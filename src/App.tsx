@@ -487,6 +487,7 @@ type TerminalPaneProps = {
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
   cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
+  onChatDismissAsk?: (ask: SessionAsk) => void
   chatServices?: ChatInputServices
   chatAsides?: ChatAsideServices
   chatFlow?: ChatFlowServices
@@ -595,6 +596,7 @@ export function TerminalPaneCard({
   onChatOpenPr,
   cloudCheckout,
   onChatDismissPrs,
+  onChatDismissAsk,
   chatServices,
   chatFlow,
   chatAsides,
@@ -914,6 +916,7 @@ export function TerminalPaneCard({
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
             {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
+            {...(onChatDismissAsk ? { onDismissAsk: onChatDismissAsk } : {})}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
             {...(chatSendError ? { sendError: chatSendError } : {})}
@@ -2856,6 +2859,17 @@ function HostApp() {
     }
     return id
   }
+  /** Closes an ask without answering it: it leaves the tray and the counts now, and the daemon records it for the agent's next turn. */
+  const dismissAsk = (paneId: string, ask: SessionAsk) => {
+    if (!send({ type: 'dismiss_ask', paneId, key: ask.key, requestId: requestId('dismiss-ask') })) return
+    setPaneBriefs((current) => {
+      const brief = current[paneId]
+      const asks = brief?.asks?.filter((candidate) => candidate.key !== ask.key)
+      if (!brief || !asks || asks.length === brief.asks!.length) return current
+      const { asks: _asks, ...rest } = brief
+      return { ...current, [paneId]: { ...rest, ...(asks.length ? { asks } : {}) } }
+    })
+  }
   const restartChat = (paneId: string) => {
     send({ type: 'chat_restart', paneId, requestId: requestId('chat-restart') })
   }
@@ -3279,6 +3293,7 @@ function HostApp() {
           onRestart={() => restartChat(row.paneId)}
           onOpenPr={(repo, number, tab) => { void revealPrTab(row.paneId, repo, number, tab) }}
           onDismissPrs={(prs) => closePrTabs(row.paneId, prs)}
+          onDismissAsk={(ask) => dismissAsk(row.paneId, ask)}
           asides={chatAsidesFor(row.paneId)} services={chatServicesFor(row.paneId)} flow={chatFlowFor(row.paneId)}
           {...(chatSendErrors[row.paneId] ? { sendError: chatSendErrors[row.paneId] } : {})}
           onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })}
@@ -4991,6 +5006,7 @@ function HostApp() {
                               dismissCreation: tmuxCreateApi.dismissSessionCreation,
                             }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
+                            onChatDismissAsk={(ask) => dismissAsk(pane.id, ask)}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
                               onChatFocusMessageHandled: (seq: number) => setPendingChatMessageFocus((current) => current?.seq === seq ? null : current),
