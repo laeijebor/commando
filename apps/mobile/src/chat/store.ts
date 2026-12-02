@@ -1,7 +1,8 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
 
 import { mergeChatItems, parseAsideKey, type ChatState, type ExternalAgentRun } from '@commando/agent-chat'
-import type { ChatCardEvent } from '@commando/chat-tile-events'
+import { chatCardEvents, type ChatCardEvent } from '@commando/chat-tile-events'
 import type { ServerMessage } from '@commando/protocol'
 
 export function isAsideChat(key: string, chat?: ChatState): boolean {
@@ -145,6 +146,8 @@ export function useExternalRuns(hostId: string | undefined, paneId: string | und
 }
 
 /** The chat cards for a pane, as the daemon last listed them. */
-export function useTileEvents(hostId: string | undefined, paneId: string | undefined): readonly ChatCardEvent[] {
-  return useChatStore((state) => (hostId && paneId ? state.tileEvents[hostId]?.[paneId] : undefined) ?? EMPTY_EVENTS)
+/** A chat's cards, including its conversation's cards from the pane it ran in before a resume. */
+export function useTileEvents(hostId: string | undefined, paneId: string | undefined, sessionId?: string): readonly ChatCardEvent[] {
+  const host = useChatStore((state) => (hostId ? state.tileEvents[hostId] : undefined) ?? NO_EVENTS)
+  return useMemo(() => (paneId ? chatCardEvents(host, paneId, sessionId) : EMPTY_EVENTS), [host, paneId, sessionId])
 }
