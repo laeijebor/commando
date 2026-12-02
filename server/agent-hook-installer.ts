@@ -989,6 +989,9 @@ try {
     })
     const result = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(result.error ?? ('Commando returned ' + response.status))
+    // Dismissed asks the agent hasn't heard about, and an ask that stayed dismissed. The daemon
+    // counts these as told, so print them before anything below can fail.
+    for (const notice of Array.isArray(result.notices) ? result.notices : []) console.error(notice)
     if (body.screenshots?.boardGroup) {
       const grouped = await fetch('http://127.0.0.1:' + port + '/api/boards/by-pane/' + encodeURIComponent(paneId) + '/folders', {
         method: 'POST',
@@ -1001,8 +1004,6 @@ try {
       console.log(JSON.stringify({ captured: capture.captured, errors: capture.errors }))
     }
     console.log(JSON.stringify(result.brief))
-    // Dismissed asks the agent hasn't heard about, and an ask that stayed dismissed.
-    for (const notice of Array.isArray(result.notices) ? result.notices : []) console.error(notice)
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
