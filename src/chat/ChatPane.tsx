@@ -268,7 +268,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
       </div> : null}
       {error ? <div role="alert" className="px-3 py-2 text-xs text-destructive">{error}<Button size="xs" variant="ghost-muted" onClick={() => setError(undefined)}>Dismiss</Button></div> : null}
       {selected === 'new' ? <>
-        <div className="chat-aside-banner">New aside · {anchor ? 'from this turn' : 'fresh context from Main’s latest finished turn'} · Read-only</div>
+        <div className="chat-aside-banner">New aside · {anchor ? 'from this turn' : 'fresh context from Main’s latest finished turn'} · Main’s permissions</div>
         {anchor && (anchor.kind === 'user_message' || anchor.kind === 'assistant_message') ? <blockquote className="chat-aside-quote">{anchor.text}</blockquote> : null}
         <div className="min-h-0 flex-1" />
         <ChatComposer
