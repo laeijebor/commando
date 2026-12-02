@@ -195,7 +195,10 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     if (quickId && !activeQuickId) { setQuickId(undefined); setQuickOpen(false) }
   }, [quickId, activeQuickId])
   const quickChat = activeQuickId && asides?.chats[asideKey(props.chat.paneId, activeQuickId)]
+  // Quick answers run read-only, which Cursor cloud chats can't. `/btw` still lands here, so it isn't sent to Main.
+  const quick = available && takesReadOnlyAsides(props.chat.session)
   const askQuick = async (text?: string, images?: ChatImageRef[]) => {
+    if (!quick) { setError("Quick answers aren't available in Cursor cloud chats"); return false }
     if (activeQuickId) { setQuickOpen(true); return !text }
     setQuickOpen(true)
     return text || images?.length ? request({ action: 'open', text: text ?? '', ephemeral: true, ...(images?.length ? { images } : {}) }) : true
@@ -205,8 +208,6 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     setQuickOpen(false); setQuickId(undefined)
     setFocusMain(true)
   }
-  // Quick answers run read-only, which Cursor cloud chats can't.
-  const quick = available && takesReadOnlyAsides(props.chat.session)
   const quickPopover = quick && !selected && (quickOpen || quickRecord) ? <QuickAside record={quickRecord} chat={quickChat || undefined} disabled={busy || !props.connected || !props.chat.hostConnected}
     title={quickRecord ? asideTitle(quickRecord, quickChat || undefined, props.chat.session.title) : undefined}
     onAsk={askQuick} onKeep={() => { if (activeQuickId) void request({ action: 'keep', asideId: activeQuickId }).then((ok) => { if (ok) { setQuickOpen(false); setQuickId(undefined) } }) }}
@@ -218,7 +219,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
   } : { ...props,
     reportDraft: reporting.draft, onReportDraftTaken: reporting.consumeDraft,
     ...(available ? {
-      ...(quick ? { onQuickAside: askQuick, quickAside: quickPopover } : {}),
+      onQuickAside: askQuick, quickAside: quickPopover,
       onAsideFromHere: (item: ChatItem) => { setAnchor(item); asides.select('new') },
       asideMarkers: (props.chat.asides ?? []).filter((entry) => !entry.ephemeral && entry.status !== 'discarded' && entry.forkedFrom.itemId).map((entry) => ({
         itemId: entry.forkedFrom.itemId!, id: entry.id, title: asideTitle(entry, asides.chats[asideKey(props.chat.paneId, entry.id)], props.chat.session.title),
