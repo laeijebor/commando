@@ -1,12 +1,21 @@
 import { access, mkdir, readdir, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { ChatAsideRecord } from '../../shared/agent-chat.js'
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,200}$/u
 
 /** The folder Claude uses: the chat's profile, else Claude's own default. */
 export function claudeConfigDirOf(configDir: string | undefined, home = homedir()): string {
   return configDir ?? join(home, '.claude')
+}
+
+/**
+ * The aside conversations that move with their chat. A promoted aside runs as
+ * a chat of its own, in another pane, so it stays where it is.
+ */
+export function movingAsideIds(records: readonly ChatAsideRecord[]): string[] {
+  return records.flatMap((record) => record.sessionId && record.status !== 'promoted' ? [record.sessionId] : [])
 }
 
 const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
@@ -28,6 +37,18 @@ async function conversationFiles(configDir: string, sessionId: string): Promise<
     return [...extras.filter((_, index) => present[index]), transcript]
   }
   return null
+}
+
+/**
+ * The Claude config folder that holds a conversation, looking in `first`
+ * before the others: a chat that switched profile took its files along.
+ */
+export async function findClaudeConversationDir(sessionId: string, first: string, others: readonly string[]): Promise<string | undefined> {
+  if (!SESSION_ID.test(sessionId)) return undefined
+  for (const configDir of [first, ...others.filter((dir) => dir !== first)]) {
+    if (await conversationFiles(configDir, sessionId)) return configDir
+  }
+  return undefined
 }
 
 export interface ClaudeConversationMove {

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeConfigDirOf, prepareClaudeMove } from './claude-profile-move.js'
+import type { ChatAsideRecord } from '../../shared/agent-chat.js'
+import { claudeConfigDirOf, findClaudeConversationDir, movingAsideIds, prepareClaudeMove } from './claude-profile-move.js'
 
 const PROJECT = '-Users-me-work'
 let root: string
@@ -98,5 +99,26 @@ describe('claudeConfigDirOf', () => {
   it("falls back to Claude's default folder", () => {
     expect(claudeConfigDirOf('/home/me/.claudep', '/home/me')).toBe('/home/me/.claudep')
     expect(claudeConfigDirOf(undefined, '/home/me')).toBe('/home/me/.claude')
+  })
+})
+
+describe('movingAsideIds', () => {
+  it('leaves promoted asides, which run as chats of their own, and asides without a conversation', () => {
+    const record = (id: string, status: ChatAsideRecord['status'], sessionId?: string) => ({ id, status, ...(sessionId ? { sessionId } : {}) }) as ChatAsideRecord
+    expect(movingAsideIds([
+      record('a', 'open', 'open-1'),
+      record('b', 'closed', 'closed-1'),
+      record('c', 'promoted', 'promoted-1'),
+      record('d', 'open'),
+    ])).toEqual(['open-1', 'closed-1'])
+  })
+})
+
+describe('findClaudeConversationDir', () => {
+  it('finds the folder holding a conversation, checking the given one first', async () => {
+    await put(join(to, 'projects', PROJECT, 'moved.jsonl'))
+    expect(await findClaudeConversationDir('moved', from, [from, to])).toBe(to)
+    expect(await findClaudeConversationDir('missing', from, [from, to])).toBeUndefined()
+    expect(await findClaudeConversationDir('../x', from, [to])).toBeUndefined()
   })
 })
