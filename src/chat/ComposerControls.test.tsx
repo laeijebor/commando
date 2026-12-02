@@ -152,6 +152,7 @@ it('keeps all local Cursor permission modes', async () => {
   render(<PermissionPicker session={{ ...fresh, provider: 'cursor', permissionMode: 'bypassPermissions' }} disabled={false} onConfigure={vi.fn()} />)
   fireEvent.click(screen.getByRole('button', { name: 'Full access' }))
   expect((await screen.findAllByRole('menuitemradio')).map((option) => option.children[1]?.textContent)).toEqual(['Full access', 'Sandboxed', 'Auto-review', 'Plan'])
+})
 
 describe('ProfilePicker', () => {
   const profiles = [
