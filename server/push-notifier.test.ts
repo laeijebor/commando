@@ -62,7 +62,7 @@ function question(id: string, createdAt = 4_000): AgentInteractionRequest {
   }
 }
 
-function harness(devices: PushDevice[] = [device()], options: { now?: () => number } = {}) {
+function harness(devices: PushDevice[] = [device()], options: { now?: () => number; quietDone?: (paneId: string) => boolean } = {}) {
   const send = vi.fn().mockResolvedValue({ accepted: 1, rejected: 0, unregisteredTokens: [] })
   const notifier = new PushNotifier({
     registry: { list: () => devices.map((entry) => entry) },
@@ -70,6 +70,7 @@ function harness(devices: PushDevice[] = [device()], options: { now?: () => numb
     paneContext: (paneId) => paneId === '%1' ? { sessionId: '$3', sessionName: 'island' } : null,
     now: options.now ?? (() => 1_700_000_000_000),
     debounceMs: 1_000,
+    ...(options.quietDone ? { quietDone: options.quietDone } : {}),
   })
   return { notifier, send, messages: () => send.mock.calls.flatMap((call) => call[0] as ExpoPushMessage[]) }
 }
@@ -231,6 +232,20 @@ describe('push notifier', () => {
 
     expect(send).toHaveBeenCalledTimes(2)
     expect(messages().map((message) => message.data.requestId)).toEqual(['req-1', 'req-2'])
+  })
+
+  it('keeps a quiet pane\'s completion off the phone but still asks for input', async () => {
+    const recap = { outcome: 'done' as const, summary: 'Shipped', completedAt: 8_000 }
+    const { notifier, messages } = harness([device()], { quietDone: (paneId) => paneId === '%1' })
+    notifiers.push(notifier)
+    notifier.handleStatusChange({ type: 'upsert', status: status('working') })
+    await notifier.flush()
+    notifier.handleStatusChange({ type: 'upsert', status: status('done', { details: { recentActivities: [], checks: [], recap } }) })
+    await notifier.flush()
+    expect(messages()).toEqual([])
+    notifier.handleStatusChange({ type: 'upsert', status: status('needs_input', { updatedAt: 9_000 }, [question('q1')]) })
+    await notifier.flush()
+    expect(messages()).toHaveLength(1)
   })
 
   it('sends one completion per recap and skips repeats', async () => {

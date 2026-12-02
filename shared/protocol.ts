@@ -2,6 +2,7 @@ import type { SessionCreation } from './tmux-create.js'
 import type { CommanderRelay, CommanderState, TurnBrief } from './commander.js'
 import type { TurnRecord } from './turn-recap.js'
 import type { DiffFilters } from './diff-filters.js'
+import type { Schedule } from './schedules.js'
 import type { AgentChatRequest } from './agent-chats.js'
 import type { ExternalAgentRun, ChatAsideAction, ChatAsideRecord, ChatAsideResult, ChatAnswer, ChatCommand, ChatFileSearchResult, ChatHandoffInfo, ChatImageRef, ChatItem, ChatQueueAction, ChatSendOptions, ChatSessionInfo, ChatSettingsChange, ChatState, ChatSubagentTranscript, ChatSwitchAction, ChatTaskAction } from './agent-chat.js'
 import type { ChatStashEntry } from './chat-stash.js'
@@ -894,6 +895,8 @@ export type ServerMessage =
   | { type: 'commander_state'; state: CommanderState }
   /** Diff view: hide-tests / hide-generated switches and per-repo generated patterns; sent on connect and on change. */
   | { type: 'diff_filters'; filters: DiffFilters }
+  /** Schedules or their runs changed; clients refetch `/api/schedules`. `created` names a schedule an agent just made. */
+  | { type: 'schedules_changed'; created?: Pick<Schedule, 'id' | 'name' | 'createdBy'> }
   /** Answers one client's `chat_mcp`. */
   | ({ type: 'chat_aside_result'; paneId: string; requestId: string } & ChatAsideResult)
   | { type: 'chat_asides'; paneId: string; asides: ChatAsideRecord[]; error?: string }
