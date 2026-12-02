@@ -21,39 +21,49 @@ type Props = {
  */
 export const ReleaseUpdateBanner = memo(function ReleaseUpdateBanner({ status, onUpdate, requestError }: Props) {
   const [dismissed, setDismissed] = useState(readDismissed)
-  const [expanded, setExpanded] = useState(false)
+  const [showCommits, setShowCommits] = useState(false)
+  const [showLog, setShowLog] = useState(false)
   const { available, update } = status
 
   if (update?.state === 'running') {
     return (
       <div className="release-banner" role="status">
         <LoaderCircle className="spin" aria-hidden="true" />
-        <span>Updating Commando{update.stage ? `: ${update.stage}` : '…'} Commando restarts when the build is ready.</span>
+        <span>{update.stage ? `Updating Commando: ${update.stage}.` : 'Updating Commando…'} It restarts when the build is ready.</span>
       </div>
     )
   }
 
-  if (update?.state === 'failed') {
+  const hidden = !available || dismissed === available.mainCommit
+  const dismiss = () => {
+    if (!available) return
+    try { localStorage.setItem(DISMISSED_KEY, available.mainCommit) } catch { /* hiding still works for this page */ }
+    setDismissed(available.mainCommit)
+  }
+  const dismissButton = (
+    <button type="button" className="release-banner-dismiss" aria-label="Hide until main changes again" title="Hide until main changes again" onClick={dismiss}>
+      <X aria-hidden="true" />
+    </button>
+  )
+
+  if (update?.state === 'failed' && !hidden) {
     const lastLine = update.logTail.split('\n').at(-1)
     return (
       <div className="release-banner failed" role="alert">
         <AlertTriangle aria-hidden="true" />
         <span>Update failed; this build is still running. {lastLine}</span>
-        <button type="button" className="release-banner-details" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+        <button type="button" className="release-banner-details" aria-expanded={showLog} onClick={() => setShowLog((open) => !open)}>
           Log <ChevronDown aria-hidden="true" />
         </button>
-        {available ? <button type="button" onClick={onUpdate}>Try again</button> : null}
-        {expanded ? <pre className="release-banner-log">{update.logTail}{'\n\n'}Full log: {update.logPath}</pre> : null}
+        <button type="button" onClick={onUpdate}>Try again</button>
+        {dismissButton}
+        {showLog ? <pre className="release-banner-log">{update.logTail}{'\n\n'}Full log: {update.logPath}</pre> : null}
       </div>
     )
   }
 
-  if (!available || dismissed === available.mainCommit) return null
+  if (hidden) return null
 
-  const dismiss = () => {
-    try { localStorage.setItem(DISMISSED_KEY, available.mainCommit) } catch { /* hiding still works for this page */ }
-    setDismissed(available.mainCommit)
-  }
   const more = available.count - available.commits.length
   return (
     <div className="release-banner" role="status">
@@ -64,14 +74,12 @@ export const ReleaseUpdateBanner = memo(function ReleaseUpdateBanner({ status, o
         {available.changesDependencies ? ' Dependencies changed: run npm install in the main checkout first.' : ''}
         {requestError ? ` ${requestError}` : ''}
       </span>
-      <button type="button" className="release-banner-details" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+      <button type="button" className="release-banner-details" aria-expanded={showCommits} onClick={() => setShowCommits((open) => !open)}>
         What's new <ChevronDown aria-hidden="true" />
       </button>
       <button type="button" className="release-banner-update" onClick={onUpdate}>Update</button>
-      <button type="button" className="release-banner-dismiss" aria-label="Hide until main changes again" title="Hide until main changes again" onClick={dismiss}>
-        <X aria-hidden="true" />
-      </button>
-      {expanded ? (
+      {dismissButton}
+      {showCommits ? (
         <ul className="release-banner-commits">
           {available.commits.map((commit) => <li key={commit.hash}><code>{commit.hash.slice(0, 8)}</code> {commit.subject}</li>)}
           {more > 0 ? <li>and {more} more</li> : null}
