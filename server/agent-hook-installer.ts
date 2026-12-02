@@ -6,6 +6,7 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { AGENT_HOOK_TOKEN_PATH_ENV, AgentHookTokenStore } from './agent-hook-token.js'
 import { generatedDeviceCli } from './device-lock-cli.js'
 import { pullRequestImpactsFor } from './pr-impact-hook.js'
+import { CRON_CLI_FILENAME } from './commander-tools.js'
 
 export const CLAUDE_HOOK_EVENTS = [
   'SessionStart',
@@ -67,7 +68,6 @@ const BOARD_CLI_FILENAME = 'commando-board.mjs'
 const SIM_CLI_FILENAME = 'commando-sim.mjs'
 const DEVICE_CLI_FILENAME = 'commando-device.mjs'
 const CHAT_CLI_FILENAME = 'commando-chat.mjs'
-const CRON_CLI_FILENAME = 'commando-cron.mjs'
 const AGENTS_CLI_FILENAME = 'commando-agents.mjs'
 const PR_MARKER_CLI_FILENAME = 'commando-pr-marker.mjs'
 
