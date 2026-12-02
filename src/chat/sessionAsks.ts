@@ -1,4 +1,4 @@
-import type { ChatItem } from '../../shared/agent-chat'
+import type { ChatItem, ChatState } from '../../shared/agent-chat'
 import type { SessionAsk, SessionBrief, TmuxPane } from '../../shared/protocol'
 
 const NO_ASKS: readonly SessionAsk[] = []
@@ -12,6 +12,12 @@ function findLast<T>(list: readonly T[], match: (item: T) => boolean): T | undef
 export function paneAsks(brief: SessionBrief | undefined, pane: Pick<TmuxPane, 'targetId'> | undefined): readonly SessionAsk[] {
   if (!brief?.asks?.length || (brief.targetId && pane && brief.targetId !== pane.targetId)) return NO_ASKS
   return brief.asks
+}
+
+/** Whether the chat takes an answer now: never while the host would drop it, as for the composer. */
+export function chatTakesAskAnswers(chat: Pick<ChatState, 'hostConnected' | 'session'>, connected: boolean): boolean {
+  return connected && chat.hostConnected && chat.session.status !== 'closed' && chat.session.status !== 'error'
+    && !(chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
 }
 
 /**

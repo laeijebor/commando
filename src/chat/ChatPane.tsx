@@ -42,7 +42,7 @@ import { conversationRecords } from './turnCards'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
-import { askAnchors, askMarkerCounts } from './sessionAsks'
+import { askAnchors, askMarkerCounts, chatTakesAskAnswers } from './sessionAsks'
 import { askAnswerText, askAnswersText } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
@@ -543,8 +543,7 @@ function ChatColumn({
   // Answers follow the composer's rules: none while the host would drop them, and while the
   // turn runs (or waits on a request) they queue like a typed message would.
   const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
-  const asksDisabled = !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
-    || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
+  const asksDisabled = !chatTakesAskAnswers(chat, connected)
   const answerAsks = (answers: readonly AskAnswer[]) => {
     const keys = answers.map(({ ask }) => ask.key)
     onSend(askAnswersText(answers), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
