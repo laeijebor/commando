@@ -311,6 +311,8 @@ export type ChatResumeSettings = {
   /** In plan mode, the mode Implement returns to. */
   prePlanPermissionMode?: string
   bypassAllowed?: boolean
+  /** Claude only: the profile to resume on, in place of the command's own. */
+  configDir?: string
 }
 
 function withChatSettings(flags: readonly string[], settings: ChatResumeSettings): string[] {
@@ -318,6 +320,10 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index]!
     const name = flag.includes('=') ? flag.slice(0, flag.indexOf('=')) : flag
+    if (settings.configDir && name === '--config-dir') {
+      if (!flag.includes('=')) index += 1
+      continue
+    }
     if (CHAT_BYPASS_FLAGS.has(name) || CHAT_SETTING_SWITCHES.has(name)) continue
     if (CHAT_SETTING_FLAGS.has(name)) {
       if (!flag.includes('=')) index += 1
@@ -327,6 +333,7 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   }
   return [
     ...kept,
+    ...(settings.configDir ? ['--config-dir', settings.configDir] : []),
     ...(settings.model ? ['--model', settings.model] : []),
     ...(settings.effort ? ['--effort', settings.effort] : []),
     ...(settings.fast ? ['--fast'] : []),

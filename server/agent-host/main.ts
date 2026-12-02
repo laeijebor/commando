@@ -16,7 +16,7 @@ import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
 import { claudeCodeSwitchCommand as providerSwitchCommand, type AgentSessionSpec } from './session.js'
 import { AsideStore } from './asides.js'
-import { claudeConfigDirOf, prepareClaudeMove, type ClaudeConversationMove } from './claude-profile-move.js'
+import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove, type ClaudeConversationMove } from './claude-profile-move.js'
 
 export { claudeCodeFlags } from './session.js'
 
@@ -462,7 +462,7 @@ async function main(): Promise<void> {
     const from = claudeConfigDirOf(settings.configDir)
     let move: ClaudeConversationMove
     try {
-      const asides = (await new AsideStore().load(sessionId).catch(() => [])).flatMap((record) => record.sessionId ? [record.sessionId] : [])
+      const asides = movingAsideIds(await new AsideStore().load(sessionId).catch(() => []))
       move = await prepareClaudeMove(from, to, [sessionId, ...asides])
     } catch (error) {
       return refuse(`Couldn't switch to ${label}: ${error instanceof Error ? error.message : String(error)}`)

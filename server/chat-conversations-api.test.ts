@@ -51,7 +51,7 @@ function openAgentSessions(registry: AgentStatusRegistry, panes: Pick<TmuxPane, 
   }).provider) ?? [])
 }
 
-function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; chatStates?: Pick<ChatState, 'paneId' | 'session' | 'asides'>[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void> } = {}) {
+function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; chatStates?: Pick<ChatState, 'paneId' | 'session' | 'asides'>[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>; claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined> } = {}) {
   const conversation: ChatConversation = { provider: 'codex', sessionId: ID, cwd: folder, title: 'Old', updatedAt: 1, ...options.conversation }
   const chats = options.chats ?? options.chatStates?.map((state) => state.session) ?? [chat()]
   const creator = {
@@ -76,6 +76,7 @@ function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: 
     beforePaneCreated: vi.fn(async () => {}),
     refreshSnapshot: vi.fn(async () => {}),
     ...(options.restoreWorktree ? { restoreWorktree: options.restoreWorktree } : {}),
+    claudeConversationDir: options.claudeConversationDir ?? (async () => undefined),
   })
   const resume = async (input: Record<string, unknown>) => {
     const { fake, result } = response()
@@ -110,6 +111,26 @@ describe('ChatConversationsApi', () => {
     expect(command).toContain('COMMANDO_PORT=4999')
     expect(command).not.toContain('read-only')
     await expect(api.promoteAside(main, ID)).rejects.toThrow('already being opened')
+  })
+  it('reopens a promoted aside on the profile holding it after Main moved to another', async () => {
+    const { api, creator } = setup({ claudeConversationDir: async () => '/home/me/.claudew' })
+    const main = chat({ configDir: '/home/me/.claudep', resumeCommand: '/repo/bin/commando-agent claude --config-dir /home/me/.claudep --effort high --permission-mode default --resume aaaaaaaa-0000', effort: 'high' })
+    expect(await api.promoteAside(main, ID)).toEqual({ paneId: '%9' })
+    const command = String((vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toContain('--config-dir /home/me/.claudew')
+    expect(command).not.toContain('.claudep')
+    expect(command).toContain('--effort high')
+
+    const other = setup({ claudeConversationDir: async () => '/home/me/.claudep' })
+    await other.api.promoteAside(chat({ configDir: '/home/me/.claudew' }), ID)
+    expect(other.creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ resume: ID, configDir: '/home/me/.claudep' }) }))
+  })
+  it("keeps Main's resume command for an aside still in Main's default profile", async () => {
+    const { api, creator } = setup({ claudeConversationDir: async (_id, first) => first })
+    await api.promoteAside(chat({ resumeCommand: '/repo/bin/commando-agent claude --effort high --permission-mode default --resume aaaaaaaa-0000', effort: 'high' }), ID)
+    const command = String((vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toContain(`--resume ${ID}`)
+    expect(command).not.toContain('--config-dir')
   })
   it('releases a failed promotion reservation so Open as chat can retry', async () => {
     const { api, creator } = setup()
