@@ -22,7 +22,7 @@ function updateIcon(kind: SessionBriefUpdateKind): ReactNode {
   }
 }
 
-type ChipContext = {
+export type RecapChipContext = {
   prList?: PanePrList | null
   /** The newest turn that touched each PR, so only it says "merged". */
   lastTouch: Map<string, string>
@@ -31,7 +31,7 @@ type ChipContext = {
   onOpenScreenshot: OpenPaneScreenshot
 }
 
-function Chips({ turn, context }: { turn: RecapTurn; context: ChipContext }) {
+function Chips({ turn, context }: { turn: RecapTurn; context: RecapChipContext }) {
   const merged = (pr: TurnRecordPr) => {
     const key = `${pr.repo.toLowerCase()}#${pr.number}`
     const known = [...context.prList?.pullRequests ?? [], ...context.prList?.impacted ?? []]
@@ -41,7 +41,7 @@ function Chips({ turn, context }: { turn: RecapTurn; context: ChipContext }) {
   return <TurnChips record={turn.record} liveChecks={turn.liveChecks} merged={merged} onOpenPr={context.onOpenPr} folders={context.folders} onOpenScreenshot={context.onOpenScreenshot} />
 }
 
-function UpdateRow({ update, context, className = '' }: { update: SessionBriefUpdate; context: ChipContext; className?: string }) {
+function UpdateRow({ update, context, className = '' }: { update: SessionBriefUpdate; context: RecapChipContext; className?: string }) {
   const folder = update.screenshotFolderId ? context.folders.find((candidate) => candidate.id === update.screenshotFolderId) : undefined
   const content = <>
     <span className="turn-recap-update-icon">{update.author === 'user' ? <MessageSquareText aria-hidden="true" /> : updateIcon(update.kind)}</span>
@@ -60,7 +60,8 @@ function UpdateRow({ update, context, className = '' }: { update: SessionBriefUp
   )
 }
 
-function TurnRow({ turn, showEvents, context }: { turn: RecapTurn; showEvents: boolean; context: ChipContext }) {
+/** One turn in the Recap's format; the Today digest lists a session's turns with it too. */
+export function TurnRow({ turn, showEvents, context }: { turn: RecapTurn; showEvents: boolean; context: RecapChipContext }) {
   // With events shown, the turn's rows read as one newest-first sequence.
   const rows = showEvents ? [...turn.notes, ...turn.events].sort((left, right) => right.createdAt - left.createdAt) : turn.notes
   const label = turn.status === 'running' ? 'Working' : turn.status === 'waiting' ? 'Waiting on you' : turn.status === 'stalled' ? 'Stopped' : 'Done'
@@ -105,13 +106,7 @@ export function TurnRecap({
   const [expanded, setExpanded] = useState(false)
   const items = useMemo(() => buildRecap({ records: turns, updates, state, headline, openAsks: new Set(openAskKeys), ended }),
     [turns, updates, state, headline, openAskKeys.join('\n'), ended])
-  const lastTouch = useMemo(() => {
-    const touched = new Map<string, string>()
-    for (const record of [...turns].sort((left, right) => left.endedAt - right.endedAt)) {
-      for (const pr of record.prs ?? []) touched.set(`${pr.repo.toLowerCase()}#${pr.number}`, record.turnKey)
-    }
-    return touched
-  }, [turns])
+  const lastTouch = useMemo(() => recapLastTouch(turns), [turns])
   if (!items.length) return null
   const turnCount = items.filter((item) => item.kind === 'turn').length
   // Cut after the fifth turn; loose rows older than it fold away with the earlier turns.
@@ -125,7 +120,7 @@ export function TurnRecap({
     if (days.at(-1)?.label === label) days.at(-1)!.items.push(item)
     else days.push({ label, items: [item] })
   }
-  const context: ChipContext = { prList, lastTouch, folders, onOpenPr, onOpenScreenshot }
+  const context: RecapChipContext = { prList, lastTouch, folders, onOpenPr, onOpenScreenshot }
   return (
     <section className="turn-recap" aria-label={`Recap for ${paneLabel}`}>
       <header>
@@ -150,6 +145,15 @@ export function TurnRecap({
       ) : null}
     </section>
   )
+}
+
+/** The newest turn that touched each PR, so only it says "merged". */
+export function recapLastTouch(turns: readonly TurnRecord[]): Map<string, string> {
+  const touched = new Map<string, string>()
+  for (const record of [...turns].sort((left, right) => left.endedAt - right.endedAt)) {
+    for (const pr of record.prs ?? []) touched.set(`${pr.repo.toLowerCase()}#${pr.number}`, record.turnKey)
+  }
+  return touched
 }
 
 function itemKey(item: RecapItem): string {
