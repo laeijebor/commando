@@ -1130,7 +1130,8 @@ export function ChatComposer({
             ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
             <ProfilePicker
               session={session}
-              disabled={newAside || disabled || session.status === 'starting'}
+              // A stopped chat (its login failed, say) is the one to move, so only the host and other switches matter.
+              disabled={newAside || openingAside || !hostConnected || switching || session.status === 'starting'}
               {...(services?.claudeProfiles && !newAside ? { loadProfiles: services.claudeProfiles } : {})}
               onConfigure={onConfigure}
             />
