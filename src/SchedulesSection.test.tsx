@@ -61,6 +61,14 @@ describe('SchedulesSection', () => {
     })))
     expect(refresh).toHaveBeenCalled()
   })
+
+  it('closes the dialog on Escape', () => {
+    render(<SchedulesSection api={api()} data={{ schedules: [], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
+      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()} loadClaudeProfiles={async () => []} />)
+    fireEvent.click(screen.getByRole('button', { name: '+ New schedule' }))
+    fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
 })
 
 describe('schedule wording', () => {
