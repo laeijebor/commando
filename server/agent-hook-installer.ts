@@ -1490,9 +1490,10 @@ import { readFile } from 'node:fs/promises'
 const tokenPath = ${JSON.stringify(tokenPath)}
 
 try {
-  if (process.env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
-  const paneId = process.env.TMUX_PANE
-  if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
+  // An aside's PRs belong to the chat it hangs off, so it asks for that pane's marker.
+  const aside = Boolean(process.env.COMMANDO_ASIDE)
+  const paneId = aside ? process.env.COMMANDO_ASIDE_PANE : process.env.TMUX_PANE
+  if (!/^%\\d+$/.test(paneId ?? '')) throw new Error(aside ? 'This aside does not know its main pane; reopen it to link PRs' : 'TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('COMMANDO_PORT is invalid')
   const token = (await readFile(tokenPath, 'utf8')).trim()
