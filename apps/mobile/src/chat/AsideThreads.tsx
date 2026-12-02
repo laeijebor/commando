@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { useShallow } from 'zustand/react/shallow'
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context'
-import { asideKey, asideReportText, hostTakesAsides, type AsideReport, type ChatAsideAction, type ChatAsideRecord, type ChatImageRef, type ChatState } from '@commando/agent-chat'
+import { asideKey, asideReportText, hostTakesAsides, takesReadOnlyAsides, type AsideReport, type ChatAsideAction, type ChatAsideRecord, type ChatImageRef, type ChatState } from '@commando/agent-chat'
 import { pendingRequests } from '@commando/chat-timeline'
 import type { DaemonClient } from '../daemon/client'
 import type { ConnectionPhase } from '../daemon/state'
@@ -103,8 +103,8 @@ export function AsideTabs({ main, chats, selected, onSelect, onAction, disabled 
   </View>
 }
 
-function AsideBanner({ aside, disabled, reportDisabled, onAction, onReport }: {
-  aside: ChatAsideRecord; disabled: boolean; reportDisabled: boolean; onAction: (action: ChatAsideAction) => Promise<boolean>; onReport: () => void
+function AsideBanner({ aside, disabled, reportDisabled, readOnlyAllowed, onAction, onReport }: {
+  aside: ChatAsideRecord; disabled: boolean; reportDisabled: boolean; readOnlyAllowed: boolean; onAction: (action: ChatAsideAction) => Promise<boolean>; onReport: () => void
 }) {
   const theme = useTheme()
   const [actions, setActions] = useState(false)
@@ -117,7 +117,8 @@ function AsideBanner({ aside, disabled, reportDisabled, onAction, onReport }: {
     <Text style={{ color: theme.cyan, flex: 1 }}>Aside · forked from Main {age} · {mode}</Text>
     <Button label="Aside actions" onPress={() => setActions(true)} />
     {actions ? <AsideSheet title="Aside actions" onClose={() => setActions(false)}>
-      <Button label={aside.mode === 'read-only' ? 'Allow edits' : 'Make read-only'} disabled={disabled} onPress={() => act({ action: 'mode', asideId: aside.id, mode: aside.mode === 'read-only' ? 'inherit' : 'read-only' })} />
+      {/* Cursor cloud chats have no read-only asides. */}
+      {aside.mode === 'read-only' || readOnlyAllowed ? <Button label={aside.mode === 'read-only' ? 'Allow edits' : 'Make read-only'} disabled={disabled} onPress={() => act({ action: 'mode', asideId: aside.id, mode: aside.mode === 'read-only' ? 'inherit' : 'read-only' })} /> : null}
       <Button label="Refork" disabled={disabled} onPress={() => {
         setActions(false)
         Alert.alert('Refork aside?', "Replaces this aside's conversation with a fresh fork of Main's latest finished turn.", [
@@ -279,7 +280,7 @@ export function AsideThreads({ host, main, client, phase, renderThread }: {
   return <View style={styles.root}>
     {available && (main.asides?.some(isSavedAside) || main.asidesError || selected || busy) ? <AsideTabs main={main} chats={chats} selected={selected} onSelect={setSelection} onAction={request} disabled={disabled} /> : null}
     {error ? <View accessibilityRole="alert" style={styles.section}><Text style={{ color: theme.red }}>{error}</Text><Button label="Dismiss aside error" onPress={() => setError(undefined)} /></View> : null}
-    {record ? <AsideBanner aside={record} disabled={disabled} reportDisabled={!chat?.hostConnected || chat.session.status !== 'idle' || Boolean(report)} onAction={request} onReport={startReport} /> : null}
+    {record ? <AsideBanner aside={record} disabled={disabled} readOnlyAllowed={takesReadOnlyAsides(main.session)} reportDisabled={!chat?.hostConnected || chat.session.status !== 'idle' || Boolean(report)} onAction={request} onReport={startReport} /> : null}
     <ThreadSlot active={!selected}>
       {renderThread(main, { active: !selected, onStartAside: open, onOpenReport, reportDraft: draft, onReportDraftTaken: () => setDraft(undefined) })}
     </ThreadSlot>

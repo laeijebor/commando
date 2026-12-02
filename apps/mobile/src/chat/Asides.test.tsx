@@ -266,6 +266,15 @@ it('requires Alert confirmation for refork, and changes permissions through Main
   act(() => buttons.find((button) => button.text === 'Refork')!.onPress!())
   expect(client.last('chat_aside')).toMatchObject({ action: { action: 'refork', asideId: OPEN.id } })
 })
+it('offers no Make read-only in a Cursor cloud chat', () => {
+  const cloud = { provider: 'cursor' as const, repoUrl: 'https://github.com/acme/app' }
+  const main = mainChat()
+  setup({ ...main, asides: [{ ...OPEN, mode: 'inherit' }, CLOSED], session: { ...main.session, provider: 'cursor', cloud } })
+  selectAside()
+  fireEvent.press(screen.getByLabelText('Aside actions'))
+  expect(screen.getByLabelText('Refork')).toBeTruthy()
+  expect(screen.queryByLabelText('Make read-only')).toBeNull()
+})
 it('drafts the web prompt, accepts edits, queues the report for Main and closes by default', async () => {
   const { client, emit } = setup()
   await report()

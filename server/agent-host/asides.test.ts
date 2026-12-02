@@ -173,6 +173,20 @@ describe('chat asides', () => {
     expect(main.session.send).not.toHaveBeenCalled()
     expect(await store.load('main-session')).toEqual(manager.list())
   })
+  it('refuses read-only asides in a Cursor cloud chat without touching an open aside', async () => {
+    const { manager, main, factory, created, store } = await setup('cursor')
+    delete main.session.forkPoint
+    main.set({ cloud: { provider: 'cursor', repoUrl: 'https://github.com/acme/app' } })
+    const refused = { ok: false, error: "Cursor cloud chats can't run read-only asides" }
+    expect(await manager.act({ action: 'open', text: 'Quick?', ephemeral: true })).toEqual(refused)
+    expect(await manager.act({ action: 'open', text: 'Look only', mode: 'read-only' })).toEqual(refused)
+    expect(factory).not.toHaveBeenCalled()
+    expect(manager.list()).toEqual([])
+    const { asideId } = await manager.act({ action: 'open', text: 'Ordinary' })
+    expect(await manager.act({ action: 'mode', asideId: asideId!, mode: 'read-only' })).toEqual(refused)
+    expect(created[0]!.session.close).not.toHaveBeenCalled()
+    expect((await store.load('main-session'))[0]).toMatchObject({ status: 'open', mode: 'inherit' })
+  })
   it('still opens a read-only aside on request, in the default permission mode', async () => {
     const { manager, factory } = await setup()
     await manager.act({ action: 'open', text: 'Look only', mode: 'read-only' })

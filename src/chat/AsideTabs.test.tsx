@@ -69,6 +69,20 @@ describe('aside threads', () => {
     expect(screen.getByRole('region', { name: 'Quick aside' })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /Why flaky/ })).toBeNull()
   })
+  it('offers no quick answers or Make read-only in a Cursor cloud chat', () => {
+    const cloud: ChatState = { ...main, asides: [{ ...record, mode: 'inherit', readOnlyEnforced: false }], session: { ...main.session, provider: 'cursor', cloud: { provider: 'cursor', repoUrl: 'https://github.com/acme/app' } } }
+    const { request, mainHandlers } = setup(cloud, record.id)
+    expect(screen.getByRole('button', { name: 'Open as chat' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Make read-only' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /Main/ }))
+    const composer = screen.getAllByRole('textbox').find((box) => box.hasAttribute('data-chat-composer'))!
+    fireEvent.change(composer, { target: { value: '/bt', selectionStart: 3 } })
+    expect(screen.queryByRole('option', { name: /Quick answer, no tools/ })).toBeNull()
+    fireEvent.keyDown(composer, { key: '/', metaKey: true, ctrlKey: true })
+    expect(screen.queryByRole('region', { name: 'Quick aside' })).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+    expect(mainHandlers.onSend).not.toHaveBeenCalled()
+  })
   it.each(['MacIntel', 'Linux'])('opens a quick question with the %s shortcut and dismisses with Esc', async (platform) => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
     const { request } = setup({ ...main, asides: [] })
@@ -378,6 +392,12 @@ describe('aside threads', () => {
     expect(toggle).toHaveAttribute('title', mode === 'read-only' ? "Lets this aside use Main's permissions, including edits" : 'Blocks edit tools in this aside')
     fireEvent.click(toggle)
     expect(onAction).toHaveBeenCalledWith({ action: 'mode', asideId: record.id, mode: next })
+  })
+  it('keeps Allow edits for a read-only aside even where read-only asides are not offered', () => {
+    const { rerender } = render(<AsideBanner aside={{ ...record, mode: 'inherit' }} disabled={false} onAction={vi.fn()} readOnlyAllowed={false} />)
+    expect(screen.queryByRole('button', { name: 'Make read-only' })).toBeNull()
+    rerender(<AsideBanner aside={record} disabled={false} onAction={vi.fn()} readOnlyAllowed={false} />)
+    expect(screen.getByRole('button', { name: 'Allow edits' })).toBeInTheDocument()
   })
 
   it('uses the aside subagent services and lets Esc leave its subagent before returning to Main', async () => {
