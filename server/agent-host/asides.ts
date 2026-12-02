@@ -101,6 +101,14 @@ export class ChatAsides {
     this.stopped = true
     this.closeSessions()
   }
+  /** Stops, and resolves once every aside's provider has ended (or after the timeout). */
+  async stopAndWait(timeoutMs = 10_000): Promise<void> {
+    const ended = [...this.sessions.values()].map((session) => new Promise<void>((resolve) => session.on('closed', resolve)))
+    this.stop()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([Promise.all(ended), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs) })])
+    clearTimeout(timer)
+  }
   private closeSessions(): void {
     for (const [id, session] of this.sessions) {
       this.sessions.delete(id)

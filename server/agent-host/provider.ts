@@ -63,6 +63,8 @@ export interface ChatProviderSession {
   setResumeCommand(command: string): void
   /** A reading of the login's plan limits the daemon made; absent where the provider reads its own. */
   applyPlanUsage?(usage: ChatPlanUsage): void
+  /** Withdraws a waiting profile switch the host couldn't carry out, saying why. Claude chats only. */
+  cancelProfileSwitch?(notice: string): void
   /** Shows a host-level problem (a failed restart, say) in the chat as well as the pane. */
   hostNotice?(level: 'info' | 'error', text: string): void
   snapshot(): { session: ChatSessionInfo; items: ChatItem[] }

@@ -177,6 +177,11 @@ export class AgentHost {
     return this.link.connected
   }
 
+  /** Ends the chat's asides and waits for their providers to exit; they reopen when the chat restarts. */
+  async closeAsides(paneId: string): Promise<void> {
+    await this.asides.get(paneId)?.stopAndWait()
+  }
+
   asidesBusy(paneId: string): boolean {
     return this.asides.get(paneId)?.busy ?? false
   }

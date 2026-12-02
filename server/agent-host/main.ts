@@ -15,6 +15,8 @@ import { AgentHost } from './host.js'
 import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
 import { claudeCodeSwitchCommand as providerSwitchCommand, type AgentSessionSpec } from './session.js'
+import { AsideStore } from './asides.js'
+import { claudeConfigDirOf, prepareClaudeMove, type ClaudeConversationMove } from './claude-profile-move.js'
 
 export { claudeCodeFlags } from './session.js'
 
@@ -313,6 +315,8 @@ async function main(): Promise<void> {
   }
   // Picker changes update these, so restarts and resumes carry them.
   let settings = parsed
+  /** The profile the chat asked to move to, once idle. */
+  let profileTarget: string | undefined
   const write = (line: string) => process.stdout.write(`${line}\n`)
   const hostBuild = await agentHostBuild().catch((error: unknown) => {
     write(dim(`Couldn't fingerprint this host (${error instanceof Error ? error.message : String(error)}); Commando won't offer to restart it after an update.`))
@@ -379,6 +383,7 @@ async function main(): Promise<void> {
       process.stdout.write(terminalTitle(next))
     }
     settings = withSessionSettings(parsed, info)
+    profileTarget = info.profileSwitch
     if (launcher) {
       const nextResume = chatResumeCommand(launcher, settings)
       if (parsed.provider === 'cursor') process.env.COMMANDO_CHAT_RESUME = nextResume
@@ -404,22 +409,78 @@ async function main(): Promise<void> {
     restarting = false
     respawning = false
   }
-  const restartNow = async () => {
-    if (respawning) return
-    const sessionId = session.snapshot().session.sessionId
-    if (!launcher) return restartFailed('Restart needs the commando-agent launcher; quit and start it again instead.')
-    respawning = true
-    // tmux replaces this process with a fresh host in the same pane (same pane id
-    // and Commando target), continuing the same conversation. Nothing is closed
-    // first: on success -k ends this process, on failure this host keeps going.
-    const command = ['exec', launcher, settings.provider, ...sessionFlags(settings), ...(sessionId ? ['--resume', sessionId] : [])]
+  /** tmux replaces this process with a fresh host on these settings, in the same pane. */
+  const respawn = (next: HostArgs, sessionId: string | undefined, done: (error: Error | null) => void) => {
+    const command = ['exec', launcher!, next.provider, ...sessionFlags(next), ...(sessionId ? ['--resume', sessionId] : [])]
       .map((word, index) => index === 0 ? word : shellQuote(word)).join(' ')
     // The tmux server's environment can differ from this host's (a dev daemon on
     // another port or Codex account), so carry the daemon and provider settings.
-    const env = restartEnv(settings.provider, process.env)
+    const env = restartEnv(next.provider, process.env)
+    execFile('tmux', ['respawn-pane', '-k', ...env, '-t', paneId, '-c', process.cwd(), command], done)
+  }
+  const restartNow = async () => {
+    if (respawning) return
+    const { sessionId, profileSwitch } = session.snapshot().session
+    if (!launcher) {
+      if (profileSwitch) session.cancelProfileSwitch?.("Switching profiles needs the commando-agent launcher; quit and resume this chat on the other profile instead.")
+      return restartFailed('Restart needs the commando-agent launcher; quit and start it again instead.')
+    }
+    respawning = true
+    if (profileSwitch) return switchProfile(profileSwitch, sessionId)
+    // Same conversation: nothing is closed first. On success -k ends this
+    // process; on failure this host keeps going.
     write(dim('Restarting to update…'))
-    execFile('tmux', ['respawn-pane', '-k', ...env, '-t', paneId, '-c', process.cwd(), command], (error) => {
+    respawn(settings, sessionId, (error) => {
       if (error) restartFailed(`Restart failed: ${error.message}. The chat keeps running; quit and start commando-agent again to restart it.`)
+    })
+  }
+  /**
+   * Moves the conversation (and its asides) into another Claude profile's
+   * folder and restarts on it. Claude stops first: even idle, it can still
+   * write to the transcript (a title, say).
+   */
+  const switchProfile = async (to: string, sessionId: string | undefined) => {
+    const next: HostArgs = { ...settings, configDir: to }
+    const label = to.replace(homedir(), '~')
+    const refuse = (message: string) => {
+      respawning = false
+      restarting = false
+      write(color(31, message))
+      session.cancelProfileSwitch?.(message)
+    }
+    if (!sessionId) {
+      // Nothing written yet, so there is nothing to move.
+      write(dim(`Switching to ${label}…`))
+      return respawn(next, undefined, (error) => { if (error) refuse(`Couldn't switch to ${label}: ${error.message}`) })
+    }
+    const from = claudeConfigDirOf(settings.configDir)
+    let move: ClaudeConversationMove
+    try {
+      const asides = (await new AsideStore().load(sessionId).catch(() => [])).flatMap((record) => record.sessionId ? [record.sessionId] : [])
+      move = await prepareClaudeMove(from, to, [sessionId, ...asides])
+    } catch (error) {
+      return refuse(`Couldn't switch to ${label}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    write(dim(`Switching to ${label}…`))
+    switching = true
+    const ended = new Promise<void>((resolve) => session.on('closed', () => resolve()))
+    await host.closeAsides(paneId)
+    session.close()
+    await Promise.race([ended, new Promise<void>((resolve) => setTimeout(resolve, 10_000))])
+    let undo: (() => Promise<void>) | undefined
+    try {
+      undo = await move.run()
+    } catch (error) {
+      // Nothing moved; come back on this profile.
+      write(color(31, `Couldn't move the conversation to ${label}: ${error instanceof Error ? error.message : String(error)}. Restarting on ${from.replace(homedir(), '~')}.`))
+      return respawn(settings, sessionId, (failed) => { if (failed) write(color(31, `Restart failed: ${failed.message}. Quit and start commando-agent again with --resume ${sessionId}.`)) })
+    }
+    respawn(next, sessionId, (error) => {
+      if (!error) return
+      void undo?.().then(
+        () => write(color(31, `Couldn't start on ${label}: ${error.message}. The conversation is back where it was; quit and start commando-agent again with --resume ${sessionId}.`)),
+        (failed: unknown) => write(color(31, `Couldn't start on ${label}: ${error.message}, nor move the conversation back (${failed instanceof Error ? failed.message : String(failed)}). Resume it from ${label} with --resume ${sessionId}.`)),
+      )
     })
   }
   /** The daemon keeps the queue before the provider hands its conversation to its TUI. */
@@ -467,7 +528,9 @@ async function main(): Promise<void> {
   }
   const checkRestart = () => {
     // Busy includes pending answers and queued sends, as well as active turns.
-    if (restarting && !session.busy && !host.asidesBusy(paneId)) void restartNow()
+    // A profile switch waits the same way, and is off again if the chat withdraws it.
+    const wanted = restarting || Boolean(profileTarget)
+    if (wanted && !session.busy && !host.asidesBusy(paneId)) void restartNow()
   }
   session.on('session', () => checkRestart())
   session.on('restart', () => requestRestart())
