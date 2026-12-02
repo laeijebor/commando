@@ -63,6 +63,7 @@ describe('ReleaseUpdates', () => {
         { hash: head, subject: 'chore: bump deps' },
         { hash: git('rev-parse', 'HEAD~1'), subject: 'feat: second' },
       ],
+      rebuildsApp: false,
       changesDependencies: true,
     })
     expect(statuses).toHaveLength(1)
@@ -80,6 +81,9 @@ describe('ReleaseUpdates', () => {
     expect(statuses).toHaveLength(2)
     expect(statuses[1]?.available?.count).toBe(2)
     expect(statuses[1]?.available?.changesDependencies).toBe(false)
+    commit('apps/desktop/Sources/App.swift', 'feat(desktop): fourth')
+    await release.check()
+    expect(statuses[2]?.available?.rebuildsApp).toBe(true)
   })
 
   it('offers nothing when main is behind the build', async () => {
