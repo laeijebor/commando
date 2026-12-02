@@ -319,7 +319,7 @@ export class ChatAsides {
           let id: string
           do { id = randomBytes(4).toString('hex') } while (this.records.some((record) => record.id === id))
           const record: ChatAsideRecord = {
-            id, title: action.text.trim().split('\n')[0]?.slice(0, 60) || 'Aside', mode: action.ephemeral ? 'read-only' : action.mode ?? 'read-only',
+            id, title: action.text.trim().split('\n')[0]?.slice(0, 60) || 'Aside', mode: action.ephemeral ? 'read-only' : action.mode ?? 'inherit',
             method: provider === 'cursor' || provider === 'muse' ? 'brief' : 'fork',
             readOnlyEnforced: provider !== 'cursor',
             forkedFrom: point, status: 'open', createdAt: Date.now(), ...(action.ephemeral ? { ephemeral: true } : {}),
