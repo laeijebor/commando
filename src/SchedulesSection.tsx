@@ -182,8 +182,10 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to save') } finally { setSaving(false) }
   }
 
-  return <div className="cloud-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel() }}>
-    <form className="cloud-dialog cloud-form cloud-tasks schedule-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} onSubmit={(event) => void submit(event)}>
+  return <div className="cloud-dialog-backdrop" role="presentation" data-native-terminal-occluder=""
+    onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel() }}
+    onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onCancel() } }}>
+    <form className="cloud-dialog cloud-form cloud-tasks schedule-dialog" data-native-terminal-occluder="" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} onSubmit={(event) => void submit(event)}>
       <h2 id={`${id}-title`}>{schedule ? 'Edit schedule' : 'New schedule'}</h2>
       <label>Name<input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="Daily brief" autoFocus /></label>
       <fieldset className="schedule-when">
