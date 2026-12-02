@@ -1,4 +1,5 @@
 import { MAX_CHAT_ITEMS, type ChatAsideInfo, type ChatItem } from '../../shared/agent-chat.js'
+import { asideCardText } from './aside-brief.js'
 
 /** Presentation only: provider transcripts and prompts retain all inherited context. */
 export class AsideTimeline {
@@ -22,8 +23,9 @@ export class AsideTimeline {
     if (!this.aside) return []
     const text = this.aside.method === 'brief' ? 'Started from a summary of Main'
       : `Forked from Main${this.hiddenMessages === undefined ? '' : ` · ${this.hiddenMessages} earlier messages hidden`}`
-    return [{ id: `aside:${this.aside.id}:origin`, turnId: 'aside-origin', kind: 'notice', level: 'info', status: 'completed',
-      text, createdAt: this.aside.createdAt, updatedAt: this.aside.createdAt }]
+    const { id, createdAt, mode, readOnlyEnforced, ephemeral } = this.aside
+    const notice = (suffix: string, text: string): ChatItem => ({ id: `aside:${id}:${suffix}`, turnId: 'aside-origin', kind: 'notice', level: 'info', status: 'completed', text, createdAt, updatedAt: createdAt })
+    return [notice('origin', text), ...(ephemeral ? [] : [notice('card', asideCardText(mode, readOnlyEnforced))])]
   }
 
   private present(items: ChatItem[]): ChatItem[] {
@@ -41,7 +43,7 @@ export class AsideTimeline {
 
   updates(items: ChatItem[], replace = false): ChatItem[] {
     const notice = this.notice()
-    const text = notice[0]?.kind === 'notice' ? notice[0].text : undefined
+    const text = notice.length ? notice.map((item) => item.kind === 'notice' ? item.text : '').join('\n') : undefined
     const include = replace || text !== this.publishedNotice
     this.publishedNotice = text
     return [...(include ? notice : []), ...this.present(items)]

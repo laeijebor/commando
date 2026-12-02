@@ -1121,9 +1121,13 @@ export function ChatComposer({
               open={modelMenuOpen}
               onOpenChange={setModelMenuOpen}
             />
-            {newAside || session.aside?.mode === 'read-only' ? (
+            {newAside ? (
+              <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title="The aside uses Main's permission mode; switch it to read-only from its tab">
+                Main’s permissions
+              </span>
+            ) : session.aside?.mode === 'read-only' ? (
               <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground">
-                {session.aside?.mode === 'read-only' && session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
+                {session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
               </span>
             ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
             {profile ? <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title={session.configDir}>{profile}</span> : null}

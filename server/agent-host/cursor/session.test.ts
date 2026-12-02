@@ -8,7 +8,9 @@ import type { AgentSessionSpec } from '../session.js'
 import { CURSOR_SETTING_SOURCES, CursorChatSession, cursorImageMime, cursorModels, cursorModelSelection, cursorPermissions, isCursorAuthError } from './session.js'
 import type { CursorMcpCli, CursorMcpLoginProcess } from './mcp.js'
 import type { CursorAgent, CursorHistory, CursorRun, CursorSdk } from './sdk.js'
-import { asideBrief, asideInstructions } from '../aside-brief.js'
+import { asideBrief, asideInstructions, asideCardText } from '../aside-brief.js'
+
+const CARD = asideCardText('read-only', false)
 
 const models: ModelListItem[] = [
   { id: 'auto', displayName: 'Auto', description: 'Automatic' },
@@ -40,7 +42,7 @@ describe('Cursor brief aside timeline', () => {
     const sent = first.sdk.sends[0].message.text
     expect(sent).toBe(`${asideInstructions(aside.mode)}\n\n${prompt}`)
     expect(first.session.snapshot().items).toMatchObject([
-      { kind: 'notice', level: 'info', text: 'Started from a summary of Main' }, { kind: 'user_message', text: question },
+      { kind: 'notice', level: 'info', text: 'Started from a summary of Main' }, { kind: 'notice', text: CARD }, { kind: 'user_message', text: question },
     ])
     first.sdk.runs[0].finish()
     await tick()
@@ -54,7 +56,7 @@ describe('Cursor brief aside timeline', () => {
     const emitted = new Map<string, unknown>()
     session.on('items', (items) => items.forEach((item) => emitted.set(item.id, item)))
     await session.start()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Started from a summary of Main', question, 'Side answer', 'Follow-up\n---\nKeep this'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Started from a summary of Main', CARD, question, 'Side answer', 'Follow-up\n---\nKeep this'])
     expect([...emitted.values()]).toEqual(session.snapshot().items)
     await expect(sdk.history.mock.results[0].value).resolves.toMatchObject({ turns: [{ turn: { userMessage: { text: sent } } }, {}] })
     session.close()

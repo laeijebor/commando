@@ -10,6 +10,9 @@ import { DEEPSEEK_MODEL, DEEPSEEK_MODELS } from './deepseek.js'
 import { AgentSession, PLAN_CAPTURED_MESSAGE, type SessionStore } from './session.js'
 import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
+import { asideCardText } from './aside-brief.js'
+
+const CARD = asideCardText('read-only', true)
 
 /** A stand-in for the SDK query: records prompts and lets the test push messages. */
 function fakeQuery() {
@@ -1706,7 +1709,9 @@ describe('Claude aside forks', () => {
     expect(kept.fake.options.systemPrompt).toMatchObject({ append: expect.stringContaining('Do not modify files') })
     expect(kept.fake.options.systemPrompt).not.toMatchObject({ append: expect.stringContaining('Do not use tools unless strictly necessary') })
     expect(kept.fake.options.onElicitation).toBeUndefined()
-    expect(kept.session.snapshot().items).toEqual(quick.session.snapshot().items)
+    // Keeping a quick answer adds the aside card under the origin notice.
+    expect(kept.session.snapshot().items[1]).toMatchObject({ id: 'aside:abcd1234:card', text: CARD })
+    expect(kept.session.snapshot().items.filter((item) => item.id !== 'aside:abcd1234:card')).toEqual(quick.session.snapshot().items)
     expect(kept.session.snapshot().items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'assistant_message', text: 'Side answer' })]))
     const permission = kept.fake.canUseTool('AskUserQuestion', { questions: [{ question: 'Which?', options: [] }] }, signalOptions('kept-question'))
     expect(kept.session.snapshot().items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'request', requestId: 'kept-question', requestKind: 'question', status: 'running' })]))
@@ -1717,10 +1722,10 @@ describe('Claude aside forks', () => {
   it('starts a fresh fork with one origin notice and only its own live messages', async () => {
     const { session, fake, items } = started({ aside, fork: aside.forkedFrom }, { messages: async () => [...inherited, ...own], title: async () => undefined })
     await tick()
-    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main · 2 earlier messages hidden' }])
+    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main · 2 earlier messages hidden' }, { kind: 'notice', text: CARD }])
     session.send('Side question')
     await tick()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 2 earlier messages hidden', 'Side question'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 2 earlier messages hidden', CARD, 'Side question'])
     expect([...items.values()]).toEqual(session.snapshot().items)
     expect(fake.options).toMatchObject({ resume: 'main', forkSession: true, resumeSessionAt: 'finished' })
     session.close()
@@ -1729,7 +1734,7 @@ describe('Claude aside forks', () => {
   it('can start a fresh SDK fork even when its optional hidden-message count cannot be loaded', async () => {
     const { session, fake } = started({ aside, fork: aside.forkedFrom }, { messages: async () => { throw new Error('source transcript unavailable') }, title: async () => undefined })
     await tick()
-    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main' }])
+    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main' }, { kind: 'notice', text: CARD }])
     expect(fake.options).toMatchObject({ resume: 'main', forkSession: true })
     expect(session.snapshot().session.status).toBe('idle')
     session.close()
@@ -1743,7 +1748,7 @@ describe('Claude aside forks', () => {
     const { session, items } = started({ aside, resume: 'saved-aside' }, store)
     await tick()
     expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual([
-      'Forked from Main · 2 earlier messages hidden', ...(hasReply ? ['Side question', 'Side answer'] : []),
+      'Forked from Main · 2 earlier messages hidden', CARD, ...(hasReply ? ['Side question', 'Side answer'] : []),
     ])
     expect([...items.values()]).toEqual(session.snapshot().items)
     expect(session.forkPoint()).toMatchObject({ sessionId: 'saved-aside', at: hasReply ? 'aside-finished' : 'finished' })
@@ -1753,7 +1758,7 @@ describe('Claude aside forks', () => {
   it.each([undefined, 'missing'])('keeps all resumed aside messages when the fork uuid is %s', async (at) => {
     const { session } = started({ aside: { ...aside, forkedFrom: { sessionId: 'main', at } }, resume: 'saved-aside' }, { messages: async () => own, title: async () => undefined })
     await tick()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', 'Side question', 'Side answer'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', CARD, 'Side question', 'Side answer'])
     expect(session.forkPoint()?.at).toBe('aside-finished')
     session.close()
   })
