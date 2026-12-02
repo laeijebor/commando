@@ -151,6 +151,23 @@ describe('ScheduleService', () => {
     expect((await service.list()).runs[0].status).toBe('running')
   })
 
+  it('lets an error after an unreported done fail the run, but not a reported one', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await service.observeStatus('%10', 'working')
+    await service.observeStatus('%10', 'done', 'Claude is idle')
+    await service.observeStatus('%10', 'failed', 'authentication_failed')
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'failed', summary: 'authentication_failed' })
+
+    await service.runNow(schedule.id)
+    await service.observeStatus('%11', 'working')
+    await service.report('%11', { verdict: 'quiet', summary: 'All good.' })
+    await service.observeStatus('%11', 'done')
+    await service.observeStatus('%11', 'failed')
+    expect((await service.list()).runs.find((run) => run.number === 2)).toMatchObject({ status: 'done', summary: 'All good.' })
+  })
+
   it('fails a run whose chat closed unreported and archives old runs but the latest', async () => {
     const schedule = await daily()
     now = at('2026-12-02T09:00:10Z')

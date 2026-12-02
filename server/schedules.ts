@@ -91,6 +91,11 @@ export function scheduleRunPrompt(input: { schedule: Schedule; run: ScheduleRun;
   ].join('\n')
 }
 
+/** A chat can go idle before it reports an error (a lost login, say); without a verdict that error wins. */
+function failsLate(run: ScheduleRun): boolean {
+  return run.status === 'done' && !run.verdict
+}
+
 /** Due-time handling, run history and the run lifecycle; the HTTP layer and wiring live elsewhere. */
 export class ScheduleService {
   private timer: ReturnType<typeof setInterval> | undefined
@@ -321,16 +326,17 @@ export class ScheduleService {
   /** A run's chat changed status: mirror it onto the run. */
   async observeStatus(paneId: string, status: AgentStatusKind, summary?: string): Promise<void> {
     // Status changes arrive for every pane; most are not runs.
-    if (!this.dependencies.store.peekRuns()?.some((run) => run.chat?.paneId === paneId && isLiveRun(run))) return
+    const tracked = (run: ScheduleRun) => run.chat?.paneId === paneId && (isLiveRun(run) || (status === 'failed' && failsLate(run)))
+    if (!this.dependencies.store.peekRuns()?.some(tracked)) return
     const { runs } = await this.dependencies.store.read()
-    const run = runs.find((candidate) => candidate.chat?.paneId === paneId && isLiveRun(candidate))
+    const run = runs.find(tracked)
     if (!run) return
     if (status === 'working') this.seenWorking.add(run.id)
     const next = this.statusFor(run, status)
     if (!next) return
-    await this.patchRun(run.id, (current) => !isLiveRun(current) ? {} : {
+    await this.patchRun(run.id, (current) => !isLiveRun(current) && !(next === 'failed' && failsLate(current)) ? {} : {
       status: next,
-      ...(next === 'done' || next === 'failed' ? { endedAt: this.now(), ...(!current.summary && summary ? { summary: summary.slice(0, 500) } : {}) } : {}),
+      ...(next === 'done' || next === 'failed' ? { endedAt: this.now(), ...(!current.verdict && summary ? { summary: summary.slice(0, 500) } : {}) } : {}),
     })
   }
 
