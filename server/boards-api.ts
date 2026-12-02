@@ -131,18 +131,19 @@ export class BoardsApi {
         if (!key && method === 'POST') {
           const b = await body(request)
           explicitCapture = b.path !== undefined
-          fields(b, ['kind', 'url', 'path', 'text', 'title', 'caption', 'tone', 'group', 'near', 'pinned'])
+          fields(b, ['kind', 'url', 'path', 'text', 'title', 'caption', 'tone', 'group', 'near', 'pinned', 'beside'])
           const kind = text(b, 'kind', 20)
           if (kind !== undefined && !BOARD_ITEM_KINDS.includes(kind as BoardItem['kind'])) throw new BoardError(400, 'Invalid kind')
           const tone = text(b, 'tone', 20)
           if (tone !== undefined && !['decision', 'gotcha', 'note'].includes(tone)) throw new BoardError(400, 'Invalid tone')
           const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
           if (item.kind === 'pr' && b.title === undefined) item.title = store.get(targetId).items.find((i) => i.key === item.key)?.title ?? item.title
-          const group = groupId(b), near = groupId(b, 'near')
+          const group = groupId(b), near = groupId(b, 'near'), beside = text(b, 'beside', 8192)
+          if (beside && (group || near)) throw new BoardError(400, 'beside cannot be combined with group or near')
           if (near && !group) throw new BoardError(400, 'near requires group')
           if (group) store.ensureGroup(targetId, group, source, near)
           try {
-            const added = store.upsert(targetId, item, group)
+            const added = store.upsert(targetId, item, group, beside)
             json(response, 201, { ...added, ...(b.path ? { captured: 1, errors: [] } : {}) })
           } catch (error) {
             if (!b.path) throw error
@@ -185,7 +186,13 @@ export class BoardsApi {
         }
       }
       if (section === 'place' && parts.length === 1 && method === 'POST') {
-        const b = await body(request); fields(b, ['key', 'group', 'x', 'y', 'fixed'])
+        const b = await body(request); fields(b, ['key', 'group', 'x', 'y', 'fixed', 'beside'])
+        const beside = text(b, 'beside', 8192)
+        if (beside) {
+          if (['group', 'x', 'y', 'fixed'].some((k) => b[k] !== undefined)) throw new BoardError(400, 'beside cannot be combined with placement fields')
+          store.placeBeside(targetId, text(b, 'key', 8192, true)!, beside, source)
+          json(response, 200, store.view(targetId)); return true
+        }
         const p: Partial<BoardPlacement> = { group: groupId(b) }
         if (b.x !== undefined) p.x = number(b, 'x')
         if (b.y !== undefined) p.y = number(b, 'y')

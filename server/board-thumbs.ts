@@ -1,3 +1,4 @@
+import { isBoardSignInUrl } from '../shared/board.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
@@ -100,6 +101,7 @@ export class BoardThumbCache {
     return await this.has(hash) ? hash : undefined
   }
   async source(item: BoardItem): Promise<{ hash: string; path?: string; url?: string; destination?: CaptureDestination; w: number; h: number } | undefined> {
+    if (item.ref.url && isBoardSignInUrl(item.ref.url)) return
     if (['pr', 'clip', 'link'].includes(item.kind)) return
     if (item.kind === 'page' && item.ref.url) {
       if (!this.canCapture(item.ref.url)) return
@@ -192,7 +194,7 @@ export class BoardThumbCache {
     return undefined
   }
   canCapture(url: string): boolean {
-    return isBoardCaptureUrl(url) && !isCaptureControlUrl(url, [this.options.origin], [Number(new URL(this.options.origin).port || (new URL(this.options.origin).protocol === 'https:' ? 443 : 80))])
+    return !isBoardSignInUrl(url) && isBoardCaptureUrl(url) && !isCaptureControlUrl(url, [this.options.origin], [Number(new URL(this.options.origin).port || (new URL(this.options.origin).protocol === 'https:' ? 443 : 80))])
   }
   async destination(url: string, resolve = this.options.resolve): Promise<CaptureDestination> {
     if (!this.canCapture(url)) throw new Error('Blocked Board capture URL')
@@ -270,6 +272,7 @@ export class BoardThumbWorker {
     if (this.stopped) return
     try {
       const item = this.store.item(targetId, itemKey)
+      if (item.ref.url && isBoardSignInUrl(item.ref.url)) return
       if (item.kind === 'link') { await this.links?.refresh(targetId, item); return }
       const source = await this.cache.source(item)
       if (!source) return
