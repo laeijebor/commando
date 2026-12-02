@@ -35,6 +35,9 @@ import { AnswerPositionsContext, NO_POSITIONS, stableAnswerPositions } from './r
 import { SubagentGroup, useNow, type SubagentTask } from './Subagents'
 import { ChatEventCard } from './TileEventCard'
 import { isNearTimelineEnd, shouldFollowTimeline, type TimelineScrollReason } from './timelineScroll'
+import { TurnCard } from './TurnCard'
+import { recordsByChatTurn, turnCardRows } from '@commando/turn-cards'
+import type { TurnRecord } from '@commando/turn-recap'
 
 const MONO = Platform.OS === 'ios' ? 'Menlo' : 'monospace'
 
@@ -64,7 +67,17 @@ const SubagentContext = createContext<{
   controlsDisabled?: boolean | undefined
 }>({ items: [], now: 0, provider: 'Agent' })
 
+/** Replies the agent asked its open questions in (how many each), and how the inline marker opens the tray. */
+const AskMarkersContext = createContext<{ markers?: ReadonlyMap<string, number> | undefined; onShowAsks?: (() => void) | undefined }>({})
+
 type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
+
+const NO_CARDS: ReadonlyMap<number, TurnRecord> = new Map()
+
+/** The rows that hold `itemId`, for a jump back to where the agent asked. */
+function rowHolding(entries: readonly Entry[], itemId: string): number {
+  return entries.findIndex((entry) => entry.kind !== 'working' && ('item' in entry ? entry.item.id === itemId : entry.items.some((item) => item.id === itemId)))
+}
 
 /**
  * The chat's turns, drawn from the same rows as the web's ChatTimeline:
@@ -72,8 +85,16 @@ type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
  * follows the newest turn on open/send and while already near the bottom.
  * A reader who scrolls up keeps their place while the agent streams.
  */
-export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport }: {
+export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport, turnRecords, askMarkers, onShowAsks, focusItem, onFocused }: {
   active?: boolean
+  /** The current conversation's finished turns; each gets a card after its last reply. */
+  turnRecords?: readonly TurnRecord[] | undefined
+  /** Replies that asked the open questions, with how many each. */
+  askMarkers?: ReadonlyMap<string, number> | undefined
+  onShowAsks?: (() => void) | undefined
+  /** Scrolls to this item (a jump back to where the agent asked) once; `onFocused` says it was used, so a remount doesn't jump again. */
+  focusItem?: { id: string; nonce: number } | undefined
+  onFocused?: (() => void) | undefined
   /**
    * Whether the replies' commando-ui blocks take answers. A subagent's view
    * passes false: an answer would go to the main agent, which never asked.
@@ -113,6 +134,9 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
     const entries: Entry[] = rows.slice()
     return working && !streaming && !liveWork ? [...entries, { kind: 'working', id: 'working' }] : entries
   }, [rows, working, streaming, liveWork])
+  // Cards sit outside the rows, so a record arriving re-renders only its card.
+  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords)), [rows, items, turnRecords, scope])
+  const asks = useMemo(() => ({ markers: askMarkers, onShowAsks }), [askMarkers, onShowAsks])
   const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport, answerable }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport, answerable])
   const now = useNow(rows.some((row) => row.kind === 'subagents' && row.live))
   const subagents = useMemo(() => ({ items, now, provider: context.provider, onOpenSubagent, onTask, controlsDisabled }), [items, now, context.provider, onOpenSubagent, onTask, controlsDisabled])
@@ -138,8 +162,11 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
     })
   }, [active])
   const opened = useRef(false)
+  // A jump waiting to land (opened from a subagent's view) takes the place of the open scroll to the end.
+  const pendingJump = useRef(focusItem)
+  pendingJump.current = focusItem
   useLayoutEffect(() => {
-    if (active && !opened.current) { opened.current = true; follow('open') }
+    if (active && !opened.current) { opened.current = true; if (!pendingJump.current) follow('open') }
     // Cancel before a frame can scroll a thread that has just been hidden.
     return () => { if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null } }
   }, [follow])
@@ -148,6 +175,20 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
     previousSend.current = sendVersion
     follow('send')
   }, [sendVersion, follow])
+  const jumpTo = useCallback((index: number) => {
+    following.current = false
+    setScrolledBack(true)
+    list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 })
+  }, [])
+  useEffect(() => {
+    if (!focusItem || !active) return
+    const index = rowHolding(data, focusItem.id)
+    if (index >= 0) jumpTo(index)
+    // Used up: the owner clears it, so a remount or coming back on screen doesn't jump again.
+    onFocused?.()
+    // Only a new jump scrolls; the rows changing under it don't.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusItem?.nonce, focusItem?.id, active])
   const trackPosition = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!active) return
     following.current = isNearTimelineEnd(event.nativeEvent)
@@ -171,6 +212,7 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
 
   return (
     <TimelineContext value={context}>
+      <AskMarkersContext value={asks}>
       <SubagentContext value={subagents}>
       <AnswerPositionsContext value={positions}>
       <View testID="chat-timeline-viewport" style={styles.viewport}>
@@ -212,7 +254,16 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
           onMomentumScrollBegin={beginUserScroll}
           onMomentumScrollEnd={endUserScroll}
           ref={list}
-          renderItem={({ item }) => <Row entry={item} />}
+          extraData={cardsByRow}
+          onScrollToIndexFailed={(info) => {
+            // Rows above haven't been measured yet: get close, then land on it once they have.
+            list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false })
+            requestAnimationFrame(() => { if (info.index < data.length) list.current?.scrollToIndex({ index: info.index, animated: true, viewPosition: 0.25 }) })
+          }}
+          renderItem={({ item, index }) => {
+            const card = cardsByRow.get(index)
+            return card ? <><Row entry={item} /><TurnCard cwd={cwd} record={card} /></> : <Row entry={item} />
+          }}
           scrollEventThrottle={100}
           style={styles.list}
           testID="chat-timeline"
@@ -230,6 +281,7 @@ export function ChatTimeline({ active = true, answerable = true, items, cwd, bas
       </View>
       </AnswerPositionsContext>
       </SubagentContext>
+      </AskMarkersContext>
     </TimelineContext>
   )
 }
@@ -269,7 +321,23 @@ function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_mes
       />
       </RenderBoundary>
       {notice ? <Text accessibilityLiveRegion="polite" accessibilityRole="text" style={[styles.replyNotice, { color: theme.muted }]} testID="chat-reply-notice">{notice}</Text> : null}
+      <AskMarker itemId={item.id} />
     </View>
+  )
+}
+
+/** "Asked you 2 things: see Waiting on you" under the reply that asked them, opening the tray. */
+function AskMarker({ itemId }: { itemId: string }): React.JSX.Element | null {
+  const theme = useTheme()
+  const { markers, onShowAsks } = use(AskMarkersContext)
+  const count = markers?.get(itemId)
+  if (!count) return null
+  return (
+    <Pressable accessibilityRole="button" disabled={!onShowAsks} hitSlop={6} onPress={onShowAsks} style={styles.askMarker} testID="ask-marker">
+      <Text style={[styles.askMarkerText, { color: theme.muted }]}>
+        <Text style={{ color: theme.purple }}>◆ </Text>Asked you {count === 1 ? '1 thing' : `${count} things`}: see Waiting on you
+      </Text>
+    </Pressable>
   )
 }
 
@@ -631,6 +699,8 @@ function SubagentRow({ row }: { row: Extract<TimelineRow, { kind: 'subagents' }>
 }
 
 const styles = StyleSheet.create({
+  askMarker: { alignSelf: 'flex-start', marginTop: 4 },
+  askMarkerText: { fontSize: 12 },
   cards: { gap: 6, paddingTop: 4, paddingBottom: 20 },
   // Height belongs to the flex viewport, never to the transcript's intrinsic size.
   viewport: { flex: 1, height: 0, minHeight: 0, overflow: 'hidden' },

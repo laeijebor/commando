@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react'
 import type { PaneScreenshotFolder } from '../../shared/protocol'
 import { shortPath } from '../../shared/chat-timeline'
 import type { TurnRecord } from '../../shared/turn-recap'
+import { turnDuration } from '../../shared/turn-recap-items'
 import type { ResourceActionHandler } from '../paneManagementApi'
 import type { OpenPaneScreenshot } from '../PaneScreenshots'
 import { plural, TurnChips } from '../TurnChips'
@@ -26,15 +27,7 @@ export const TurnCardActionsContext = createContext<TurnCardActions>({})
 /** More PRs than this fold into one chip; the expanded card lists them. */
 const GROUP_PRS_OVER = 2
 
-/** "45s", "42m", "1h 5m". */
-export function turnDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes}m`
-  const hours = Math.floor(minutes / 60), rest = minutes % 60
-  return rest ? `${hours}h ${rest}m` : `${hours}h`
-}
+export { turnDuration }
 
 function turnMeta(record: TurnRecord): string {
   return [
