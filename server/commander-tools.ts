@@ -6,6 +6,7 @@ export const CRON_CLI_FILENAME = 'commando-cron.mjs'
 
 export function commanderDir(home = homedir()): string { return join(home, '.commando', 'commander') }
 export function commanderCliPath(home = homedir()): string { return join(home, '.commando', 'hooks', COMMANDER_CLI_FILENAME) }
+export function cronCliPath(home = homedir()): string { return join(home, '.commando', 'hooks', CRON_CLI_FILENAME) }
 
 /** The only commands Commander may run without asking: its own CLI. */
 export function commanderToolRules(cliPath: string): string[] {
@@ -25,7 +26,7 @@ export function commanderAllowedTools(cwd: string, home = homedir()): string[] {
  * so that one subcommand never asks. It can only record the verdict of the caller's own run.
  */
 export function scheduleReportToolRules(home = homedir()): string[] {
-  const cliPath = join(home, '.commando', 'hooks', CRON_CLI_FILENAME)
+  const cliPath = cronCliPath(home)
   return [`Bash(node ${JSON.stringify(cliPath)} report:*)`, `Bash(node ${cliPath} report:*)`]
 }
 

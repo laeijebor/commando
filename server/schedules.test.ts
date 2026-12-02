@@ -1,9 +1,9 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Schedule } from '../shared/schedules.js'
-import { ScheduleStore } from './schedule-store.js'
+import { SCHEDULE_RUN_HISTORY, type Schedule } from '../shared/schedules.js'
+import { ScheduleStore, ScheduleStoreError } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
 import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
 
@@ -28,6 +28,11 @@ describe('schedule timing', () => {
     const trigger = validCronTrigger('0 * * * *', 'UTC')
     expect(occurrencesBetween(trigger, at('2026-12-01T00:00:00Z') - 1, at('2026-12-01T05:30:00Z'))).toEqual({ count: 6, last: at('2026-12-01T05:00:00Z') })
     expect(occurrencesBetween({ kind: 'once', at: 5 }, 4, 10)).toEqual({ count: 1, last: 5 })
+  })
+
+  it('reports the latest missed occurrence even past the count cap', () => {
+    const trigger = validCronTrigger('* * * * *', 'UTC')
+    expect(occurrencesBetween(trigger, at('2026-12-01T00:00:00Z'), at('2026-12-02T00:00:30Z'), 10)).toEqual({ count: 10, last: at('2026-12-02T00:00:00Z') })
   })
 })
 
@@ -61,6 +66,7 @@ describe('ScheduleService', () => {
         return { targetId, paneId, sessionName: `run-${request.run.number}`, cwd: request.cwd }
       },
       chat: (targetId) => chats.get(targetId),
+      paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0],
       push: (_paneId, title, body) => { pushes.push({ title, body }); return true },
       archive: async (targetId) => { archived.push(targetId); return true },
       defaultAgent: async () => ({ provider: 'claude-chat', configDir: '/Users/me/.claude' }),
@@ -130,16 +136,16 @@ describe('ScheduleService', () => {
     await service.observeStatus('%10', 'working')
     await service.observeStatus('%10', 'needs_input')
     expect((await service.list()).runs[0].status).toBe('needs_you')
-    await service.report('%10', { verdict: 'quiet', summary: 'Nothing new today.' })
+    await service.report('t-10', { verdict: 'quiet', summary: 'Nothing new today.' })
     expect(pushes).toEqual([])
     await service.observeStatus('%10', 'done')
     expect((await service.list()).runs[0]).toMatchObject({ status: 'done', verdict: 'quiet', summary: 'Nothing new today.' })
-    expect(service.isRunChat('%10')).toBe(true)
+    expect(service.isQuietRunChat('%10')).toBe(true)
 
     await service.runNow(schedule.id)
     expect(created[1].prompt).toContain('Previous run: #1')
     expect(created[1].prompt).toContain('Nothing new today.')
-    await service.report('%11', { verdict: 'flagged', summary: 'Checkout errors tripled after #268.' })
+    await service.report('t-11', { verdict: 'flagged', summary: 'Checkout errors tripled after #268.' })
     expect(pushes).toEqual([{ title: '⏱ Daily brief', body: 'Checkout errors tripled after #268.' }])
   })
 
@@ -162,7 +168,7 @@ describe('ScheduleService', () => {
 
     await service.runNow(schedule.id)
     await service.observeStatus('%11', 'working')
-    await service.report('%11', { verdict: 'quiet', summary: 'All good.' })
+    await service.report('t-11', { verdict: 'quiet', summary: 'All good.' })
     await service.observeStatus('%11', 'done')
     await service.observeStatus('%11', 'failed')
     expect((await service.list()).runs.find((run) => run.number === 2)).toMatchObject({ status: 'done', summary: 'All good.' })
@@ -173,6 +179,9 @@ describe('ScheduleService', () => {
     now = at('2026-12-02T09:00:10Z')
     await service.tick()
     chats.delete('t-10')
+    await service.tick()
+    // One missing read (a tmux restart in progress) is not enough to give up on the run.
+    expect((await service.list()).runs[0].status).toBe('running')
     await service.tick()
     expect((await service.list()).runs[0]).toMatchObject({ status: 'failed', detail: expect.stringMatching(/closed/) })
 
@@ -207,9 +216,127 @@ describe('ScheduleService', () => {
     expect(created).toHaveLength(0)
   })
 
+  it('marks a run that went idle without reporting, and still lets it push', async () => {
+    await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await service.observeStatus('%10', 'working')
+    await service.observeStatus('%10', 'done')
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'done', detail: 'Finished without reporting' })
+    expect(service.isQuietRunChat('%10')).toBe(false)
+    await service.report('t-10', { verdict: 'quiet', summary: 'Late but fine.' })
+    expect((await service.list()).runs[0].detail).toBeUndefined()
+    expect(service.isQuietRunChat('%10')).toBe(true)
+    now += 10 * MINUTE
+    expect(service.isQuietRunChat('%10')).toBe(false)
+  })
+
+  it('follows a run by its target when tmux renumbers panes, and ignores a reused pane id', async () => {
+    await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    chats.set('t-10', { paneId: '%99' })
+    chats.set('t-other', { paneId: '%10' })
+    await service.observeStatus('%10', 'done')
+    expect(service.isQuietRunChat('%10')).toBe(false)
+    await service.tick()
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'running', chat: { paneId: '%99', targetId: 't-10' } })
+    await expect(service.report('t-other', { verdict: 'flagged', summary: 'x' })).rejects.toThrow(/not a scheduled run/)
+    await service.report('t-10', { verdict: 'quiet', summary: 'ok' })
+    await service.observeStatus('%99', 'working')
+    await service.observeStatus('%99', 'done')
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'done', verdict: 'quiet' })
+  })
+
+  it('takes a finished run from the chat after a restart, and fails an interrupted start', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    // A fresh service has not seen the run working; the chat's status is all it has.
+    const restarted = new ScheduleService({ store, now: () => now, createChat: async () => { throw new Error('no') }, chat: (targetId) => chats.get(targetId),
+      paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0], push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+    chats.set('t-10', { paneId: '%10', status: 'done' })
+    now += 3 * MINUTE
+    await restarted.tick()
+    expect((await service.list()).runs[0].status).toBe('done')
+
+    await store.transact((draft) => { draft.runs.push({ id: 'run-0000000000aa', scheduleId: schedule.id, number: 2, reason: 'manual', dueAt: now, status: 'starting', startedAt: now }) })
+    now += 6 * MINUTE
+    await service.tick()
+    expect((await service.list()).runs.find((run) => run.number === 2)).toMatchObject({ status: 'failed', detail: 'Interrupted while starting' })
+  })
+
+  it('leaves runs alone while the tmux view is not ready', async () => {
+    let ready = false
+    const waiting = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => undefined,
+      paneTarget: () => undefined, ready: () => ready, push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+    const schedule = await waiting.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC' }, { kind: 'user' })
+    await waiting.runNow(schedule.id)
+    await waiting.tick(); await waiting.tick()
+    expect((await waiting.list()).runs[0].status).toBe('running')
+    ready = true
+    await waiting.tick(); await waiting.tick()
+    expect((await waiting.list()).runs[0].status).toBe('failed')
+  })
+
+  it('re-times an edited schedule only when its timing changes', async () => {
+    const schedule = await daily()
+    expect((await service.update(schedule.id, { name: 'Renamed', cron: '0 9 * * *', timezone: 'UTC' })).nextRunAt).toBe(at('2026-12-02T09:00:00Z'))
+    expect((await service.update(schedule.id, { cron: '0 18 * * *' })).trigger).toEqual({ kind: 'cron', expression: '0 18 * * *', timezone: 'UTC' })
+    expect((await service.list()).schedules[0].nextRunAt).toBe(at('2026-12-02T18:00:00Z'))
+    expect((await service.update(schedule.id, { timezone: 'Europe/Paris' })).nextRunAt).toBe(at('2026-12-02T17:00:00Z'))
+  })
+
+  it('keeps a fired one-off editable but will not re-enable it at a past time', async () => {
+    const once = await service.create({ name: 'Check deploy', prompt: 'p', at: '2026-12-02T15:00:00Z' }, { kind: 'user' })
+    now = at('2026-12-02T15:00:05Z')
+    await service.tick()
+    expect((await service.update(once.id, { name: 'Deploy check', at: '2026-12-02T15:00:00Z' })).name).toBe('Deploy check')
+    await expect(service.update(once.id, { enabled: true })).rejects.toThrow(/already run/)
+    expect((await service.update(once.id, { enabled: true, at: '2026-12-03T15:00:00Z' })).nextRunAt).toBe(at('2026-12-03T15:00:00Z'))
+  })
+
+  it('persists across a restart and refuses to overwrite an unreadable file', async () => {
+    const schedule = await daily()
+    expect((await new ScheduleStore(directory).read()).schedules.map((stored) => stored.id)).toEqual([schedule.id])
+    await writeFile(join(directory, 'schedules.json'), 'not json')
+    const reopened = new ScheduleStore(directory)
+    await expect(reopened.read()).rejects.toBeInstanceOf(ScheduleStoreError)
+    await expect(reopened.transact(() => undefined)).rejects.toThrow(/Unreadable schedules file/)
+    expect(await readFile(join(directory, 'schedules.json'), 'utf8')).toBe('not json')
+  })
+
+  it('never trims a live run from history', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await store.transact((draft) => {
+      for (let number = 2; number <= 120; number++) draft.runs.push({ id: `run-${number.toString(16).padStart(12, '0')}`, scheduleId: schedule.id, number, reason: 'schedule', dueAt: now + number, status: 'skipped', endedAt: now })
+    })
+    const { runs } = await service.list()
+    expect(runs).toHaveLength(SCHEDULE_RUN_HISTORY + 1)
+    expect(runs.find((run) => run.number === 1)?.status).toBe('running')
+  })
+
+  it('retries a failed archive before giving up', async () => {
+    let attempts = 0
+    const flaky = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => ({ paneId: '%1' }),
+      paneTarget: () => 't-1', push: () => true, archive: async () => { attempts++; throw new Error('tmux busy') }, defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn() })
+    const schedule = await flaky.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC', enabled: false }, { kind: 'user' })
+    await store.transact((draft) => {
+      for (const number of [1, 2]) draft.runs.push({ id: `run-00000000000${number}`, scheduleId: schedule.id, number, reason: 'manual', dueAt: now, status: 'done', endedAt: now, chat: { targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' } })
+    })
+    now += SCHEDULE_RETENTION_MS + MINUTE
+    await flaky.tick()
+    expect((await flaky.list()).runs.find((run) => run.number === 1)?.archivedAt).toBeUndefined()
+    await flaky.tick(); await flaky.tick()
+    expect(attempts).toBe(3)
+    expect((await flaky.list()).runs.find((run) => run.number === 1)?.archivedAt).toBe(now)
+  })
+
   it('records a failed run when the chat cannot open', async () => {
     const failing = new ScheduleService({
-      store, now: () => now, chat: () => undefined, push: () => true, archive: async () => true,
+      store, now: () => now, chat: () => undefined, paneTarget: () => undefined, push: () => true, archive: async () => true,
       defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn(),
       createChat: async () => { throw new Error('tmux is not running') },
     })

@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isScheduleId, isScheduleRunId, SCHEDULE_RUN_HISTORY, type Schedule, type ScheduleRun } from '../shared/schedules.js'
+import { isLiveRun, isScheduleId, isScheduleRunId, newestRunFirst, SCHEDULE_RUN_HISTORY, type ScheduleRun, type SchedulesResponse } from '../shared/schedules.js'
 import { tmuxSocketStateSuffix } from './tmux-socket-scope.js'
 
 /** Per tmux server, so a verification daemon on its own socket never fires the user's schedules. */
@@ -13,7 +13,7 @@ export function defaultSchedulesDirectory(): string {
 export const newScheduleId = (): string => `sch-${randomBytes(6).toString('hex')}`
 export const newScheduleRunId = (): string => `run-${randomBytes(6).toString('hex')}`
 
-type StoreFile = { version: 1; schedules: Schedule[]; runs: ScheduleRun[] }
+type StoreFile = { version: 1 } & SchedulesResponse
 
 export class ScheduleStoreError extends Error {}
 
@@ -45,12 +45,21 @@ export class ScheduleStore {
       this.cache = { version: 1, schedules: [], runs: [] }
       return this.cache
     }
-    const value = JSON.parse(text) as Partial<StoreFile>
-    if (value.version !== 1 || !Array.isArray(value.schedules) || !Array.isArray(value.runs)) throw new ScheduleStoreError(`Unreadable schedules file ${this.path}`)
-    // Entries are written only by this class; anything malformed is dropped rather than trusted.
+    let value: Partial<StoreFile>
+    try { value = JSON.parse(text) as Partial<StoreFile> }
+    catch (error) { throw new ScheduleStoreError(`Unreadable schedules file ${this.path}: ${error instanceof Error ? error.message : String(error)}`) }
+    if (value.version !== 1 || !Array.isArray(value.schedules) || !Array.isArray(value.runs)) throw new ScheduleStoreError(`Unreadable schedules file ${this.path}: unknown format`)
+    // Entries are written only by this class; anything malformed is dropped rather than trusted,
+    // but the file is copied aside first so nothing is lost for good.
     const schedules = value.schedules.filter((schedule) => isScheduleId(schedule?.id) && typeof schedule.prompt === 'string' && schedule.trigger && schedule.agent)
     const ids = new Set(schedules.map((schedule) => schedule.id))
     const runs = value.runs.filter((run) => isScheduleRunId(run?.id) && ids.has(run.scheduleId))
+    const dropped = value.schedules.length - schedules.length + value.runs.length - runs.length
+    if (dropped) {
+      const copy = `${this.path}.dropped-${Date.now()}`
+      await copyFile(this.path, copy)
+      console.warn(`[commando] dropped ${dropped} malformed schedule entries; the original file is at ${copy}`)
+    }
     this.cache = { version: 1, schedules, runs }
     return this.cache
   }
@@ -72,7 +81,7 @@ export class ScheduleStore {
   /** The last loaded runs, synchronously and without copying; undefined before the first load. Do not mutate. */
   peekRuns(): readonly ScheduleRun[] | undefined { return this.cache?.runs }
 
-  read(): Promise<{ schedules: Schedule[]; runs: ScheduleRun[] }> {
+  read(): Promise<SchedulesResponse> {
     return this.serialize(async () => {
       const store = await this.load()
       return { schedules: structuredClone(store.schedules), runs: structuredClone(store.runs) }
@@ -83,7 +92,7 @@ export class ScheduleStore {
    * Applies one change to a copy and persists it. `change` returns the value to hand back;
    * it may mutate `draft`. Throwing leaves the stored state untouched.
    */
-  transact<T>(change: (draft: { schedules: Schedule[]; runs: ScheduleRun[] }) => T | Promise<T>): Promise<T> {
+  transact<T>(change: (draft: SchedulesResponse) => T | Promise<T>): Promise<T> {
     return this.serialize(async () => {
       const current = await this.load()
       const draft = { schedules: structuredClone(current.schedules), runs: structuredClone(current.runs) }
@@ -91,11 +100,12 @@ export class ScheduleStore {
       const ids = new Set(draft.schedules.map((schedule) => schedule.id))
       const kept: ScheduleRun[] = []
       const perSchedule = new Map<string, number>()
-      // Newest first, so trimming history drops the oldest runs.
-      for (const run of [...draft.runs].sort((a, b) => b.dueAt - a.dueAt || b.number - a.number)) {
+      // Newest first, so trimming history drops the oldest runs. A live run, or one whose chat is
+      // still open, stays: trimming it would allow an overlapping run and orphan its chat.
+      for (const run of [...draft.runs].sort(newestRunFirst)) {
         if (!ids.has(run.scheduleId)) continue
         const count = perSchedule.get(run.scheduleId) ?? 0
-        if (count >= SCHEDULE_RUN_HISTORY) continue
+        if (count >= SCHEDULE_RUN_HISTORY && !isLiveRun(run) && !(run.chat && !run.archivedAt)) continue
         perSchedule.set(run.scheduleId, count + 1)
         kept.push(run)
       }

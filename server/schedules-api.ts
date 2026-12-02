@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { TmuxPane } from '../shared/protocol.js'
 import { isScheduleId, SCHEDULE_ROUTES, ScheduleInputError, type ScheduleAgent, type ScheduleInput } from '../shared/schedules.js'
+import { ScheduleStoreError } from './schedule-store.js'
 import { ScheduleConflictError, ScheduleNotFoundError, type ScheduleService } from './schedules.js'
 
 const MAX_BODY_BYTES = 128 * 1024
@@ -51,8 +52,10 @@ function failure(response: ServerResponse, error: unknown): void {
   const status = error instanceof HttpError ? error.status
     : error instanceof ScheduleInputError ? 400
       : error instanceof ScheduleNotFoundError ? 404
-        : error instanceof ScheduleConflictError ? 409 : 500
-  if (status === 500) console.error('[commando] Schedules API failed', error)
+        : error instanceof ScheduleConflictError ? 409
+          // An unreadable store names its file, so the owner can fix or move it.
+          : error instanceof ScheduleStoreError ? 503 : 500
+  if (status >= 500) console.error('[commando] Schedules API failed', error)
   json(response, status, { ok: false, error: status === 500 ? 'Schedules are unavailable' : error instanceof Error ? error.message : String(error) })
 }
 
@@ -100,13 +103,12 @@ export class SchedulesApi {
       if (url.pathname === `${root}/report` && request.method === 'POST') {
         const value = await body(request)
         if (value.verdict !== 'flagged' && value.verdict !== 'quiet') throw new HttpError(400, 'verdict must be flagged or quiet')
-        json(response, 200, { ok: true, run: await service.report(caller.id, { verdict: value.verdict, summary: String(value.summary ?? '') }) })
+        json(response, 200, { ok: true, run: await service.report(caller.targetId, { verdict: value.verdict, summary: String(value.summary ?? '') }) })
         return true
       }
       if (url.pathname === root && request.method === 'POST') {
         const input = scheduleInput(await body(request))
-        // Agents choose up to auto/accept-edits; bypassing permissions stays the owner's call.
-        if (input.permissionMode === 'bypassPermissions') throw new HttpError(403, 'Only the owner can schedule runs that bypass permissions')
+        await this.refuseAgentBypass(input)
         const defaults = await this.dependencies.callerAgent(caller)
         const cwd = input.cwd === undefined ? caller.repo?.root : input.cwd
         const schedule = await service.create({ ...input, ...(cwd !== undefined ? { cwd } : {}) },
@@ -134,6 +136,17 @@ export class SchedulesApi {
     return true
   }
 
+  /**
+   * Agents choose up to auto/accept-edits; bypassing permissions stays the owner's call. That covers
+   * asking for it, and editing or starting a schedule the owner set to bypass.
+   */
+  private async refuseAgentBypass(input?: ScheduleInput, id?: string): Promise<void> {
+    const stored = id ? (await this.dependencies.service.list()).schedules.find((schedule) => schedule.id === id) : undefined
+    if (input?.permissionMode === 'bypassPermissions' || stored?.agent.permissionMode === 'bypassPermissions') {
+      throw new HttpError(403, 'Only the owner can schedule, edit or start runs that bypass permissions')
+    }
+  }
+
   private async shared(request: IncomingMessage, response: ServerResponse, url: URL, root: string, agent: boolean): Promise<boolean> {
     const { service } = this.dependencies
     if (url.pathname === root && request.method === 'GET') {
@@ -145,10 +158,11 @@ export class SchedulesApi {
     const id = match[1]
     if (match[2]) {
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
+      if (agent) await this.refuseAgentBypass(undefined, id)
       json(response, 200, { ok: true, run: await service.runNow(id) })
     } else if (request.method === 'PATCH') {
       const input = scheduleInput(await body(request))
-      if (agent && input.permissionMode === 'bypassPermissions') throw new HttpError(403, 'Only the owner can schedule runs that bypass permissions')
+      if (agent) await this.refuseAgentBypass(input, id)
       json(response, 200, { ok: true, schedule: await service.update(id, input) })
     } else if (request.method === 'DELETE') {
       await service.remove(id)
