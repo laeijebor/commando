@@ -58,7 +58,7 @@ describe('SchedulesApi', () => {
     expect(response.status).toBe(201)
     const { schedule } = await response.json() as { schedule: Record<string, unknown> }
     expect(schedule).toMatchObject({
-      enabled: true, cwd: '/repo', agent: { provider: 'claude-chat', configDir: '/Users/me/.claudep', permissionMode: 'auto' },
+      enabled: true, cwd: '/repo', agent: { provider: 'claude-chat', configDir: '/Users/me/.claudep', permissionMode: 'acceptEdits' },
       createdBy: { kind: 'agent', targetId: 'target-7', label: 'claude · Schedules' },
     })
     const listed = await (await agent('')).json() as { schedules: unknown[] }

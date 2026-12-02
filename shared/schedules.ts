@@ -158,19 +158,19 @@ export function parseOnceAt(value: unknown): number {
 
 /**
  * The mode scheduled runs use unless told otherwise: nobody is watching when they start, so each
- * provider's most autonomous mode short of bypassing permissions (Claude/Cursor auto, Codex
- * workspace access, Muse approve-inside-sandbox, otherwise accept edits).
+ * provider's most autonomous mode it can launch in short of bypassing permissions (Cursor auto,
+ * Codex workspace access, otherwise accept edits). Claude's auto depends on the model, so a new
+ * Claude chat can't be launched in it.
  */
 export function defaultSchedulePermissionMode(provider: ChatLaunchProvider): ChatPermissionMode {
-  if (provider === 'claude-chat' || provider === 'cursor-chat') return 'auto'
+  if (provider === 'cursor-chat') return 'auto'
   if (provider === 'codex-chat') return 'default'
   return 'acceptEdits'
 }
 
-/** Modes a schedule may use: the provider's picker modes plus Claude's auto. */
+/** Modes a schedule may use: those a new chat of the provider can be launched in. */
 export function schedulePermissionModes(provider: ChatLaunchProvider): ChatPermissionMode[] {
-  const modes = chatPermissionModes(provider).map((mode) => mode.value)
-  return provider === 'claude-chat' && !modes.includes('auto') ? [...modes, 'auto'] : modes
+  return chatPermissionModes(provider).map((mode) => mode.value)
 }
 
 export function validScheduleProvider(value: unknown): ChatLaunchProvider {

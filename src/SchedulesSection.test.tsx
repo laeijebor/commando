@@ -10,7 +10,7 @@ import { createSchedulesApi, describeCron, relativeTime, type SchedulesApi } fro
 const schedule: Schedule = {
   id: 'sch-0123456789ab', name: 'Release health', prompt: 'Check my merged PRs.',
   trigger: { kind: 'cron', expression: '0 9 * * 1-5', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-  agent: { provider: 'claude-chat', configDir: '/Users/me/.claudep', permissionMode: 'auto' },
+  agent: { provider: 'claude-chat', configDir: '/Users/me/.claudep', permissionMode: 'acceptEdits' },
   worktree: false, enabled: true, nextRunAt: Date.now() + 3_600_000, createdAt: 0, updatedAt: 0,
   createdBy: { kind: 'agent', targetId: 't', label: 'claude · Schedules' },
 }
@@ -57,7 +57,7 @@ describe('SchedulesSection', () => {
     await screen.findByRole('option', { name: '.claude' })
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }))
     await waitFor(() => expect(client.create).toHaveBeenCalledWith(expect.objectContaining({
-      name: 'Daily brief', prompt: 'What is in flight?', cron: '30 7 * * *', provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'auto', cwd: null, worktree: false,
+      name: 'Daily brief', prompt: 'What is in flight?', cron: '30 7 * * *', provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'acceptEdits', cwd: null, worktree: false,
     })))
     expect(refresh).toHaveBeenCalled()
   })
