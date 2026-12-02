@@ -3,7 +3,6 @@ import { constants } from 'node:fs'
 import { access, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import {
   autoSessionName,
   CHAT_PERMISSION_MODES,
@@ -30,6 +29,7 @@ import { isChatConversationSessionId } from '../shared/chat-conversations.js'
 import { isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
 import { SESSION_ADJECTIVES, SESSION_ANIMALS } from '../shared/session-identity.js'
 import { isChatPlanDir } from './chat-plans-dir.js'
+import { COMMANDO_ROOT } from './commando-root.js'
 import { GitWorktreeError, type CreateWorktreeInput, type CreateWorktreeResult } from './git-worktree.js'
 
 const COMMAND_TIMEOUT_MS = 3_000
@@ -54,7 +54,7 @@ const CREATE_FORMAT = [
 ].join(FIELD_SEPARATOR)
 
 /** Chat panes run this checkout's agent host, so it always matches the daemon. */
-export const COMMANDO_AGENT_LAUNCHER = fileURLToPath(new URL('../scripts/commando-agent', import.meta.url))
+export const COMMANDO_AGENT_LAUNCHER = join(COMMANDO_ROOT, 'scripts', 'commando-agent')
 
 const CLAUDE_CONFIG_DIR_NAME = /^\.claude[A-Za-z0-9_-]*$/
 

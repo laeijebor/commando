@@ -27,6 +27,7 @@ import { CanvasWatch } from './canvas-watch.js'
 import { Commander } from './commander.js'
 import { DiffFiltersStore } from './diff-filters.js'
 import { releaseUpdatesFromEnv } from './release-updates.js'
+import { COMMANDO_ROOT } from './commando-root.js'
 import { createCommanderStatusObserver } from './commander-observer.js'
 import { CommanderApi } from './commander-api.js'
 import { CommanderRelays } from './commander-relays.js'
@@ -2346,7 +2347,7 @@ async function main(): Promise<void> {
   boards.backfillClosedTabs()
   canvasPush = new CanvasPush({
     sending: agentPushes,
-    repoRoot: fileURLToPath(new URL('../', import.meta.url)),
+    repoRoot: COMMANDO_ROOT,
     pane: (id) => webPanes.get(id),
     title: (pane) => tileTitle(pane) ?? (pane.content?.kind === 'canvas' ? 'Canvas' : tileFileName(pane.url)),
     owns: (paneId) => agentHosts.owns(paneId),

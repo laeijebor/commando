@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
 import { tileEventMarker } from '../shared/chat-tile-events.js'
+import { COMMANDO_ROOT } from './commando-root.js'
 import type { AgentStatus, WebPane, WebPaneFeedbackNote } from '../shared/protocol.js'
 
-export const canvasRepoRoot = fileURLToPath(new URL('../', import.meta.url))
+export const canvasRepoRoot = COMMANDO_ROOT
 
 export const singleLine = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')
 export const clip = (text: string, limit: number) => text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
