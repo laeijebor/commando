@@ -51,7 +51,7 @@ export const ReleaseUpdateBanner = memo(function ReleaseUpdateBanner({ status, o
     return (
       <div className="release-banner failed" role="alert">
         <AlertTriangle aria-hidden="true" />
-        <span>Update failed; this build is still running. {lastLine}</span>
+        <span>Update failed; this build is still running. {lastLine}{requestError ? ` ${requestError}` : ''}</span>
         <button type="button" className="release-banner-details" aria-expanded={showLog} onClick={() => setShowLog((open) => !open)}>
           Log <ChevronDown aria-hidden="true" />
         </button>
