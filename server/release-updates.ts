@@ -271,9 +271,11 @@ export class ReleaseUpdates {
  */
 function spawnRebuild(script: string, repo: string, log: string): UpdateProcess {
   const fd = openSync(log, 'w', 0o600)
+  // The daemon's NODE_ENV=production would make npm ci skip the build tools.
+  const { NODE_ENV: _daemonMode, ...env } = process.env
   let child
   try {
-    child = spawn('/bin/bash', [script, 'rebuild'], { cwd: repo, detached: true, stdio: ['ignore', fd, fd] })
+    child = spawn('/bin/bash', [script, 'rebuild'], { cwd: repo, env, detached: true, stdio: ['ignore', fd, fd] })
   } finally {
     closeSync(fd)
   }
