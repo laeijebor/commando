@@ -579,6 +579,38 @@ describe('agent hook installer', () => {
     ])
   })
 
+  it("links an aside's PRs to its main pane", async () => {
+    const home = await temporaryHome()
+    const paths = await new AgentHookInstaller({ home }).install()
+    const marker = '<!-- commando:v1 target=f6cd7500-3b37-431a-b20e-00220177d293 relation=created -->'
+    const panes: unknown[] = []
+    const server = createServer((request, response) => {
+      panes.push(request.headers['x-commando-pane'])
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ marker }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind')
+    const run = (env: Record<string, string>) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, [paths.prMarkerCliPath], {
+        env: { ...process.env, COMMANDO_PORT: String(address.port), ...env },
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => { stdout += chunk })
+      child.stderr.on('data', (chunk) => { stderr += chunk })
+      child.on('exit', (code) => resolve({ code, stdout, stderr }))
+    })
+    expect(await run({ COMMANDO_ASIDE: 'abcd1234', COMMANDO_ASIDE_PANE: '%7' })).toEqual({ code: 0, stdout: `${marker}\n`, stderr: '' })
+    expect(panes).toEqual(['%7'])
+    const unknown = await run({ COMMANDO_ASIDE: 'abcd1234' })
+    expect(unknown.code).toBe(1)
+    expect(unknown.stderr).toContain('This aside does not know its main pane')
+    expect(panes).toHaveLength(1)
+  })
+
   it('installs the Codex notify bridge into config.toml', async () => {
     const home = await temporaryHome()
     await mkdir(join(home, '.codex'), { recursive: true })
