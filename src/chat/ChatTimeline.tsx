@@ -568,13 +568,18 @@ function userMessageTops(element: HTMLElement): number[] {
 /** Small arrows that step between the messages the user sent. */
 const UserMessageNav = memo(function UserMessageNav({ scroller, content }: { scroller: RefObject<HTMLDivElement | null>; content: unknown }) {
   const [shown, setShown] = useState({ up: false, down: false })
+  // What was last asked for. Measuring runs in a layout effect on every new set of rows, and a
+  // setShown there, even one that keeps the value, can re-render synchronously; so call it only on a change.
+  const latest = useRef(shown)
   const measure = useRef<() => void>(() => undefined)
   measure.current = () => {
     const element = scroller.current
     if (!element || element.clientHeight === 0) return
     const jumps = userMessageJumps(userMessageTops(element), element.scrollTop, element.scrollHeight - element.clientHeight)
     const next = { up: jumps.previous !== undefined, down: jumps.next !== undefined }
-    setShown((current) => current.up === next.up && current.down === next.down ? current : next)
+    if (latest.current.up === next.up && latest.current.down === next.down) return
+    latest.current = next
+    setShown(next)
   }
   useEffect(() => {
     const element = scroller.current
