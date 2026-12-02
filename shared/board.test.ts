@@ -35,9 +35,28 @@ describe('work link parsing', () => {
     expect(parseWorkLink('https://github.com/a/b/issues/231')).toEqual({ service: 'github-issue', id: '#231' })
     expect(parseWorkLink('https://github.com/a/b/pull/231')).toBeNull()
   })
-  it.each(['bad', 'javascript:alert(1)', 'https://evil-linear.app/a/issue/KEY-1/name', 'https://figma.com.evil/design/a/b', 'https://a.atlassian.net.evil/browse/KEY-1', 'https://user:secret@linear.app/a/issue/KEY-1', 'https://figma.com/file/a/%ZZ', 'https://linear.app/a/issue/not-a-ticket'])('rejects %s', (url) => expect(parseWorkLink(url)).toBeNull())
+  it.each(['bad', 'javascript:alert(1)', 'https://evil-linear.app/a/issue/KEY-1/name', 'https://figma.com.evil/design/a/b', 'https://a.atlassian.net.evil/browse/KEY-1', 'https://user:secret@linear.app/a/issue/KEY-1', 'https://linear.app/a/issue/not-a-ticket'])('rejects %s', (url) => expect(parseWorkLink(url)).toBeNull())
   it('blocks login-walled host families while allowing public articles and GitHub', () => {
     for (const url of ['https://linear.app/team', 'https://www.figma.com/login', 'https://acme.atlassian.net/wiki', 'https://acme.slack.com', 'https://notion.so/doc']) expect(isBoardSignInUrl(url)).toBe(true)
     for (const url of ['https://linear.app.evil/', 'https://github.com/a/b/issues/1', 'https://example.com']) expect(isBoardSignInUrl(url)).toBe(false)
+  })
+})
+
+
+describe('safe work link titles', () => {
+  it('removes controls, bidi formatting and invisible characters and collapses whitespace', () => {
+    const name = encodeURIComponent('Account\u0000-\n\r\tSettings\u202e\u202a\u202b\u202c\u202d\u2066\u2067\u2068\u2069\u200b\u200c\u200d\ufeff')
+    expect(parseWorkLink(`https://figma.com/design/key/${name}`)?.title).toBe('Account Settings')
+    expect(parseWorkLink(`https://linear.app/team/issue/KEY-123/${name}`)?.title).toBe('Account Settings')
+  })
+  it.each(['%ZZ', '%00', '%0A%0D%09', '%E2%80%AE%E2%81%A6%E2%80%8B'])('falls back safely for malformed or empty decoded names: %s', (name) => {
+    expect(parseWorkLink(`https://figma.com/file/key/${name}`)).toMatchObject({ service: 'figma', title: 'figma.com' })
+    expect(parseWorkLink(`https://linear.app/team/issue/KEY-123/${name}`)).toEqual({ service: 'linear', id: 'KEY-123' })
+  })
+  it('bounds decoded titles', () => {
+    expect(parseWorkLink('https://figma.com/design/key/' + 'A'.repeat(1000))?.title).toHaveLength(400)
+  })
+  it('parses Figma branch names and node ids', () => {
+    expect(parseWorkLink('https://figma.com/design/KEY/branch/BRANCH_KEY/Account-Settings?node-id=1%3A2')).toEqual({ service: 'figma', title: 'Account Settings', node: '1:2' })
   })
 })

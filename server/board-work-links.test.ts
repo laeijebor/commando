@@ -55,7 +55,8 @@ describe('Board work links and related placement', () => {
     expect(s.get(target).placements).toEqual({})
     pr(s, { [field]: field === 'headRefName' ? 'fix/key-123-profiles' : 'Fix key-123 profiles' })
     expect(s.get(target).placements[item.key]?.group).toBe('pr-231')
-    expect(s.item(target, item.key)).toMatchObject({ source: 'auto', caption: `linked from PR #231 ${field === 'headRefName' ? 'branch' : field === 'bodyExcerpt' ? 'description' : 'title'}` })
+    expect(s.item(target, item.key).source).toBe('agent')
+    expect(s.get(target).placements[item.key]).toMatchObject({ source: 'auto', caption: `linked from PR #231 ${field === 'headRefName' ? 'branch' : field === 'bodyExcerpt' ? 'description' : 'title'}` })
   })
   it('associates when links arrive after PRs and by exact Figma/issue URLs', () => {
     const s = new BoardStore(); pr(s, { headRefName: 'fix/KEY-123' })
@@ -80,5 +81,61 @@ describe('Board work links and related placement', () => {
     expect(t.get(target).placements[manual.key]).toBeUndefined()
     const u = new BoardStore(), figma = 'https://figma.com/design/key/File'
     pr(u, { bodyExcerpt: figma + '-Other' }); const unlinked = add(u, figma); expect(u.get(target).placements[unlinked.key]).toBeUndefined()
+  })
+})
+
+
+describe('work link review regressions', () => {
+  const issue = 'https://github.com/owner/repo/issues/777'
+  it.each([
+    { repo: 'owner/repo', title: 'Fix profiles (#777)' },
+    { repo: 'owner/repo', headRefName: 'fix/#777' },
+    { repo: 'other/repo', bodyExcerpt: 'Fix #777' },
+    { repo: 'other/repo', bodyExcerpt: issue },
+    { repo: 'other/repo', title: 'Fix owner/repo#777' },
+    { repo: 'owner/repo', bodyExcerpt: 'Fix other/repo#777' },
+    { repo: 'owner/repo', bodyExcerpt: 'Fix #7777' },
+    { repo: 'owner/repo', title: 'Fix not-owner/repo#777' },
+  ])('does not associate implicit or cross-repo GitHub issue references: %j', (fields) => {
+    const s = new BoardStore(); pr(s, fields)
+    const item = add(s, issue)
+    expect(s.get(target).placements[item.key]).toBeUndefined()
+  })
+  it.each([
+    { bodyExcerpt: 'Fixes #777' },
+    { title: 'Fix OWNER/REPO#777' },
+    { headRefName: 'owner/repo#777' },
+    { bodyExcerpt: `Fixes [issue](${issue})` },
+  ])('associates explicit references in the same GitHub repo: %j', (fields) => {
+    const s = new BoardStore(); pr(s, fields)
+    const item = add(s, issue)
+    expect(s.get(target).placements[item.key]).toMatchObject({ group: 'pr-231', source: 'auto' })
+  })
+  it('leaves an ungrouped fixed PR unchanged and avoids occupied groups and item rectangles', () => {
+    const s = new BoardStore(); pr(s)
+    s.place(target, prKey, { x: 0, y: 0 }, 'user')
+    s.group(target, 'occupied', { title: 'Occupied', x: 220, y: 0, w: 464, h: 222 }, 'user', true)
+    const blocker = add(s, 'https://example.com/blocker')
+    s.place(target, blocker.key, { x: 220, y: 234 }, 'user')
+    const before = s.get(target)
+    const item = add(s, ticket, undefined, '#231'), after = s.get(target)
+    expect(after.placements[prKey]).toEqual(before.placements[prKey])
+    expect(after.groups).toEqual(before.groups)
+    expect(after.placements[blocker.key]).toEqual(before.placements[blocker.key])
+    expect(after.placements[item.key]).toEqual({ x: 220, y: 404 })
+  })
+  it('allocates normal PR groups without overlapping existing groups', () => {
+    const s = new BoardStore(); pr(s)
+    s.group(target, 'occupied', { title: 'Occupied', x: 0, y: 0, w: 464, h: 222 }, 'user', true)
+    add(s, ticket, undefined, '#231')
+    expect(s.get(target).groups.find((g) => g.id === 'pr-231')).toMatchObject({ x: 0, y: 254 })
+  })
+  it.each(['%00', 'Name%00Here', '%ZZ'])('captures sanitized URL names without throwing: %s', (name) => {
+    const s = new BoardStore()
+    for (const url of [`https://figma.com/design/key/${name}`, `https://linear.app/t/issue/KEY-123/${name}`]) {
+      s.capture(target, { key: `url:${url}`, kind: 'link', title: url, ref: { url } })
+    }
+    expect(s.get(target).items).toHaveLength(2)
+    expect(s.get(target).items.every((i) => !/[\u0000-\u001f]/.test(i.title))).toBe(true)
   })
 })
