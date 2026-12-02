@@ -31,7 +31,7 @@ node ~/.commando/hooks/commando-cron.mjs delete sch-…
    no memory of this conversation: state the goal, where to look (repos, PRs, dashboards,
    tools), what counts as worth flagging, and the output wanted (brief, slides, report).
 3. Defaults: your own provider and Claude profile, your repository's main checkout as the
-   working folder, and the most autonomous safe mode (Claude `auto`; Codex workspace access).
+   working folder, and the most autonomous safe mode (Claude accept-edits; Codex workspace access; Cursor `auto`).
    `--no-cwd` runs in the run's output folder instead; `--worktree` gives each run its own
    worktree (only for runs that change code). `--agent`, `--config-dir`, `--model` and
    `--permission-mode` override; you cannot choose `bypassPermissions`.

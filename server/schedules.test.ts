@@ -71,12 +71,14 @@ describe('ScheduleService', () => {
   const daily = (overrides: Partial<Parameters<ScheduleService['create']>[0]> = {}): Promise<Schedule> =>
     service.create({ name: 'Daily brief', prompt: 'Summarise my day.', cron: '0 9 * * *', timezone: 'UTC', ...overrides }, { kind: 'user' })
 
-  it('defaults scheduled runs to auto mode on the default profile', async () => {
+  it('defaults scheduled runs to the most autonomous launchable mode on the default profile', async () => {
     const schedule = await daily()
-    expect(schedule.agent).toEqual({ provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'auto' })
+    expect(schedule.agent).toEqual({ provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'acceptEdits' })
     expect(schedule.nextRunAt).toBe(at('2026-12-02T09:00:00Z'))
     expect((await service.create({ name: 'C', prompt: 'p', cron: '@daily', timezone: 'UTC', provider: 'codex-chat' }, { kind: 'user' })).agent)
       .toEqual({ provider: 'codex-chat', permissionMode: 'default' })
+    // A new Claude chat can't be launched in auto, so a schedule must not be saved with it.
+    await expect(daily({ permissionMode: 'auto' })).rejects.toThrow(/does not support permission mode auto/)
   })
 
   it('fires a due schedule once, in the run folder, with run context', async () => {
@@ -204,7 +206,7 @@ describe('scheduleRunPrompt', () => {
   it('formats due times in the schedule timezone', () => {
     const schedule: Schedule = {
       id: 'sch-000000000000', name: 'Brief', prompt: 'Go.', trigger: { kind: 'cron', expression: '30 7 * * *', timezone: 'Europe/London' },
-      agent: { provider: 'claude-chat', permissionMode: 'auto' }, worktree: false, enabled: true, nextRunAt: null, createdAt: 0, updatedAt: 0, createdBy: { kind: 'user' },
+      agent: { provider: 'claude-chat', permissionMode: 'acceptEdits' }, worktree: false, enabled: true, nextRunAt: null, createdAt: 0, updatedAt: 0, createdBy: { kind: 'user' },
     }
     const prompt = scheduleRunPrompt({ schedule, run: { id: 'run-000000000000', scheduleId: schedule.id, number: 3, reason: 'schedule', dueAt: at('2026-07-01T06:30:00Z'), status: 'starting' }, outputDir: '/out', cliPath: '/c.mjs' })
     expect(prompt).toContain('07:30 Europe/London')
