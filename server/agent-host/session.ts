@@ -40,7 +40,7 @@ import { WorkspaceFileIndex } from './file-index.js'
 import { runClaudeMcp, type ClaudeMcpHandle } from './claude-mcp.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../shared/chat-mcp.js'
 import { shellQuote } from '../agent-resume-command.js'
-import { commanderAllowedTools } from '../commander-tools.js'
+import { hostedChatAllowedTools } from '../commander-tools.js'
 import { asideEnv, asideInstructions, QUICK_ANSWER_INTERACTION_DENIED } from './aside-brief.js'
 import { AsideTimeline, countTimelineMessages } from './aside-timeline.js'
 import { DEEPSEEK_MODELS, DEEPSEEK_RUNTIME_ENV } from './deepseek.js'
@@ -540,8 +540,8 @@ export class AgentSession implements ChatProviderSession {
           ...(this.spec.readOnly ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : []),
           ...(this.spec.aside?.ephemeral ? ['Bash', 'Agent', 'Task', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'] : []),
         ] } : {}),
-        // Commander may run its own CLI without asking; nothing else is pre-approved.
-        ...(!this.spec.aside?.ephemeral && commanderAllowedTools(this.spec.cwd).length ? { allowedTools: commanderAllowedTools(this.spec.cwd) } : {}),
+        // Commander may run its own CLI and a scheduled run may report; nothing else is pre-approved.
+        ...(!this.spec.aside?.ephemeral ? { allowedTools: hostedChatAllowedTools(this.spec.cwd) } : {}),
         ...(this.info.bypassAllowed ? { allowDangerouslySkipPermissions: true } : {}),
         // Load the same settings, skills, CLAUDE.md and hooks the TUI would.
         settingSources: ['user', 'project', 'local'],
