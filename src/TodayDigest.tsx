@@ -172,7 +172,8 @@ function SessionCard({ session, open, onToggle, props, sent, onAnswer }: {
   )
 }
 
-type Stat = { label: string; value: string; filter: DigestFilter | null; className?: string }
+/** `className` colours the stat only while its count is above zero. */
+type Stat = { label: string; count: number; prefix?: string; filter: DigestFilter | null; className?: string }
 
 /**
  * The Today page: a strip counting the window, then every session grouped Needs you → Active →
@@ -206,12 +207,12 @@ export function TodayDigest(props: TodayDigestProps) {
   })
   const { counts } = digest
   const stats: Stat[] = [
-    { label: mode === 'today' ? 'turns today' : 'new turns', value: String(counts.turns), filter: null },
-    { label: 'sessions', value: String(counts.sessions), filter: null },
-    { label: 'PRs opened', value: String(counts.prsOpened), filter: 'prs_opened' },
-    { label: 'PRs merged', value: String(counts.prsMerged), filter: 'prs_merged', className: 'is-merged' },
-    { label: 'need you', value: String(counts.needYou), filter: 'needs', className: 'is-attention' },
-    { label: 'questions open', value: `◆ ${counts.questions}`, filter: 'asks', className: 'is-ask' },
+    { label: mode === 'today' ? 'turns today' : 'new turns', count: counts.turns, filter: null },
+    { label: 'sessions', count: counts.sessions, filter: null },
+    { label: 'PRs opened', count: counts.prsOpened, filter: 'prs_opened' },
+    { label: 'PRs merged', count: counts.prsMerged, filter: 'prs_merged', className: 'is-merged' },
+    { label: 'need you', count: counts.needYou, filter: 'needs', className: 'is-attention' },
+    { label: 'questions open', count: counts.questions, prefix: '◆ ', filter: 'asks', className: 'is-ask' },
   ]
   const sinceLabel = recapTime(digest.since)
   const groups = digest.groups.map((group) => ({ ...group, sessions: group.sessions.filter((session) => matchesDigestFilter(session, filter)) }))
@@ -233,11 +234,11 @@ export function TodayDigest(props: TodayDigestProps) {
             {stats.map((stat) => {
               const pressed = stat.filter !== null && filter === stat.filter
               return (
-                <button key={stat.label} type="button" className={`today-stat ${stat.className ?? ''}`.trim()}
+                <button key={stat.label} type="button" className={`today-stat ${stat.count ? stat.className ?? '' : ''}`.trim()}
                   aria-pressed={stat.filter ? pressed : undefined}
                   title={stat.filter ? (pressed ? 'Show every session' : `Only sessions with ${stat.label}`) : 'Show every session'}
                   onClick={() => setFilter(stat.filter === null || pressed ? null : stat.filter)}>
-                  <strong>{stat.value}</strong><span>{stat.label}</span>
+                  <strong>{stat.prefix}{stat.count.toLocaleString('en-US')}</strong><span>{stat.label}</span>
                 </button>
               )
             })}
