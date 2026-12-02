@@ -216,7 +216,7 @@ pre {
   background: var(--bg);
 }
 
-.cockpit:not(:has(.cockpit-banners)) {
+.cockpit:not(:has(.cockpit-banners > *)) {
   grid-template-rows: 44px minmax(0, 1fr);
 }
 
@@ -4635,7 +4635,7 @@ body.is-resizing-hud-pinned-note {
     transition: transform 180ms ease-out;
   }
 
-  .cockpit:has(.cockpit-banners) .agent-hud {
+  .cockpit:has(.cockpit-banners > *) .agent-hud {
     top: 78px;
   }
 
@@ -4703,7 +4703,7 @@ body.is-resizing-hud-pinned-note {
 
   .session-sidebar-resizer { display: none; }
 
-  .cockpit:has(.cockpit-banners) .session-sidebar {
+  .cockpit:has(.cockpit-banners > *) .session-sidebar {
     top: 78px;
   }
 
@@ -4730,7 +4730,7 @@ body.is-resizing-hud-pinned-note {
     grid-template-rows: 44px auto minmax(0, 1fr);
   }
 
-  .cockpit:not(:has(.cockpit-banners)) {
+  .cockpit:not(:has(.cockpit-banners > *)) {
     grid-template-rows: 44px minmax(0, 1fr);
   }
 
@@ -4773,8 +4773,8 @@ body.is-resizing-hud-pinned-note {
     top: 44px;
   }
 
-  .cockpit:has(.cockpit-banners) .session-sidebar,
-  .cockpit:has(.cockpit-banners) .agent-hud {
+  .cockpit:has(.cockpit-banners > *) .session-sidebar,
+  .cockpit:has(.cockpit-banners > *) .agent-hud {
     top: 78px;
   }
 
