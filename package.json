@@ -49,6 +49,7 @@
     "@xterm/xterm": "^6.0.0",
     "better-auth": "^1.6.23",
     "class-variance-authority": "^0.7.1",
+    "croner": "^11.0.1",
     "daisyui": "^5.7.16",
     "lucide-react": "^0.468.0",
     "mermaid": "^11.16.1",
