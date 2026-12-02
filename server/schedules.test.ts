@@ -266,17 +266,47 @@ describe('ScheduleService', () => {
     expect((await service.list()).runs.find((run) => run.number === 2)).toMatchObject({ status: 'failed', detail: 'Interrupted while starting' })
   })
 
+  it('catches up after a restart when the previous run finished while Commando was down', async () => {
+    await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    // The daemon stops; the chat finishes; the daemon comes back after the next day's 09:00.
+    chats.set('t-10', { paneId: '%10', status: 'done' })
+    now = at('2026-12-03T09:30:00Z')
+    const restarted = new ScheduleService({ store, now: () => now, createChat: async (request) => { created.push(request); chats.set('t-20', { paneId: '%20' }); return { targetId: 't-20', paneId: '%20', sessionName: 's', cwd: request.cwd } },
+      chat: (targetId) => chats.get(targetId), paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0],
+      push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+    await restarted.tick()
+    const { runs } = await restarted.list()
+    expect(runs.map((run) => [run.number, run.status, run.reason])).toEqual([[2, 'running', 'catch_up'], [1, 'done', 'schedule']])
+  })
+
+  it('waits for a run whose chat vanished instead of skipping the next occurrence', async () => {
+    await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    chats.delete('t-10')
+    now = at('2026-12-03T09:30:00Z')
+    await service.tick()
+    expect((await service.list()).runs.map((run) => [run.number, run.status])).toEqual([[1, 'running']])
+    await service.tick()
+    const { runs } = await service.list()
+    expect(runs.map((run) => [run.number, run.status, run.reason])).toEqual([[2, 'running', 'catch_up'], [1, 'failed', 'schedule']])
+  })
+
   it('leaves runs alone while the tmux view is not ready', async () => {
     let ready = false
     const waiting = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => undefined,
       paneTarget: () => undefined, ready: () => ready, push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
     const schedule = await waiting.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC' }, { kind: 'user' })
     await waiting.runNow(schedule.id)
+    now = at('2026-12-02T09:30:00Z')
     await waiting.tick(); await waiting.tick()
-    expect((await waiting.list()).runs[0].status).toBe('running')
+    // Not ready: the due 09:00 occurrence waits, and the run is not closed off.
+    expect((await waiting.list()).runs.map((run) => run.status)).toEqual(['running'])
     ready = true
     await waiting.tick(); await waiting.tick()
-    expect((await waiting.list()).runs[0].status).toBe('failed')
+    expect((await waiting.list()).runs.find((run) => run.number === 1)?.status).toBe('failed')
   })
 
   it('re-times an edited schedule only when its timing changes', async () => {
