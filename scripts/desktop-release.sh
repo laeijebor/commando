@@ -186,20 +186,23 @@ release_commit() {
     git -C "$root" rev-parse --verify --quiet 'refs/heads/main^{commit}' || fail "$root has no local main branch"
 }
 
-# Copies node_modules from a release or checkout with the same lockfile as an
-# APFS clone (instant, and it shares disk blocks), or installs from scratch.
+# Reuses the running release's node_modules as an APFS clone (instant, and it
+# shares disk blocks) when it was installed from the same lockfile, or runs npm ci.
+# The stamp, not a matching package-lock.json, says what a node_modules holds: a
+# checkout's tree may predate its lockfile or come from another package manager.
 install_dependencies() {
-    local dir="$1" candidate
-    for candidate in "$current_link" "$root"; do
-        [[ -d "$candidate/node_modules" ]] || continue
-        cmp -s "$candidate/package-lock.json" "$dir/package-lock.json" || continue
-        log "Copying dependencies from the $([[ "$candidate" == "$root" ]] && echo checkout || echo running release)"
-        # Resolve it: a worktree's node_modules is often a link, which cp would copy as one.
-        cp -c -R "$(cd -P "$candidate/node_modules" && pwd)" "$dir/node_modules"
+    local dir="$1" stamp
+    stamp="$(shasum -a 256 "$dir/package-lock.json" | cut -d' ' -f1)"
+    if [[ "$(cat "$current_link/node_modules/.commando-lock" 2>/dev/null)" == "$stamp" ]]; then
+        log "Copying dependencies from the running release"
+        cp -c -R "$(cd -P "$current_link/node_modules" && pwd)" "$dir/node_modules"
         return 0
-    done
-    log "Installing dependencies (package-lock.json changed)"
-    (cd "$dir" && npm ci --no-audit --no-fund --loglevel=error)
+    fi
+    log "Installing dependencies"
+    # A daemon-started rebuild inherits NODE_ENV=production, which makes npm skip
+    # devDependencies, and tsc, vite and tsx are all devDependencies.
+    (cd "$dir" && npm ci --include=dev --no-audit --no-fund --loglevel=error)
+    printf '%s\n' "$stamp" >"$dir/node_modules/.commando-lock"
 }
 
 # Builds <commit> into releases/<commit>, unless an earlier rebuild already did.
