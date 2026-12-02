@@ -18,13 +18,13 @@ function commit(file: string, subject: string): string {
   return git('rev-parse', 'HEAD')
 }
 
-function updates(build: string, options: { rebuildLog?: string; runUpdate?: () => UpdateProcess } = {}) {
+function updates(build: string, options: { updateLog?: string; runUpdate?: () => UpdateProcess } = {}) {
   const statuses: ReleaseStatus[] = []
   const release = new ReleaseUpdates({
     build: { commit: build },
     repo,
     releaseScript: '/unused/desktop-release.sh',
-    rebuildLog: options.rebuildLog ?? join(repo, 'missing.log'),
+    updateLog: options.updateLog ?? join(repo, 'missing.log'),
     changed: (status) => statuses.push(status),
     runUpdate: options.runUpdate,
     now: () => 1_000,
@@ -100,9 +100,9 @@ describe('ReleaseUpdates', () => {
 
   it('reports a failed update with the tail of the rebuild log', async () => {
     const built = commit('a.txt', 'first')
-    const log = join(repo, 'rebuild.log')
+    const log = join(repo, 'release-update.log')
     const child = new EventEmitter()
-    const { release, statuses } = updates(built, { rebuildLog: log, runUpdate: () => child })
+    const { release, statuses } = updates(built, { updateLog: log, runUpdate: () => child })
     expect(release.startUpdate()).toEqual({ ok: true })
     expect(release.status().update).toEqual({ state: 'running', startedAt: 1_000 })
     expect(release.startUpdate()).toMatchObject({ ok: false, status: 409 })
@@ -140,6 +140,10 @@ describe('releaseUpdatesFromEnv', () => {
       expect(await releaseUpdatesFromEnv({ NODE_ENV: 'development', COMMANDO_RELEASE_SCRIPT: '/x/scripts/desktop-release.sh' }, dist, changed)).toBeUndefined()
       expect(await releaseUpdatesFromEnv({ NODE_ENV: 'production' }, dist, changed)).toBeUndefined()
       expect(await releaseUpdatesFromEnv({ NODE_ENV: 'production', COMMANDO_RELEASE_SCRIPT: '/x/scripts/desktop-release.sh' }, dist, changed)).toBeInstanceOf(ReleaseUpdates)
+      const env: NodeJS.ProcessEnv = { NODE_ENV: 'production', COMMANDO_RELEASE_SCRIPT: '/x/s.sh', COMMANDO_RELEASE_REPO: '/x', COMMANDO_RELEASE_LOG_DIR: '/l' }
+      await releaseUpdatesFromEnv(env, dist, changed)
+      // Panes of a tmux server this daemon starts must not inherit release mode.
+      expect(env).toEqual({ NODE_ENV: 'production' })
       rmSync(join(dist, 'build.json'))
       expect(await releaseUpdatesFromEnv({ NODE_ENV: 'production', COMMANDO_RELEASE_SCRIPT: '/x/scripts/desktop-release.sh' }, dist, changed)).toBeUndefined()
     } finally {
