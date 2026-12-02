@@ -266,6 +266,8 @@ describe('context meter', () => {
     expect(popup).toHaveTextContent('84k / 200k · 42%')
     expect(popup).toHaveTextContent('Messages54k')
     expect(popup).toHaveTextContent('Auto-compacts at 92%')
+    // Native terminals and web tiles beside the chat take the clicks of anything they are not told is on top.
+    expect(popup.closest('[data-native-terminal-occluder]')).not.toBeNull()
     fireEvent.click(within(popup).getByRole('button', { name: 'Compact now' }))
     expect(handlers.onSend).toHaveBeenCalledWith('/compact')
   })
