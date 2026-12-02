@@ -9,7 +9,7 @@ import { requireSessionAgentLaunch, type CreateTmuxSessionRequest, type SessionC
 import { SessionCreationRow } from './SessionCreationRow'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
 import { createSessionManagementApi, type RepositorySessionGroup, type SessionArchiveResult, type SessionArchiveSummary, type SessionGroupingMode, type SessionPreferenceGroup, type SessionTreePreferences } from './sessionManagementApi'
-import { moveRepositoryItem, repositoryContainers, repositoryItemId, ungroupRepositoryItem } from '../shared/session-repositories'
+import { moveRepositoryItem, repositoryContainers, repositoryItemId, ungroupRepositoryItem, type RepositorySessionItem } from '../shared/session-repositories'
 import { sessionShortcutIndex } from './sessionShortcuts'
 import { DEFAULT_GROUPING_MODE, EMPTY_SESSION_TREE_PREFERENCES, sessionTreeContainers, type SessionTreeContainer } from './sessionTreePreferences'
 import { NATIVE_TERMINAL_SHORTCUT_EVENT } from './nativeTerminalBridge'
@@ -88,6 +88,8 @@ type Props = {
   onResumeChat?: (sessionId: string) => void
   prsApi?: PrsApiClient
   connected?: boolean
+  /** Sessions opened by a schedule's runs; listed together under "Scheduled runs". */
+  scheduledSessionIds?: ReadonlySet<string>
 }
 
 const providerLabels: Record<AgentStatus['provider'], string> = {
@@ -285,10 +287,20 @@ export const SessionTree = memo(function SessionTree(props: Props) {
   const auxiliaryIds = auxiliarySessionIds(props.sessions, props.panes, commanderSessionId)
   const auxiliarySessions = props.sessions.filter((session) => auxiliaryIds.has(session.id))
   const paused = pausedTreeSessions(archives, props.sessions)
-  const treeSessions = [...props.sessions.filter((session) => !auxiliaryIds.has(session.id) && session.id !== commanderSessionId), ...paused.treeSessions]
+  const scheduledSessions = props.sessions.filter((session) => props.scheduledSessionIds?.has(session.id) && !auxiliaryIds.has(session.id) && session.id !== commanderSessionId)
+  const scheduledIds = new Set(scheduledSessions.map((session) => session.id))
+  const treeSessions = [...props.sessions.filter((session) => !auxiliaryIds.has(session.id) && !scheduledIds.has(session.id) && session.id !== commanderSessionId), ...paused.treeSessions]
   const containers: SessionTreeContainer[] = [
     ...sessionTreeContainers(preferences, treeSessions, { mode, panes: props.panes, knownRepos: paused.knownRepos })
-      .map((container) => ({ ...container, sessionIds: container.sessionIds.filter((id) => !auxiliaryIds.has(id) && id !== commanderSessionId) })),
+      .map((container) => ({
+        ...container,
+        sessionIds: container.sessionIds.filter((id) => !auxiliaryIds.has(id) && !scheduledIds.has(id) && id !== commanderSessionId),
+        // Preferences can still list a run's session; it is shown under "Scheduled runs" instead.
+        ...(container.items && scheduledIds.size ? { items: container.items.flatMap((item): RepositorySessionItem[] => item.kind === 'session'
+          ? scheduledIds.has(item.id) ? [] : [item]
+          : [{ ...item, sessionIds: item.sessionIds.filter((id) => !scheduledIds.has(id)) }]) } : {}),
+      })),
+    ...(scheduledSessions.length ? [{ id: 'scheduled', kind: 'scheduled' as const, name: 'Scheduled runs', sessionIds: scheduledSessions.map((session) => session.id), group: null }] : []),
     ...(auxiliarySessions.length ? [{ id: 'auxiliary', kind: 'auxiliary' as const, name: 'Background sessions', sessionIds: auxiliarySessions.map((session) => session.id), group: null }] : []),
   ]
   const shortcutSessionIds = containers
@@ -691,7 +703,9 @@ export const SessionTree = memo(function SessionTree(props: Props) {
         const collapsed = collapsedContainerIds.has(container.id)
         const groupBodyId = `session-group-${container.id.replace(/[^A-Za-z0-9_-]/gu, '_')}`
         const sessionCount = container.sessionIds.filter((id) => sessionMap.has(id) || paused.byId.has(id)).length
-        const droppable = container.kind !== 'auxiliary' && Boolean(draggedSessionId && (manual || container.sessionIds.includes(draggedSessionId) || container.items?.some((item) => repositoryItemId(item) === draggedSessionId)))
+        // Commando's own groups (auxiliary panes, scheduled runs) are not rearranged or added to.
+        const systemContainer = container.kind === 'auxiliary' || container.kind === 'scheduled'
+        const droppable = !systemContainer && Boolean(draggedSessionId && (manual || container.sessionIds.includes(draggedSessionId) || container.items?.some((item) => repositoryItemId(item) === draggedSessionId)))
         const dropHandlers = (sessionId: string, nextId: string | undefined, repositoryGroupId?: string) => ({
           onDragOver: droppable ? (event: DragEvent<HTMLElement>) => {
             event.stopPropagation()
@@ -763,7 +777,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
           const attentionClass = `${needsYou(attention.attention) ? ` needs-you attention-${attention.attention}` : ''}${isUnread(attention.attention) || attention.asks ? ' unread' : ''}${!selected && isQuiet(attention, now) ? ' quiet' : ''}`
           return <article
             className={`managed-session${selected ? ' selected' : ''}${attentionClass}${draggedSessionId === session.id ? ' dragging' : ''}${dropMarkerClass(session.id)}`}
-            draggable={container.kind !== 'auxiliary'}
+            draggable={!systemContainer}
             onDragStart={(event) => {
               event.dataTransfer?.setData('text/plain', session.id)
               if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
@@ -826,7 +840,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
               <small>{sessionCount}</small>
               {containerCounts(container.sessionIds)}
             </button>
-            {props.creation && container.kind !== 'no-repo' && container.kind !== 'auxiliary' ? <button type="button" onClick={(event) => createSessionInContainer(container, event.currentTarget)} aria-label={`Create a new session in ${container.name}`} title={`Create a new session in ${container.name}`}><Plus /></button> : null}
+            {props.creation && container.kind !== 'no-repo' && !systemContainer ? <button type="button" onClick={(event) => createSessionInContainer(container, event.currentTarget)} aria-label={`Create a new session in ${container.name}`} title={`Create a new session in ${container.name}`}><Plus /></button> : null}
             {container.group ? <><button type="button" onClick={() => moveGroup(container.id, -1)} disabled={groupIndex === 0} aria-label={`Move ${container.name} up`}><ArrowUp /></button><button type="button" onClick={() => moveGroup(container.id, 1)} disabled={groupIndex === preferences.groups.length - 1} aria-label={`Move ${container.name} down`}><ArrowDown /></button><button type="button" onClick={() => { const name = window.prompt('Rename group', container.name)?.trim(); if (name) save({ ...preferences, groups: preferences.groups.map((group) => group.id === container.id ? { ...group, name } : group) }) }} aria-label={`Rename ${container.name}`}><Pencil /></button><button type="button" onClick={() => save({ ...preferences, groups: preferences.groups.filter((group) => group.id !== container.id), ungroupedSessionIds: [...preferences.ungroupedSessionIds, ...container.sessionIds] })} aria-label={`Delete ${container.name}`}><Trash2 /></button></> : null}
           </header>
           {renderCreations((groupId) => creationBelongsTo(container, groupId))}

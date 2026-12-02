@@ -6,6 +6,7 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { AGENT_HOOK_TOKEN_PATH_ENV, AgentHookTokenStore } from './agent-hook-token.js'
 import { generatedDeviceCli } from './device-lock-cli.js'
 import { pullRequestImpactsFor } from './pr-impact-hook.js'
+import { CRON_CLI_FILENAME } from './commander-tools.js'
 
 export const CLAUDE_HOOK_EVENTS = [
   'SessionStart',
@@ -88,6 +89,7 @@ export type AgentHookInstallerOptions = {
   deviceCliPath?: string
   agentsCliPath?: string
   chatCliPath?: string
+  cronCliPath?: string
   sessionBriefCliPath?: string
   boardCliPath?: string
   tokenPath?: string
@@ -120,6 +122,7 @@ export type AgentHookInstallResult = {
   deviceCliPath: string
   agentsCliPath: string
   chatCliPath: string
+  cronCliPath: string
   sessionBriefCliPath: string
   boardCliPath: string
   tokenPath: string
@@ -2578,6 +2581,7 @@ export class AgentHookInstaller {
       ),
       deviceCliPath: resolve(options.deviceCliPath ?? resolve(resolvedHome, '.commando', 'hooks', DEVICE_CLI_FILENAME)),
       boardCliPath: resolve(options.boardCliPath ?? resolve(resolvedHome, '.commando', 'hooks', BOARD_CLI_FILENAME)),
+      cronCliPath: resolve(options.cronCliPath ?? resolve(resolvedHome, '.commando', 'hooks', CRON_CLI_FILENAME)),
       sessionBriefCliPath: resolve(
         options.sessionBriefCliPath
           ?? resolve(resolvedHome, '.commando', 'hooks', SESSION_BRIEF_CLI_FILENAME),
@@ -2688,7 +2692,7 @@ export class AgentHookInstaller {
     }, [this.paths.cursorBridgePath, this.paths.cursorHooksPath])
     const staleBridgePaths = [...new Set([...staleClaude, ...staleCodex, ...staleCursor, ...staleMuse])].sort()
     if (staleBridgePaths.length === 0) return { repaired: false, staleBridgePaths, ...(warnings.length ? { warnings } : {}) }
-    for (const path of [this.paths.tokenPath, this.paths.boardCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
+    for (const path of [this.paths.tokenPath, this.paths.boardCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.cronCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
     await this.installGeneratedScripts({ claude: staleClaude.length > 0, openCode: false, muse: staleMuse.length > 0 })
     if (staleCursor.length > 0) await this.installCursorHooks(true)
     if (staleCodex.length > 0) await this.installCodexNotify()
@@ -2758,6 +2762,9 @@ export class AgentHookInstaller {
       .replace('`${homedir()}/.commando/agent-hook-token`', JSON.stringify(this.paths.tokenPath))
     await writeAtomically(this.paths.boardCliPath, boardCli, 0o700)
     await writeAtomically(this.paths.chatCliPath, generatedChatCli(this.paths.tokenPath), 0o700)
+    const cronCli = (await readFile(new URL('../scripts/commando-cron.mjs', import.meta.url), 'utf8'))
+      .replace('`${homedir()}/.commando/agent-hook-token`', JSON.stringify(this.paths.tokenPath))
+    await writeAtomically(this.paths.cronCliPath, cronCli, 0o700)
     await writeAtomically(this.paths.agentsCliPath, generatedAgentsCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.simCliPath, generatedSimCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.deviceCliPath, generatedDeviceCli(this.paths.tokenPath), 0o700)

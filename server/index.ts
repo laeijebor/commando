@@ -94,6 +94,9 @@ import { LinearService } from './linear.js'
 import { handleLinearApi } from './linear-api.js'
 import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
+import { ScheduleStore } from './schedule-store.js'
+import { ScheduleService, scheduleRunBranch, scheduleSessionName } from './schedules.js'
+import { SchedulesApi } from './schedules-api.js'
 import { handlePrsApi } from './prs-api.js'
 import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
@@ -125,7 +128,7 @@ import { PaneManagementApi } from './pane-management-api.js'
 import { PortManagementApi } from './port-management-api.js'
 import { ProcessTracker } from './tracked-processes.js'
 import { TrackedProcessesApi } from './tracked-processes-api.js'
-import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator } from './tmux-create.js'
+import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator, validClaudeConfigDir } from './tmux-create.js'
 import { GitWorktreeService, stopRunningGit, worktreesParentFromEnv } from './git-worktree.js'
 import { prepareDirectoriesWorktreeDeletion, prepareSessionWorktreeDeletion, type SessionWorktreeDeletionDependencies } from './session-worktree-deletion.js'
 import { sessionRepo } from '../shared/session-repositories.js'
@@ -136,10 +139,10 @@ import { TypeScriptNavProvider } from './code-nav-tsserver.js'
 import { GitDiffInspector, defaultGitProcessExecutor } from './git-diff.js'
 import { handleTmuxCreateApi } from './tmux-create-api.js'
 import { SessionCreations } from './session-creations.js'
-import { defaultClaudeProfile } from '../shared/tmux-create.js'
+import { chatLaunchPermission, chatLaunchProvider, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 import { ChatConversationsApi } from './chat-conversations-api.js'
-import { ChatHandoffApi } from './chat-handoff-api.js'
+import { ChatHandoffApi, MAX_PANE_PROMPT_BYTES } from './chat-handoff-api.js'
 import { ChatMessageIndex } from './chat-message-index.js'
 import { ChatMessagesApi } from './chat-messages-api.js'
 import { SessionPreferenceStore } from './session-preferences.js'
@@ -875,6 +878,7 @@ async function main(): Promise<void> {
   await agentResume.load()
   let companion: CompanionHub | null = null
   let pushNotifier: PushNotifier | null = null
+  let schedules: ScheduleService | null = null
   let companionClientCount = 0
   let companionPublishTimer: NodeJS.Timeout | undefined
   const companionOutputRefreshTimers = new Map<string, NodeJS.Timeout>()
@@ -1099,6 +1103,10 @@ async function main(): Promise<void> {
     if (change) companion?.publish()
     if (restored) pushNotifier?.observe(change)
     else pushNotifier?.handleStatusChange(change)
+    if (change?.type === 'upsert') {
+      schedules?.observeStatus(change.status.paneId, change.status.status, change.status.summary)
+        .catch((error: unknown) => console.error('[commando] scheduled run status update failed', error))
+    }
     if (change) {
       const pane = paneForId(change.type === 'remove' ? change.paneId : change.status.paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -2197,6 +2205,7 @@ async function main(): Promise<void> {
   })
   const notifier = new PushNotifier({
     registry: pushDevices,
+    quietDone: (paneId) => schedules?.isQuietRunChat(paneId) ?? false,
     principalActive: (id) => pairing.isActive(id),
     sender: expoPush,
     paneContext: (paneId) => {
@@ -2425,6 +2434,86 @@ async function main(): Promise<void> {
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
+  })
+  const scheduleService = new ScheduleService({
+    store: new ScheduleStore(),
+    createChat: async ({ schedule, run, prompt, cwd }) => {
+      const { provider, configDir, model, permissionMode } = schedule.agent
+      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(model ? { model } : {}), prompt }
+      if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
+        const file = await chatPlans.stash(prompt)
+        agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
+        if (provider === 'claude-chat' || provider === 'cursor-chat') agent.readableDir = file.dir
+      }
+      const sessionName = scheduleSessionName(schedule, run)
+      let start = cwd
+      let worktree: { branch: string; prepareCommand?: string } | undefined
+      if (schedule.worktree) {
+        const repo = await gitWorktrees.probe(cwd)
+        if (!repo.isRepo || !repo.mainRoot) throw new Error(`${cwd} is not inside a git repository`)
+        start = repo.mainRoot
+        worktree = { branch: scheduleRunBranch(schedule, run), prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
+      }
+      await refreshSnapshotFresh()
+      const names = new Set(snapshot.sessions.map((session) => session.name))
+      let name = sessionName, suffix = 2
+      while (names.has(name)) name = `${sessionName}-${suffix++}`
+      const result = await tmuxCreator.createSession({ name, cwd: start, ...(worktree ? { worktree } : {}), agent })
+      saveResurrectAfter(`starting scheduled run ${name}`)
+      // The chat is running from here on, so finding its stable target gets a few tries.
+      let pane: TmuxPane | undefined
+      for (let attempt = 0; attempt < 3 && !pane?.targetId; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 1_000))
+        await refreshSnapshotFresh().catch((error: unknown) => console.error('[commando] refresh after a scheduled run started failed', error))
+        pane = snapshot.panes.find((candidate) => candidate.id === result.created.paneId)
+      }
+      if (!pane?.targetId) throw new Error(`The chat opened as session ${name} but Commando could not track it`)
+      return { targetId: pane.targetId, paneId: pane.id, sessionName: result.created.sessionName, cwd: result.created.panePath, ...(result.worktree ? { worktree: result.worktree.path } : {}) }
+    },
+    paneTarget: (paneId) => paneForId(paneId)?.targetId,
+    ready: () => snapshotReady,
+    chat: (targetId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.targetId === targetId)
+      if (!pane) return undefined
+      const status = agentStatuses.get(pane.id)
+      return { paneId: pane.id, ...(status ? { status: status.status, summary: status.summary } : {}) }
+    },
+    push: (paneId, title, body, dedupeKey) => pushNotifier?.alert({ paneId, provider: agentStatuses.get(paneId)?.provider ?? 'unknown', title, body, dedupeKey }) ?? false,
+    // Only a session that still holds just the run's chat is archived; anything the user added stays.
+    archive: async (targetId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.targetId === targetId)
+      if (!pane || snapshot.panes.filter((candidate) => candidate.sessionId === pane.sessionId).length !== 1) return false
+      await sessionManagement.archiveSession(pane.sessionId)
+      return true
+    },
+    defaultAgent: async () => {
+      const profiles = await agentProfilePreferences.claudeProfiles({ includeHidden: false })
+      const profile = profiles.find((candidate) => candidate.isDefault) ?? profiles[0]
+      return { provider: 'claude-chat', ...(profile ? { configDir: profile.configDir } : {}) }
+    },
+    changed: ({ created }) => broadcast({ type: 'schedules_changed', ...(created ? { created: { id: created.id, name: created.name, createdBy: created.createdBy } } : {}) }),
+    log: (message, error) => console.error(`[commando] ${message}`, error ?? ''),
+  })
+  schedules = scheduleService
+  const schedulesApi = new SchedulesApi({
+    service: scheduleService,
+    agentToken: agentHookToken,
+    pane: (paneId) => paneForId(paneId),
+    callerAgent: async (pane) => {
+      const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
+      if (chat) return { provider: chatLaunchProvider(chat.provider), ...(chat.provider === 'claude' && chat.configDir ? { configDir: chat.configDir } : {}) }
+      const provider = agentStatuses.get(pane.id)?.provider
+      if (provider === 'codex' || provider === 'muse' || provider === 'cursor') return { provider: chatLaunchProvider(provider) }
+      if (provider !== 'claude') return undefined
+      const launch = pane.processId === undefined ? undefined : await readPaneAgentLaunch(pane.processId, 'claude').catch(() => undefined)
+      const configDir = launch?.env.CLAUDE_CONFIG_DIR
+      return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
+    },
+    callerLabel: (pane) => {
+      const status = agentStatuses.get(pane.id)
+      const session = snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      return [status && status.provider !== 'unknown' ? status.provider : 'agent', session?.name].filter(Boolean).join(' · ')
+    },
   })
   // Its own resolver: the panes' one forgets every folder a request doesn't name.
   const conversationRepos = new PaneRepoResolver((directory) => gitWorktrees.probe(directory), { ttlMs: 5 * 60_000 })
@@ -3482,6 +3571,7 @@ async function main(): Promise<void> {
       if (await webPanesApi.handle(request, response, url)) return
       if (await commanderApi.handle(request, response, url)) return
       if (await agentChatsApi.handle(request, response, url)) return
+      if (await schedulesApi.handleAgent(request, response, url)) return
       if (await agentSessionArchiveApi.handle(request, response, url)) return
       if (await redlineApi.handle(request, response, url)) return
       if (await handlePaneScreenshotImage(request, response, url, paneScreenshots)) return
@@ -3524,6 +3614,7 @@ async function main(): Promise<void> {
         }
         if (await hostsApi.handle(request, response, url)) return
         if (await reportBackApi.handle(request, response, url)) return
+        if (await schedulesApi.handleOwner(request, response, url)) return
         if (await diffFilters.handle(request, response, url)) return
         if (await releaseUpdates?.handle(request, response, url)) return
         if (url.pathname === '/api/sims/live-status' && request.method === 'GET') { writeJson(response, 200, simLive.status()); return }
@@ -3727,6 +3818,7 @@ async function main(): Promise<void> {
   hostsHealth.start()
   externalAgents.start()
   prAutofix.start()
+  scheduleService.start()
   const snapshotTimer = setInterval(() => {
     canvasSnapshots.prune()
     void refreshSnapshot().catch(reportTmuxError)
@@ -3803,6 +3895,7 @@ async function main(): Promise<void> {
     clearInterval(deviceAlertTimer)
     clearTimeout(devicePublish)
     conversationTitles.stop()
+    scheduleService.stop()
     pushNotifier?.close()
     simLive.close()
     simLogs.close()
