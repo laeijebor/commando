@@ -3,7 +3,13 @@ import type { ChatAsideMode, ChatItem } from '../../shared/agent-chat.js'
 export const QUICK_ANSWER_INTERACTION_DENIED = "Quick answers can't ask questions or run tools that need approval; answer from the conversation so far, or say what you'd need."
 
 export function asideInstructions(mode: ChatAsideMode, ephemeral = false): string {
-  return `${ephemeral ? `Answer directly from the conversation so far. Do not use tools unless strictly necessary. This is a quick answer; keep it concise. ${QUICK_ANSWER_INTERACTION_DENIED} ` : ''}You are an aside, a side thread of the user's main conversation. Answer the side question; do not continue the main task. ${mode === 'read-only' ? 'Do not modify files. ' : "The read-only restriction is off; use the main conversation's permissions. "}Commando pane commands (commando-session-update, commando-pr-marker, commando-sim, commando-device, commando-chat) are not for you. Do not set pane titles or headlines. Do not end replies with a 🟢 status line, even if the main conversation’s instructions request one.`
+  return `${ephemeral ? `Answer directly from the conversation so far. Do not use tools unless strictly necessary. This is a quick answer; keep it concise. ${QUICK_ANSWER_INTERACTION_DENIED} ` : ''}You are an aside, a side thread of the user's main conversation. Answer the side question; do not continue the main task. ${mode === 'read-only' ? 'Do not modify files. ' : "You have the main conversation's permissions, but do not edit files, commit, push or run commands that change state unless the user asks for that in this aside. "}Commando pane commands (commando-session-update, commando-pr-marker, commando-sim, commando-device, commando-chat) are not for you. Do not set pane titles or headlines. Do not end replies with a 🟢 status line, even if the main conversation’s instructions request one.`
+}
+
+/** The card shown at the top of an aside's transcript; it mirrors what asideInstructions tells the agent. */
+export function asideCardText(mode: ChatAsideMode, readOnlyEnforced: boolean): string {
+  if (mode === 'inherit') return "This is an aside with Main's permissions. It has been told not to change files or run state-changing commands unless you ask for that here."
+  return readOnlyEnforced ? 'This is a read-only aside. Edit tools are blocked.' : "This is a read-only aside. It has been told not to change files, but this provider can't enforce it."
 }
 
 /** A bounded text handoff for providers without native forks. */

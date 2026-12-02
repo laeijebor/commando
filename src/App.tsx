@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Bookmark,
   Bot,
+  CalendarCheck,
   Check,
   CircleDotDashed,
   Archive,
@@ -87,6 +88,7 @@ import type {
   ReleaseStatus,
   SavedWorkspace,
   ServerMessage,
+  SessionAsk,
   SessionBrief,
   SessionIde,
   SpecialKey,
@@ -153,7 +155,7 @@ import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './P
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey, isChatConversationSessionId, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
+import { chatConversationKey, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
 import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
@@ -174,9 +176,10 @@ import { createGitDiffApi, type GitDiffApiClient } from './gitApi'
 import { createDiffFiltersApi, resetDiffFilters, setDiffFilters, setDiffFiltersSaver } from './diffFilters'
 import { createPrsApi, type PanePrSummary, type PrsApiClient, type PrSummary } from './prsApi'
 import type { PrQuickLookTab } from './PrQuickLook'
-import { cachedPanePrs, refreshPanePrs } from './prStore'
+import { cachedPanePrs, refreshPanePrs, usePanePrLists } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
+import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
 import { TilesView } from './TilesView'
 import { TileVisibilityContext, createTileVisibility } from './tileVisibility'
@@ -193,7 +196,12 @@ import type { TurnRecord } from '../shared/turn-recap'
 import { publishBoardChange } from './boardsApi'
 import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
 import type { ChatHandoffTarget } from './chat/ComposerControls'
-import { paneAsks } from './chat/sessionAsks'
+import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
+import { chatTakesAskAnswers, paneAsks } from './chat/sessionAsks'
+import { isEmptyPlaceholderBrief } from '../shared/session-brief-placeholder'
+import { TodayDigest } from './TodayDigest'
+import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, todayAttention, withMergedPrs, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
+import { askAnswersText } from '../shared/session-asks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
 import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
 import { MAX_PANE_PROMPT_BYTES, implementPlanFilePrompt, launchPermissionMode } from './chat/turnFlow'
@@ -227,6 +235,7 @@ import {
   type ChatSubagentTranscript,
   type ChatSwitchAction,
   type ChatProvider,
+  hostTakesTurnFlow,
   providerTuiLabel,
 } from '../shared/agent-chat'
 import type { ChatCardEvent } from '../shared/chat-tile-events'
@@ -476,6 +485,7 @@ type TerminalPaneProps = {
   onChatHandoff?: (target: ChatHandoffTarget) => Promise<void>
   onChatRestart?: () => void
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
   chatServices?: ChatInputServices
   chatAsides?: ChatAsideServices
@@ -583,6 +593,7 @@ export function TerminalPaneCard({
   onChatHandoff,
   onChatRestart,
   onChatOpenPr,
+  cloudCheckout,
   onChatDismissPrs,
   chatServices,
   chatFlow,
@@ -901,6 +912,7 @@ export function TerminalPaneCard({
             {...(onChatHandoff ? { onHandoff: onChatHandoff } : {})}
             {...(onChatRestart ? { onRestart: onChatRestart } : {})}
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
+            {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
@@ -1062,7 +1074,7 @@ export function runCommandFromQuery(query: string): string | null {
   return command || null
 }
 
-type CommandoArea = 'workspace' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
+type CommandoArea = 'workspace' | 'today' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
 
 function defaultOwnerName(email: string | null): string {
   const localPart = email?.split('@')[0] ?? 'Owner'
@@ -1547,6 +1559,25 @@ function HostApp() {
   }, [])
 
   const [area, setArea] = useState<CommandoArea>('workspace')
+  const [digestMode, setDigestMode] = useState<DigestWindowMode>(DEFAULT_DIGEST_WINDOW)
+  // The look before this visit: "Since last look" counts from it while the page stays open.
+  const [digestLastLook, setDigestLastLook] = useState<number | null>(null)
+  const [digestNow, setDigestNow] = useState(() => Date.now())
+  const onTodayPage = area === 'today'
+  useEffect(() => {
+    if (!onTodayPage) return
+    setDigestLastLook(storedDigestLastLook(activeHost))
+    setDigestNow(Date.now())
+    const tick = window.setInterval(() => setDigestNow(Date.now()), 60_000)
+    // The look ends when the page is left or the window goes away.
+    const leave = () => storeDigestLastLook(Date.now(), activeHost)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.clearInterval(tick)
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [onTodayPage, activeHost])
   const [panesMode, setPanesMode] = useState<'tiles' | 'panes'>('tiles')
   const [selectedCloudTaskId, setSelectedCloudTaskId] = useState<string | null>(null)
   const [notesMounted, setNotesMounted] = useState(false)
@@ -1645,10 +1676,16 @@ function HostApp() {
         })
         break
       case 'session_brief':
-        setPaneBriefs((current) => ({
-          ...current,
-          [message.brief.paneId]: message.brief,
-        }))
+        setPaneBriefs((current) => {
+          // A made-up brief with nothing left to carry means the pane has no brief again.
+          if (isEmptyPlaceholderBrief(message.brief)) {
+            if (!(message.brief.paneId in current)) return current
+            const next = { ...current }
+            delete next[message.brief.paneId]
+            return next
+          }
+          return { ...current, [message.brief.paneId]: message.brief }
+        })
         break
       case 'session_brief_snapshot':
         setPaneBriefs(Object.fromEntries(
@@ -3117,6 +3154,7 @@ function HostApp() {
     return () => { cancelled = true }
   }, [simulatorTabKey, connected, token])
   const cloudTasksApi = useMemo(() => createCloudTasksApi(token, daemonFetch), [token])
+  const cursorCloudAgents = useMemo(() => new CursorCloudAgentsStore(createCursorCloudAgentsApi(token, daemonFetch)), [token])
   const webPanesApi = createWebPanesApi(token, daemonFetch)
 
   const renameSelectedSession = async () => {
@@ -3268,6 +3306,38 @@ function HostApp() {
     const asks = paneAsks(paneBriefs[pane.id], pane)
     return asks.length ? [[pane.id, asks]] : []
   })), [paneBriefs, snapshot?.panes])
+  // Today digest: built only while its page is open; elsewhere only the nav badge's counts.
+  const digestSince = digestWindowStart(digestMode, digestNow, digestLastLook)
+  const digestInput = useMemo(() => ({
+    records: turnRecords, briefs: paneBriefs, statuses: agentStatuses, panes: snapshot?.panes ?? NO_PANES, sessions: snapshot?.sessions ?? NO_SESSIONS,
+  }), [turnRecords, paneBriefs, agentStatuses, snapshot?.panes, snapshot?.sessions])
+  const digestBase = useMemo(() => onTodayPage ? buildTodayDigest({ ...digestInput, since: digestSince }) : null, [onTodayPage, digestInput, digestSince])
+  const navAttention = useMemo(() => onTodayPage ? null : todayAttention(digestInput), [onTodayPage, digestInput])
+  // PR lists only for the sessions whose turns opened or pushed to a PR in the window.
+  const digestPaneIds = useMemo(() => digestBase?.groups.flatMap((group) => group.sessions.filter((session) => session.prsWorked.length).map((session) => session.paneId)) ?? [], [digestBase])
+  const digestPrLists = usePanePrLists(digestPaneIds, prsApi, { enabled: onTodayPage })
+  const todayDigest = useMemo(() => {
+    if (!digestBase) return null
+    const targets = new Map(digestInput.panes.map((pane) => [pane.id, pane.targetId]))
+    return withMergedPrs(digestBase, (paneId, repo, number) => {
+      const list = digestPrLists[paneId]
+      if (!list || list.targetId !== targets.get(paneId)) return false
+      return [...list.pullRequests, ...list.impacted ?? []].some((pr) => pr.state === 'merged' && pr.number === number && pr.repo.toLowerCase() === repo.toLowerCase())
+    })
+  }, [digestBase, digestInput.panes, digestPrLists])
+  const todayCounts = todayDigest?.counts ?? navAttention ?? { needYou: 0, questions: 0 }
+  const digestAnswerBlocked = (paneId: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat) return 'Answer in its pane: only chat panes take answers from here'
+    return chatTakesAskAnswers(chat, connected) ? null : 'This chat can’t take an answer right now'
+  }
+  /** Answers an ask the way the chat's tray does: one message that closes it, queued while the turn runs. */
+  const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat || !chatTakesAskAnswers(chat, connected)) return null
+    const busy = chat.session.status === 'running' || chat.session.status === 'waiting'
+    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...(busy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
+  }
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
     return local && brief?.simulator && (!brief.targetId || brief.targetId === pane.targetId) ? [[pane.id, brief.simulator]] : []
@@ -4490,6 +4560,17 @@ function HostApp() {
               <span>Workspace</span>
               <span className="nav-count">{snapshot?.sessions.length ?? 0}</span>
             </button>
+            <button type="button" className={area === 'today' ? 'active' : ''} aria-current={area === 'today' ? 'page' : undefined} onClick={() => { setArea('today'); setLeftPanelOpen(false) }}
+              aria-label={['Today', todayCounts.needYou ? `${todayCounts.needYou} need you` : '', todayCounts.questions ? `${todayCounts.questions} open questions` : ''].filter(Boolean).join(', ')}>
+              <CalendarCheck aria-hidden="true" />
+              <span>Today</span>
+              {todayCounts.needYou || todayCounts.questions ? (
+                <span className="nav-attn" aria-hidden="true">
+                  {todayCounts.needYou ? <em className="is-needs" title={`${todayCounts.needYou} need you`}>{todayCounts.needYou}</em> : null}
+                  {todayCounts.questions ? <em className="is-ask" title={`${todayCounts.questions} open questions`}>◆{todayCounts.questions}</em> : null}
+                </span>
+              ) : null}
+            </button>
             <button type="button" className={area === 'panes' ? 'active' : ''} aria-current={area === 'panes' ? 'page' : undefined} onClick={() => { setArea('panes'); setLeftPanelOpen(false) }}>
               <Rows3 aria-hidden="true" />
               <span>Panes &amp; tiles</span>
@@ -4899,6 +4980,12 @@ function HostApp() {
                             onChatHandoff={(target) => handoffChat(pane.id, target)}
                             onChatRestart={() => restartChat(pane.id)}
                             onChatOpenPr={(repo, number, tab) => { void revealPrTab(pane.id, repo, number, tab) }}
+                            cloudCheckout={{
+                              startSession: tmuxCreateApi.startSession,
+                              creations: sessionCreations,
+                              onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
+                              dismissCreation: tmuxCreateApi.dismissSessionCreation,
+                            }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
@@ -5094,34 +5181,44 @@ function HostApp() {
               switcher={panesSwitcher}
             />
           ) : null}
+          {area === 'today' && todayDigest ? (
+            <TodayDigest
+              digest={todayDigest}
+              mode={digestMode}
+              onModeChange={setDigestMode}
+              now={digestNow}
+              briefs={paneBriefs}
+              statuses={agentStatuses}
+              prLists={digestPrLists}
+              local={local}
+              answerBlocked={digestAnswerBlocked}
+              onAnswer={answerFromDigest}
+              sendErrors={chatSendErrors}
+              onOpenPane={(paneId) => jumpToPane(paneId, paneMap.get(paneId)?.targetId, true)}
+              onOpenPr={(paneId, repo, number) => {
+                if (!paneMap.has(paneId)) return
+                jumpToPane(paneId)
+                const key = prPanelKey(repo, number)
+                setOpenedPrTabs((current) => current[paneId]?.includes(key) ? current : { ...current, [paneId]: [...current[paneId] ?? [], key] })
+                void revealPrTab(paneId, repo, number, 'Description')
+              }}
+              onOpenScreenshot={(paneId, folder, file, restoreFocus) => setScreenshotLightbox({ paneId, folder, file, restoreFocus })}
+            />
+          ) : null}
           {area === 'cloud' ? (
             <CloudTasksSection
               api={cloudTasksApi}
+              cursorAgents={cursorCloudAgents}
+              onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
               selectedTaskId={selectedCloudTaskId}
               onSelectTask={setSelectedCloudTaskId}
               onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {
-                if (agent.provider === 'cursor') {
-                  const imported = await cloudTasksApi.importDiscovered({
-                    provider: agent.provider,
-                    id: agent.id,
-                    title: agent.title,
-                    ...(agent.cwd ? { cwd: agent.cwd } : {}),
-                    ...(agent.url ? { url: agent.url } : {}),
-                  })
-                  if (imported.kind === 'chat' && isChatConversationSessionId(imported.launch.resume)) {
-                    const cwd = imported.launch.cwd ?? paneMap.get(effectivePaneId ?? '')?.path ?? snapshot?.panes[0]?.path
-                    const slug = imported.launch.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
-                    const name = slug || `cursor-${imported.launch.resume.slice(0, 8)}`
-                    const created = await tmuxCreateApi.createSession({
-                      name,
-                      autoName: true,
-                      ...(cwd ? { cwd } : {}),
-                      agent: { provider: 'cursor-chat', permissionMode: 'bypassPermissions', resume: imported.launch.resume },
-                    })
-                    setArea('workspace')
-                    setPendingPaneFocus({ paneId: created.created.paneId })
-                    return
-                  }
+                // Cursor cloud agents open as cloud chats in a local checkout of their repo.
+                if (agent.provider === 'cursor' && agent.id.startsWith('bc-')) {
+                  const paneId = await cursorCloudAgents.open(agent.id)
+                  setArea('workspace')
+                  setPendingPaneFocus({ paneId, waitForCreation: true })
+                  return
                 }
                 if (isSafeExternalUrl(agent.url)) {
                   window.open(agent.url, '_blank', 'noopener,noreferrer')

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatItem } from '../../shared/agent-chat'
-import type { SessionAsk, SessionBrief } from '../../shared/protocol'
-import { askAnchors, askMarkerCounts, paneAsks } from './sessionAsks'
+import type { ChatItem } from './agent-chat.js'
+import type { SessionAsk, SessionBrief } from './protocol.js'
+import { askAnchors, askMarkerCounts, paneAsks } from './pane-asks.js'
 
 const item = (id: string, kind: 'user_message' | 'assistant_message', turnId: string, createdAt: number, parentToolUseId?: string) =>
   ({ id, kind, text: id, turnId, status: 'completed', createdAt, updatedAt: createdAt, ...(parentToolUseId ? { parentToolUseId } : {}) }) as ChatItem
