@@ -1,0 +1,127 @@
+/* Today digest: a full-width area like Cloud tasks. Open questions keep the chat's purple
+   "Waiting on you" look (chat.css .chat-ask-*); expanded turns reuse the Recap's rows. */
+.today-page { --ask: #a78bfa; --ask-ink: #b59bea; flex: 1; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; color: var(--text-soft); background: var(--bg); font-size: 12px; line-height: 1.45; }
+.today-page *, .today-page *::before, .today-page *::after { box-sizing: border-box; }
+.today-page :is(p, h1) { margin: 0; }
+.today-page button { font: inherit; color: inherit; cursor: pointer; }
+.today-page :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.today-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 38px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.today-toolbar h1 { color: var(--text); font-size: 12px; font-weight: 700; letter-spacing: -.025em; }
+.today-toolbar small { color: var(--muted-dim); font: 500 10px var(--mono); }
+.today-grow { flex: 1; }
+.today-window { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); }
+.today-window button { padding: 3px 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: 600 8.5px/1.3 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.today-window button:hover { color: var(--text-soft); }
+.today-window button[aria-pressed="true"] { color: var(--text); background: var(--border-strong); }
+
+.today-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; scrollbar-color: var(--border-mid) transparent; container-type: inline-size; }
+.today-digest { max-width: 980px; min-width: 0; }
+
+.today-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 6px; }
+.today-stat { min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); text-align: left; }
+.today-stat strong { display: block; color: var(--text); font-size: 18px; font-weight: 650; line-height: 22px; font-variant-numeric: tabular-nums; }
+.today-stat span { display: block; overflow: hidden; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.today-stat:hover { border-color: var(--border-strong); }
+.today-stat[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.today-stat.is-attention { border-color: rgba(243, 198, 107, .3); background: rgba(49, 39, 20, .36); }
+.today-stat.is-attention strong { color: var(--amber); }
+.today-stat.is-ask { border-color: color-mix(in srgb, var(--ask) 35%, var(--border)); background: color-mix(in srgb, var(--ask) 7%, var(--surface-soft)); }
+.today-stat.is-ask strong { color: var(--ask-ink); }
+.today-stat.is-merged strong { color: var(--purple); }
+.today-stat.is-attention[aria-pressed="true"] { border-color: var(--amber); }
+.today-stat.is-ask[aria-pressed="true"] { border-color: var(--ask); }
+
+.today-divider { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--accent); font: 700 9px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.today-divider::before, .today-divider::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.today-divider::before { flex: 0 0 12px; }
+.today-empty { margin-top: 18px !important; color: var(--muted); }
+
+.today-group { margin-top: 14px; }
+.today-group > header { display: flex; align-items: center; gap: 6px; padding: 0 2px 6px; color: var(--muted-dim); font: 700 9px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.today-group > header small { padding: 1px 5px; border-radius: 999px; background: var(--surface-soft); color: var(--text-dim); font-size: 8px; }
+.today-group.is-needs > header { color: var(--amber); }
+.today-group > header::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+.today-s { position: relative; min-width: 0; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); }
+.today-s:hover { border-color: var(--border-mid); }
+.today-s.is-needs { border-color: rgba(243, 198, 107, .32); background: rgba(49, 39, 20, .28); }
+.today-s.is-ask { border-color: color-mix(in srgb, var(--ask) 32%, var(--border)); background: color-mix(in srgb, var(--ask) 5%, var(--surface-raised)); }
+.today-s.is-stalled { border-color: rgba(255, 141, 137, .3); }
+.today-s-head { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 8px 10px 0; }
+.today-s-toggle { display: flex; flex: 1; align-items: center; gap: 7px; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; }
+.today-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--green); }
+.today-s.is-needs .today-s-head .today-dot { background: var(--amber); }
+.today-s.is-ask .today-s-head .today-dot { background: var(--ask-ink); }
+.today-s.is-stalled .today-s-head .today-dot { background: var(--red); }
+.today-s.is-working .today-s-head .today-dot { background: var(--accent); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); animation: today-pulse 1.6s ease-out infinite; }
+@keyframes today-pulse { 70% { box-shadow: 0 0 0 5px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .today-s.is-working .today-s-head .today-dot { animation: none; } }
+.today-s-name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text); font-size: 12px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; }
+.today-s-where { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted-dim); font: 500 10px/1 var(--mono); white-space: nowrap; text-overflow: ellipsis; }
+.today-s-meta { flex: none; color: var(--muted); font: 500 10px/1 var(--mono); white-space: nowrap; }
+.today-s-meta b { font-weight: 600; }
+.today-s.is-needs .today-s-meta b { color: var(--amber); }
+.today-s.is-ask .today-s-meta b { color: var(--ask-ink); }
+.today-s.is-stalled .today-s-meta b { color: var(--red); }
+.today-s.is-working .today-s-meta b { color: var(--accent); }
+.today-chev { width: 13px; height: 13px; flex: none; color: var(--muted-dim); transition: transform 120ms; }
+.today-s.is-open .today-chev { transform: rotate(90deg); }
+.today-act { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 20px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border-mid); border-radius: 5px; background: transparent; color: var(--muted) !important; font: 600 9.5px/1 var(--mono) !important; white-space: nowrap; opacity: 0; transition: opacity 120ms; }
+.today-s:hover .today-act, .today-s:focus-within .today-act { opacity: 1; }
+.today-act:hover { border-color: var(--border-strong); color: var(--text) !important; }
+.today-act svg { width: 10px; height: 10px; }
+
+.today-s-body { padding: 4px 10px 9px 24px; }
+.today-s-outcome { color: var(--text); font-size: 13px; font-weight: 500; line-height: 19px; overflow-wrap: anywhere; }
+.today-s-outcome time { margin-left: 6px; color: var(--muted-dim); font: 500 10px/1 var(--mono); }
+
+/* Session chips at the chat turn card's scale (the Recap's own stay smaller inside .turn-recap). */
+.today-s-body > .turn-recap-chips { gap: 5px; margin-top: 7px; }
+.today-s-body > .turn-recap-chips .turn-recap-chip { display: inline-flex; max-width: 100%; height: 22px; align-items: center; gap: 5px; overflow: hidden; padding: 0 7px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-raised); color: var(--text-soft); font-size: 11.5px; line-height: 1; white-space: nowrap; text-overflow: ellipsis; }
+.today-s-body > .turn-recap-chips button.turn-recap-chip:hover { border-color: var(--border-strong); color: var(--text); }
+.today-s-body > .turn-recap-chips .turn-recap-chip svg { width: 12px; height: 12px; }
+.today-s-body > .turn-recap-chips .turn-recap-chip :is(ins, del) { font: 11px var(--mono); }
+.today-s-body > .turn-recap-chips .is-pr svg { color: var(--accent); }
+.today-s-body > .turn-recap-chips .is-pr.is-merged svg { color: var(--purple); }
+.today-s-body > .turn-recap-chips .is-screenshots svg { color: var(--cyan); }
+.today-s-body > .turn-recap-chips .turn-recap-chip.is-ask { border-color: color-mix(in srgb, var(--ask) 40%, var(--border)); color: var(--ask-ink); }
+
+/* Open questions: the chat's purple "Waiting on you" grammar. */
+.today-asks { margin-top: 8px; border: 1px solid color-mix(in srgb, var(--ask) 35%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--ask) 7%, var(--surface-soft)); }
+.today-ask { padding: 6px 8px; }
+.today-ask + .today-ask { border-top: 1px solid color-mix(in srgb, var(--ask) 22%, var(--border)); }
+.today-ask-q { display: flex; align-items: baseline; gap: 6px; color: var(--text); font-size: 12px; font-weight: 600; line-height: 17px; }
+.today-ask-diamond { color: var(--ask-ink); font-weight: 400; }
+.today-ask-q b { flex: none; color: var(--ask-ink); font-size: 11px; font-weight: 700; }
+.today-ask-q span:not(.today-ask-diamond) { min-width: 0; overflow-wrap: anywhere; }
+.today-ask-q time { flex: none; margin-left: auto; color: var(--muted); font: 500 10px/1 var(--mono); }
+.today-ask-context { margin: 2px 0 0 14px !important; color: var(--muted); font-size: 11px; }
+.today-ask-opts { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 0 14px; }
+.today-opt { height: 22px; padding: 0 8px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-deep); color: var(--text-soft) !important; font-size: 11.5px; }
+.today-opt:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text) !important; }
+.today-opt.is-rec { border-color: color-mix(in srgb, var(--ask) 55%, var(--border)); }
+.today-opt:disabled { opacity: .5; cursor: not-allowed; }
+.today-ask-sent { display: flex; align-items: center; gap: 4px; margin: 6px 0 0 14px !important; color: var(--green); font-size: 11.5px; }
+.today-ask-sent svg { width: 12px; height: 12px; }
+.today-ask-hint { margin: 4px 0 0 14px !important; color: var(--muted); font-size: 10.5px; }
+
+/* Expanded turns: the Recap's rows, without its section chrome. */
+.today-s .turn-recap.today-turns { margin-top: 9px; padding: 6px 0 0; border-top: 1px solid var(--border); border-bottom: 0; }
+.today-turns-empty { padding: 4px 0 0 15px; color: var(--muted); font-size: 11px; }
+
+.today-more { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border: 1px dashed var(--border-mid); border-radius: 9px; background: transparent; color: var(--muted) !important; font-size: 12px; text-align: left; }
+.today-more:hover { border-color: var(--border-strong); color: var(--text-soft) !important; }
+.today-more span:last-child { flex: none; color: var(--accent); font: 600 10px/1.6 var(--mono); }
+
+@container (max-width: 640px) {
+  .today-s-where { display: none; }
+  .today-s-name { flex: 1 1 0; }
+  .today-act { opacity: 1; }
+}
+
+/* Nav: amber for sessions that need you, purple for open questions. */
+.primary-nav .nav-attn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.primary-nav .nav-attn em { padding: 1px 5px; border-radius: 999px; color: var(--accent-ink); font: 700 8px/1.4 var(--mono); font-style: normal; }
+.primary-nav .nav-attn .is-needs { background: var(--amber); }
+.primary-nav .nav-attn .is-ask { background: #b59bea; }
