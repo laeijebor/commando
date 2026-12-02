@@ -75,6 +75,7 @@
       "^\\./tile-inspect\\.js$": "<rootDir>/../../shared/tile-inspect.ts",
       "^\\./protocol\\.js$": "<rootDir>/../../shared/protocol.ts",
       "^\\./canvas-manifest\\.js$": "<rootDir>/../../shared/canvas-manifest.ts",
+      "^\\./cursor-cloud-agents\\.js$": "<rootDir>/../../shared/cursor-cloud-agents.ts",
       "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js",
       "^@/(.*)$": "<rootDir>/src/$1",
       "^@commando/session-identity$": "<rootDir>/../../shared/session-identity.ts",

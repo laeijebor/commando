@@ -91,6 +91,13 @@ function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: 
 }
 
 describe('ChatConversationsApi', () => {
+  it('directs cloud conversations to Cloud without launching the Cursor CLI', async () => {
+    const f = setup({ conversation: { provider: 'cursor', sessionId: 'bc-12345678-abcd' } })
+    expect(await f.resume({ provider: 'cursor', sessionId: 'bc-12345678-abcd' })).toMatchObject({ status: 409, body: { error: 'Open Cursor cloud agents from the Cloud area' } })
+    expect(f.creator.respawnChatPane).not.toHaveBeenCalled()
+    expect(f.creator.createPane).not.toHaveBeenCalled()
+    expect(f.creator.createSession).not.toHaveBeenCalled()
+  })
   it('promotes in the same cwd with Main settings through the shared split launcher', async () => {
     const { api, creator } = setup()
     const main = chat({ cwd: '/same-checkout', resumeCommand: 'env COMMANDO_PORT=4999 /repo/bin/commando-agent claude --config-dir /profile --permission-mode default --resume aaaaaaaa-0000', permissionMode: 'acceptEdits', selectedModel: 'opus', effort: 'high', fast: true, bypassAllowed: true })
