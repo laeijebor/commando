@@ -297,9 +297,13 @@ export class ScheduleService {
   }
 
   private async pass(): Promise<void> {
+    // Nothing fires or closes off from a view of tmux that hasn't loaded yet.
+    if (this.dependencies.ready && !this.dependencies.ready()) return
+    // Settle runs first: a chat that finished while Commando was down must not make the next
+    // occurrence look like an overlap and be skipped.
+    await this.reconcile()
     const due = await this.collectDue()
     for (const run of due) await this.launch(run)
-    await this.reconcile()
     await this.retire()
   }
 
@@ -314,6 +318,9 @@ export class ScheduleService {
       const launches: ScheduleRun[] = []
       for (const schedule of draft.schedules) {
         if (!schedule.enabled || schedule.nextRunAt === null || schedule.nextRunAt > now) continue
+        // A live run whose chat has just gone missing is about to be closed off: wait a pass for it
+        // rather than skip this occurrence as an overlap.
+        if (draft.runs.some((run) => run.scheduleId === schedule.id && isLiveRun(run) && this.missing.has(run.id))) continue
         touched = true
         const late = now - schedule.nextRunAt > SCHEDULE_LATE_MS
         const missed = late ? occurrencesBetween(schedule.trigger, schedule.nextRunAt - 1, now) : { count: 1, last: schedule.nextRunAt }
@@ -438,8 +445,6 @@ export class ScheduleService {
 
   /** Runs whose chat vanished, or whose start was interrupted, are closed off. */
   private async reconcile(): Promise<void> {
-    // An empty or stale view of tmux (startup, a server restart) must not close every run.
-    if (this.dependencies.ready && !this.dependencies.ready()) return
     const now = this.now()
     const { runs } = await this.dependencies.store.read()
     const live = runs.filter(isLiveRun)
