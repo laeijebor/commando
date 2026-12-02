@@ -289,6 +289,11 @@ render_agent() {
     # in only when set, so values from the login shell still apply.
     local install_env="" name
     if (( ! hub_command )); then
+        # Marks the desktop agent, which offers updates (run_daemon). The app may
+        # not exist yet when it first starts: install starts the daemon first.
+        install_env="
+        <key>COMMANDO_RELEASE_DESKTOP</key>
+        <string>1</string>"
         for name in COMMANDO_RELEASE_LABEL COMMANDO_DESKTOP_INSTALL_DIR COMMANDO_RELEASE_ICON_DIR COMMANDO_CODESIGN_IDENTITY COMMANDO_RELEASE_ALLOW_WORKTREE; do
             [[ -z "${!name:-}" ]] || install_env+="
         <key>$name</key>
@@ -521,9 +526,11 @@ run_daemon() {
     export NODE_ENV=production
     # Lets the UI offer updates when main moves on (server/release-updates.ts).
     # A headless hub has no desktop app for rebuild to install, so it gets no offer.
-    if [[ -d "$app" ]]; then
+    # Agents written before the marker existed are recognised by their installed app.
+    if [[ -n "${COMMANDO_RELEASE_DESKTOP:-}" || -d "$app" ]]; then
         export COMMANDO_RELEASE_SCRIPT="$script" COMMANDO_RELEASE_REPO="$root" COMMANDO_RELEASE_LOG_DIR="$log_dir"
     fi
+    unset COMMANDO_RELEASE_DESKTOP
     exec node_modules/.bin/tsx server/index.ts
 }
 
