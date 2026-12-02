@@ -195,7 +195,7 @@ import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/
 import type { ChatHandoffTarget } from './chat/ComposerControls'
 import { chatTakesAskAnswers, paneAsks } from './chat/sessionAsks'
 import { TodayDigest } from './TodayDigest'
-import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
+import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, todayAttention, withMergedPrs, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
 import { askAnswersText } from '../shared/session-asks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
 import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
@@ -3254,36 +3254,37 @@ function HostApp() {
     const asks = paneAsks(paneBriefs[pane.id], pane)
     return asks.length ? [[pane.id, asks]] : []
   })), [paneBriefs, snapshot?.panes])
-  // Today digest: PR lists only while the page is open, for the panes with turns to show.
-  const digestPaneIds = useMemo(() => onTodayPage
-    ? (snapshot?.panes ?? []).filter((pane) => turnRecords[pane.targetId]?.length).map((pane) => pane.id)
-    : [], [onTodayPage, snapshot?.panes, turnRecords])
-  const digestPrLists = usePanePrLists(digestPaneIds, prsApi, { enabled: onTodayPage })
+  // Today digest: built only while its page is open; elsewhere only the nav badge's counts.
   const digestSince = digestWindowStart(digestMode, digestNow, digestLastLook)
+  const digestInput = useMemo(() => ({
+    records: turnRecords, briefs: paneBriefs, statuses: agentStatuses, panes: snapshot?.panes ?? NO_PANES, sessions: snapshot?.sessions ?? NO_SESSIONS,
+  }), [turnRecords, paneBriefs, agentStatuses, snapshot?.panes, snapshot?.sessions])
+  const digestBase = useMemo(() => onTodayPage ? buildTodayDigest({ ...digestInput, since: digestSince }) : null, [onTodayPage, digestInput, digestSince])
+  const navAttention = useMemo(() => onTodayPage ? null : todayAttention(digestInput), [onTodayPage, digestInput])
+  // PR lists only for the sessions whose turns opened or pushed to a PR in the window.
+  const digestPaneIds = useMemo(() => digestBase?.groups.flatMap((group) => group.sessions.filter((session) => session.prsWorked.length).map((session) => session.paneId)) ?? [], [digestBase])
+  const digestPrLists = usePanePrLists(digestPaneIds, prsApi, { enabled: onTodayPage })
   const todayDigest = useMemo(() => {
-    const panes = snapshot?.panes ?? NO_PANES
-    const targets = new Map(panes.map((pane) => [pane.id, pane.targetId]))
-    return buildTodayDigest({
-      records: turnRecords, briefs: paneBriefs, statuses: agentStatuses, panes, sessions: snapshot?.sessions ?? NO_SESSIONS, since: digestSince,
-      isMerged: (paneId, repo, number) => {
-        const list = digestPrLists[paneId]
-        if (!list || list.targetId !== targets.get(paneId)) return false
-        return [...list.pullRequests, ...list.impacted ?? []].some((pr) => pr.state === 'merged' && pr.number === number && pr.repo.toLowerCase() === repo.toLowerCase())
-      },
+    if (!digestBase) return null
+    const targets = new Map(digestInput.panes.map((pane) => [pane.id, pane.targetId]))
+    return withMergedPrs(digestBase, (paneId, repo, number) => {
+      const list = digestPrLists[paneId]
+      if (!list || list.targetId !== targets.get(paneId)) return false
+      return [...list.pullRequests, ...list.impacted ?? []].some((pr) => pr.state === 'merged' && pr.number === number && pr.repo.toLowerCase() === repo.toLowerCase())
     })
-  }, [turnRecords, paneBriefs, agentStatuses, snapshot?.panes, snapshot?.sessions, digestSince, digestPrLists])
+  }, [digestBase, digestInput.panes, digestPrLists])
+  const todayCounts = todayDigest?.counts ?? navAttention ?? { needYou: 0, questions: 0 }
   const digestAnswerBlocked = (paneId: string): string | null => {
     const chat = chats[paneId]
     if (!chat) return 'Answer in its pane: only chat panes take answers from here'
     return chatTakesAskAnswers(chat, connected) ? null : 'This chat can’t take an answer right now'
   }
   /** Answers an ask the way the chat's tray does: one message that closes it, queued while the turn runs. */
-  const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): boolean => {
+  const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): string | null => {
     const chat = chats[paneId]
-    if (!chat || !chatTakesAskAnswers(chat, connected)) return false
+    if (!chat || !chatTakesAskAnswers(chat, connected)) return null
     const busy = chat.session.status === 'running' || chat.session.status === 'waiting'
-    sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...(busy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
-    return true
+    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...(busy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
   }
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
@@ -4503,13 +4504,13 @@ function HostApp() {
               <span className="nav-count">{snapshot?.sessions.length ?? 0}</span>
             </button>
             <button type="button" className={area === 'today' ? 'active' : ''} aria-current={area === 'today' ? 'page' : undefined} onClick={() => { setArea('today'); setLeftPanelOpen(false) }}
-              aria-label={['Today', todayDigest.counts.needYou ? `${todayDigest.counts.needYou} need you` : '', todayDigest.counts.questions ? `${todayDigest.counts.questions} open questions` : ''].filter(Boolean).join(', ')}>
+              aria-label={['Today', todayCounts.needYou ? `${todayCounts.needYou} need you` : '', todayCounts.questions ? `${todayCounts.questions} open questions` : ''].filter(Boolean).join(', ')}>
               <CalendarCheck aria-hidden="true" />
               <span>Today</span>
-              {todayDigest.counts.needYou || todayDigest.counts.questions ? (
+              {todayCounts.needYou || todayCounts.questions ? (
                 <span className="nav-attn" aria-hidden="true">
-                  {todayDigest.counts.needYou ? <em className="is-needs" title={`${todayDigest.counts.needYou} need you`}>{todayDigest.counts.needYou}</em> : null}
-                  {todayDigest.counts.questions ? <em className="is-ask" title={`${todayDigest.counts.questions} open questions`}>◆{todayDigest.counts.questions}</em> : null}
+                  {todayCounts.needYou ? <em className="is-needs" title={`${todayCounts.needYou} need you`}>{todayCounts.needYou}</em> : null}
+                  {todayCounts.questions ? <em className="is-ask" title={`${todayCounts.questions} open questions`}>◆{todayCounts.questions}</em> : null}
                 </span>
               ) : null}
             </button>
@@ -5117,7 +5118,7 @@ function HostApp() {
               switcher={panesSwitcher}
             />
           ) : null}
-          {area === 'today' ? (
+          {area === 'today' && todayDigest ? (
             <TodayDigest
               digest={todayDigest}
               mode={digestMode}
@@ -5129,6 +5130,7 @@ function HostApp() {
               local={local}
               answerBlocked={digestAnswerBlocked}
               onAnswer={answerFromDigest}
+              sendErrors={chatSendErrors}
               onOpenPane={(paneId) => jumpToPane(paneId, paneMap.get(paneId)?.targetId, true)}
               onOpenPr={(paneId, repo, number) => {
                 if (!paneMap.has(paneId)) return

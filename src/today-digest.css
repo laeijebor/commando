@@ -106,12 +106,14 @@
 .today-opt:disabled { opacity: .5; cursor: not-allowed; }
 .today-ask-sent { display: flex; align-items: center; gap: 4px; margin: 6px 0 0 14px !important; color: var(--green); font-size: 11.5px; }
 .today-ask-sent svg { width: 12px; height: 12px; }
+.today-ask-error { margin: 6px 0 0 14px !important; color: var(--red); font-size: 11px; }
 .today-ask-hint { margin: 4px 0 0 14px !important; color: var(--muted); font-size: 10.5px; }
 
 /* Expanded turns: the Recap's rows, without its section chrome. */
 .today-s .turn-recap.today-turns { margin-top: 9px; padding: 6px 0 0; border-top: 1px solid var(--border); border-bottom: 0; }
 .today-turns-empty { padding: 4px 0 0 15px; color: var(--muted); font-size: 11px; }
 
+.today-footnote { margin-top: 16px !important; color: var(--muted-dim); font-size: 10.5px; }
 .today-more { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border: 1px dashed var(--border-mid); border-radius: 9px; background: transparent; color: var(--muted) !important; font-size: 12px; text-align: left; }
 .today-more:hover { border-color: var(--border-strong); color: var(--text-soft) !important; }
 .today-more span:last-child { flex: none; color: var(--accent); font: 600 10px/1.6 var(--mono); }
