@@ -2872,7 +2872,10 @@ function HostApp() {
     sendChatAction(paneId, { type: 'chat_interrupt', paneId, ...(dropQueued?.length ? { dropQueued } : {}), requestId: requestId('chat-interrupt') })
   }
   const configureChat = (paneId: string, settings: ChatSettingsChange) => {
-    send({ type: 'chat_configure', paneId, settings, requestId: requestId('chat-configure') })
+    const message = { type: 'chat_configure' as const, paneId, settings, requestId: requestId('chat-configure') }
+    // The daemon refuses a profile it doesn't know; show that in the pane.
+    if (settings.configDir !== undefined) sendChatAction(paneId, message)
+    else send(message)
   }
   const answerChat = (paneId: string, chatRequestId: string, answer: ChatAnswer) => {
     sendChatAction(paneId, { type: 'chat_answer', paneId, chatRequestId, answer, requestId: requestId('chat-answer') })
@@ -3026,8 +3029,8 @@ function HostApp() {
   const planUsageByProfile = useMemo(() => newestPlanUsage(Object.values(paneChats).map((chat) => chat.session)), [planUsageKey])
   // One stable service object per pane, so the composer's effects don't refire each render.
   const chatServiceCache = useRef(new Map<string, ChatInputServices>())
-  const latestChatDeps = useRef({ send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat })
-  latestChatDeps.current = { send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat }
+  const latestChatDeps = useRef({ send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat, tmuxCreateApi })
+  latestChatDeps.current = { send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat, tmuxCreateApi }
   const chatServicesFor = (paneId: string): ChatInputServices => {
     let services = chatServiceCache.current.get(paneId)
     if (!services) {
@@ -3049,6 +3052,7 @@ function HostApp() {
         uploadImage: (image) => uploadChatImage(latestChatDeps.current.token, image, daemonFetch),
         uploadVideo: (file, signal) => uploadChatVideo(latestChatDeps.current.token, file, signal, daemonFetch),
         linearIssue: (url) => lookUpLinearIssue(latestChatDeps.current.token, url, daemonFetch),
+        claudeProfiles: () => latestChatDeps.current.tmuxCreateApi.claudeProfiles(),
       }
       chatServiceCache.current.set(paneId, services)
     }

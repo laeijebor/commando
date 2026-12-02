@@ -19,7 +19,8 @@ import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
 import { buildResumeCommand, isChatResumeCommand, retargetChatResumeCommand } from './agent-resume-command.js'
 import type { AgentResumeService } from './agent-resume.js'
-import type { TmuxCreator } from './tmux-create.js'
+import { listClaudeProfiles, type TmuxCreator } from './tmux-create.js'
+import { claudeConfigDirOf, findClaudeConversationDir } from './agent-host/claude-profile-move.js'
 import type { SessionBriefStore } from './session-briefs.js'
 import type { SessionPreferenceStore } from './session-preferences.js'
 
@@ -46,6 +47,8 @@ type Dependencies = {
   resumes: Pick<AgentResumeService, 'findConversation'>
   beforePaneCreated: (paneId: string) => Promise<void>
   refreshSnapshot: () => Promise<unknown>
+  /** The Claude profile folder holding a conversation, `first` checked first; undefined when none does. */
+  claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined>
   /** Checks an existing branch out again as a worktree at `path`, from whichever candidate main checkout it came from; rejects if it can't. */
   restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>
 }
@@ -116,6 +119,12 @@ export class ChatConversationsApi {
   private readonly reserved = new Set<string>()
 
   constructor(private readonly dependencies: Dependencies) {}
+
+  private async claudeConversationDir(sessionId: string, first: string): Promise<string | undefined> {
+    if (this.dependencies.claudeConversationDir) return this.dependencies.claudeConversationDir(sessionId, first)
+    // On disk, not the index: its cache can still name the folder a switch moved the transcript out of.
+    return findClaudeConversationDir(sessionId, first, (await listClaudeProfiles()).map((profile) => profile.configDir))
+  }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (url.pathname !== CHAT_CONVERSATION_ROUTES.list && url.pathname !== CHAT_CONVERSATION_ROUTES.resume) return false
@@ -199,9 +208,14 @@ export class ChatConversationsApi {
     try {
       const provider = chatLaunchProvider(main.provider)
       const permissionMode = inheritedChatPermissionMode(main, provider)
+      // A promoted aside stays in its profile when Main moves to another, so resume it from wherever its transcript is.
+      const mainDir = main.provider === 'claude' ? claudeConfigDirOf(main.configDir) : undefined
+      const found = mainDir ? await this.claudeConversationDir(sessionId, mainDir).catch(() => undefined) : undefined
+      const elsewhere = found && found !== mainDir ? found : undefined
+      const configDir = elsewhere ?? main.configDir
       const agent: SessionAgentLaunch = {
         provider, permissionMode, resume: sessionId,
-        ...(main.configDir ? { configDir: main.configDir } : {}),
+        ...(configDir ? { configDir } : {}),
         ...(main.selectedModel ? { model: main.selectedModel } : {}),
         ...(main.fast ? { fast: true } : {}),
         ...(provider === 'muse-chat' && permissionMode === 'bypassPermissions' ? { fullAccess: true } : {}),
@@ -209,6 +223,7 @@ export class ChatConversationsApi {
       const command = main.resumeCommand ? retargetChatResumeCommand(main.resumeCommand, main.provider, sessionId, {
         permissionMode, model: main.selectedModel, effort: main.effort, fast: main.fast,
         bypassAllowed: main.bypassAllowed, prePlanPermissionMode: main.prePlanPermissionMode,
+        ...(elsewhere ? { configDir: elsewhere } : {}),
       }) ?? undefined : undefined
       return await this.launch(main.paneId, main.cwd, command ? undefined : agent, command, 'split', undefined, () => { launched = true })
     } finally {

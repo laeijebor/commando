@@ -1,6 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from 'react'
 import { ArrowRightLeft, Check, ChevronDown, Minimize2, Zap } from 'lucide-react'
 import {
+  hostTakesProfileSwitch,
   hostTakesSettings,
   providerName,
   selectedModelOption,
@@ -15,6 +16,7 @@ import {
 } from '../../shared/agent-chat'
 import { EFFORT_LABELS, fastModeAvailable, fastModeOn, formatSessionUsageSummary, formatTokens, formatUsdCents, modelLabel, modelMenuAvailable, permissionDescription, permissionLabel, permissionModeOptions } from '../../shared/chat-composer'
 import { HANDOFF_PROVIDERS } from '../../shared/chat-handoff'
+import { claudeProfileLabel, type ClaudeProfile } from '../../shared/tmux-create'
 import { cn } from './cn'
 import { formatDuration, formatReadingAge, formatResetTime, headlineLimits, isLimitReached, isPlanUsageStale, reachedLimit, shortLimitLabel } from './planUsage'
 import { Button } from './ui/button'
@@ -339,6 +341,74 @@ export const PermissionPicker = memo(function PermissionPicker({ session, disabl
               }}
             />
           ))}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  )
+})
+
+/** `~/.claudep` reads as `claudep` until the profiles (and their Settings labels) load. */
+export function profileFolderName(configDir: string): string {
+  return configDir.split('/').filter(Boolean).pop()?.replace(/^\./u, '') || configDir
+}
+
+const homePath = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/u, '~')
+
+/**
+ * The chat's Claude profile. Picking another moves the conversation to that
+ * login once the chat is idle; picking the current one withdraws that.
+ */
+export const ProfilePicker = memo(function ProfilePicker({ session, disabled, loadProfiles, onConfigure }: {
+  session: ChatSessionInfo
+  disabled: boolean
+  loadProfiles?: () => Promise<ClaudeProfile[]>
+  onConfigure: (change: ChatSettingsChange) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [profiles, setProfiles] = useState<ClaudeProfile[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!open || !loadProfiles) return
+    let live = true
+    setError(null)
+    loadProfiles().then(
+      (loaded) => { if (live) setProfiles(loaded) },
+      (failure: unknown) => { if (live) setError(failure instanceof Error ? failure.message : "Couldn't load your Claude profiles") },
+    )
+    return () => { live = false }
+  }, [open, loadProfiles])
+  const current = session.configDir
+  if (!current) return null
+  const nameOf = (configDir: string) => {
+    const profile = profiles?.find((candidate) => candidate.configDir === configDir)
+    return profile ? claudeProfileLabel(profile) : profileFolderName(configDir)
+  }
+  if (!loadProfiles || !hostTakesProfileSwitch(session)) return <Pill title={current}>{nameOf(current)}</Pill>
+  const pending = session.profileSwitch
+  const chosen = pending ?? current
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PillTrigger label={pending ? `${nameOf(current)} → ${nameOf(pending)}` : nameOf(current)} open={open} disabled={disabled} />
+      <PopoverPopup className="w-[320px]" aria-label="Claude profile">
+        <p className="px-2 pb-1.5 pt-0.5 text-xs text-muted-foreground">
+          {pending
+            ? `Moves to ${nameOf(pending)} when this chat and its asides are idle.`
+            : 'Moves this conversation to another login. Its next reply reads the whole conversation again on that plan.'}
+        </p>
+        <div role="menu" aria-label="Claude profile">
+          {profiles?.map((profile) => (
+            <MenuOption
+              key={profile.configDir}
+              checked={profile.configDir === chosen}
+              label={claudeProfileLabel(profile)}
+              description={pending && profile.configDir === current ? 'Stay here' : homePath(profile.configDir)}
+              onSelect={() => {
+                setOpen(false)
+                if (profile.configDir !== chosen) onConfigure({ configDir: profile.configDir })
+              }}
+            />
+          ))}
+          {!profiles ? <p className="px-2 py-1 text-xs text-muted-foreground">{error ?? 'Loading profiles…'}</p> : null}
         </div>
       </PopoverPopup>
     </Popover>

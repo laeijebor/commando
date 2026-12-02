@@ -536,6 +536,62 @@ describe('AgentSession settings', () => {
     expect(sessions.at(-1)).toMatchObject({ selectedModel: 'sonnet', model: 'claude-sonnet-5-5', effort: 'high', permissionMode: 'acceptEdits' })
   })
 
+  it('asks to move to another profile, and withdraws that on its current one', async () => {
+    const { fake, session, sessions } = started()
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep', effort: 'high' })
+    expect(sessions.at(-1)).toMatchObject({ profileSwitch: '/home/me/.claudep', configDir: '/home/me/.claudew', effort: 'high' })
+    expect(fake.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'high' })
+    await session.configure({ configDir: '/home/me/.claudew' })
+    expect(sessions.at(-1)?.profileSwitch).toBeUndefined()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    session.cancelProfileSwitch("Couldn't switch")
+    expect(sessions.at(-1)?.profileSwitch).toBeUndefined()
+  })
+
+  it('takes a profile switch even when its session has stopped', async () => {
+    const { session, sessions } = started()
+    await tick()
+    session.close()
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    expect(sessions.at(-1)?.profileSwitch).toBe('/home/me/.claudep')
+  })
+
+  it('refuses sends once the host starts moving the conversation', async () => {
+    const { fake, session, items } = started()
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    session.startProfileSwitch()
+    session.send('still there?')
+    await tick()
+    expect(fake.prompts).toEqual([])
+    expect([...items.values()].some((item) => item.kind === 'notice' && /switching to another profile.*still there\?/.test(item.text))).toBe(true)
+  })
+
+  it('keeps a profile switch and a switch to Claude Code apart', async () => {
+    const { session, sessions } = started({ resume: 'abcd1234-0000' })
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    await session.requestSwitch('after_turn')
+    expect(sessions.at(-1)).toMatchObject({ profileSwitch: '/home/me/.claudep' })
+    expect(sessions.at(-1)?.claudeCodeSwitch).toBeUndefined()
+
+    const other = started({ resume: 'abcd1234-0000' })
+    await tick()
+    await other.session.requestSwitch('after_turn')
+    await other.session.configure({ configDir: '/home/me/.claudep' })
+    expect(other.sessions.at(-1)?.profileSwitch).toBeUndefined()
+  })
+
+  it("refuses a profile switch for DeepSeek, which has its own login", async () => {
+    const { session, sessions, items } = started({ claudeProvider: 'deepseek', configDir: '/home/me/.commando/deepseek', env: { ANTHROPIC_AUTH_TOKEN: 'k' } })
+    await tick()
+    await session.configure({ configDir: '/home/me/.claudep' })
+    expect(sessions.at(-1)?.profileSwitch).toBeUndefined()
+    expect([...items.values()].some((item) => item.kind === 'notice' && /own login/.test(item.text))).toBe(true)
+  })
+
   it('stops claiming an effort the new model does not offer', async () => {
     const { session, sessions } = started({ effort: 'max' })
     await tick()

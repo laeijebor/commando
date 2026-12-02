@@ -81,6 +81,8 @@ describe('chat providers', () => {
   it.each(['claude', 'codex', 'cursor'])('keeps %s on sessions, snapshots and updates', (provider) => {
     const info = { ...session, provider }
     expect(parseChatSessionInfo({ ...info, extra: 'dropped' })).toEqual(info)
+    expect(parseChatSessionInfo({ ...info, profileSwitch: '/Users/me/.claudep' })).toEqual({ ...info, profileSwitch: '/Users/me/.claudep' })
+    expect(parseChatSessionInfo({ ...info, profileSwitch: 'relative' })).toEqual(info)
     expect(parseHostMessage({ type: 'session_snapshot', session: info, items: [] }))
       .toEqual({ type: 'session_snapshot', session: info, items: [] })
     expect(parseHostMessage({ type: 'session_update', session: info }))
@@ -104,6 +106,9 @@ describe('chat settings', () => {
     expect(parseChatSettingsChange({ model: '--settings' })).toBeNull()
     expect(parseChatSettingsChange({ effort: 'extreme' })).toBeNull()
     expect(parseChatSettingsChange({ permissionMode: 'yolo' })).toBeNull()
+    expect(parseChatSettingsChange({ configDir: '/Users/me/.claudep' })).toEqual({ configDir: '/Users/me/.claudep' })
+    expect(parseChatSettingsChange({ configDir: '.claudep' })).toBeNull()
+    expect(parseChatSettingsChange({ configDir: '/Users/me/.claude\nx' })).toBeNull()
     expect(parseChatSettingsChange({ fast: false })).toEqual({ fast: false })
     expect(parseChatSettingsChange({ fast: 'yes' })).toBeNull()
   })

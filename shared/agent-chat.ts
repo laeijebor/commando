@@ -10,7 +10,7 @@ import { parseChatMcpRequest, parseChatMcpResult, type ChatMcpRequest, type Chat
 import type { ChatCardEvent } from './chat-tile-events.js'
 import { isAnswerableAskKey, MAX_ASKS } from './session-asks.js'
 
-export const AGENT_HOST_PROTOCOL_VERSION = 11
+export const AGENT_HOST_PROTOCOL_VERSION = 12
 /**
  * Hosts from this version accept `configure` and report their picker state.
  * Older hosts keep running after a merge until restarted, so check before
@@ -74,6 +74,13 @@ export const CHAT_PLAN_USAGE_HOST_VERSION = 11
 
 export function hostTakesPlanUsage(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_PLAN_USAGE_HOST_VERSION
+}
+/** Hosts from this version move a Claude chat to another profile (`configure` with `configDir`). */
+export const CHAT_PROFILE_SWITCH_HOST_VERSION = 12
+
+/** Only a main Claude chat can change its profile: asides follow Main, and DeepSeek has its own login. */
+export function hostTakesProfileSwitch(session: { hostVersion: number; provider?: ChatProvider; aside?: ChatAsideInfo }): boolean {
+  return !session.aside && session.provider === 'claude' && session.hostVersion >= CHAT_PROFILE_SWITCH_HOST_VERSION
 }
 
 export type ChatAsideMode = 'read-only' | 'inherit'
@@ -671,6 +678,11 @@ export interface ChatSettingsChange {
   effort?: ChatEffort
   fast?: boolean
   permissionMode?: ChatSessionPermissionMode
+  /**
+   * Move the conversation to this Claude profile once the chat is idle (the
+   * chat restarts on it). The chat's current profile cancels a waiting switch.
+   */
+  configDir?: string
 }
 
 export interface ChatLogin {
@@ -726,6 +738,8 @@ export interface ChatSessionInfo {
   prePlanPermissionMode?: ChatSessionPermissionMode
   /** A switch to Claude Code in this pane: waiting for the turn to end, or under way. */
   claudeCodeSwitch?: ChatClaudeCodeSwitch
+  /** The Claude profile this chat moves to once it and its asides are idle. */
+  profileSwitch?: string
 }
 
 /**
@@ -932,6 +946,11 @@ export function isModelValue(value: unknown): value is string {
   return typeof value === 'string' && MODEL_VALUE.test(value)
 }
 
+/** An absolute folder path without control characters; the daemon checks it names a profile. */
+function isConfigDirPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 1024 && value.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(value)
+}
+
 /** A picker change from the client or daemon: known fields only, at least one set. */
 export function parseChatSettingsChange(value: unknown): ChatSettingsChange | null {
   if (!isRecord(value)) return null
@@ -939,7 +958,8 @@ export function parseChatSettingsChange(value: unknown): ChatSettingsChange | nu
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
   if (value.fast !== undefined && typeof value.fast !== 'boolean') return null
   if (value.permissionMode !== undefined && !isChatPermissionMode(value.permissionMode)) return null
-  const change = withOptional({} as ChatSettingsChange, { model: value.model, effort: value.effort, fast: value.fast, permissionMode: value.permissionMode })
+  if (value.configDir !== undefined && !isConfigDirPath(value.configDir)) return null
+  const change = withOptional({} as ChatSettingsChange, { model: value.model, effort: value.effort, fast: value.fast, permissionMode: value.permissionMode, configDir: value.configDir })
   return Object.keys(change).length ? change : null
 }
 
@@ -1480,6 +1500,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(queue?.length ? { queue } : {}),
     ...(isChatPermissionMode(value.prePlanPermissionMode) ? { prePlanPermissionMode: value.prePlanPermissionMode } : {}),
     ...(CLAUDE_CODE_SWITCHES.has(value.claudeCodeSwitch as ChatClaudeCodeSwitch) ? { claudeCodeSwitch: value.claudeCodeSwitch as ChatClaudeCodeSwitch } : {}),
+    ...(isConfigDirPath(value.profileSwitch) ? { profileSwitch: value.profileSwitch } : {}),
   }
 }
 

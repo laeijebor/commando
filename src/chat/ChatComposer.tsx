@@ -36,7 +36,8 @@ import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
 import { cn } from './cn'
 import { handleLineKey } from './composerKeys'
 import { ComposerMenu, type ComposerMenuGroup, type ComposerMenuItem } from './ComposerMenu'
-import { ContextMeter, ModelPicker, PermissionPicker, PlanUsageMeter, SessionUsageBadge, type ChatHandoffTarget } from './ComposerControls'
+import type { ClaudeProfile } from '../../shared/tmux-create'
+import { ContextMeter, ModelPicker, PermissionPicker, PlanUsageMeter, ProfilePicker, SessionUsageBadge, profileFolderName, type ChatHandoffTarget } from './ComposerControls'
 import { usePlanUsage } from './planUsage'
 import { implementPermissionMode } from './turnFlow'
 import { ImplementButton, PlanReadyBanner, QueuedMessages, RelayChip } from './ComposerFlow'
@@ -73,6 +74,8 @@ export interface ChatInputServices {
   uploadVideo?: (file: File, signal?: AbortSignal) => Promise<ChatImageRef>
   /** The Linear issue a reply links to, for its chip; absent where the app can't look one up. */
   linearIssue?: (url: string) => Promise<LinearChipIssue | null>
+  /** The Claude profiles a chat can move to; absent where the app can't list them. */
+  claudeProfiles?: () => Promise<ClaudeProfile[]>
 }
 
 /** Sends the daemon refused, named by the request ids `onSend` returned. */
@@ -335,11 +338,6 @@ function menuGroups(
   }
 }
 
-function profileLabel(configDir: string | undefined): string | null {
-  if (!configDir) return null
-  const name = configDir.split('/').filter(Boolean).pop() ?? ''
-  return name.replace(/^\./, '') || null
-}
 
 export function ChatComposer({
   session,
@@ -959,7 +957,7 @@ export function ChatComposer({
     else onDismissActionError?.()
   }
   const asideHint = onOpenAside ? `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧↵' : 'Ctrl+Shift+Enter'} send as new aside` : ''
-  const profile = profileLabel(session.configDir)
+  const profile = session.configDir ? profileFolderName(session.configDir) : null
   const planUsage = usePlanUsage(session)
   // Stable, so the memoised meter skips the re-render each keystroke causes.
   const compact = useCallback(() => onSend('/compact'), [onSend])
@@ -1130,7 +1128,13 @@ export function ChatComposer({
                 {session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
               </span>
             ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
-            {profile ? <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title={session.configDir}>{profile}</span> : null}
+            <ProfilePicker
+              session={session}
+              // A stopped chat (its login failed, say) is the one to move, so only the host and other switches matter.
+              disabled={newAside || openingAside || !hostConnected || switching || session.status === 'starting'}
+              {...(services?.claudeProfiles && !newAside ? { loadProfiles: services.claudeProfiles } : {})}
+              onConfigure={onConfigure}
+            />
             {todos && todos.todos.length ? <TodoChip todos={todos} /> : null}
             {stash.entries.length ? (
               <Button

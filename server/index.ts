@@ -171,7 +171,7 @@ import { ChatReplyDiagrams } from './chat-reply-diagrams.js'
 import { ChatReplyEmbeds } from './chat-reply-embeds.js'
 import { ChatStashStore, defaultChatStashPath, handleChatStashApi } from './chat-stash.js'
 import { asideSessionIds, isMainChatKey, PersistedAsideSessions } from './chat-main-key.js'
-import { AGENT_HOST_WS_PATH, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
+import { AGENT_HOST_WS_PATH, hostTakesProfileSwitch, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
 import { loadOrCreateAgentHookToken } from './agent-hook-token.js'
 import { AgentStatusHookApi } from './agent-status-api.js'
 import { SessionBriefApi } from './session-brief-api.js'
@@ -3161,9 +3161,23 @@ async function main(): Promise<void> {
         void next.finally(() => { if (chatSends.get(paneId) === next) chatSends.delete(paneId) })
         return
       }
+      case 'chat_configure':
+        if (message.settings.configDir !== undefined) {
+          // A profile switch moves the conversation into another config folder, so only a listed profile will do.
+          const { configDir } = message.settings
+          void (async () => {
+            const session = agentHosts.states().find((state) => state.paneId === message.paneId)?.session
+            if (!session) return sendError(client, 'chat_unavailable', 'No agent host is connected for this pane', message.requestId)
+            if (!hostTakesProfileSwitch(session)) return sendError(client, 'chat_unavailable', 'This chat cannot switch Claude profiles; restart it first', message.requestId)
+            const profiles = await agentProfilePreferences.claudeProfiles({ includeHidden: true })
+            if (!profiles.some((profile) => profile.configDir === configDir)) return sendError(client, 'chat_unavailable', 'Unknown Claude profile', message.requestId)
+            if (!agentHosts.configure(message.paneId, message.settings, message.requestId)) sendError(client, 'chat_unavailable', 'No agent host is connected for this pane', message.requestId)
+          })().catch((error: unknown) => sendError(client, 'chat_unavailable', error instanceof Error ? error.message : 'Profile switch failed', message.requestId))
+          return
+        }
+      // falls through
       case 'chat_interrupt':
       case 'chat_restart':
-      case 'chat_configure':
       case 'chat_answer': {
         const delivered = message.type === 'chat_interrupt'
             ? agentHosts.interrupt(message.paneId, message.requestId, message.dropQueued)
