@@ -23,7 +23,7 @@ export type BoardItem = {
   updatedAt: number
 }
 export type BoardGroup = { id: string; title: string; tone?: 'accent' | 'blue' | 'green' | 'amber' | 'pink' | 'teal'; x: number; y: number; w: number; h: number; by: BoardItemSource }
-export type BoardPlacement = { group?: string; x: number; y: number; fixed?: boolean }
+export type BoardPlacement = { group?: string; x: number; y: number; fixed?: boolean; source?: BoardItemSource; caption?: string }
 export type BoardLink = { id: string; from: string; to: string; label?: string }
 export type Board = { targetId: string; rev: number; items: BoardItem[]; groups: BoardGroup[]; placements: Record<string, BoardPlacement>; links: BoardLink[] }
 export type BoardView = Omit<Board, 'items'> & { items: (BoardItem & { state: BoardItemState })[] }
@@ -66,7 +66,15 @@ export function boardPrRefForUrl(value: string): { repo: string; number: number 
 }
 
 export type WorkLink = { service: 'linear' | 'figma' | 'jira' | 'github-issue'; id?: string; title?: string; node?: string }
-const workName = (s: string) => decodeURIComponent(s).replace(/-/g, ' ').trim()
+function workName(value: string): string | undefined {
+  try {
+    const title = decodeURIComponent(value).replace(/-/g, ' ')
+      .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+      .replace(/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+      .replace(/\s+/g, ' ').trim().slice(0, 400).trim()
+    return title || undefined
+  } catch { return undefined }
+}
 /** Recognize work references without contacting the service. */
 export function parseWorkLink(value: string): WorkLink | null {
   try {
@@ -76,8 +84,8 @@ export function parseWorkLink(value: string): WorkLink | null {
       if (m) { const title = m[2] && workName(m[2]); return { service: 'linear', id: m[1].toUpperCase(), ...(title ? { title: title[0].toUpperCase() + title.slice(1) } : {}) } }
     }
     if (['figma.com', 'www.figma.com'].includes(url.hostname)) {
-      const m = /^\/(?:file|design|proto|board|slides)\/[^/]+(?:\/([^/]+))?$/.exec(path)
-      if (m) return { service: 'figma', ...(m[1] ? { title: workName(m[1]) } : {}), ...(url.searchParams.get('node-id') ? { node: url.searchParams.get('node-id')! } : {}) }
+      const m = /^\/design\/[^/]+\/branch\/[^/]+(?:\/([^/]+))?$/.exec(path) ?? /^\/(?:file|design|proto|board|slides)\/[^/]+(?:\/([^/]+))?$/.exec(path)
+      if (m) return { service: 'figma', title: (m[1] && workName(m[1])) || url.hostname, ...(url.searchParams.get('node-id') ? { node: url.searchParams.get('node-id')! } : {}) }
     }
     if (url.hostname.endsWith('.atlassian.net')) {
       const id = url.searchParams.get('selectedIssue') ?? /^\/browse\/([^/]+)$/.exec(path)?.[1] ?? /^\/jira\/(?:.*\/)?issues\/([^/]+)$/.exec(path)?.[1]

@@ -351,3 +351,23 @@ it('adds and places beside PR references and rejects ambiguous or conflicting re
   store.capturePr(target, { repo: 'other/repo', number: 231 })
   expect((await request('/place', 'POST', { key: second.data.key, beside: '#231' }, agentToken)).status).toBe(409)
 })
+
+it.each(['https://figma.com/design/key/%00', 'https://figma.com/design/key/Name%00Here', 'https://linear.app/t/issue/KEY-123/%00', 'https://figma.com/design/key/%ZZ'])('accepts work URL names requiring sanitization: %s', async (url) => {
+  const res = await request('/items', 'POST', { url }, agentToken)
+  expect(res.status).toBe(201)
+  expect(res.data.title).not.toMatch(/[\u0000-\u001f]/)
+  expect(res.data.title).not.toBe(url)
+})
+it('rejects group overflow without altering the board or an existing item', async () => {
+  store.capturePr(target, { repo: 'owner/repo', number: 231, title: 'Fix profiles' })
+  const existing = await request('/items', 'POST', { url: 'https://example.com/existing', caption: 'Original' }, agentToken)
+  for (let n = 0; n < 500; n++) store.ensureGroup(target, `g-${n}`, 'agent')
+  const before = store.get(target)
+  const rejected = await request('/items', 'POST', { url: 'https://example.com/new', beside: '#231' }, agentToken)
+  expect(rejected.status).toBe(409)
+  expect(store.get(target)).toEqual(before)
+  expect((await request('/items', 'POST', { url: 'https://example.com/existing', caption: 'Changed', beside: '#231' }, agentToken)).status).toBe(409)
+  expect(store.get(target)).toEqual(before)
+  expect((await request('/place', 'POST', { key: existing.data.key, beside: '#231' }, agentToken)).status).toBe(409)
+  expect(store.get(target)).toEqual(before)
+})

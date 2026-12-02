@@ -158,7 +158,7 @@ function validateBoard(value: unknown, targetId: string): value is Board {
     ids.add(g.id)
   }
   if (keys.size !== value.items.length) return false
-  for (const [key, p] of Object.entries(value.placements)) if (!keys.has(key) || !record(p) || !finite(p.x) || !finite(p.y) || (p.fixed !== undefined && typeof p.fixed !== 'boolean') || (p.group !== undefined && !ids.has(p.group as string))) return false
+  for (const [key, p] of Object.entries(value.placements)) if (!keys.has(key) || !record(p) || !finite(p.x) || !finite(p.y) || (p.fixed !== undefined && typeof p.fixed !== 'boolean') || (p.source !== undefined && !sourceValid(p.source)) || (p.caption !== undefined && !safeText(p.caption, 500)) || (p.group !== undefined && !ids.has(p.group as string))) return false
   const endpoints = new Set([...keys, ...ids]), links = new Set<string>()
   for (const l of value.links) {
     if (!record(l) || typeof l.id !== 'string' || !BOARD_ID.test(l.id) || links.has(l.id) || !endpoints.has(l.from as string) || !endpoints.has(l.to as string) || (l.label !== undefined && !safeText(l.label, 500))) return false
@@ -329,7 +329,7 @@ export class BoardStore {
   }
   upsert(targetId: string, input: InputItem, group?: string, beside?: string): BoardItem {
     const b = this.get(targetId), now = this.now(), current = matchingUrlItem(b.items, input) ?? b.items.find((i) => i.key === input.key)
-    if (beside) this.resolveBeside(b, beside)
+    if (beside) this.besideTarget(b, current?.key ?? input.key, beside)
     if (group && !b.groups.some((g) => g.id === group)) throw new BoardError(404, 'Group does not exist')
     let next: BoardItem = { ...current, ...input, key: current?.key ?? input.key, ref: { ...current?.ref, ...input.ref }, addedAt: current?.addedAt ?? now, updatedAt: now }
     if (current?.ref.engine && !input.ref.engine && urlIdentity(input)) next = { ...next, kind: current.kind, ref: { ...input.ref, ...current.ref } }
@@ -408,22 +408,39 @@ export class BoardStore {
     if (matches.length !== 1) throw new BoardError(matches.length ? 409 : 404, matches.length ? 'Beside PR number is ambiguous' : 'Beside item does not exist')
     return matches[0]
   }
-  private insertBeside(b: Board, key: string, beside: string, by: BoardItemSource): void {
+  /** Reject relationship placement before an upsert can evict an item or update history. */
+  private besideTarget(b: Board, key: string, beside: string): BoardItem {
     const target = this.resolveBeside(b, beside)
     if (key === target.key) throw new BoardError(400, 'Cannot place an item beside itself')
     if (b.placements[key]?.fixed) throw new BoardError(409, 'Cannot move fixed items')
+    const anchor = b.placements[target.key]
+    if (!anchor?.fixed && !b.groups.some((g) => g.id === anchor?.group) && b.groups.length >= 500) throw new BoardError(409, 'Too many groups')
+    return target
+  }
+  private insertBeside(b: Board, key: string, beside: string, by: BoardItemSource): void {
+    const target = this.besideTarget(b, key, beside)
     let anchor = b.placements[target.key]
     let group = b.groups.find((g) => g.id === anchor?.group)
+    if (!group && anchor?.fixed) {
+      // An ungrouped fixed PR remains byte-for-byte unchanged. Find free space for
+      // the related link without allocating or relocating a group around the PR.
+      const placement = { x: anchor.x + 220, y: anchor.y }
+      const obstacles = [...b.groups, ...Object.entries(b.placements).filter(([k]) => k !== key).map(([, p]) => ({ ...p, w: 208, h: 158 }))]
+      for (;;) {
+        const collisions = obstacles.filter((p) => overlaps({ ...placement, w: 208, h: 158 }, p))
+        if (!collisions.length) break
+        placement.y = Math.max(...collisions.map((p) => p.y + p.h)) + 12
+      }
+      b.placements[key] = placement
+      return
+    }
     if (!group) {
-      if (b.groups.length >= 500) throw new BoardError(409, 'Too many groups')
       const base = target.ref.pr ? `pr-${target.ref.pr.number}` : `item-${createHash('sha256').update(target.key).digest('hex').slice(0, 12)}`
       let id = base, suffix = 2
       while (b.groups.some((g) => g.id === id)) id = `${base}-${suffix++}`
       group = packBoardGroup(b.groups, { id, title: target.ref.pr && target.title === `${target.ref.pr.repo}#${target.ref.pr.number}` ? `PR #${target.ref.pr.number}` : target.title, x: 0, y: 0, w: 464, h: 222, by })
-      if (anchor?.fixed) group = { ...group, x: anchor.x - 12, y: anchor.y - 40 }
       b.groups.push(group)
-      if (anchor?.fixed) anchor.group = id
-      else this.pack(b, target.key, id)
+      this.pack(b, target.key, id)
       anchor = b.placements[target.key]
     }
     const tail = Object.entries(b.placements).filter(([k, p]) => k !== key && k !== target.key && p.group === group!.id && !p.fixed && (p.y > anchor.y || p.y === anchor.y && p.x > anchor.x)).sort((a, z) => a[1].y - z[1].y || a[1].x - z[1].x)
@@ -431,7 +448,8 @@ export class BoardStore {
     for (const [k] of tail) delete b.placements[k]
     for (const k of [key, ...tail.map(([k]) => k)]) {
       const packed = packBoardItem(b, k, group.id, anchor)
-      b.placements[k] = packed.placement
+      const previous = tail.find(([key]) => key === k)?.[1]
+      b.placements[k] = { ...previous, ...packed.placement }
       b.groups[b.groups.findIndex((g) => g.id === group!.id)] = packed.group
       anchor = packed.placement
     }
@@ -441,10 +459,14 @@ export class BoardStore {
       if (b.placements[item.key] || item.ref.autoPlace === false || !item.ref.url) continue
       const work = parseWorkLink(item.ref.url)
       if (!work) continue
+      const issueRepo = work.service === 'github-issue' ? new URL(item.ref.url).pathname.split('/').slice(1, 3).join('/') : undefined
       const matches = b.items.filter((pr) => pr.kind === 'pr' && pr.ref.pr).flatMap((pr) => {
+        if (issueRepo && pr.ref.pr!.repo.toLowerCase() !== issueRepo.toLowerCase()) return []
         for (const [field, text] of [['title', pr.title], ['branch', pr.ref.headRefName], ['description', pr.ref.bodyExcerpt]] as const) {
           if (!text) continue
-          const ticket = work.id && work.service !== 'figma' && new RegExp(`${work.service === 'github-issue' ? '(?:^|\\W)' : '\\b'}${work.id}\\b`, 'i').test(text)
+          const qualifiedIssue = issueRepo && new RegExp(`(?:^|[^\\w./-])${issueRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${work.id}\\b`, 'i').test(text)
+          const bareIssue = issueRepo && field === 'description' && new RegExp(`(?:^|[^\\w/#-])${work.id}\\b`).test(text)
+          const ticket = issueRepo ? qualifiedIssue || bareIssue : work.id && new RegExp(`\\b${work.id}\\b`, 'i').test(text)
           // URL tokenization avoids matching a URL that is only a prefix of another reference.
           const urls = text.match(/https?:\/\/[^\s<>"'`]+/g) ?? []
           const exact = urls.some((url) => { try { return normalizeBoardUrl(url.replace(/[),.;]+$/, '')) === normalizeBoardUrl(item.ref.url!) } catch { return false } })
@@ -455,8 +477,8 @@ export class BoardStore {
       if (matches.length !== 1) continue
       try { this.insertBeside(b, item.key, matches[0].pr.key, 'auto') }
       catch (error) { if (error instanceof BoardError) continue; throw error }
-      item.source = 'auto'
-      item.caption = `linked from PR #${matches[0].pr.ref.pr!.number} ${matches[0].field}`
+      b.placements[item.key].source = 'auto'
+      b.placements[item.key].caption = `linked from PR #${matches[0].pr.ref.pr!.number} ${matches[0].field}`
     }
   }
   placeBeside(targetId: string, key: string, beside: string, by: BoardItemSource): void {

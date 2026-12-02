@@ -624,3 +624,23 @@ describe('artifact lifetime, snapshot and revive', () => {
     expect(loaded.resolve(id, 'index.html')).toBe(join(dir, 'index.html'))
   })
 })
+
+it.each(['user', 'agent'] as const)('preserves %s provenance and captions through auto-placement, persistence, repacking and TTL pruning', (source) => {
+  let now = 1000
+  const root = temp(), s = store({ root, now: () => now })
+  const url = 'https://linear.app/team/issue/KEY-123/Fix-profiles'
+  const input = boardInput({ url, caption: 'Keep my evidence caption' }, source)
+  const saved = s.upsert(target, input)
+  s.capturePr(target, { repo: 'owner/repo', number: 231, headRefName: 'fix/key-123' })
+  expect(s.item(target, saved.key)).toEqual(saved)
+  expect(s.get(target).placements[saved.key]).toMatchObject({ source: 'auto', caption: 'linked from PR #231 branch' })
+  const metadata = s.get(target).placements[saved.key]
+  s.upsert(target, boardInput({ url: 'https://example.com/after', caption: 'New evidence' }, 'agent'), undefined, 'pr:owner/repo#231')
+  expect(s.get(target).placements[saved.key]).toMatchObject({ source: metadata.source, caption: metadata.caption })
+  s.flush()
+  const loaded = store({ root, now: () => now })
+  expect(loaded.get(target).placements[saved.key]).toEqual(s.get(target).placements[saved.key])
+  now += BOARD_AUTO_TTL_MS + 1
+  loaded.prune()
+  expect(loaded.item(target, saved.key)).toEqual(saved)
+})
