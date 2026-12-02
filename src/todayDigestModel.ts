@@ -156,9 +156,12 @@ export function buildTodayDigest({ records, briefs, statuses, panes, sessions, s
     // Waiting on the user and working show whatever the window; finished only with turns in it.
     if (group === 'done' && !turns.length) continue
     const working = state === 'working'
-    const outcome = (working ? status?.summary || brief?.headline : undefined) || (turns[0] ?? latest)?.outcome || brief?.headline || status?.summary || ''
+    // A permission prompt pauses a turn without ending it, so no record says what it waits on.
+    const paused = status?.status === 'needs_input' && (latest === undefined || status.updatedAt > latest.endedAt)
+    const outcome = (working || paused ? status?.summary || brief?.headline : undefined) || (turns[0] ?? latest)?.outcome || brief?.headline || status?.summary || ''
     const askedAt = asks.length ? Math.min(...asks.map((ask) => ask.askedAt)) : undefined
-    const waitingSince = group === 'needs' ? latest?.endedAt ?? askedAt ?? status?.updatedAt ?? since : undefined
+    const waitingSince = group !== 'needs' ? undefined
+      : paused ? status!.updatedAt : latest?.endedAt ?? askedAt ?? status?.updatedAt ?? since
     const prsOpened = new Set<string>(), prsMerged = new Set<string>()
     for (const turn of turns) {
       for (const pr of turn.prs ?? []) {
