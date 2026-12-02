@@ -16,7 +16,7 @@ import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
 import { claudeCodeSwitchCommand as providerSwitchCommand, type AgentSessionSpec } from './session.js'
 import { AsideStore } from './asides.js'
-import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove, type ClaudeConversationMove } from './claude-profile-move.js'
+import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove } from './claude-profile-move.js'
 
 export { claudeCodeFlags } from './session.js'
 
@@ -460,10 +460,10 @@ async function main(): Promise<void> {
       return respawn(next, undefined, (error) => { if (error) refuse(`Couldn't switch to ${label}: ${error.message}`) })
     }
     const from = claudeConfigDirOf(settings.configDir)
-    let move: ClaudeConversationMove
+    // The chat and its asides, as saved now.
+    const prepare = async () => prepareClaudeMove(from, to, [sessionId, ...movingAsideIds(await new AsideStore().load(sessionId).catch(() => []))])
     try {
-      const asides = movingAsideIds(await new AsideStore().load(sessionId).catch(() => []))
-      move = await prepareClaudeMove(from, to, [sessionId, ...asides])
+      await prepare()
     } catch (error) {
       return refuse(`Couldn't switch to ${label}: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -479,7 +479,8 @@ async function main(): Promise<void> {
     await Promise.race([ended, new Promise<void>((resolve) => setTimeout(resolve, 10_000))])
     let undo: (() => Promise<void>) | undefined
     try {
-      undo = await move.run()
+      // Prepared again once everything has stopped, so an aside opened meanwhile moves too.
+      undo = await (await prepare()).run()
     } catch (error) {
       // Nothing moved; come back on this profile.
       write(color(31, `Couldn't move the conversation to ${label}: ${error instanceof Error ? error.message : String(error)}. Restarting on ${from.replace(homedir(), '~')}.`))
