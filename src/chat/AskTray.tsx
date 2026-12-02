@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, ChevronRight, ExternalLink } from 'lucide-react'
+import { ArrowUp, Check, ChevronRight, ExternalLink, X } from 'lucide-react'
 import type { SessionAsk } from '../../shared/protocol'
 import { joinAskOptions } from '../../shared/session-asks'
 import { relativeTime } from '../relativeTime'
@@ -24,6 +24,8 @@ export type AskTrayProps = {
   /** Starts a free-text answer to `ask` (after its own pick, if any) in the composer, below the other answers picked so far. */
   onReply: (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => void
   onJump: (ask: SessionAsk) => void
+  /** Closes `ask` without answering; nothing is sent to the agent now, it hears on its next turn. */
+  onDismiss?: (ask: SessionAsk) => void
 }
 
 /**
@@ -32,7 +34,7 @@ export type AskTrayProps = {
  * whenever a new question arrives; collapsed, it's one line with the count and the first
  * question. Options are picked per question (several for a `multiple` one) and sent together.
  */
-export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps) {
+export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump, onDismiss }: AskTrayProps) {
   const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
   // Picked options by ask key, until they are sent; one each unless the ask takes several.
@@ -122,7 +124,16 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                 const showWhy = whyOpen.has(ask.key)
                 return (
                   <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
-                    <h4>{ask.question}</h4>
+                    <div className="chat-ask-item-head">
+                      <h4>{ask.question}</h4>
+                      {onDismiss && answered === undefined ? (
+                        <Button size="xs" variant="ghost-muted" className="chat-ask-dismiss" aria-label={`Dismiss “${ask.question}”`}
+                          title="Dismiss without answering; the agent is told on its next turn"
+                          onClick={() => { unpick([ask.key]); onDismiss(ask) }}>
+                          <X className="size-3" aria-hidden="true" /> Dismiss
+                        </Button>
+                      ) : null}
+                    </div>
                     {ask.context ? <p className="chat-ask-context">{ask.context}</p> : null}
                     {ask.why && showWhy ? <p className="chat-ask-why">{ask.why}</p> : null}
                     {answered !== undefined ? (

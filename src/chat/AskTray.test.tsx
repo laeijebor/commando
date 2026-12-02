@@ -56,6 +56,30 @@ describe('AskTray', () => {
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'true')
   })
 
+  it('dismisses one ask without answering it, dropping its pick and leaving the others', () => {
+    const onDismiss = vi.fn()
+    const { onAnswer } = renderTray({ onDismiss })
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getByRole('button', { name: `Dismiss “${push.question}”` }))
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+    expect(onDismiss).toHaveBeenCalledWith(push)
+    expect(onAnswer).not.toHaveBeenCalled()
+    // Its pick is gone, so Send answers only the other one.
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(screen.getByRole('button', { name: /^Send/ }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: decline, answer: 'Decline' }])
+  })
+
+  it('offers no dismiss without a handler, nor on an ask whose answer is on its way', () => {
+    const { view } = renderTray()
+    expect(screen.queryByRole('button', { name: /^Dismiss/ })).toBeNull()
+    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} onDismiss={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Send/ }))
+    expect(screen.getAllByRole('button', { name: /^Dismiss/ }).map((button) => button.getAttribute('aria-label'))).toEqual([`Dismiss “${push.question}”`])
+  })
+
   it('sends every picked answer together', () => {
     const { onAnswer } = renderTray()
     const send = () => screen.getByRole('button', { name: /^Send/ })
@@ -308,6 +332,15 @@ describe('block asks in a chat', () => {
     fireEvent.change(input, { target: { value: `${input.value}after the release` } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSend).toHaveBeenCalledWith(`Rejected: Ship the migration\nRe: ${push.question} → after the release`, [], { answersAsk: [ship.key, push.key] })
+  })
+
+  it('dismisses a block ask from the tray without sending anything to the agent', () => {
+    const onSend = vi.fn()
+    const onDismissAsk = vi.fn()
+    render(<ChatPane chat={{ paneId: '%5', session, items, hostConnected: true }} asks={[storage, targets]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} onDismissAsk={onDismissAsk} />)
+    fireEvent.click(inTray('Dismiss “Archive storage”'))
+    expect(onDismissAsk).toHaveBeenCalledWith(storage)
+    expect(onSend).not.toHaveBeenCalled()
   })
 
   it('jumps from the tray to the reply that holds the block', () => {
