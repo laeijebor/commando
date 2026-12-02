@@ -85,6 +85,8 @@
 .today-s-body > .turn-recap-chips .is-pr svg { color: var(--accent); }
 .today-s-body > .turn-recap-chips .is-pr.is-merged svg { color: var(--purple); }
 .today-s-body > .turn-recap-chips .is-screenshots svg { color: var(--cyan); }
+.today-s-body > .turn-recap-chips .turn-recap-chip.is-passed { color: var(--green); }
+.today-s-body > .turn-recap-chips .turn-recap-chip.is-failed { color: var(--red); }
 .today-s-body > .turn-recap-chips .turn-recap-chip.is-ask { border-color: color-mix(in srgb, var(--ask) 40%, var(--border)); color: var(--ask-ink); }
 
 /* Open questions: the chat's purple "Waiting on you" grammar. */
