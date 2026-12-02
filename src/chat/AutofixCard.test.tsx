@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
+import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatItem } from '../../shared/agent-chat'
@@ -98,5 +99,33 @@ describe('userMessageJumps', () => {
   })
   it('stops a jump at the end of the chat', () => {
     expect(userMessageJumps(tops, 700, 1000)).toEqual({ previous: 588, next: 1000 })
+  })
+})
+
+describe('message arrows', () => {
+  // They measure in a layout effect on every new set of rows. A state update there, even one that keeps the
+  // value, re-rendered synchronously; with the app re-rendering the chat in a loop that hit React error #185.
+  it('add no commit when new rows leave them as they are', () => {
+    const spies = [
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000),
+      // The second message sits below the view, so the down arrow shows.
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return { top: this.dataset.chatItemId === 'u1' ? 1000 : 0 } as DOMRect
+      }),
+    ]
+    const items: ChatItem[] = [
+      { id: 'u0', kind: 'user_message', text: 'First', turnId: 't0', status: 'completed', createdAt: 0, updatedAt: 0 },
+      { id: 'u1', kind: 'user_message', text: 'Second', turnId: 't1', status: 'completed', createdAt: 1, updatedAt: 1 },
+    ]
+    let commits = 0
+    const timeline = () => <Profiler id="timeline" onRender={() => { commits += 1 }}><ChatTimeline items={[...items]} cwd="/tmp" working /></Profiler>
+    const view = render(timeline())
+    expect(screen.getByRole('button', { name: 'Next message you sent' })).toBeEnabled()
+    for (let round = 0; round < 3; round += 1) view.rerender(timeline())
+    commits = 0
+    for (let round = 0; round < 6; round += 1) view.rerender(timeline())
+    expect(commits).toBe(6)
+    for (const spy of spies) spy.mockRestore()
   })
 })
