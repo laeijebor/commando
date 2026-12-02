@@ -240,7 +240,9 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
   // Web pane tiles embed localhost dev servers and confirmed https sites.
   "frame-src 'self' http://localhost:* http://127.0.0.1:* https:",
-  "img-src 'self' data:",
+  // Attachments preview from object URLs (blob:) until, and after, they upload.
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
   "object-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
