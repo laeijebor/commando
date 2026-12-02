@@ -43,7 +43,7 @@ describe('aside threads', () => {
     expect(document.querySelector('blockquote')).toHaveTextContent('Main answer')
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Explain this earlier point' } })
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
-    await waitFor(() => expect(request).toHaveBeenCalledWith({ action: 'open', text: 'Explain this earlier point', at: 'main-message', mode: 'read-only' }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith({ action: 'open', text: 'Explain this earlier point', at: 'main-message', mode: 'inherit' }))
     expect(mainHandlers.onSend).not.toHaveBeenCalled()
   })
   it('places branch markers after the last row of the anchor turn and selects/reopens them', async () => {
@@ -208,7 +208,7 @@ describe('aside threads', () => {
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
     expect(screen.getByRole('tab', { name: /Why flaky/ })).toHaveAttribute('aria-selected', 'true')
   })
-  it.each(['slash', 'mac', 'other', 'new'] as const)('opens a read-only aside using %s', async (way) => {
+  it.each(['slash', 'mac', 'other', 'new'] as const)('opens an aside with Main’s permissions using %s', async (way) => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue(way === 'mac' ? 'MacIntel' : 'Linux')
     const { request, mainHandlers } = setup({ ...main, asides: [] })
     if (way === 'new') {
@@ -221,7 +221,7 @@ describe('aside threads', () => {
     }
     fireEvent.change(screen.getByRole('textbox'), { target: { value: way === 'slash' ? '/aside Why flaky?' : 'Why flaky?' } })
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', shiftKey: way === 'mac' || way === 'other', metaKey: way === 'mac', ctrlKey: way === 'other' })
-    await waitFor(() => expect(request).toHaveBeenLastCalledWith({ action: 'open', text: 'Why flaky?', mode: 'read-only' }))
+    await waitFor(() => expect(request).toHaveBeenLastCalledWith({ action: 'open', text: 'Why flaky?', mode: 'inherit' }))
     expect(mainHandlers.onSend).not.toHaveBeenCalled()
   })
   it('offers /aside in the slash menu and keeps it in the draft when selected', () => {

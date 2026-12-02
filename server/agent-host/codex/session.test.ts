@@ -5,7 +5,9 @@ import type { CodexTransport } from './client.js'
 import { CodexChatSession, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand } from './session.js'
 import type { AgentSessionSpec } from '../session.js'
 import { MAX_CHAT_ITEMS, parseChatSessionInfo, type ChatItem } from '../../../shared/agent-chat.js'
-import { asideInstructions } from '../aside-brief.js'
+import { asideInstructions, asideCardText } from '../aside-brief.js'
+
+const CARD = asideCardText('read-only', true)
 
 const model = (id: string, efforts = ['low', 'medium', 'high'], fast = false) => ({ id, model: id, upgrade: null, upgradeInfo: null, availabilityNux: null, displayName: id, description: 'Test model', modelSpecialty: null, hidden: false, supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: reasoningEffort })), defaultReasoningEffort: 'medium', inputModalities: ['text', 'image'], supportsPersonality: false, multiAgentVersion: null, additionalSpeedTiers: fast ? ['fast'] : [], serviceTiers: fast ? [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }] : [], defaultServiceTier: null, availableAccessPrograms: null, isDefault: id === 'test-model' })
 const thread = { id: 'thread-123', sessionId: 'thread-123', forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false, section: null, sectionEnteredAt: null, projectId: null, historyMode: 'legacy', modelProvider: 'openai', model: 'test-model', reasoningEffort: 'medium', createdAt: 1, updatedAt: 1, recencyAt: null, status: { type: 'idle' }, path: null, cwd: '/tmp', cliVersion: '0.159.3', originator: 'commando', source: 'appServer', threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, turns: [] }
@@ -575,7 +577,7 @@ describe('Codex aside forks', () => {
       await first.session.start()
       expect(first.client.request.mock.calls.find(([method]) => method === 'thread/fork')?.[1]).toMatchObject({ threadId: 'main', lastTurnId: 'finished' })
       expect(first.client.request.mock.calls.some(([method]) => method === 'thread/read')).toBe(source === 'read')
-      expect(first.session.snapshot().items).toMatchObject([{ kind: 'notice', text: 'Forked from Main · 4 earlier messages hidden' }])
+      expect(first.session.snapshot().items).toMatchObject([{ kind: 'notice', text: 'Forked from Main · 4 earlier messages hidden' }, { kind: 'notice', text: CARD }])
       expect(first.session.forkPoint()?.at).toBe('finished')
       first.session.send('Side question')
       await tick()
@@ -588,7 +590,7 @@ describe('Codex aside forks', () => {
       await session.start()
       expect(client.request.mock.calls.find(([method]) => method === 'thread/resume')?.[1]).toMatchObject({ threadId: thread.id })
       expect(client.request.mock.calls.some(([method]) => method === 'thread/read')).toBe(source === 'read')
-      expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 4 earlier messages hidden', 'Side question', 'Side answer'])
+      expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 4 earlier messages hidden', CARD, 'Side question', 'Side answer'])
       expect([...emitted.values()]).toEqual(session.snapshot().items)
       expect(session.forkPoint()?.at).toBe('aside-turn')
       session.close()
@@ -597,7 +599,7 @@ describe('Codex aside forks', () => {
     it.each(['missing', undefined])(`keeps all turns when the fork point is %s using ${source} history`, async (at) => {
       const { session } = withHistory(true, at)
       await session.start()
-      expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', 'Old question', 'Old answer', 'Main question', 'Main answer', 'Side question', 'Side answer'])
+      expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', CARD, 'Old question', 'Old answer', 'Main question', 'Main answer', 'Side question', 'Side answer'])
       expect(session.forkPoint()?.at).toBe('aside-turn')
       session.close()
     })
