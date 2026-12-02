@@ -36,12 +36,13 @@ import { chatParent, parentLabel, stripTaskPreamble, type LineageSnapshot } from
 import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
+import { CursorCloudStrip, type CursorCloudCheckout } from './CursorCloudStrip'
 import type { TurnRecord } from '../../shared/turn-recap'
 import { conversationRecords } from './turnCards'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
-import { askAnchors, askMarkerCounts } from './sessionAsks'
+import { askAnchors, askMarkerCounts, chatTakesAskAnswers } from './sessionAsks'
 import { askAnswerText, askAnswersText, blockAskId } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
@@ -182,7 +183,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     } finally { setBusy(false); setPendingAction(undefined) }
   }
   const pending = (id: string) => busy && (pendingAction?.action === 'open' ? !beforeOpen.current.has(id) : pendingAction?.asideId === id)
-  const open = available ? (text: string, images?: ChatImageRef[]) => request({ action: 'open', text, ...(images?.length ? { images } : {}), mode: 'read-only', ...(selected === 'new' && anchor ? { at: anchor.id } : {}) }) : undefined
+  const open = available ? (text: string, images?: ChatImageRef[]) => request({ action: 'open', text, ...(images?.length ? { images } : {}), mode: 'inherit', ...(selected === 'new' && anchor ? { at: anchor.id } : {}) }) : undefined
   const showStrip = available && (Boolean(props.chat.asides?.some((entry) => !entry.ephemeral && entry.status !== 'discarded')) || Boolean(props.chat.asidesError) || Boolean(selected) || busy)
   const quickRecord = props.chat.asides?.find((entry) => entry.ephemeral && entry.status === 'open')
   // Only bridge a result that beats its record broadcast. A newer list is authoritative,
@@ -268,7 +269,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
       </div> : null}
       {error ? <div role="alert" className="px-3 py-2 text-xs text-destructive">{error}<Button size="xs" variant="ghost-muted" onClick={() => setError(undefined)}>Dismiss</Button></div> : null}
       {selected === 'new' ? <>
-        <div className="chat-aside-banner">New aside · {anchor ? 'from this turn' : 'fresh context from Main’s latest finished turn'} · Read-only</div>
+        <div className="chat-aside-banner">New aside · {anchor ? 'from this turn' : 'fresh context from Main’s latest finished turn'} · Main’s permissions</div>
         {anchor && (anchor.kind === 'user_message' || anchor.kind === 'assistant_message') ? <blockquote className="chat-aside-quote">{anchor.text}</blockquote> : null}
         <div className="min-h-0 flex-1" />
         <ChatComposer
@@ -315,6 +316,7 @@ function ChatColumn({
   onHandoff,
   onRestart,
   onOpenPr,
+  cloudCheckout,
   onDismissPrs,
   services,
   sendError,
@@ -387,6 +389,8 @@ function ChatColumn({
   onRestart?: () => void
   /** Opens a linked PR in this pane's side panel. */
   onOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  /** Creates a shell session on a cloud agent's pushed branch. Absent in reading-only views. */
+  cloudCheckout?: CursorCloudCheckout
   /** Closes the side-panel tabs of PRs dismissed from the PR strip. */
   onDismissPrs?: (prs: PanePrSummary[]) => void
   /** File search, pull requests and image uploads for the composer's menus. */
@@ -542,8 +546,7 @@ function ChatColumn({
   // Answers follow the composer's rules: none while the host would drop them, and while the
   // turn runs (or waits on a request) they queue like a typed message would.
   const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
-  const asksDisabled = !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
-    || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
+  const asksDisabled = !chatTakesAskAnswers(chat, connected)
   const answerAsks = (answers: readonly AskAnswer[]) => {
     const keys = answers.map(({ ask }) => ask.key)
     onSend(askAnswersText(answers), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
@@ -662,6 +665,7 @@ function ChatColumn({
       {chat.session.status === 'error' && chat.session.error ? (
         <div className="border-b border-border px-3 py-1.5 text-xs text-destructive" role="alert">{chat.session.error}</div>
       ) : null}
+      {chat.session.cloud ? <CursorCloudStrip key={chat.session.cloud.branch} cloud={chat.session.cloud} cwd={chat.session.cwd} checkout={cloudCheckout} disabled={!connected} {...(onOpenPr ? { onOpenPr } : {})} /> : null}
       {agent ? (
         <>
           <SubagentHeader
@@ -681,6 +685,7 @@ function ChatColumn({
           onOpenReport={onOpenReport}
           onAsideFromHere={onAsideFromHere} asideMarkers={asideMarkers}
           provider={chat.session.provider}
+          {...(chat.session.cloud ? { emptyText: `Ask ${providerLabel(chat.session)} anything about this repository.` } : {})}
           onResourceAction={onResourceAction}
           {...(asksDisabled ? {} : { onUiAnswer: answerUi })}
           queuedAnswers={queuedAnswers}

@@ -333,6 +333,23 @@ describe('PR quick look', () => {
     expect(await screen.findByRole('note')).toHaveTextContent('Merges into stacked-base, not main.')
   })
 
+  it('keeps the rendered description mounted when the panel re-renders with the same text', async () => {
+    const diagram = 'https://github.com/user-attachments/assets/ae328c6b-f0ea-4b47-8b77-ad5ae9424e6f'
+    const { rerender } = setup({}, undefined, undefined, `See [the docs](https://example.com/docs).\n\n![Architecture](${diagram})`)
+    const link = await screen.findByRole('link', { name: 'the docs' })
+    // Wait past the "Loading image…" placeholder, which shares the image's role and name.
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Architecture' })).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+'), { timeout: 5000 })
+    const image = screen.getByRole('img', { name: 'Architecture' })
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(link).not.toHaveAttribute('node')
+
+    rerender({ title: 'Renamed while the description is open' })
+
+    expect(screen.getByRole('link', { name: 'the docs' })).toBe(link)
+    expect(screen.getByRole('img', { name: 'Architecture' })).toBe(image)
+  }, 10_000)
+
   it('renders GitHub HTML while removing scripts and unsafe link protocols', async () => {
     setup()
     expect(await screen.findByText('Badge text')).toHaveProperty('tagName', 'SUB')
