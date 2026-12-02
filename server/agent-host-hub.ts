@@ -628,6 +628,13 @@ export class AgentHostHub {
     this.refreshBlockAsks(paneId, entry)
   }
 
+  /** The user dismissed a block ask: it closes like one answered in free text. Returns the ask it closed. */
+  dismissBlockAsk(paneId: string, key: string): SessionAsk | undefined {
+    const ask = this.chats.get(paneId)?.blockAsks.find((candidate) => candidate.key === key)
+    if (ask) this.answerBlockAsks(paneId, [key], '')
+    return ask
+  }
+
   /**
    * Captures the pane's current items and a handoff divider notice so the new
    * provider's `session_snapshot` continues visually in one timeline.

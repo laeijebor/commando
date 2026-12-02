@@ -1077,6 +1077,16 @@ describe('AgentHostHub block asks', () => {
     expect(reported.map((entry) => entry.keys)).toEqual([['ui:storage'], [], ['ui:storage'], []])
   })
 
+  it('closes a dismissed block ask without a send and returns it for its question', async () => {
+    const { hub, socket } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await opened()
+    expect(hub.dismissBlockAsk('%1', 'ui:other')).toBeUndefined()
+    expect(hub.dismissBlockAsk('%1', 'ui:storage')?.question).toBe('Archive storage')
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(socket.sent.filter((message) => (message as { type?: string }).type === 'send')).toEqual([])
+  })
+
   it('leaves a block answered in its own format to the queue, so it reopens when the queued answer is removed or edited', async () => {
     const { hub, socket } = blockSetup()
     socket.host({ type: 'session_snapshot', session: session('%1', { status: 'running' }), items: [item('a', choice)] })
