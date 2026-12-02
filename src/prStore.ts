@@ -351,6 +351,34 @@ export function useSessionPrs(
   return useMemo(() => ({ ...snapshot, refresh }), [snapshot, refresh])
 }
 
+const NO_PANE_LISTS: Readonly<Record<string, PanePrList>> = {}
+
+/** Each pane's PR list, sharing existing polling entries in the background. */
+export function usePanePrLists(
+  paneIds: readonly string[],
+  api: Pick<PrsApiClient, 'pane'>,
+  { enabled = true }: { enabled?: boolean } = {},
+): Readonly<Record<string, PanePrList>> {
+  const store = useMemo(() => storeFor(api as StoreApi), [api])
+  const paneKey = JSON.stringify([...new Set(paneIds)].sort())
+  const ids = useMemo(() => JSON.parse(paneKey) as string[], [paneKey])
+  const cache = useRef<{ sources: PrStoreSnapshot<PanePrList>[]; lists: Readonly<Record<string, PanePrList>> } | null>(null)
+  const subscribe = useCallback((listener: () => void) => {
+    if (!enabled) return () => undefined
+    const unsubscribe = ids.map((id) => store.subscribePane(id, true, listener))
+    return () => unsubscribe.forEach((stop) => stop())
+  }, [enabled, ids, store])
+  const getSnapshot = useCallback(() => {
+    if (!enabled || ids.length === 0) return NO_PANE_LISTS
+    const sources = ids.map((id) => store.paneSnapshot(id))
+    if (cache.current?.sources.length === sources.length && sources.every((source, index) => source === cache.current!.sources[index])) return cache.current.lists
+    const lists = Object.fromEntries(ids.flatMap((id, index) => sources[index]!.list ? [[id, sources[index]!.list!] as const] : []))
+    cache.current = { sources, lists }
+    return lists
+  }, [enabled, ids, store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 export function useSessionPrCount(
   paneIds: readonly string[],
   api: Pick<PrsApiClient, 'pane'>,
