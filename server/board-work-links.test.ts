@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { boardInput, BoardStore } from './boards.js'
+import type { PanePrSummary, PrSummary } from '../shared/pr-types.js'
 import { boardItemKeyForPr } from '../shared/board.js'
 const target = '00000000-0000-4000-8000-000000000001'
 const ticket = 'https://linear.app/team/issue/KEY-123/duplicate-profiles-after-relogin'
@@ -137,5 +138,63 @@ describe('work link review regressions', () => {
     }
     expect(s.get(target).items).toHaveLength(2)
     expect(s.get(target).items.every((i) => !/[\u0000-\u001f]/.test(i.title))).toBe(true)
+  })
+})
+
+
+/** The exported production shape from parsePanePullRequest: matching fields live only in preview. */
+function panePrWithPreview(metadata: Partial<Pick<PrSummary, 'headRefName' | 'bodyExcerpt'>>): PanePrSummary {
+  const preview: PrSummary = {
+    number: 231, title: 'Fix profiles', url: 'https://github.com/owner/repo/pull/231',
+    state: 'open', isDraft: false, author: 'developer', bodyExcerpt: '',
+    additions: 1, deletions: 0, changedFiles: 1, commitCount: 1,
+    unresolvedThreads: 0, threadsTruncated: false, reviewDecision: null,
+    reviews: [], requestedReviewers: [], conflicting: false, checks: null,
+    createdAt: '2026-12-02T09:00:00Z', updatedAt: '2026-12-02T10:00:00Z',
+    headRefName: 'fix/profiles', baseRefName: 'main', headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40),
+    viewerIsAuthor: true, viewerReviewRequested: false, commandoMarker: null,
+    ...metadata,
+  }
+  return {
+    repo: 'owner/repo', preview,
+    number: preview.number, title: preview.title, url: preview.url, state: preview.state, isDraft: preview.isDraft,
+    createdAt: preview.createdAt, updatedAt: preview.updatedAt,
+    additions: preview.additions, deletions: preview.deletions, checks: preview.checks,
+    conflicting: preview.conflicting, unresolvedThreads: preview.unresolvedThreads,
+    threadsTruncated: preview.threadsTruncated, reviewDecision: preview.reviewDecision,
+  }
+}
+
+describe('production pane PR capture', () => {
+  const figma = 'https://figma.com/design/key/Profile-Settings?node-id=1-2'
+  it.each(['before', 'after'] as const)('associates links arriving %s nested PR preview metadata', (arrival) => {
+    for (const [url, metadata, field] of [
+      [ticket, { headRefName: 'fix/key-123-profiles' }, 'branch'],
+      [figma, { bodyExcerpt: `Design reference: ${figma}` }, 'description'],
+    ] as const) {
+      const s = new BoardStore(), panePr = panePrWithPreview(metadata)
+      expect(panePr).not.toHaveProperty('headRefName')
+      expect(panePr).not.toHaveProperty('bodyExcerpt')
+      if (arrival === 'after') s.capturePr(target, panePr)
+      const item = add(s, url)
+      if (arrival === 'before') s.capturePr(target, panePr)
+      expect(s.get(target).placements[item.key]).toMatchObject({ group: 'pr-231', source: 'auto', caption: `linked from PR #231 ${field}` })
+      expect(s.item(target, prKey).ref).toMatchObject(metadata)
+    }
+  })
+  it('re-evaluates a changed preview even when list identity, title and timestamp are unchanged', () => {
+    const s = new BoardStore(), panePr = panePrWithPreview({})
+    s.capturePr(target, panePr)
+    const item = add(s)
+    expect(s.get(target).placements[item.key]).toBeUndefined()
+    s.capturePr(target, { ...panePr, preview: { ...panePr.preview!, headRefName: 'fix/KEY-123' } })
+    expect(s.get(target).placements[item.key]).toMatchObject({ group: 'pr-231', source: 'auto' })
+  })
+  it('prefers explicit top-level metadata and preserves an intentionally empty top-level value', () => {
+    const s = new BoardStore(), panePr = panePrWithPreview({ headRefName: 'fix/KEY-123', bodyExcerpt: figma })
+    s.capturePr(target, { ...panePr, headRefName: '', bodyExcerpt: 'Explicit body' })
+    const item = add(s)
+    expect(s.get(target).placements[item.key]).toBeUndefined()
+    expect(s.item(target, prKey).ref).toMatchObject({ headRefName: '', bodyExcerpt: 'Explicit body' })
   })
 })

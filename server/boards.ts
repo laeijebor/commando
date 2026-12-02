@@ -3,6 +3,7 @@ import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSy
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { BOARD_ARTIFACT_ID, BOARD_ID, BOARD_ITEM_KEY, BOARD_ITEM_KINDS, BOARD_SNAPSHOT_ID, boardPrRefForUrl, boardItemKeyForCanvas, boardItemKeyForClip, boardItemKeyForFile, boardItemKeyForGuide, boardItemKeyForPr, boardItemKeyForRedline, boardItemKeyForUrl, normalizeBoardUrl, parseWorkLink, workLinkTitle, type Board, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemSource, type BoardItemState, type BoardLink, type BoardPlacement, type BoardView } from '../shared/board.js'
+import type { PrSummary } from '../shared/pr-types.js'
 import { redlineArtifactId } from '../shared/chat-tile-events.js'
 import { canvasRelativePath } from '../shared/canvas-manifest.js'
 import { guideRelativePath } from '../shared/guide.js'
@@ -165,6 +166,21 @@ function validateBoard(value: unknown, targetId: string): value is Board {
     links.add(l.id)
   }
   return true
+}
+
+type BoardPrCapture = {
+  repo: string; number: number; title?: string; url?: string; updatedAt?: string; state?: string
+  headRefName?: string; bodyExcerpt?: string
+  preview?: Partial<Pick<PrSummary, 'headRefName' | 'bodyExcerpt'>>
+}
+/** PR lists nest full metadata in preview; direct and persisted refs may be flat. */
+function normalizeBoardPr(input: BoardPrCapture) {
+  const { preview, ...pr } = input
+  return {
+    ...pr,
+    headRefName: (pr.headRefName ?? preview?.headRefName)?.slice(0, 500),
+    bodyExcerpt: (pr.bodyExcerpt ?? preview?.bodyExcerpt)?.slice(0, 16000),
+  }
 }
 
 type InputItem = Pick<BoardItem, 'key' | 'kind' | 'title' | 'source' | 'ref'> & Partial<Pick<BoardItem, 'origin' | 'caption' | 'tone' | 'pinned' | 'thumb' | 'preview'>>
@@ -657,12 +673,13 @@ export class BoardStore {
     } catch (error) { report(error) }
     return result
   }
-  capturePr(targetId: string, pr: { repo: string; number: number; title?: string; url?: string; updatedAt?: string; state?: string; headRefName?: string; bodyExcerpt?: string }, agentSession?: AgentSessionRef): void {
-    if (!isPanePrRef(pr)) return
+  capturePr(targetId: string, input: BoardPrCapture, agentSession?: AgentSessionRef): void {
+    if (!isPanePrRef(input)) return
+    const pr = normalizeBoardPr(input)
     const key = boardItemKeyForPr(pr.repo, pr.number)
     // Bare persisted/hook refs must not replace a title already learned from GitHub.
     if (!pr.title && !pr.updatedAt && !pr.state && !pr.headRefName && !pr.bodyExcerpt && this.board(targetId).items.some((i) => i.key === key)) return
-    this.capture(targetId, { key, kind: 'pr', title: pr.title ?? `${pr.repo}#${pr.number}`, ref: { ...(pr.headRefName !== undefined ? { headRefName: pr.headRefName.slice(0, 500) } : {}), ...(pr.bodyExcerpt !== undefined ? { bodyExcerpt: pr.bodyExcerpt.slice(0, 16000) } : {}), pr: { repo: pr.repo, number: pr.number }, url: pr.url ?? `https://github.com/${pr.repo}/pull/${pr.number}` }, origin: { at: this.now(), agentSession } }, JSON.stringify([pr.repo.toLowerCase(), pr.number, pr.title, pr.url, pr.updatedAt, pr.state, pr.headRefName, pr.bodyExcerpt, agentSession]))
+    this.capture(targetId, { key, kind: 'pr', title: pr.title ?? `${pr.repo}#${pr.number}`, ref: { ...(pr.headRefName !== undefined ? { headRefName: pr.headRefName } : {}), ...(pr.bodyExcerpt !== undefined ? { bodyExcerpt: pr.bodyExcerpt } : {}), pr: { repo: pr.repo, number: pr.number }, url: pr.url ?? `https://github.com/${pr.repo}/pull/${pr.number}` }, origin: { at: this.now(), agentSession } }, JSON.stringify([pr.repo.toLowerCase(), pr.number, pr.title, pr.url, pr.updatedAt, pr.state, pr.headRefName, pr.bodyExcerpt, agentSession]))
   }
   snapshotOnClose(targetId: string, pane: WebPane, title?: string, agentSession?: AgentSessionRef): void {
     const key = this.captureWebPane(targetId, pane, agentSession, title)
