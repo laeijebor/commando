@@ -85,6 +85,17 @@ describe('commando-cron', () => {
     expect(calls()).toEqual([])
   })
 
+  it('fails a run that could not open its chat, and explains an unreachable Commando', async () => {
+    writeFileSync(join(root, 'result'), JSON.stringify({ ok: true, run: { number: 3, status: 'failed', detail: 'Could not open the chat: tmux is not running' } }))
+    const failed = await run(['run', 'sch-0123456789ab'])
+    expect(failed.code).toBe(1)
+    expect(failed.stderr).toContain('run #3 failed: Could not open the chat')
+    writeFileSync(join(root, 'fetch.mjs'), `globalThis.fetch = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }) }`)
+    const down = await run(['report', '--quiet', 'ok'])
+    expect(down.code).toBe(1)
+    expect(down.stderr).toContain('not reachable on 127.0.0.1:4410 (ECONNREFUSED)')
+  })
+
   it('surfaces daemon errors', async () => {
     writeFileSync(join(root, 'result'), JSON.stringify({ ok: false, error: 'cron must have five fields' }))
     const result = await run(['create', '--name', 'x', '--prompt', 'p', '--cron', 'daily'])
