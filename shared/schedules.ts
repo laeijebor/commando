@@ -90,6 +90,8 @@ export type ScheduleRun = {
   chat?: { targetId: string; paneId: string; sessionName: string; cwd: string; worktree?: string }
   /** Folder for this run's outputs (briefs, decks, data). */
   outputDir?: string
+  /** Last time someone worked in the chat after the run finished; retention counts from it. */
+  activeAt?: number
   archivedAt?: number
 }
 

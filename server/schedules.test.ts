@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SCHEDULE_RUN_HISTORY, type Schedule } from '../shared/schedules.js'
 import { ScheduleStore, ScheduleStoreError } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
-import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
+import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunBranch, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
 
 const MINUTE = 60_000
 const at = (iso: string): number => Date.parse(iso)
@@ -318,6 +318,31 @@ describe('ScheduleService', () => {
     expect(runs.find((run) => run.number === 1)?.status).toBe('running')
   })
 
+  it('keeps a finished run chat someone is still using', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await service.observeStatus('%10', 'working')
+    await service.observeStatus('%10', 'done')
+    await store.transact((draft) => { draft.schedules[0].enabled = false; draft.schedules[0].nextRunAt = null })
+    await service.runNow(schedule.id)
+    // Six days on, the user picks the first run's conversation back up.
+    now += 6 * 24 * 60 * MINUTE
+    await service.observeStatus('%10', 'working')
+    expect((await service.list()).runs.find((run) => run.number === 1)?.activeAt).toBe(now)
+    now += 2 * 24 * 60 * MINUTE
+    await service.tick()
+    expect(archived).toEqual([])
+    // A week after that activity it is retired, but not while the chat is busy.
+    now += 6 * 24 * 60 * MINUTE
+    chats.set('t-10', { paneId: '%10', status: 'needs_input' })
+    await service.tick()
+    expect(archived).toEqual([])
+    chats.set('t-10', { paneId: '%10', status: 'done' })
+    await service.tick()
+    expect(archived).toEqual(['t-10'])
+  })
+
   it('retries a failed archive before giving up', async () => {
     let attempts = 0
     const flaky = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => ({ paneId: '%1' }),
@@ -343,6 +368,14 @@ describe('ScheduleService', () => {
     const schedule = await failing.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC' }, { kind: 'user' })
     const run = await failing.runNow(schedule.id)
     expect(run).toMatchObject({ status: 'failed', detail: expect.stringMatching(/tmux is not running/) })
+  })
+})
+
+describe('scheduleRunBranch', () => {
+  it('keeps same-named schedules on separate branches', () => {
+    const first = scheduleRunBranch({ name: 'Release health' }, { number: 3, id: 'run-0123456789ab' })
+    expect(first).toBe('cron-release-health-run-3-0123456789ab')
+    expect(scheduleRunBranch({ name: 'Release health' }, { number: 3, id: 'run-ba9876543210' })).not.toBe(first)
   })
 })
 
