@@ -174,6 +174,20 @@ type ChatEntry = {
   /** What `onBlockAsks` last heard, and the pending report of newly opened ones. */
   reportedBlockAsks: readonly SessionAsk[]
   blockAskTimer?: ReturnType<typeof setTimeout>
+  /**
+   * The timeline a cross-provider handoff carried in, kept for the incoming conversation:
+   * its host only holds its own provider's items, so a reconnect's snapshot is merged onto it again.
+   */
+  carriedPrefix?: CarriedPrefix
+}
+
+type CarriedPrefix = { provider: ChatProvider; sessionId?: string; items: readonly ChatItem[] }
+
+/** The carried prefix still belongs to a snapshot from the same provider and conversation. */
+function carriedPrefixFor(prefix: CarriedPrefix | undefined, session: ChatSessionInfo): CarriedPrefix | undefined {
+  if (!prefix || prefix.provider !== session.provider) return undefined
+  if (prefix.sessionId && session.sessionId && prefix.sessionId !== session.sessionId) return undefined
+  return session.sessionId && !prefix.sessionId ? { ...prefix, sessionId: session.sessionId } : prefix
 }
 
 /**
@@ -391,6 +405,9 @@ export class AgentHostHub {
         const items = await this.withReplyResources(await this.withReplyImages(await this.withReplyDiagrams(message.items, message.session.cwd, { socket, paneId: message.session.paneId }), message.session.cwd), message.session.cwd)
         if (socket.readyState !== socket.OPEN) return
         const pendingHandoff = this.takeProviderHandoff(paneId, message.session.provider)
+        const carriedPrefix = pendingHandoff
+          ? { provider: message.session.provider, ...(message.session.sessionId ? { sessionId: message.session.sessionId } : {}), items: pendingHandoff }
+          : carriedPrefixFor(previous?.carriedPrefix, message.session)
         const sameProvider = previous?.state.session.provider === message.session.provider
         const state: ChatState = {
           paneId,
@@ -398,7 +415,7 @@ export class AgentHostHub {
           ...(previous?.state.asides ? { asides: previous.state.asides } : {}),
           ...(previous?.state.asidesError ? { asidesError: previous.state.asidesError } : {}),
           session: message.session,
-          items: mergeChatItems(pendingHandoff ?? [], items),
+          items: mergeChatItems(carriedPrefix?.items ?? [], items),
           hostConnected: true,
           ...(updateAvailable ? { updateAvailable } : {}),
           // The host resends its list straight after; keep the menu meanwhile for the same provider.
@@ -421,6 +438,7 @@ export class AgentHostHub {
           blockAsks: previous?.blockAsks ?? [],
           answeredBlocks: previous?.answeredBlocks ?? new Set(),
           reportedBlockAsks: previous?.reportedBlockAsks ?? [],
+          ...(carriedPrefix ? { carriedPrefix } : {}),
         }
         if (previous?.blockAskTimer) clearTimeout(previous.blockAskTimer)
         this.chats.set(paneId, entry)
@@ -447,6 +465,8 @@ export class AgentHostHub {
           if (this.dependencies.handoffs?.discard(message.session.sessionId)) this.dependencies.onHandoffsChange?.()
         }
         entry.state = { ...entry.state, session: message.session }
+        // The incoming conversation learns its id after the handoff; a reconnect matches on it.
+        if (entry.carriedPrefix) entry.carriedPrefix = carriedPrefixFor(entry.carriedPrefix, message.session)
         if (!parseAsideKey(message.session.paneId)) this.dependencies.onSessionInfo?.(message.session)
         if (entry.visible) {
           this.dependencies.broadcast({ type: 'chat_session', paneId: message.session.paneId, session: message.session, hostConnected: true })
@@ -464,7 +484,8 @@ export class AgentHostHub {
         if (!entry) return
         entry.state = { ...entry.state, items: mergeChatItems(message.replace ? [] : entry.state.items, items) }
         if (message.replace) {
-          // A cleared conversation (/clear) asks nothing any more.
+          // A cleared conversation (/clear) asks nothing any more, and no longer continues a handed-off one.
+          entry.carriedPrefix = undefined
           entry.answeredBlocks.clear()
           entry.processedPrItems.clear()
           seedSeenPullRequestItems(items, entry.processedPrItems)
