@@ -1,5 +1,5 @@
 import { SnapshotCopyBanner } from './SnapshotCopyBanner'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type IframeHTMLAttributes } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type IframeHTMLAttributes } from 'react'
 import { ChevronLeft, ChevronRight, Download, Grid2X2, MessageCircle, NotebookText, Palette, Play, Presentation } from 'lucide-react'
 import { encodeCanvasPath, type CanvasFrame, type CanvasManifestResult } from '../shared/canvas-manifest'
 import type { CanvasSnapshot } from '../shared/canvas-snapshot'
@@ -90,10 +90,13 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const pick = (id: string) => { go(frames.findIndex((f) => f.id === id)); setGrid(false) }
   const [viewport, setViewport] = useState({ w: 0, h: 0 })
   const [stageNode, setStageNode] = useState<HTMLDivElement | null>(null)
+  // Stable, so React does not detach and reattach it (null, then the node) on every render:
+  // that re-ran the measuring effect below and looped until React gave up (error #185).
+  const stageRef = useCallback((node: HTMLDivElement | null) => { stage.current = node; setStageNode(node) }, [])
   useLayoutEffect(() => {
     const node = stageNode
     if (!node) return
-    const measure = () => setViewport({ w: node.clientWidth, h: node.clientHeight })
+    const measure = () => setViewport((current) => current.w === node.clientWidth && current.h === node.clientHeight ? current : { w: node.clientWidth, h: node.clientHeight })
     measure(); const observer = new ResizeObserver(measure); observer.observe(node)
     return () => observer.disconnect()
   }, [stageNode, presenting])
@@ -196,7 +199,7 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
       <button type="button" onClick={() => void canvasRequest(`${apiUrl}/deck-reveal`, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: saved.path }) }, 'Could not show the file').catch((reason: Error) => setError(reason.message))}>Show in Finder</button>
       <button type="button" aria-label="Dismiss" onClick={() => setSaved(null)}>×</button></div>}
     <div className="slides-body">{grid && thumbnails}
-      <div className={`slides-stage${commentMode ? ' is-commenting' : ''}`} ref={(node) => { stage.current = node; setStageNode(node) }}>
+      <div className={`slides-stage${commentMode ? ' is-commenting' : ''}`} ref={stageRef}>
         {frame && <div className="slides-screen" ref={screen} style={{ width: frame.w * scale, height: frame.h * scale }} onClick={(event) => { pane.current?.focus(); void dropComment(event) }}>
           <StageFrame frameRef={(node) => register(frame.id, node)} title={frame.title} sandbox="allow-scripts" url={canvasFrameUrl(baseUrl, frame, revisions[frame.id], { theme })} onLoad={syncInteraction}
             style={{ width: frame.w, height: frame.h, transform: `scale(${scale})` }} />
