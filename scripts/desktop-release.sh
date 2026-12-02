@@ -193,10 +193,9 @@ install_dependencies() {
     for candidate in "$current_link" "$root"; do
         [[ -d "$candidate/node_modules" ]] || continue
         cmp -s "$candidate/package-lock.json" "$dir/package-lock.json" || continue
+        log "Copying dependencies from the $([[ "$candidate" == "$root" ]] && echo checkout || echo running release)"
         # Resolve it: a worktree's node_modules is often a link, which cp would copy as one.
-        candidate="$(cd -P "$candidate/node_modules" && pwd)"
-        log "Cloning $candidate"
-        cp -c -R "$candidate" "$dir/node_modules"
+        cp -c -R "$(cd -P "$candidate/node_modules" && pwd)" "$dir/node_modules"
         return 0
     done
     log "Installing dependencies (package-lock.json changed)"
@@ -467,8 +466,8 @@ rebuild() {
     [[ -z "$old" || "$old" == "$commit" ]] || point_link "$previous_link" "$old"
     [[ -z "$new_app" ]] || install_app "$app_commit"
     [[ -n "$(app_pid)" ]] || open "$app"
-    collect_releases
     notify "Running ${revision%% *}"
+    collect_releases
     log "Done"
 }
 
