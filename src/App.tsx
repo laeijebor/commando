@@ -196,6 +196,7 @@ import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/
 import type { ChatHandoffTarget } from './chat/ComposerControls'
 import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
 import { chatTakesAskAnswers, paneAsks } from './chat/sessionAsks'
+import { isEmptyPlaceholderBrief } from '../shared/session-brief-placeholder'
 import { TodayDigest } from './TodayDigest'
 import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, todayAttention, withMergedPrs, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
 import { askAnswersText } from '../shared/session-asks'
@@ -1647,10 +1648,16 @@ function HostApp() {
         })
         break
       case 'session_brief':
-        setPaneBriefs((current) => ({
-          ...current,
-          [message.brief.paneId]: message.brief,
-        }))
+        setPaneBriefs((current) => {
+          // A made-up brief with nothing left to carry means the pane has no brief again.
+          if (isEmptyPlaceholderBrief(message.brief)) {
+            if (!(message.brief.paneId in current)) return current
+            const next = { ...current }
+            delete next[message.brief.paneId]
+            return next
+          }
+          return { ...current, [message.brief.paneId]: message.brief }
+        })
         break
       case 'session_brief_snapshot':
         setPaneBriefs(Object.fromEntries(

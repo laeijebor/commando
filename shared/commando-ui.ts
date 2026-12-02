@@ -234,13 +234,15 @@ export function matchBlockAnswer(block: CommandoUiBlock, message: string): strin
 
 /**
  * The answer given to this block by one of the texts: user messages after its reply, or queued
- * messages not yet sent. A host joins queued messages with a blank line when a turn ends, so
- * each part of a text is tried as well as the whole.
+ * messages not yet sent. A host joins queued messages with a blank line when a turn ends, and
+ * "Waiting on you" sends one line per question, so each part and each line of a text is tried
+ * as well as the whole.
  */
 export function settledAnswer(block: CommandoUiBlock, texts: readonly string[]): string | undefined {
   for (const text of texts) {
     for (const part of text.split('\n\n')) {
       const answer = matchBlockAnswer(block, part)
+        ?? (part.includes('\n') ? part.split('\n').map((line) => matchBlockAnswer(block, line)).find((line) => line !== undefined) : undefined)
       if (answer !== undefined) return answer
     }
   }

@@ -43,7 +43,7 @@ import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
 import { askAnchors, askMarkerCounts, chatTakesAskAnswers } from './sessionAsks'
-import { askAnswerText, askAnswersText } from '../../shared/session-asks'
+import { askAnswerText, askAnswersText, blockAskId } from '../../shared/session-asks'
 import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
@@ -534,9 +534,12 @@ function ChatColumn({
     return () => registerFocusable(paneId, null)
   }, [paneId, registerFocusable])
   const focusComposer = () => shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
-  const anchors = useMemo(() => askAnchors(chat.items, asks), [chat.items, asks])
-  const askMarkers = useMemo(() => askMarkerCounts(anchors), [anchors])
+  // A block-derived ask sits in its own reply, which shows the block itself, so it adds no marker.
+  const agentAnchors = useMemo(() => askAnchors(chat.items, asks.filter((ask) => !ask.block)), [chat.items, asks])
+  const askMarkers = useMemo(() => askMarkerCounts(agentAnchors), [agentAnchors])
+  const anchors = useMemo(() => new Map([...agentAnchors, ...asks.flatMap((ask) => ask.block ? [[ask.key, ask.block.itemId] as const] : [])]), [agentAnchors, asks])
   const anchored = useMemo(() => new Set(anchors.keys()), [anchors])
+  const openBlockAsks = useMemo(() => new Set(asks.flatMap((ask) => ask.block ? [blockAskId(ask.block.itemId, ask.key)] : [])), [asks])
   const [askTraySignal, setAskTraySignal] = useState(0)
   const [composerInsert, setComposerInsert] = useState<ComposerInsert>()
   const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
@@ -561,7 +564,11 @@ function ChatColumn({
   const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
     setRelay(undefined)
     const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
-    const answersAsk = [...picked.map(({ ask: other }) => other), ask].map((other) => ({ key: other.key, prefix: askAnswerText(other, '').trim() }))
+    // A block's pick comes along as its whole line (`Approved: Q` has no `Re: Q →` to match); the ask replied to is never a block.
+    const answersAsk = [
+      ...picked.map(({ ask: other, answer }) => ({ key: other.key, prefix: other.block ? askAnswerText(other, answer) : askAnswerText(other, '').trim() })),
+      { key: ask.key, prefix: askAnswerText(ask, '').trim() },
+    ]
     setComposerInsert((previous) => ({ id: (previous?.id ?? 0) + 1, text, answersAsk }))
   }
   const jumpToAsk = (ask: SessionAsk) => {
@@ -571,7 +578,7 @@ function ChatColumn({
     setRelay(undefined)
     // After the main timeline is back on screen.
     requestAnimationFrame(() => {
-      const node = shell.current?.querySelector<HTMLElement>(`[data-ask-anchor="${CSS.escape(itemId)}"]`)
+      const node = shell.current?.querySelector<HTMLElement>(`[data-ask-anchor="${CSS.escape(itemId)}"], .chat-reply[data-chat-item-id="${CSS.escape(itemId)}"]`)
       if (!node) return
       node.scrollIntoView({ behavior: 'smooth', block: 'center' })
       node.classList.remove('chat-ask-flash')
@@ -696,7 +703,9 @@ function ChatColumn({
           controlsDisabled={!connected || !flow?.stopExternal}
           {...(turnFlow ? { onOpenSubagent: select } : {})}
           {...(flow ? { onSavePlan: flow.savePlan } : {})}
-          {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
+          {...(askMarkers.size ? { askMarkers } : {})}
+          {...(askMarkers.size || openBlockAsks.size ? { onShowAsks: showAsks } : {})}
+          {...(openBlockAsks.size ? { openBlockAsks } : {})}
           {...(focusMessage ? { focusMessage } : {})}
           {...(onFocusMessageHandled ? { onFocusMessageHandled } : {})}
           {...(currentTurnRecords ? { turnRecords: currentTurnRecords } : {})}

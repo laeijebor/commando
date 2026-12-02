@@ -578,6 +578,25 @@ describe('session update briefs', () => {
     expect(screen.getByLabelText('Worklog for api')).not.toHaveTextContent('An old owner')
   })
 
+  it('drops a made-up brief once its last block ask closes, so the pane looks as it did without one', async () => {
+    await renderAppWithSnapshot()
+    selectSession(pane.id)
+    const looks = () => [...document.querySelectorAll('[title]')].map((node) => node.getAttribute('title')).join('|')
+    const before = looks()
+    const worklog = screen.getByLabelText('Worklog for api').textContent
+    const placeholder = {
+      paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: 'work',
+      state: 'unknown' as const, headline: 'Pane worklog', headlineSource: 'hook' as const, updates: [], updatedAt: 0,
+    }
+    act(() => daemonMessage?.({ type: 'session_brief', brief: { ...placeholder, asks: [
+      { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 1, block: { itemId: 'a1', component: 'choice' } },
+    ] } }))
+    await waitFor(() => expect(looks()).not.toBe(before))
+    act(() => daemonMessage?.({ type: 'session_brief', brief: placeholder }))
+    await waitFor(() => expect(looks()).toBe(before))
+    expect(screen.getByLabelText('Worklog for api').textContent).toBe(worklog)
+  })
+
   it.each(['same pane', 'other pane', 'other session'] as const)('reveals an existing simulator in a collapsed panel on the %s before focusing it', async (location) => {
     const simulator = { udid: '11111111-1111-1111-1111-111111111111', originalName: 'iPhone 17 Pro', label: 'Review', task: 'Review', sessionName: 'work', ports: [], idle: false }
     const owner = location === 'other session' ? { ...remotePane, active: false } : location === 'other pane' ? { ...adjacentPane, active: false } : pane

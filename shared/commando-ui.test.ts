@@ -128,7 +128,12 @@ describe('answers', () => {
     expect(settledAnswer(approve, ['hello', 'Approved: Ship the migration'])).toBe('Ship it')
     expect(settledAnswer(choice(), ['Archive storage: Both\n\nalso fix the tests'])).toBe('Both')
     expect(settledAnswer(choice(), ['first fix this\n\nArchive storage: Both'])).toBe('Both')
-    expect(settledAnswer(choice(), ['Archive storage: Neither\n\nAnother: Both'])).toBeUndefined()
+    expect(settledAnswer(choice(), ['Archive storage: Neither\n\nAnother: Both'])).toBeUndefined()  })
+
+  it('settles from one line of a "Waiting on you" batch, a line per question', () => {
+    expect(settledAnswer(choice(), ['Re: Deploy now? → Yes\nArchive storage: Both'])).toBe('Both')
+    expect(settledAnswer(approve, ['Archive storage: Both\nRejected: Ship the migration'])).toBe('Hold')
+    expect(settledAnswer(choice(), ['Re: Deploy now? → Archive storage: Both later'])).toBeUndefined()
   })
 
   it('matches trimmed text, so padded prompts and options still settle', () => {

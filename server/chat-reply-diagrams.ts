@@ -3,12 +3,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import remarkGfm from 'remark-gfm'
-import remarkParse from 'remark-parse'
-import { unified } from 'unified'
 import { isChatReplyImageId, type ChatItem, type ChatReplyDiagram, type ChatReplyDiagramError } from '../shared/agent-chat.js'
 import { MAX_PR_DIAGRAM_SOURCE_BYTES, prDiagramHash } from '../shared/pr-diagram.js'
 import { MAX_SVG_BYTES, type ChatImageStore } from './chat-images.js'
+import { closedFences } from './markdown-fences.js'
 
 /**
  * An agent can write a pr-diagram document straight into its reply as a
@@ -92,28 +90,11 @@ export async function prDiagramRendererVersion(bin: string): Promise<string> {
   return createHash('sha256').update(parts.join('\n')).digest('hex')
 }
 
-const parser = unified().use(remarkParse).use(remarkGfm)
-type Node = { type: string; lang?: string | null; value?: string; children?: Node[]; position?: { start: { offset?: number }; end: { offset?: number } } }
-/** A closing fence line, after any blockquote markers and list indentation in front of it. */
-const CLOSING_FENCE = /^[ \t>]*(?:`{3,}|~{3,})[ \t]*$/
 const OPENING_FENCE = /(?:`{3,}|~{3,})[ \t]*pr-diagram/
 
 /** The sources of the closed ```pr-diagram fences in a reply, in order, each once. A fence still streaming is skipped. */
 export function prDiagramFences(text: string): string[] {
-  if (!OPENING_FENCE.test(text)) return []
-  const sources: string[] = []
-  const visit = (node: Node) => {
-    if (node.type === 'code') {
-      const raw = text.slice(node.position?.start.offset, node.position?.end.offset)
-      // Closed only by its own fence line; one that runs to the end of a streaming reply is still being written.
-      const lines = raw.trimEnd().split('\n')
-      if (node.lang === 'pr-diagram' && node.value?.trim() && lines.length > 1 && CLOSING_FENCE.test(lines.at(-1)!)) sources.push(node.value)
-      return
-    }
-    node.children?.forEach(visit)
-  }
-  visit(parser.parse(text) as Node)
-  return [...new Set(sources)]
+  return [...new Set(closedFences(text, 'pr-diagram'))]
 }
 
 type Result = { id: string } | { error: ChatReplyDiagramError; message?: string }

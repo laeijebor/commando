@@ -984,11 +984,19 @@ async function main(): Promise<void> {
 
   // Set once the device lock queue exists (it needs Commander relays, created later).
   let deviceClaims: (() => Map<string, { sessionName: string; claims: DeviceLockClaim[] }>) | undefined
+  // Set once the agent host hub exists: the commando-ui questions its chats wait on.
+  let chatBlockAsks: Pick<AgentHostHub, 'blockAsks' | 'blockAskPanes'> | undefined
   const clientBriefDependencies = () => ({
     panes: snapshot.panes,
     leases: () => simLeaseRegistry.list(leasePaneExists),
     resolveRepos: (paths: string[]) => paneRepos.resolve(paths),
     devices: () => deviceClaims?.() ?? new Map(),
+    blockAsks: (paneId: string) => chatBlockAsks?.blockAsks(paneId) ?? [],
+    blockAskPanes: () => (chatBlockAsks?.blockAskPanes() ?? []).flatMap((paneId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.id === paneId)
+      const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      return session ? [{ paneId, sessionName: session.name }] : []
+    }),
   })
   const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => (
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
@@ -1190,6 +1198,13 @@ async function main(): Promise<void> {
   }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    // Block asks are derived, never stored: only the client's copy of the brief changes.
+    onBlockAsks: (paneId) => {
+      const pane = paneForId(paneId)
+      const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      const brief = sessionBriefs.get(paneId) ?? (pane && session ? withSimulatorClaim(null, pane, session.name) : null)
+      if (brief) void queueBriefPublication(async () => broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) }))
+    },
     onPullRequestsCreated: recordCreatedPullRequests,
     onPullRequestsImpacted: recordImpactedPullRequests,
     planUsage: claudePlanUsage,
@@ -1226,6 +1241,7 @@ async function main(): Promise<void> {
     replyDiagrams: (items, cwd, wait) => replyDiagrams.attach(items, cwd, wait),
     onHandoffsChange: () => publishChatHandoffs(),
   })
+  chatBlockAsks = agentHosts
   const prAutofix = new PrAutofixWatcher(new PrAutofixStore(), {
     snapshot: (repo, number, targetId) => prs.autofixSnapshot(repo, number, targetId),
     linkedPrs: async (targetId) => (await prs.listPanePullRequests(targetId)).pullRequests,
@@ -1305,7 +1321,9 @@ async function main(): Promise<void> {
       return
     }
     if (answersAsk && isMainChatKey(message.paneId)) {
-      const brief = await sessionBriefs.answerAsks(message.paneId, typeof answersAsk === 'string' ? [answersAsk] : answersAsk)
+      const keys = typeof answersAsk === 'string' ? [answersAsk] : answersAsk
+      agentHosts.answerBlockAsks(message.paneId, keys, message.text)
+      const brief = await sessionBriefs.answerAsks(message.paneId, keys)
       if (brief) void publishSessionBrief(brief)
     }
   }
