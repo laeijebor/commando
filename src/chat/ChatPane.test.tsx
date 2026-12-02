@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TmuxPane } from '../../shared/protocol'
 import type { ChatItem, ChatState } from '../../shared/agent-chat'
-import { ChatPane } from './ChatPane'
+import { ChatErrorBoundary, ChatPane } from './ChatPane'
 import * as commandoUi from '../../shared/commando-ui'
 import { deriveTimelineRows, patchLines, pendingRequests, shortPath, thoughtLabel, workSummary } from '../../shared/chat-timeline'
 
@@ -556,4 +556,17 @@ it('renders the cloud strip and names the provider Cursor cloud', () => {
   expect(screen.getByRole('region', { name: 'Cursor cloud' })).toHaveTextContent('acme/app')
   expect(screen.getByRole('textbox', { name: 'Message Cursor cloud' })).toBeInTheDocument()
   expect(screen.getByText('Ask Cursor cloud anything about this repository.')).toBeInTheDocument()
+})
+
+describe('ChatErrorBoundary', () => {
+  it('shows the error and logs the component stack that a minified build leaves out of the message', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    function Broken(): never { throw new Error('Minified React error #185') }
+    render(<ChatErrorBoundary><Broken /></ChatErrorBoundary>)
+    expect(screen.getByRole('alert')).toHaveTextContent('The chat view failed to render: Minified React error #185')
+    const logged = error.mock.calls.find(([message]) => message === '[commando] The chat view failed to render')
+    expect(logged?.[1]).toBeInstanceOf(Error)
+    expect(logged?.[2]).toContain('Broken')
+    error.mockRestore()
+  })
 })
