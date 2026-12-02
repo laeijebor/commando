@@ -187,6 +187,17 @@ render_agent() {
     env_file_xml="$(xml_escape "$env_file")"
     state_dir_xml="$(xml_escape "$state_dir")"
     launchd_log_xml="$(xml_escape "$log_dir/daemon-launchd.log")"
+    # The daemon runs rebuild when the user clicks Update, so it needs the same
+    # install settings as the Rebuild icon (make_rebuild_icon). Optional ones go
+    # in only when set, so values from the login shell still apply.
+    local install_env="" name
+    if (( ! hub_command )); then
+        for name in COMMANDO_RELEASE_LABEL COMMANDO_DESKTOP_INSTALL_DIR COMMANDO_RELEASE_ICON_DIR COMMANDO_CODESIGN_IDENTITY COMMANDO_RELEASE_ALLOW_WORKTREE; do
+            [[ -z "${!name:-}" ]] || install_env+="
+        <key>$name</key>
+        <string>$(xml_escape "${!name}")</string>"
+        done
+    fi
     # A login, interactive zsh gives the daemon (and the agents it launches) the
     # same PATH and environment as a terminal. Without ProcessType launchd
     # applies background CPU and I/O limits.
@@ -209,7 +220,7 @@ render_agent() {
         <key>COMMANDO_RELEASE_ENV_FILE</key>
         <string>$env_file_xml</string>
         <key>COMMANDO_RELEASE_STATE_DIR</key>
-        <string>$state_dir_xml</string>
+        <string>$state_dir_xml</string>$install_env
     </dict>
     <key>ProcessType</key>
     <string>Interactive</string>
@@ -356,7 +367,7 @@ run_daemon() {
     # Lets the UI offer updates when main moves on (server/release-updates.ts).
     # A headless hub has no desktop app for rebuild to install, so it gets no offer.
     if [[ -d "$app" ]]; then
-        export COMMANDO_RELEASE_SCRIPT="$script" COMMANDO_RELEASE_REPO="$root" COMMANDO_RELEASE_REBUILD_LOG="$rebuild_log"
+        export COMMANDO_RELEASE_SCRIPT="$script" COMMANDO_RELEASE_REPO="$root" COMMANDO_RELEASE_LOG_DIR="$log_dir"
     fi
     exec node_modules/.bin/tsx server/index.ts
 }
