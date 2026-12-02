@@ -2445,7 +2445,7 @@ async function main(): Promise<void> {
         if (!repo.isRepo || !repo.mainRoot) throw new Error(`${cwd} is not inside a git repository`)
         start = repo.mainRoot
         const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/gu, '')
-        worktree = { branch: `cron/${scheduleSessionName(schedule, run)}-${stamp}`, prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
+        worktree = { branch: `cron-${scheduleSessionName(schedule, run)}-${stamp}`, prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
       }
       await refreshSnapshotFresh()
       const names = new Set(snapshot.sessions.map((session) => session.name))
