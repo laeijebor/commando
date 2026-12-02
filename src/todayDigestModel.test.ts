@@ -6,7 +6,7 @@ import type { TurnRecord } from '../shared/turn-recap'
 import {
   aggregateTurnDetails, buildTodayDigest, digestDuration, digestWindowStart, matchesDigestFilter, startOfLocalDay,
   storeDigestLastLook, storedDigestLastLook, type DigestInput,
-} from './todayDigest'
+} from './todayDigestModel'
 import { turnRecordsByTarget } from './turnRecapItems'
 
 // 2 Dec 2026, 14:00 local time.
