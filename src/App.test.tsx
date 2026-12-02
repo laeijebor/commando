@@ -3536,7 +3536,7 @@ describe('chat asides', () => {
     expect(screen.queryByRole('tablist', { name: 'Chat threads' })).toBeNull()
     fireEvent.change(input(), { target: { value: entry === 'slash' ? '/aside Investigate flaky test' : 'Investigate flaky test' } })
     fireEvent.keyDown(input(), { key: 'Enter', ...(entry === 'shortcut' ? { ctrlKey: true, metaKey: true, shiftKey: true } : {}) })
-    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_aside', paneId: pane.id, action: { action: 'open', text: record.title, mode: 'read-only' } }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_aside', paneId: pane.id, action: { action: 'open', text: record.title, mode: 'inherit' } }))
     const sent = appMocks.send.mock.calls.map(([message]) => message).find((message) => message.type === 'chat_aside')
     act(() => {
       daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [record] })

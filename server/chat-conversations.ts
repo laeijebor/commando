@@ -270,6 +270,8 @@ export class ChatConversationIndex {
   private readonly parsed = new Map<string, { mtimeMs: number; size: number; cwd?: string; value: Parsed }>()
   private threadNames: { mtimeMs: number; names: Map<string, string> } | undefined
   private last: ChatConversation[] = []
+  /** The scan under way; callers arriving meanwhile share it rather than parse everything again. */
+  private scanning: Promise<ChatConversation[]> | undefined
 
   constructor(private readonly options: ChatConversationIndexOptions) {
     this.home = options.home ?? homedir()
@@ -464,7 +466,12 @@ export class ChatConversationIndex {
     return [...found.values()]
   }
 
-  async list(): Promise<ChatConversation[]> {
+  list(): Promise<ChatConversation[]> {
+    this.scanning ??= this.scan().finally(() => { this.scanning = undefined })
+    return this.scanning
+  }
+
+  private async scan(): Promise<ChatConversation[]> {
     const [claude, codex, cursor, threadNames, cursorChats] = await Promise.all([this.claudeFiles(), this.codexFiles(), this.cursorFiles(), this.codexThreadNames(), this.cursorConversations()])
     const opencode = this.opencodeConversations()
     const muse = this.museConversations()

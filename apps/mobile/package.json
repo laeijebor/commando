@@ -82,7 +82,10 @@
       "^@commando/guide-types$": "<rootDir>/../../shared/guide-types.ts",
       "^@commando/pr-quick-look$": "<rootDir>/../../shared/pr-quick-look.ts",
       "^@commando/pr-merge$": "<rootDir>/../../shared/pr-merge.ts",
-      "^@commando/pr-conversation$": "<rootDir>/../../shared/pr-conversation.ts"
+      "^@commando/pr-conversation$": "<rootDir>/../../shared/pr-conversation.ts",
+      "^@commando/commando-ui$": "<rootDir>/../../shared/commando-ui.ts",
+      "^@commando/pr-diagram$": "<rootDir>/../../shared/pr-diagram.ts",
+      "^@commando/rich-links$": "<rootDir>/../../shared/rich-links.ts"
     },
     "testPathIgnorePatterns": [
       "/node_modules/",

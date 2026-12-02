@@ -1,6 +1,7 @@
-import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
+import { router } from 'expo-router'
 
 import { hostTakesTurnFlow, type ChatItem, type ChatLogin, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
 import { findSubagent, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
@@ -10,6 +11,8 @@ import { parseTileEventIds, withTileEvents, type ChatCardEvent } from '@commando
 import type { DaemonClient } from '../daemon/client'
 import type { ConnectionPhase } from '../daemon/state'
 import type { Host } from '../hosts/types'
+import { routeParams } from '../layout/routeParams'
+import { usePanePrs } from '../pane/usePanePrs'
 import { useTheme } from '../theme'
 import { providerPresentation } from '../ui/providerPresentation'
 import { Button, withAlpha } from '../ui/primitives'
@@ -21,6 +24,8 @@ import { RequestCard } from './RequestCard'
 import { useExternalRuns, useTileEvents } from './store'
 import { AsideThreads, type ThreadOptions } from './AsideThreads'
 import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
+import { prKey, ReplyServicesContext, type KnownPr, type ReplyServices, type ResourceTileAction } from './replyContext'
+import { requestResourceAction } from './resourceActions'
 
 type TranscriptState = { loading: true } | ({ loading: false } & ChatSubagentTranscript)
 
@@ -55,16 +60,18 @@ export function chatStatusWord(status: ChatSessionStatus): string {
  * request, and the composer. The phone's pane screen and the iPad cockpit's
  * centre column both show it, through `PaneView`.
  */
-export function ChatView(props: React.ComponentProps<typeof ChatThread>): React.JSX.Element {
+export function ChatView(props: Omit<React.ComponentProps<typeof ChatThread>, 'mainPaneId'>): React.JSX.Element {
   return <AsideThreads key={`${props.host.id}:${props.chat.paneId}`} host={props.host} main={props.chat} client={props.client} phase={props.phase}
-    renderThread={(chat, options) => <ChatThread {...props} chat={chat} threadOptions={options}
+    renderThread={(chat, options) => <ChatThread {...props} chat={chat} mainPaneId={props.chat.paneId} threadOptions={options}
       onOpenTile={chat.session.aside ? undefined : props.onOpenTile} openTileIds={chat.session.aside ? undefined : props.openTileIds} />} />
 }
 
-function ChatThread({ host, chat, client, phase, onOpenTile, openTileIds, threadOptions }: {
+function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTileIds, threadOptions }: {
   threadOptions?: ThreadOptions
   host: Host
   chat: ChatState
+  /** The tmux pane the chat runs in; an aside's resources open beside it. */
+  mainPaneId: string
   client: DaemonClient | undefined
   phase: ConnectionPhase
   /** Opens a redline or canvas tile from its chat card. */
@@ -95,6 +102,7 @@ function ChatThread({ host, chat, client, phase, onOpenTile, openTileIds, thread
   const view = useSubagentView(items, channel, hostTakesTurnFlow(chat.session))
   const { agent, agents, relay } = view
   const request = requests[0]
+  const replyServices = useReplyServices({ host, chat, mainPaneId, channel, connected, active, sendError: sendError?.refused, onSent: () => setSendVersion((version) => version + 1) })
   // A reconnect that finishes within the grace period changes nothing on screen.
   const reconnecting = useLingering(!connected, RECONNECT_BANNER_DELAY_MS)
   const banner = reconnecting
@@ -104,6 +112,7 @@ function ChatThread({ host, chat, client, phase, onOpenTile, openTileIds, thread
       : null
 
   return (
+    <ReplyServicesContext value={replyServices}>
     <View style={styles.root} testID="chat-view">
       {banner ? <Banner icon="wifi-off" text={banner} tone="amber" /> : null}
       {chat.session.status === 'error' && chat.session.error ? <Banner icon="alert-circle" text={chat.session.error} tone="red" /> : null}
@@ -214,7 +223,69 @@ function ChatThread({ host, chat, client, phase, onOpenTile, openTileIds, thread
         <Text style={[styles.waiting, { color: theme.muted }]}>Connecting…</Text>
       )}
     </View>
+    </ReplyServicesContext>
   )
+}
+
+const NO_PANES: readonly string[] = []
+const NO_TEXTS: readonly string[] = []
+
+/** A reply links a GitHub pull request somewhere, so its chips want the pane's PR list. */
+function linksPullRequests(items: readonly ChatItem[]): boolean {
+  return items.some((item) => item.kind === 'assistant_message' && item.text.includes('github.com/') && item.text.includes('/pull/'))
+}
+
+/**
+ * What the chat's rich blocks can do from the phone, as the web's ChatPane
+ * wires them: open a file or deck as a tile on the Mac (the pane's resource
+ * route), open a linked PR in the app's PR screen, and send a commando-ui
+ * answer as a chat message. Answers follow the composer's rules: none while
+ * the host would drop them, and queued like a typed message while the turn
+ * runs. PR state comes from the pane's linked-PR list, read only once a
+ * reply links a PR.
+ */
+function useReplyServices({ host, chat, mainPaneId, channel, connected, active, sendError, onSent }: {
+  host: Host
+  chat: ChatState
+  mainPaneId: string
+  channel: ChatChannel | null
+  connected: boolean
+  active: boolean
+  sendError: readonly { requestId: string }[] | undefined
+  onSent: () => void
+}): ReplyServices {
+  const { session } = chat
+  const wantsPrs = useMemo(() => linksPullRequests(chat.items), [chat.items])
+  const panePrs = usePanePrs(host, wantsPrs ? [mainPaneId] : NO_PANES, active && connected)[0]?.data?.pullRequests
+  const prs = useMemo(() => new Map<string, KnownPr>((panePrs ?? []).map((pr) => [prKey(pr.repo, pr.number), { title: pr.title, state: pr.state === 'open' && pr.isDraft ? 'draft' : pr.state }])), [panePrs])
+  const askBusy = session.status === 'running' || session.status === 'waiting'
+  const answersDisabled = !channel || !connected || !chat.hostConnected || session.status === 'closed' || session.status === 'error'
+    || (session.provider !== 'cursor' && Boolean(session.claudeCodeSwitch))
+  // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
+  const send = useRef({ channel, queue: false, onSent })
+  send.current = { channel, queue: askBusy && hostTakesTurnFlow(session), onSent }
+  const onAnswer = useCallback((text: string) => {
+    const { channel: current, queue, onSent: sent } = send.current
+    if (!current) return undefined
+    const id = current.send(text, undefined, queue ? { delivery: 'queue' } : {})
+    sent()
+    return id
+  }, [])
+  const resourceAction = useCallback((path: string, action: ResourceTileAction) => requestResourceAction(host, mainPaneId, path, action), [host, mainPaneId])
+  const openPr = useCallback((repo: string, number: number) => {
+    router.push({ pathname: '/(host)/[hostId]/pr/[number]', params: routeParams({ hostId: host.id, number: String(number), repo, paneId: mainPaneId, from: 'chat' }) })
+  }, [host.id, mainPaneId])
+  const queue = session.queue
+  const queued = useMemo(() => (queue?.length ? queue.map((message) => message.text.trim()) : NO_TEXTS), [queue])
+  const refused = useMemo(() => (sendError?.length ? sendError.map((entry) => entry.requestId) : NO_TEXTS), [sendError])
+  return useMemo<ReplyServices>(() => ({
+    resourceAction,
+    openPr,
+    prs,
+    queued,
+    refused,
+    ...(answersDisabled ? {} : { onAnswer }),
+  }), [resourceAction, openPr, prs, queued, refused, answersDisabled, onAnswer])
 }
 
 /** How long the socket may be down before the chat says it is reconnecting. */
@@ -349,6 +420,7 @@ function SubagentTimeline({ active, agent, items, transcript, provider, cwd, bas
   return (
     <ChatTimeline
       active={active}
+      answerable={false}
       baseUrl={baseUrl}
       cwd={cwd}
       emptyText={error ? '' : loading ? "Loading the subagent's transcript…" : agent.state === 'running' ? 'The subagent is starting…' : 'This subagent left no transcript.'}

@@ -224,7 +224,9 @@ const savedAttachments = (refs: ChatImageRef[]): Attachment[] => refs.map((ref, 
 export type ChatDraft = { text: string; images: ChatImageRef[] }
 
 /** Text for the composer from outside it; `answersAsk` names the ask it starts a reply to. */
-export type ComposerInsert = { id: number; text: string; answersAsk?: string }
+export type ComposerInsert = { id: number; text: string; answersAsk?: readonly ComposerAskLine[] }
+/** An ask the inserted text answers, closed on send if a draft line still starts with `prefix`. */
+export type ComposerAskLine = { key: string; prefix: string }
 
 /**
  * Carried drafts this page already put in a composer, with how many of their
@@ -553,13 +555,14 @@ export function ChatComposer({
 
   useEffect(() => { setActiveKey(null) }, [trigger?.kind, trigger?.rangeStart, trigger?.query])
 
-  // A reply started from an ask answers it, as long as the draft still starts with its prefix.
-  const replyingTo = useRef<{ key: string; prefix: string } | null>(null)
+  // Asks a reply started from the tray answers: each one whose line is still in the draft when
+  // it's sent, however many replies were started or lines edited.
+  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
   const lastInsert = useRef(insert?.id)
   useEffect(() => {
     if (!insert || insert.id === lastInsert.current) return
     lastInsert.current = insert.id
-    replyingTo.current = insert.answersAsk ? { key: insert.answersAsk, prefix: insert.text.trim() } : null
+    if (insert.answersAsk?.length) replyingTo.current = new Map([...replyingTo.current, ...insert.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
     pendingCaret.current = insert.text.length
     setDraft((current) => [insert.text, current.trim()].filter(Boolean).join('\n\n'))
   }, [insert])
@@ -832,9 +835,17 @@ export function ChatComposer({
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
     const typedText = draft.trim()
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
-    const reply = replyingTo.current
-    replyingTo.current = null
-    const answersAsk = reply && !relayTarget && typedText.startsWith(reply.prefix) ? { answersAsk: reply.key } : {}
+    // A line starts with the ask's prefix; the prefix itself may span lines (questions can hold
+    // newlines), and indenting or CRLF line ends don't matter.
+    const lineText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
+    const draftLines = lineText(typedText)
+    const startsALine = (prefix: string) => {
+      const line = lineText(prefix)
+      return draftLines.startsWith(line) || draftLines.includes(`\n${line}`)
+    }
+    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => startsALine(prefix) ? [key] : [])
+    replyingTo.current = new Map()
+    const answersAsk = answered.length ? { answersAsk: answered.length === 1 ? answered[0]! : answered } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
       : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }
@@ -950,6 +961,9 @@ export function ChatComposer({
   const asideHint = onOpenAside ? `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧↵' : 'Ctrl+Shift+Enter'} send as new aside` : ''
   const profile = profileLabel(session.configDir)
   const planUsage = usePlanUsage(session)
+  // Stable, so the memoised meter skips the re-render each keystroke causes.
+  const compact = useCallback(() => onSend('/compact'), [onSend])
+  const closeViewer = useCallback(() => setViewing(null), [])
   return (
     <div className="px-4 pb-3 pt-2">
       {quickAside}
@@ -1107,9 +1121,13 @@ export function ChatComposer({
               open={modelMenuOpen}
               onOpenChange={setModelMenuOpen}
             />
-            {newAside || session.aside?.mode === 'read-only' ? (
+            {newAside ? (
+              <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title="The aside uses Main's permission mode; switch it to read-only from its tab">
+                Main’s permissions
+              </span>
+            ) : session.aside?.mode === 'read-only' ? (
               <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground">
-                {session.aside?.mode === 'read-only' && session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
+                {session.aside.readOnlyEnforced === false ? 'Read-only (advisory)' : 'Read-only'}
               </span>
             ) : <PermissionPicker session={session} disabled={disabled || session.status === 'starting'} onConfigure={onConfigure} />}
             {profile ? <span className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" title={session.configDir}>{profile}</span> : null}
@@ -1133,7 +1151,7 @@ export function ChatComposer({
           </span>
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
-            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={() => onSend('/compact')} />
+            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={compact} />
           ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
             <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}
@@ -1164,7 +1182,7 @@ export function ChatComposer({
           )}
         </div>
       </div>
-      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+      <ImageViewer image={viewing} onClose={closeViewer} />
     </div>
   )
 }

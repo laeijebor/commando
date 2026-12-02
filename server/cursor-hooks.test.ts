@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentHookInstaller } from './agent-hook-installer.js'
+import { AgentHookInstaller, CHAT_IMAGE_INSTRUCTIONS } from './agent-hook-installer.js'
 import { CURSOR_HOOK_EVENTS, normalizeCursorHook, sanitizeCursorActivityId } from './cursor-hooks.js'
 
 const cleanups: Array<() => Promise<unknown>> = []
@@ -521,7 +521,7 @@ it('supports Cursor chat host panes for sessionStart context and postToolUse PR 
   const context = JSON.parse(started.stdout).additional_context as string
   expect(context).toContain('commando-chat cursor --resume conv-abcdefgh')
   expect(context).toContain('commando-pr-marker')
-  expect(context).toContain('shows Markdown images inline')
+  expect(context).toContain(CHAT_IMAGE_INSTRUCTIONS)
 
   const created = await run(paths.cursorBridgePath, {
     ...base,

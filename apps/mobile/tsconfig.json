@@ -61,6 +61,15 @@
       ],
       "@commando/canvas-feedback": [
         "../../shared/canvas-feedback.ts"
+      ],
+      "@commando/commando-ui": [
+        "../../shared/commando-ui.ts"
+      ],
+      "@commando/pr-diagram": [
+        "../../shared/pr-diagram.ts"
+      ],
+      "@commando/rich-links": [
+        "../../shared/rich-links.ts"
       ]
     }
   },
@@ -82,7 +91,10 @@
     "../../shared/canvas-manifest.ts",
     "../../shared/chat-subagents.ts",
     "../../shared/chat-tile-events.ts",
-    "../../shared/canvas-feedback.ts"
+    "../../shared/canvas-feedback.ts",
+    "../../shared/commando-ui.ts",
+    "../../shared/pr-diagram.ts",
+    "../../shared/rich-links.ts"
   ],
   "exclude": [
     "node_modules"

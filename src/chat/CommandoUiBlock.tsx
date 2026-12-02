@@ -5,6 +5,7 @@ import {
   COMMANDO_UI_LIMITS, formatApproveAnswer, formatChoiceAnswer, parseCommandoUi, settledAnswer,
   type ApproveVerdict, type CommandoUiBlock as Block,
 } from '../../shared/commando-ui'
+import type { ReviewOwners } from '../../shared/chat-inline-review'
 import { cn } from './cn'
 import { Button } from './ui/button'
 
@@ -20,6 +21,8 @@ export type CommandoUiActions = {
   queued: readonly string[]
   /** Request ids of sends the host refused. */
   refused: readonly string[]
+  /** Which replies show each commentable block, so a review message goes to the latest copy before it (InlineReview). */
+  reviewOwners?: ReviewOwners
 }
 export const CommandoUiActionsContext = createContext<CommandoUiActions>({ positions: NO_POSITIONS, queued: [], refused: [] })
 
@@ -69,31 +72,58 @@ function UiBlock({ block }: { block: Block }) {
   }
 }
 
-/** The answer already given (found in the transcript or queue) or just sent from this block, and whether answering is possible. */
-function useAnswer(block: Block) {
-  const { onAnswer, positions, queued, refused } = use(CommandoUiActionsContext)
-  const { itemId, answerable } = use(CommandoUiReplyContext)
-  const [sent, setSent] = useState<{ label: string; text: string; id?: string }>()
+/**
+ * A message just sent from a block, held until the transcript has it: the
+ * optimistic "Sent" holds while the send is in flight, queued or settled; a
+ * refusal or a queued message taken back clears it.
+ */
+export function useOptimisticSend<T>(settledFor: (text: string) => boolean) {
+  const { onAnswer, queued, refused } = use(CommandoUiActionsContext)
+  const [sent, setSent] = useState<{ value: T; text: string; id?: string }>()
   const wasQueued = useRef(false)
-  const settled = useMemo(() => {
-    const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
-    if (order === undefined) return settledAnswer(block, queued)
-    return settledAnswer(block, [...positions.userMessages.filter((message) => message.order > order).map((message) => message.text), ...queued])
-  }, [block, itemId, positions, queued])
-  // The optimistic "Sent" holds while the send is in flight, queued or settled; a refusal or a queued answer taken back clears it.
+  const settled = sent ? settledFor(sent.text) : false
   useEffect(() => {
     if (!sent) { wasQueued.current = false; return }
     if (sent.id !== undefined && refused.includes(sent.id)) { setSent(undefined); return }
     if (queued.includes(sent.text)) { wasQueued.current = true; return }
-    if (!wasQueued.current || settled !== undefined) return
+    if (!wasQueued.current || settled) return
     const timer = setTimeout(() => setSent(undefined), QUEUE_GRACE_MS)
     return () => clearTimeout(timer)
   }, [sent, queued, refused, settled])
-  const answer = settled ?? sent?.label
-  return { answer, disabled: answer !== undefined || !onAnswer || !answerable, send: (text: string, label: string) => {
-    const id = onAnswer?.(text)
-    setSent({ label, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
-  } }
+  return {
+    sent: sent?.value,
+    sentText: sent?.text,
+    /** Returns the request id a refusal would name. */
+    send: (text: string, value: T): string | undefined => {
+      const id = onAnswer?.(text)
+      setSent({ value, text: text.trim(), ...(typeof id === 'string' ? { id } : {}) })
+      return typeof id === 'string' ? id : undefined
+    },
+    /** Forgets the send, once the transcript holds it. */
+    clear: () => setSent(undefined),
+  }
+}
+
+/** The user messages after this reply, then the queued ones: where its answers are found. */
+export function useAnswerTexts(): readonly string[] {
+  const { positions, queued } = use(CommandoUiActionsContext)
+  const { itemId } = use(CommandoUiReplyContext)
+  return useMemo(() => {
+    const order = itemId === undefined ? undefined : positions.replyOrder.get(itemId)
+    if (order === undefined) return queued
+    return [...positions.userMessages.filter((message) => message.order > order).map((message) => message.text), ...queued]
+  }, [itemId, positions, queued])
+}
+
+/** The answer already given (found in the transcript or queue) or just sent from this block, and whether answering is possible. */
+function useAnswer(block: Block) {
+  const { onAnswer } = use(CommandoUiActionsContext)
+  const { answerable } = use(CommandoUiReplyContext)
+  const texts = useAnswerTexts()
+  const settled = useMemo(() => settledAnswer(block, texts), [block, texts])
+  const { sent, send } = useOptimisticSend<string>(() => settled !== undefined)
+  const answer = settled ?? sent
+  return { answer, disabled: answer !== undefined || !onAnswer || !answerable, send }
 }
 
 function Settled({ answer }: { answer: string }) {

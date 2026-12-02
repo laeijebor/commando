@@ -574,11 +574,17 @@ export class GitWorktreeService {
 
   /**
    * Which of `candidates` (main checkouts) a deleted worktree at `worktreePath` on `branch` came from:
-   * the one still registering that path, else the only one with the branch. Undefined when it can't tell.
+   * the one still registering that path, else the only one with the branch. With the branch deleted too
+   * (merged, say), a same-named repo elsewhere is no evidence, so it takes the only one origin still
+   * has the branch on, else the main checkout beside the `<repo>-worktrees` folder. Undefined when it can't tell.
    */
   async mainCheckoutFor(candidates: readonly string[], worktreePath: string, branch: string): Promise<string | undefined> {
     const target = path.normalize(worktreePath)
+    const container = target.endsWith(`/${branch}`) ? target.slice(0, -(branch.length + 1)) : ''
+    const sibling = container.endsWith('-worktrees') ? await realpath(container.slice(0, -'-worktrees'.length)).catch(() => undefined) : undefined
     const withBranch: string[] = []
+    const withRemoteBranch: string[] = []
+    let siblingIsMain = false
     for (const candidate of candidates) {
       const root = await realpath(candidate).catch(() => undefined)
       const identity = root ? await this.repositoryIdentity(root) : undefined
@@ -587,8 +593,28 @@ export class GitWorktreeService {
         .some((entry) => path.normalize(entry.path) === target)
       if (registered) return root
       if (await this.refExists(root, `refs/heads/${branch}`)) withBranch.push(root)
+      else if (await this.refExists(root, `refs/remotes/${REMOTE}/${branch}`)) withRemoteBranch.push(root)
+      if (root === sibling) siblingIsMain = true
     }
-    return withBranch.length === 1 ? withBranch[0] : undefined
+    if (withBranch.length) return withBranch.length === 1 ? withBranch[0] : undefined
+    if (withRemoteBranch.length) return withRemoteBranch.length === 1 ? withRemoteBranch[0] : undefined
+    return siblingIsMain ? sibling : undefined
+  }
+
+  /**
+   * Puts a deleted worktree back at `worktreePath` on `branch` so a chat can reopen there. A branch
+   * deleted since (merged and cleaned up, say) starts again from origin's copy if it has one, else
+   * from the default branch: the chat needs its folder back, and its own work is already elsewhere.
+   */
+  async restoreDeletedWorktree(candidates: readonly string[], worktreePath: string, branch: string): Promise<void> {
+    const mainRoot = await this.mainCheckoutFor(candidates, worktreePath, branch)
+    if (!mainRoot) throw new GitWorktreeError('exec', `could not tell which repository ${worktreePath} belonged to`)
+    if (await this.refExists(mainRoot, `refs/heads/${branch}`)) {
+      await this.createWorktree({ mainRoot, branch, path: worktreePath, existingBranchOnly: true })
+      return
+    }
+    const base = await this.refExists(mainRoot, `refs/remotes/${REMOTE}/${branch}`) ? branch : await this.defaultBranch(mainRoot)
+    await this.createWorktree({ mainRoot, branch, path: worktreePath, newBranchOnly: true, ...(base ? { defaultBranch: base } : {}) })
   }
 
   private async refExists(cwd: string, ref: string): Promise<boolean> {

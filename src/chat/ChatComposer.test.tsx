@@ -67,9 +67,9 @@ describe('aside permission controls', () => {
     expect(onConfigure).toHaveBeenCalledWith({ permissionMode: 'plan' })
   })
 
-  it('shows a read-only chip while composing a new aside', () => {
+  it("shows a static Main's permissions chip while composing a new aside", () => {
     renderComposer({ newAside: true })
-    expect(screen.getByText('Read-only').closest('button')).toBeNull()
+    expect(screen.getByText('Main’s permissions').closest('button')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Ask before edits' })).toBeNull()
   })
 })
