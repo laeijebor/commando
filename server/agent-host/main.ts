@@ -317,6 +317,8 @@ async function main(): Promise<void> {
   let settings = parsed
   /** The profile the chat asked to move to, once idle. */
   let profileTarget: string | undefined
+  /** Claude has ended (or failed); a turn it left open will never finish. */
+  let stopped = false
   const write = (line: string) => process.stdout.write(`${line}\n`)
   const hostBuild = await agentHostBuild().catch((error: unknown) => {
     write(dim(`Couldn't fingerprint this host (${error instanceof Error ? error.message : String(error)}); Commando won't offer to restart it after an update.`))
@@ -384,6 +386,7 @@ async function main(): Promise<void> {
     }
     settings = withSessionSettings(parsed, info)
     profileTarget = info.profileSwitch
+    stopped = info.status === 'closed' || info.status === 'error'
     if (launcher) {
       const nextResume = chatResumeCommand(launcher, settings)
       if (parsed.provider === 'cursor') process.env.COMMANDO_CHAT_RESUME = nextResume
@@ -537,7 +540,8 @@ async function main(): Promise<void> {
     // Busy includes pending answers and queued sends, as well as active turns.
     // A profile switch waits the same way, and is off again if the chat withdraws it.
     const wanted = restarting || Boolean(profileTarget)
-    if (wanted && !session.busy && !host.asidesBusy(paneId)) void restartNow()
+    // A stopped Claude may have left its turn open for good, so a profile switch doesn't wait on it; it still waits for running asides.
+    if (wanted && ((profileTarget && stopped) || !session.busy) && !host.asidesBusy(paneId)) void restartNow()
   }
   session.on('session', () => checkRestart())
   session.on('restart', () => requestRestart())

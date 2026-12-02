@@ -74,6 +74,20 @@ describe('aside permission controls', () => {
   })
 })
 
+describe('profile picker', () => {
+  it('stays usable when Claude has stopped, so the chat can move to a working login', async () => {
+    const claudeProfiles = vi.fn(async () => [{ name: 'p', configDir: '/Users/me/.claudep' }, { name: 'w', configDir: '/Users/me/.claudew' }])
+    const { onConfigure, input } = renderComposer({
+      session: { ...session, hostVersion: 12, status: 'error', configDir: '/Users/me/.claudew' },
+      services: services({ claudeProfiles }),
+    })
+    expect(input).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'claudew' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /^p/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudep' })
+  })
+})
+
 beforeEach(() => {
   let next = 0
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => `blob:preview-${next++}`), revokeObjectURL: vi.fn() }))
