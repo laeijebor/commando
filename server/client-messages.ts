@@ -21,6 +21,7 @@ import {
 import { isCommandoTargetId } from '../shared/pane-target.js'
 import { MAX_FILE_QUERY, isChatKey, parseChatAsideAction, isAgentId, isChatSwitchAction, type ChatImageRef, parseChatAnswer, parseChatImageRefs, parseChatQueueAction, parseChatSendOptions, parseChatSettingsChange, parseQueueIds } from '../shared/agent-chat.js'
 import { parseChatMcpRequest } from '../shared/chat-mcp.js'
+import { isAnswerableAskKey } from '../shared/session-asks.js'
 import { parseSavedWorkspace } from './workspaces.js'
 
 export const MAX_CLIENT_MESSAGE_BYTES = MAX_PASTE_BYTES * 6 + 1024
@@ -671,6 +672,12 @@ export function parseClientMessage(value: unknown): ParseResult {
       return id && isChatKey(value.paneId)
         ? { ok: true, message: { type: 'chat_history', paneId: value.paneId, requestId: id } }
         : { ok: false, error: 'Invalid chat history request', requestId: typeof value.requestId === 'string' ? value.requestId : undefined }
+    }
+    case 'dismiss_ask': {
+      const id = requestId(value.requestId)
+      return id && isPaneId(value.paneId) && isAnswerableAskKey(value.key)
+        ? { ok: true, message: { type: 'dismiss_ask', paneId: value.paneId, key: value.key, requestId: id } }
+        : { ok: false, error: 'Invalid ask dismissal', requestId: typeof value.requestId === 'string' ? value.requestId : undefined }
     }
     default:
       return { ok: false, error: 'Unsupported message type' }
