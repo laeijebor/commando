@@ -7,7 +7,9 @@ import type { AgentSessionSpec } from '../session.js'
 import { museServeArgs, uuidv7, type MuseMethods, type MuseTransport } from './client.js'
 import { MuseItemMapper } from './items.js'
 import { MuseChatSession, imageMediaType, museAnswers, museApprovalMode, museChoice, museModels, museTuiSwitchCommand } from './session.js'
-import { asideBrief, asideInstructions } from '../aside-brief.js'
+import { asideBrief, asideInstructions, asideCardText } from '../aside-brief.js'
+
+const CARD = asideCardText('read-only', true)
 
 const SESSION = '01a14dc2-082e-7781-9892-8b5bc1fea332'
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -85,7 +87,7 @@ describe('Muse brief aside timeline', () => {
     first.client.emit('item/completed', { item: user })
     first.client.emit('item/updated', { item: { ...user, revision: 2, displayText: prompt } })
     expect(first.session.snapshot().items).toMatchObject([
-      { kind: 'notice', level: 'info', text: 'Started from a summary of Main' }, { kind: 'user_message', text: question },
+      { kind: 'notice', level: 'info', text: 'Started from a summary of Main' }, { kind: 'notice', text: CARD }, { kind: 'user_message', text: question },
     ])
     first.session.close()
 
@@ -98,7 +100,7 @@ describe('Muse brief aside timeline', () => {
     const emitted = new Map<string, unknown>()
     session.on('items', (items) => items.forEach((item) => emitted.set(item.id, item)))
     await session.start()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Started from a summary of Main', question, 'Side answer', 'Follow-up\n---\nKeep this'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Started from a summary of Main', CARD, question, 'Side answer', 'Follow-up\n---\nKeep this'])
     expect([...emitted.values()]).toEqual(session.snapshot().items)
     expect(user.text).toContain(prompt)
     session.close()
