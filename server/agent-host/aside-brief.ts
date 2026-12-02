@@ -39,7 +39,9 @@ export function asideBrief(items: readonly ChatItem[], mode: ChatAsideMode, maxC
  */
 export function asideEnv(env: Record<string, string | undefined>, id: string): Record<string, string | undefined> {
   const clean = { ...process.env, ...env }
-  if (clean.TMUX_PANE) clean.COMMANDO_ASIDE_PANE = clean.TMUX_PANE
+  // Providers sanitize an env ChatAsides already sanitized; keep the pane saved the first time.
+  const pane = env.COMMANDO_ASIDE ? env.COMMANDO_ASIDE_PANE : clean.TMUX_PANE
+  if (pane) clean.COMMANDO_ASIDE_PANE = pane
   else delete clean.COMMANDO_ASIDE_PANE
   delete clean.TMUX_PANE
   delete clean.COMMANDO_CHAT_RESUME
