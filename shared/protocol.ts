@@ -231,6 +231,19 @@ export type SessionAsk = {
   block?: { itemId: string; component: 'choice' | 'approve' }
 }
 
+/**
+ * An ask the user dismissed without answering. It stays on the brief so the agent can be told on
+ * its next turn (`reportedAt` once it was), and so raising the same key with the same question
+ * doesn't pin it again.
+ */
+export type DismissedAsk = {
+  key: string
+  question: string
+  dismissedAt: number
+  /** When the agent was told; absent until then. */
+  reportedAt?: number
+}
+
 /** The agent conversation a worklog belongs to. */
 export type AgentSessionRef = { provider: AgentProvider; id: string }
 
@@ -271,6 +284,8 @@ export type SessionBrief = {
   references?: SessionReference[]
   /** Open questions for the user, oldest first. */
   asks?: SessionAsk[]
+  /** Asks of this conversation the user dismissed without answering, oldest first. */
+  dismissedAsks?: DismissedAsk[]
   /** Derived from the current lease; never persisted as a reference. */
   simulator?: SimulatorClaim
   /** Derived from the device lock queue; never persisted. */
@@ -1050,6 +1065,8 @@ export type ClientMessage =
   | { type: 'chat_carry_taken'; paneId: string; carryId: string; images?: number; requestId: string }
   /** The whole history of one chat, for a client whose copy is bounded; answered with its `chat_state`. */
   | { type: 'chat_history'; paneId: string; requestId: string }
+  /** Closes an open ask without answering it; the agent hears about it on its next turn. */
+  | { type: 'dismiss_ask'; paneId: string; key: string; requestId: string }
 
 /** Saved Board copies and History rounds share read-only presentation. */
 export const isReadOnlyWebPane = (pane: WebPane | undefined): boolean => !!pane && (pane.readOnly === true || (pane.content?.kind !== 'simulator' && pane.content?.readOnly === true))
