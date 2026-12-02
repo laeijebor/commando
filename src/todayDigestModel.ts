@@ -33,12 +33,12 @@ export type DigestSession = {
   provider?: string
   state: DigestState
   group: DigestGroupId
-  /** The current conversation's turns inside the window, newest first. */
+  /** Every conversation's turns inside the window, newest first. */
   turns: TurnRecord[]
   /** The current conversation's newest turn, inside the window or not. */
   latest?: TurnRecord
   outcome: string
-  /** When the newest turn ended. */
+  /** When the newest turn shown ended. */
   outcomeAt?: number
   /** Newest activity, for sorting Active and Finished. */
   lastAt: number
@@ -47,8 +47,11 @@ export type DigestSession = {
   asks: readonly SessionAsk[]
   /** The window's turns folded into one set of chips. */
   chips: TurnRecordDetails
-  /** `repo#number` keys of PRs the window's turns opened, and of the ones they touched that are merged. */
+  /** `repo#number` keys of PRs the window's turns opened. */
   prsOpened: string[]
+  /** PRs the window's turns opened or pushed to. */
+  prsWorked: Array<Pick<TurnRecordPr, 'repo' | 'number'>>
+  /** `repo#number` keys of `prsWorked` that are merged now (see `withMergedPrs`). */
   prsMerged: string[]
   ended: boolean
 }
@@ -60,17 +63,23 @@ export type Digest = {
   counts: DigestCounts
 }
 
-export type DigestInput = {
+/** What the digest reads per pane, whatever the window. */
+export type DigestPanesInput = {
   records: TurnRecordsByTarget
   briefs: Readonly<Record<string, SessionBrief>>
   statuses: Readonly<Record<string, AgentStatus>>
   panes: readonly TmuxPane[]
   sessions: readonly TmuxSession[]
+}
+
+export type DigestInput = DigestPanesInput & {
   /** Window start (ms). */
   since: number
-  /** Whether a PR the pane touched is known to be merged. */
-  isMerged?: (paneId: string, repo: string, number: number) => boolean
+  /** Whether a PR the pane opened or pushed to is merged now. */
+  isMerged?: MergedPr
 }
+
+export type MergedPr = (paneId: string, repo: string, number: number) => boolean
 
 export function startOfLocalDay(now: number): number {
   const date = new Date(now)
@@ -85,14 +94,59 @@ export function digestWindowStart(mode: DigestWindowMode, now: number, lastLookA
 
 export const prKey = (pr: Pick<TurnRecordPr, 'repo' | 'number'>) => `${pr.repo.toLowerCase()}#${pr.number}`
 
+/**
+ * A turn's own "needs you" or "stopped" only counts while it is the pane's latest settle, as
+ * Commander's inbox has it: an older record must never ask for attention on a later turn.
+ */
+function settledTurn(latest: TurnRecord | undefined, status: AgentStatus | undefined): TurnRecord | undefined {
+  if (!latest || !status || status.status === 'working' || status.status === 'needs_input') return undefined
+  return latest.endedAt === status.settledAt || latest.endedAt === status.details?.recap?.completedAt ? latest : undefined
+}
+
 function classify(asks: readonly SessionAsk[], status: AgentStatus | undefined, latest: TurnRecord | undefined, ended: boolean): DigestState {
   if (asks.length) return 'ask'
   if (status?.status === 'needs_input') return 'needs'
   if (status?.status === 'working') return 'working'
   if (ended) return 'done'
-  if (latest?.kind === 'needs_you') return 'needs'
-  if (status?.status === 'failed' || latest?.kind === 'stalled') return 'stalled'
+  if (status?.status === 'failed') return 'stalled'
+  const settled = settledTurn(latest, status)
+  if (settled?.kind === 'needs_you') return 'needs'
+  if (settled?.kind === 'stalled') return 'stalled'
   return 'done'
+}
+
+type PaneView = {
+  pane: TmuxPane
+  brief?: SessionBrief
+  status?: AgentStatus
+  /** Every conversation's turns, newest first. */
+  records: TurnRecord[]
+  /** The current conversation's newest turn: only it decides what the pane needs now. */
+  latest?: TurnRecord
+  asks: readonly SessionAsk[]
+  ended: boolean
+  state: DigestState
+}
+
+function paneViews({ records, briefs, statuses, panes }: DigestPanesInput): PaneView[] {
+  return panes.flatMap((pane) => {
+    if (!pane.targetId || pane.empty) return []
+    const stored = briefs[pane.id]
+    const brief = stored && (!stored.targetId || stored.targetId === pane.targetId) ? stored : undefined
+    const status = statuses[pane.id]
+    const all = [...records[pane.targetId] ?? []].sort((left, right) => right.endedAt - left.endedAt)
+    // The Recap's rule for what the pane is doing now: its current conversation.
+    const latest = splitTurnsByConversation(all, brief ?? {}).current[0]
+    const asks = paneAsks(brief, pane)
+    const ended = brief?.agentSessionEnded === true
+    return [{ pane, ...(brief ? { brief } : {}), ...(status ? { status } : {}), records: all, ...(latest ? { latest } : {}), asks, ended, state: classify(asks, status, latest, ended) }]
+  })
+}
+
+/** The nav badge: sessions that need you and open questions, which no window changes. */
+export function todayAttention(input: DigestPanesInput): Pick<DigestCounts, 'needYou' | 'questions'> {
+  const views = paneViews(input)
+  return { needYou: views.filter((view) => GROUP[view.state] === 'needs').length, questions: views.reduce((total, view) => total + view.asks.length, 0) }
 }
 
 const GROUP: Record<DigestState, DigestGroupId> = { ask: 'needs', needs: 'needs', stalled: 'needs', working: 'active', done: 'done' }
@@ -136,50 +190,44 @@ export function aggregateTurnDetails(turns: readonly TurnRecord[], asks: readonl
   }
 }
 
-export function buildTodayDigest({ records, briefs, statuses, panes, sessions, since, isMerged = () => false }: DigestInput): Digest {
+export function buildTodayDigest(input: DigestInput): Digest {
+  const { sessions, since, isMerged } = input
   const sessionNames = new Map(sessions.map((session) => [session.id, session.name]))
   const list: DigestSession[] = []
-  for (const pane of panes) {
-    if (!pane.targetId || pane.empty) continue
-    const stored = briefs[pane.id]
-    const brief = stored && (!stored.targetId || stored.targetId === pane.targetId) ? stored : undefined
-    const status = statuses[pane.id]
-    // The Recap's rule: only the pane's current conversation counts.
-    const conversation = splitTurnsByConversation(records[pane.targetId] ?? [], brief ?? {}).current
-      .sort((left, right) => right.endedAt - left.endedAt)
-    const turns = conversation.filter((turn) => turn.endedAt >= since)
-    const latest = conversation[0]
-    const asks = paneAsks(brief, pane)
-    const ended = brief?.agentSessionEnded === true
-    const state = classify(asks, status, latest, ended)
+  for (const { pane, brief, status, records, latest, asks, ended, state } of paneViews(input)) {
     const group = GROUP[state]
+    // Every conversation's turns count: a /clear at noon keeps the morning's work.
+    const turns = records.filter((turn) => turn.endedAt >= since)
     // Waiting on the user and working show whatever the window; finished only with turns in it.
     if (group === 'done' && !turns.length) continue
     const working = state === 'working'
     // A permission prompt pauses a turn without ending it, so no record says what it waits on.
     const paused = status?.status === 'needs_input' && (latest === undefined || status.updatedAt > latest.endedAt)
     const outcome = (working || paused ? status?.summary || brief?.headline : undefined) || (turns[0] ?? latest)?.outcome || brief?.headline || status?.summary || ''
-    const askedAt = asks.length ? Math.min(...asks.map((ask) => ask.askedAt)) : undefined
+    // An ask can come mid-turn, so it waits from when it was asked.
     const waitingSince = group !== 'needs' ? undefined
-      : paused ? status!.updatedAt : latest?.endedAt ?? askedAt ?? status?.updatedAt ?? since
-    const prsOpened = new Set<string>(), prsMerged = new Set<string>()
+      : state === 'ask' ? Math.min(...asks.map((ask) => ask.askedAt))
+      : paused ? status!.updatedAt : latest?.endedAt ?? status?.updatedAt ?? since
+    const prsOpened = new Set<string>()
+    const prsWorked = new Map<string, Pick<TurnRecordPr, 'repo' | 'number'>>()
     for (const turn of turns) {
       for (const pr of turn.prs ?? []) {
         if (pr.relation === 'created') prsOpened.add(prKey(pr))
-        if (isMerged(pane.id, pr.repo, pr.number)) prsMerged.add(prKey(pr))
+        if (pr.relation === 'created' || pr.relation === 'pushed') prsWorked.set(prKey(pr), { repo: pr.repo, number: pr.number })
       }
     }
+    const newest = turns[0] ?? latest
     list.push({
       paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId,
       name: sessionNames.get(pane.sessionId) ?? brief?.sessionName ?? pane.title,
       ...(pane.repo?.name ? { repo: pane.repo.name } : {}),
-      ...(status?.provider && status.provider !== 'unknown' ? { provider: status.provider } : latest?.agentSession ? { provider: latest.agentSession.provider } : {}),
+      ...(status?.provider && status.provider !== 'unknown' ? { provider: status.provider } : newest?.agentSession ? { provider: newest.agentSession.provider } : {}),
       state, group, turns, ...(latest ? { latest } : {}), outcome,
-      ...(latest ? { outcomeAt: latest.endedAt } : {}),
-      lastAt: Math.max(latest?.endedAt ?? 0, working ? status?.updatedAt ?? 0 : 0),
+      ...(newest ? { outcomeAt: newest.endedAt } : {}),
+      lastAt: Math.max(newest?.endedAt ?? 0, working ? status?.updatedAt ?? 0 : 0),
       ...(waitingSince !== undefined ? { waitingSince } : {}),
       asks, chips: aggregateTurnDetails(turns, asks),
-      prsOpened: [...prsOpened], prsMerged: [...prsMerged], ended,
+      prsOpened: [...prsOpened], prsWorked: [...prsWorked.values()], prsMerged: [], ended,
     })
   }
   const groups = DIGEST_GROUPS.map((group) => ({
@@ -190,18 +238,36 @@ export function buildTodayDigest({ records, briefs, statuses, panes, sessions, s
     ) || left.name.localeCompare(right.name)),
   }))
   const needs = groups.find((group) => group.id === 'needs')!.sessions
-  return {
+  const digest: Digest = {
     since,
     groups,
     counts: {
       turns: list.reduce((total, session) => total + session.turns.length, 0),
       sessions: list.length,
       prsOpened: new Set(list.flatMap((session) => session.prsOpened)).size,
-      prsMerged: new Set(list.flatMap((session) => session.prsMerged)).size,
+      prsMerged: 0,
       needYou: needs.length,
       questions: list.reduce((total, session) => total + session.asks.length, 0),
     },
   }
+  return isMerged ? withMergedPrs(digest, isMerged) : digest
+}
+
+/**
+ * Marks the PRs the window's turns opened or pushed to that are merged now. Reviews and comments
+ * don't count, and a PR worked on in the window was merged after that work, so inside it.
+ */
+export function withMergedPrs(digest: Digest, isMerged: MergedPr): Digest {
+  const merged = new Set<string>()
+  const groups = digest.groups.map((group) => ({
+    ...group,
+    sessions: group.sessions.map((session) => {
+      const prsMerged = session.prsWorked.filter((pr) => isMerged(session.paneId, pr.repo, pr.number)).map(prKey)
+      for (const key of prsMerged) merged.add(key)
+      return { ...session, prsMerged }
+    }),
+  }))
+  return { ...digest, groups, counts: { ...digest.counts, prsMerged: merged.size } }
 }
 
 export function matchesDigestFilter(session: DigestSession, filter: DigestFilter | null): boolean {

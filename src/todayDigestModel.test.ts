@@ -5,7 +5,7 @@ import type { AgentStatus, SessionAsk, SessionBrief, TmuxPane } from '../shared/
 import type { TurnRecord } from '../shared/turn-recap'
 import {
   aggregateTurnDetails, buildTodayDigest, digestDuration, digestWindowStart, matchesDigestFilter, startOfLocalDay,
-  storeDigestLastLook, storedDigestLastLook, type DigestInput,
+  storeDigestLastLook, storedDigestLastLook, todayAttention, withMergedPrs, type DigestInput,
 } from './todayDigestModel'
 import { turnRecordsByTarget } from './turnRecapItems'
 
@@ -31,6 +31,8 @@ const brief = (index: number, fields: Partial<SessionBrief> = {}): SessionBrief 
 const status = (index: number, kind: AgentStatus['status'], fields: Partial<AgentStatus> = {}): AgentStatus => ({
   paneId: `%${index}`, provider: 'claude', status: kind, summary: `Status ${index}`, source: 'hook', confidence: 'high', reason: 'hook', updatedAt: NOW, ...fields,
 })
+/** The agent settled when `turn` ended, so that turn is its latest. */
+const settled = (index: number, endedAt: number) => status(index, 'done', { settledAt: endedAt })
 const ask = (key: string, askedAt: number, fields: Partial<SessionAsk> = {}): SessionAsk => ({ key, question: `Question ${key}?`, options: ['Yes', 'No'], askedAt, ...fields })
 
 const input = (fields: Partial<DigestInput> & { turns?: TurnRecord[]; count?: number }): DigestInput => {
@@ -69,7 +71,7 @@ describe('time windows', () => {
   })
   it('a finished session with nothing since the last look drops out; one waiting on you stays', () => {
     const turns = [turn(1, 'a', at(9)), turn(2, 'b', at(10), { kind: 'needs_you' }), turn(3, 'c', at(13))]
-    const digest = buildTodayDigest(input({ count: 3, turns, since: at(12) }))
+    const digest = buildTodayDigest(input({ count: 3, turns, since: at(12), statuses: { '%2': settled(2, at(10)) } }))
     expect(names(digest)).toEqual({ needs: ['session 2'], active: [], done: ['session 3'] })
     expect(digest.groups[0]!.sessions[0]!.turns).toEqual([])
     expect(digest.counts.turns).toBe(1)
@@ -97,12 +99,33 @@ describe('grouping and sorting', () => {
   const digest = buildTodayDigest(input({
     turns,
     briefs: { '%2': brief(2, { asks: [ask('q', at(8, 30))] }) },
-    statuses: { '%4': status(4, 'working', { summary: 'Running the e2e suite', updatedAt: at(13, 59) }), '%5': status(5, 'done'), '%6': status(6, 'needs_input') },
+    statuses: { '%1': settled(1, at(13, 50)), '%3': settled(3, at(11)), '%4': status(4, 'working', { summary: 'Running the e2e suite', updatedAt: at(13, 59) }), '%5': status(5, 'done'), '%6': status(6, 'needs_input') },
   }))
   it('puts open asks, needs-you, permission prompts and stopped turns in Needs you, newest wait first', () => {
     expect(names(digest).needs).toEqual(['session 6', 'session 1', 'session 3', 'session 2'])
     expect(digest.groups[0]!.sessions.map((session) => session.state)).toEqual(['needs', 'needs', 'stalled', 'ask'])
-    expect(digest.groups[0]!.sessions.map((session) => session.waitingSince)).toEqual([NOW, at(13, 50), at(11), at(9)])
+    // An open ask waits from when it was asked, not from the turn before it.
+    expect(digest.groups[0]!.sessions.map((session) => session.waitingSince)).toEqual([NOW, at(13, 50), at(11), at(8, 30)])
+  })
+  it('an ask raised mid-turn waits from its own time, the earliest open one', () => {
+    const digest = buildTodayDigest(input({ count: 1, turns: [turn(1, 'a', at(9))], briefs: { '%1': brief(1, { asks: [ask('late', at(13, 58)), ask('early', at(13, 30))] }) } }))
+    expect(digest.groups[0]!.sessions[0]!.waitingSince).toBe(at(13, 30))
+  })
+  it('trusts a turn’s needs-you or stop only while it is the agent’s latest settle, like Commander', () => {
+    const turns = [turn(1, 'a', at(9), { kind: 'needs_you' }), turn(2, 'b', at(9), { kind: 'stalled' }), turn(3, 'c', at(9), { kind: 'needs_you' })]
+    const digest = buildTodayDigest(input({ count: 3, turns, statuses: {
+      // Settled again later without a new record; never settled; settled with this turn's recap.
+      '%1': settled(1, at(12)), '%3': status(3, 'done', { details: { recap: { completedAt: at(9) } } as never }),
+    } }))
+    expect(names(digest)).toEqual({ needs: ['session 3'], active: [], done: ['session 1', 'session 2'] })
+    expect(todayAttention(input({ count: 3, turns, statuses: { '%1': settled(1, at(12)) } }))).toEqual({ needYou: 0, questions: 0 })
+    // A failed agent counts as stopped whatever its records say.
+    expect(buildTodayDigest(input({ count: 1, turns: [turn(1, 'x', at(9))], statuses: { '%1': status(1, 'failed') } })).groups[0]!.sessions[0]!.state).toBe('stalled')
+  })
+  it('the nav badge agrees with the page', () => {
+    expect(todayAttention(input({ turns, briefs: { '%2': brief(2, { asks: [ask('q', at(8, 30))] }) },
+      statuses: { '%1': settled(1, at(13, 50)), '%3': settled(3, at(11)), '%6': status(6, 'needs_input') } })))
+      .toEqual({ needYou: digest.counts.needYou, questions: digest.counts.questions })
   })
   it('a permission prompt mid-turn waits from when it came up, with the live line', () => {
     const paused = digest.groups[0]!.sessions[0]!
@@ -118,11 +141,11 @@ describe('grouping and sorting', () => {
   })
   it('a working agent wins over its previous turn needing you, an open ask over working', () => {
     const working = buildTodayDigest(input({ count: 2, turns: [turn(1, 'n', at(9), { kind: 'needs_you' }), turn(2, 'm', at(9))],
-      statuses: { '%1': status(1, 'working'), '%2': status(2, 'working') }, briefs: { '%2': brief(2, { asks: [ask('k', at(9))] }) } }))
+      statuses: { '%1': status(1, 'working', { settledAt: at(9) }), '%2': status(2, 'working') }, briefs: { '%2': brief(2, { asks: [ask('k', at(9))] }) } }))
     expect(working.groups.map((group) => group.sessions.map((session) => session.state))).toEqual([['ask'], ['working'], []])
   })
   it('an exited agent no longer waits on you', () => {
-    const digest = buildTodayDigest(input({ count: 1, turns: [turn(1, 'n', at(9), { kind: 'needs_you' })], briefs: { '%1': brief(1, { agentSessionEnded: true }) } }))
+    const digest = buildTodayDigest(input({ count: 1, turns: [turn(1, 'n', at(9), { kind: 'needs_you' })], briefs: { '%1': brief(1, { agentSessionEnded: true }) }, statuses: { '%1': settled(1, at(9)) } }))
     expect(names(digest)).toEqual({ needs: [], active: [], done: ['session 1'] })
   })
   it('skips empty panes and a brief left by another pane with the same id', () => {
@@ -132,21 +155,26 @@ describe('grouping and sorting', () => {
   })
 })
 
-describe('conversation filtering', () => {
-  it('counts only the current conversation’s turns, like the Recap', () => {
-    const current = { provider: 'claude' as const, id: 'current-session' }
-    const earlier = { provider: 'claude' as const, id: 'earlier-session' }
+describe('conversations', () => {
+  const current = { provider: 'claude' as const, id: 'current-session' }
+  const earlier = { provider: 'claude' as const, id: 'earlier-session' }
+  const pr = { repo: 'acme/app', number: 4, relation: 'created' as const }
+  it('counts every conversation’s turns in the window: a /clear keeps the morning’s work', () => {
     const digest = buildTodayDigest(input({ count: 1,
-      turns: [turn(1, 'old', at(9), { agentSession: earlier }), turn(1, 'new', at(11), { agentSession: current })],
+      turns: [turn(1, 'old', at(9), { agentSession: earlier, prs: [pr] }), turn(1, 'new', at(11), { agentSession: current })],
       briefs: { '%1': brief(1, { agentSession: current, earlierSessions: [{ agentSession: earlier, headline: 'Earlier', endedAt: at(10), updates: [] } as never] }) } }))
     const session = digest.groups[2]!.sessions[0]!
-    expect(session.turns.map((entry) => entry.turnKey)).toEqual(['new'])
-    expect(digest.counts.turns).toBe(1)
+    expect(session.turns.map((entry) => entry.turnKey)).toEqual(['new', 'old'])
+    expect(session.latest?.turnKey).toBe('new')
+    expect(digest.counts).toMatchObject({ turns: 2, prsOpened: 1 })
   })
-  it('a new conversation with no turns yet leaves a finished pane out', () => {
-    const digest = buildTodayDigest(input({ count: 1, turns: [turn(1, 'old', at(9), { agentSession: { provider: 'claude', id: 'earlier-session' } })],
-      briefs: { '%1': brief(1, { agentSession: { provider: 'claude', id: 'fresh-session' } }) } }))
-    expect(digest.counts.sessions).toBe(0)
+  it('only the current conversation decides what the pane needs: an earlier one’s question is over', () => {
+    const digest = buildTodayDigest(input({ count: 1,
+      turns: [turn(1, 'old', at(9), { agentSession: earlier, kind: 'needs_you', prs: [pr] })],
+      briefs: { '%1': brief(1, { agentSession: { provider: 'claude', id: 'fresh-session' } }) }, statuses: { '%1': settled(1, at(9)) } }))
+    expect(names(digest)).toEqual({ needs: [], active: [], done: ['session 1'] })
+    expect(digest.groups[2]!.sessions[0]).toMatchObject({ outcome: 'Outcome old', outcomeAt: at(9) })
+    expect(digest.groups[2]!.sessions[0]!.latest).toBeUndefined()
   })
 })
 
@@ -156,9 +184,10 @@ describe('counts and chips', () => {
     turn(1, 'b', at(12), { prs: [pr(2, 'pushed'), pr(1, 'commented')], checks: [{ label: 'tests', status: 'passed' }], files: { count: 1, additions: 3, deletions: 1, paths: [{ path: 'a.ts', additions: 3, deletions: 1 }] } }),
     turn(1, 'a', at(10), { prs: [pr(1, 'created')], checks: [{ label: 'tests', status: 'failed' }, { label: 'lint', status: 'passed' }], files: { count: 2, additions: 5, deletions: 0, paths: [{ path: 'a.ts', additions: 2, deletions: 0 }, { path: 'b.ts', additions: 3, deletions: 0 }] } }),
     turn(2, 'c', at(11), { prs: [pr(1, 'pushed'), pr(3, 'created')] }),
-    turn(3, 'd', at(9, 30), { kind: 'needs_you' }),
+    turn(3, 'd', at(9, 30), { kind: 'needs_you', prs: [pr(9, 'commented')] }),
   ]
-  const digest = buildTodayDigest(input({ count: 3, turns, isMerged: (_pane, repo, number) => repo === 'Acme/App' && number === 2,
+  // #9 was only commented on, so its merge isn't this window's work.
+  const digest = buildTodayDigest(input({ count: 3, turns, isMerged: (_pane, repo, number) => repo === 'Acme/App' && (number === 2 || number === 9),
     briefs: { '%3': brief(3, { asks: [ask('x', at(9)), ask('y', at(9, 10))] }) } }))
   it('counts turns, sessions, PRs opened and merged once each, needs-you and open questions', () => {
     expect(digest.counts).toEqual({ turns: 4, sessions: 3, prsOpened: 2, prsMerged: 1, needYou: 1, questions: 2 })
@@ -170,6 +199,14 @@ describe('counts and chips', () => {
     expect(session.chips.files).toEqual({ count: 2, additions: 8, deletions: 1, paths: [{ path: 'a.ts', additions: 5, deletions: 1 }, { path: 'b.ts', additions: 3, deletions: 0 }] })
     expect(session.prsOpened).toEqual(['acme/app#1'])
     expect(session.prsMerged).toEqual(['acme/app#2'])
+  })
+  it('counts only PRs opened or pushed to as merged, and marks them later from the PR lists', () => {
+    const unmarked = buildTodayDigest(input({ count: 3, turns }))
+    expect(unmarked.counts.prsMerged).toBe(0)
+    expect(unmarked.groups[2]!.sessions.find((entry) => entry.paneId === '%1')!.prsWorked).toEqual([{ repo: 'Acme/App', number: 2 }, { repo: 'Acme/App', number: 1 }])
+    const marked = withMergedPrs(unmarked, (_pane, _repo, number) => number === 3 || number === 9)
+    expect(marked.counts.prsMerged).toBe(1)
+    expect(marked.groups.flatMap((group) => group.sessions).flatMap((session) => session.prsMerged)).toEqual(['acme/app#3'])
   })
   it('sums file totals when a turn did not name its files, and lists open asks as a chip', () => {
     expect(aggregateTurnDetails([turn(1, 'x', 1, { files: { count: 2, additions: 1, deletions: 1 } }), turn(1, 'y', 0, { files: { count: 1, additions: 1, deletions: 0, paths: [{ path: 'a', additions: 1, deletions: 0 }] } })], [ask('k', 1)]))
