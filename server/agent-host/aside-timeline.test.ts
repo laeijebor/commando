@@ -21,7 +21,7 @@ describe('aside timeline delivery', () => {
   })
 
   it.each([
-    [{ mode: 'inherit' as const, readOnlyEnforced: true }, "This is an aside with Main's permissions. It won't change files or run state-changing commands unless you ask for that here."],
+    [{ mode: 'inherit' as const, readOnlyEnforced: true }, "This is an aside with Main's permissions. It has been told not to change files or run state-changing commands unless you ask for that here."],
     [{ mode: 'read-only' as const, readOnlyEnforced: false }, "This is a read-only aside. It has been told not to change files, but this provider can't enforce it."],
   ])('words the card for %j', (change, text) => {
     expect(new AsideTimeline({ ...aside, ...change }).snapshot([])[1]).toMatchObject({ kind: 'notice', level: 'info', text })

@@ -111,7 +111,7 @@ function AsideBanner({ aside, disabled, reportDisabled, onAction, onReport }: {
   const now = useNow(true)
   const minutes = Math.max(0, Math.floor((now - aside.createdAt) / 60_000))
   const age = minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`
-  const mode = aside.mode === 'inherit' ? 'Full access' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
+  const mode = aside.mode === 'inherit' ? 'Main’s permissions' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
   const act = (action: ChatAsideAction) => { setActions(false); void onAction(action) }
   return <View style={[styles.banner, { borderColor: withAlpha(theme.cyan, 0.3), backgroundColor: withAlpha(theme.cyan, 0.08) }]}>
     <Text style={{ color: theme.cyan, flex: 1 }}>Aside · forked from Main {age} · {mode}</Text>
