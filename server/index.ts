@@ -1203,6 +1203,7 @@ async function main(): Promise<void> {
   }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    dismissedAsks: (paneId) => sessionBriefs.get(paneId)?.dismissedAsks ?? [],
     // Block asks are derived, never stored: only the client's copy of the brief changes.
     onBlockAsks: (paneId) => {
       const pane = paneForId(paneId)
