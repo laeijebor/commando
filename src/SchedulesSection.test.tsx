@@ -62,6 +62,19 @@ describe('SchedulesSection', () => {
     expect(refresh).toHaveBeenCalled()
   })
 
+  it('edits a one-off that already ran without resending its time', async () => {
+    const client = api()
+    const fired: Schedule = { ...schedule, trigger: { kind: 'once', at: Date.now() - 3_600_000 }, enabled: false, nextRunAt: null }
+    render(<SchedulesSection api={client} data={{ schedules: [fired], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
+      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={fired.id} onSelect={vi.fn()} loadClaudeProfiles={async () => []} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Deploy check' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    await waitFor(() => expect(client.update).toHaveBeenCalled())
+    expect(client.update.mock.calls[0][1]).toMatchObject({ name: 'Deploy check' })
+    expect(client.update.mock.calls[0][1]).not.toHaveProperty('at')
+  })
+
   it('closes the dialog on Escape', () => {
     render(<SchedulesSection api={api()} data={{ schedules: [], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
       runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()} loadClaudeProfiles={async () => []} />)

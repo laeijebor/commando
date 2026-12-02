@@ -1,11 +1,11 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import {
   defaultSchedulePermissionMode, isLiveRun, schedulePermissionModes,
-  type Schedule, type ScheduleInput, type ScheduleRun, type SchedulesResponse,
+  type Schedule, type ScheduleInput, type ScheduleRun,
 } from '../shared/schedules'
 import { PERMISSION_MODES } from '../shared/chat-composer'
 import { claudeProfileLabel, defaultClaudeProfile, type ChatLaunchProvider, type ChatPermissionMode, type ClaudeProfile } from '../shared/tmux-create'
-import { describeSchedule, relativeTime, type SchedulesApi } from './schedulesApi'
+import { describeSchedule, relativeTime, type ScheduleData, type SchedulesApi } from './schedulesApi'
 import './cloud-tasks.css'
 import './schedules.css'
 
@@ -23,11 +23,20 @@ const STATUS: Record<ScheduleRun['status'], { glyph: string; label: string }> = 
 }
 const providerLabel = (provider: ChatLaunchProvider) => PROVIDERS.find((entry) => entry.value === provider)?.label ?? provider
 const modeLabel = (mode: ChatPermissionMode) => PERMISSION_MODES[mode]?.label ?? mode
+/** The card's state chip. */
+function cardState(schedule: Schedule, runs: ScheduleRun[]): { state: string; label: string } {
+  const live = runs.find(isLiveRun)
+  if (!schedule.enabled) return { state: 'paused', label: schedule.trigger.kind === 'once' && runs.length ? 'done' : 'paused' }
+  if (live?.status === 'needs_you') return { state: 'needs', label: 'needs you' }
+  if (live) return { state: 'running', label: 'running' }
+  return { state: 'on', label: 'on' }
+}
+
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 type Props = {
   api: SchedulesApi
-  data: SchedulesResponse & { error: string; loaded: boolean; refresh: () => Promise<void> }
+  data: ScheduleData
   /** The pane currently showing a run's chat, if it is still open. */
   runPane: (run: ScheduleRun) => string | undefined
   onOpenChat: (paneId: string) => void
@@ -67,12 +76,10 @@ export function SchedulesSection({ api, data, runPane, onOpenChat, loadClaudePro
     </div> : <div className="cloud-content">
       <nav className="cloud-list" aria-label="Schedules list">
         {data.schedules.map((schedule) => {
-          const runs = runsBySchedule.get(schedule.id) ?? []
-          const live = runs.find(isLiveRun)
+          const { state, label } = cardState(schedule, runsBySchedule.get(schedule.id) ?? [])
           return <button type="button" key={schedule.id} className="schedule-card" aria-current={schedule.id === selected?.id} onClick={() => onSelect(schedule.id)}>
             <span className="schedule-card-title"><strong>{schedule.name}</strong>
-              <em data-state={!schedule.enabled ? 'paused' : live?.status === 'needs_you' ? 'needs' : live ? 'running' : 'on'}>
-                {!schedule.enabled ? (schedule.trigger.kind === 'once' && runs.length ? 'done' : 'paused') : live?.status === 'needs_you' ? 'needs you' : live ? 'running' : 'on'}</em></span>
+              <em data-state={state}>{label}</em></span>
             <small>{describeSchedule(schedule)} · {providerLabel(schedule.agent.provider)}</small>
             {schedule.nextRunAt ? <small>Next {relativeTime(schedule.nextRunAt, now)}</small> : null}
           </button>
@@ -121,7 +128,7 @@ function ScheduleDetail({ schedule, runs, now, busy, runPane, onOpenChat, onRun,
         {runs.map((run) => {
           const paneId = runPane(run)
           const status = STATUS[run.status]
-          const text = run.summary ?? run.detail ?? (run.status === 'running' ? 'Working…' : run.status === 'needs_you' ? 'Waiting for you in the chat' : '')
+          const text = [run.summary, run.detail].filter(Boolean).join(' · ') || (run.status === 'running' ? 'Working…' : run.status === 'needs_you' ? 'Waiting for you in the chat' : '')
           return <li key={run.id} data-status={run.status} data-verdict={run.verdict}>
             <span className="schedule-run-glyph" aria-hidden="true">{run.verdict === 'flagged' ? '⚑' : status.glyph}</span>
             <span className="schedule-run-when">#{run.number} · {when(run.startedAt ?? run.dueAt)}{run.reason === 'manual' ? ' · manual' : run.reason === 'catch_up' ? ' · catch-up' : ''}</span>
@@ -146,10 +153,11 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
   const [kind, setKind] = useState<'cron' | 'once'>(schedule?.trigger.kind ?? 'cron')
   const [cron, setCron] = useState(schedule?.trigger.kind === 'cron' ? schedule.trigger.expression : '0 9 * * 1-5')
   const [timezone, setTimezone] = useState(schedule?.trigger.kind === 'cron' ? schedule.trigger.timezone : zone)
-  const [at, setAt] = useState(() => {
+  const [initialAt] = useState(() => {
     const value = schedule?.trigger.kind === 'once' ? new Date(schedule.trigger.at) : new Date(Date.now() + 3_600_000)
     return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
   })
+  const [at, setAt] = useState(initialAt)
   const [provider, setProvider] = useState<ChatLaunchProvider>(schedule?.agent.provider ?? 'claude-chat')
   const [configDir, setConfigDir] = useState(schedule?.agent.configDir ?? '')
   const [mode, setMode] = useState<ChatPermissionMode>(schedule?.agent.permissionMode ?? defaultSchedulePermissionMode('claude-chat'))
@@ -165,7 +173,7 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
       if (!active) return
       setProfiles(found)
       if (!schedule) setConfigDir((current) => current || defaultClaudeProfile(found)?.configDir || '')
-    }).catch(() => {})
+    }).catch(() => { if (active) setError("Couldn't load Claude profiles, so the schedule will use the default profile") })
     return () => { active = false }
   }, [loadClaudeProfiles, schedule])
   const modes = schedulePermissionModes(provider)
@@ -177,7 +185,8 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
       await onSave({
         name, prompt, provider, permissionMode: mode, worktree, cwd: cwd.trim() || null,
         ...(provider === 'claude-chat' && configDir ? { configDir } : {}),
-        ...(kind === 'cron' ? { cron, timezone } : { at: new Date(at).toISOString() }),
+        // An unchanged one-off time is left out, so a one-off that already ran can still be edited.
+        ...(kind === 'cron' ? { cron, timezone } : schedule?.trigger.kind === 'once' && at === initialAt ? {} : { at: new Date(at).toISOString() }),
       })
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to save') } finally { setSaving(false) }
   }
@@ -222,5 +231,24 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
     </form>
+  </div>
+}
+
+/** Announces a schedule an agent just created; it is already live, so Pause is one tap away. */
+export function ScheduleCreatedToast({ created, schedule, onOpen, onPause, onDismiss }: {
+  created: Pick<Schedule, 'id' | 'name' | 'createdBy'>
+  schedule?: Schedule
+  onOpen: () => void
+  onPause: () => Promise<void>
+  onDismiss: () => void
+}) {
+  const [error, setError] = useState('')
+  const creator = created.createdBy.kind === 'agent' ? created.createdBy.label : 'An agent'
+  return <div className="schedule-created-toast" role="status">
+    <span><strong>{creator}</strong> created the schedule <strong>“{created.name}”</strong>{schedule ? ` · ${describeSchedule(schedule)}` : ''}. It is live.
+      {error ? <em role="alert"> {error}</em> : null}</span>
+    <button type="button" onClick={onOpen}>Open</button>
+    {schedule?.enabled ? <button type="button" onClick={() => { onPause().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not pause')) }}>Pause</button> : null}
+    <button type="button" aria-label="Dismiss" onClick={onDismiss}>✕</button>
   </div>
 }

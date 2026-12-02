@@ -42,8 +42,10 @@ export function createSchedulesApi(token: string, fetcher: typeof fetch = fetch)
 
 const EMPTY: SchedulesResponse = { schedules: [], runs: [] }
 
+export type ScheduleData = SchedulesResponse & { error: string; loaded: boolean; refresh: () => Promise<void> }
+
 /** Schedules and runs, refetched whenever `version` changes (the daemon's `schedules_changed`). */
-export function useSchedules(api: SchedulesApi, version: number, enabled: boolean): SchedulesResponse & { error: string; loaded: boolean; refresh: () => Promise<void> } {
+export function useSchedules(api: SchedulesApi, version: number, enabled: boolean): ScheduleData {
   const [data, setData] = useState<SchedulesResponse>(EMPTY)
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false)
@@ -65,10 +67,11 @@ export function useSchedules(api: SchedulesApi, version: number, enabled: boolea
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const pad = (value: string) => value.padStart(2, '0')
 
+const NICKNAMES: Record<string, string> = { '@hourly': 'Hourly', '@daily': 'Daily at 00:00', '@weekly': 'Sundays at 00:00', '@monthly': 'Monthly on the 1st', '@yearly': 'Yearly on 1 January', '@annually': 'Yearly on 1 January' }
+
 /** Common cron shapes in words; anything else is shown as written. */
 export function describeCron(expression: string): string {
-  const nick: Record<string, string> = { '@hourly': 'Hourly', '@daily': 'Daily at 00:00', '@weekly': 'Sundays at 00:00', '@monthly': 'Monthly on the 1st', '@yearly': 'Yearly on 1 January', '@annually': 'Yearly on 1 January' }
-  if (nick[expression]) return nick[expression]
+  if (NICKNAMES[expression]) return NICKNAMES[expression]
   const [minute, hour, dom, month, dow] = expression.split(' ')
   if (!/^\d+$/.test(minute ?? '')) {
     return minute?.startsWith('*/') && hour === '*' && dom === '*' && month === '*' && dow === '*' ? `Every ${minute.slice(2)} minutes` : expression
@@ -93,7 +96,7 @@ export function describeSchedule(schedule: Pick<Schedule, 'trigger'>): string {
 export function relativeTime(at: number, now = Date.now()): string {
   const delta = at - now
   const abs = Math.abs(delta)
-  const unit = abs < 3_600_000 ? [Math.max(1, Math.round(abs / 60_000)), 'min'] as const
-    : abs < 172_800_000 ? [Math.round(abs / 3_600_000), 'h'] as const : [Math.round(abs / 86_400_000), 'd'] as const
-  return delta >= 0 ? `in ${unit[0]}${unit[1] === 'min' ? ' min' : unit[1]}` : `${unit[0]}${unit[1] === 'min' ? ' min' : unit[1]} ago`
+  const [count, suffix] = abs < 3_600_000 ? [Math.max(1, Math.round(abs / 60_000)), ' min']
+    : abs < 172_800_000 ? [Math.round(abs / 3_600_000), 'h'] : [Math.round(abs / 86_400_000), 'd']
+  return delta >= 0 ? `in ${count}${suffix}` : `${count}${suffix} ago`
 }
