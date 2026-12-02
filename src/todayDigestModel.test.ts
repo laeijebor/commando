@@ -100,9 +100,15 @@ describe('grouping and sorting', () => {
     statuses: { '%4': status(4, 'working', { summary: 'Running the e2e suite', updatedAt: at(13, 59) }), '%5': status(5, 'done'), '%6': status(6, 'needs_input') },
   }))
   it('puts open asks, needs-you, permission prompts and stopped turns in Needs you, newest wait first', () => {
-    expect(names(digest).needs).toEqual(['session 1', 'session 3', 'session 6', 'session 2'])
-    expect(digest.groups[0]!.sessions.map((session) => session.state)).toEqual(['needs', 'stalled', 'needs', 'ask'])
-    expect(digest.groups[0]!.sessions.map((session) => session.waitingSince)).toEqual([at(13, 50), at(11), at(10), at(9)])
+    expect(names(digest).needs).toEqual(['session 6', 'session 1', 'session 3', 'session 2'])
+    expect(digest.groups[0]!.sessions.map((session) => session.state)).toEqual(['needs', 'needs', 'stalled', 'ask'])
+    expect(digest.groups[0]!.sessions.map((session) => session.waitingSince)).toEqual([NOW, at(13, 50), at(11), at(9)])
+  })
+  it('a permission prompt mid-turn waits from when it came up, with the live line', () => {
+    const paused = digest.groups[0]!.sessions[0]!
+    expect(paused.outcome).toBe('Status 6')
+    const answered = buildTodayDigest(input({ count: 1, turns: [turn(1, 'n', at(13))], statuses: { '%1': status(1, 'needs_input', { updatedAt: at(12) }) } }))
+    expect(answered.groups[0]!.sessions[0]).toMatchObject({ waitingSince: at(13), outcome: 'Outcome n' })
   })
   it('working sessions are Active with their live line; the rest Finished, newest first', () => {
     expect(names(digest).active).toEqual(['session 4'])
