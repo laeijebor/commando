@@ -703,7 +703,9 @@ export const SessionTree = memo(function SessionTree(props: Props) {
         const collapsed = collapsedContainerIds.has(container.id)
         const groupBodyId = `session-group-${container.id.replace(/[^A-Za-z0-9_-]/gu, '_')}`
         const sessionCount = container.sessionIds.filter((id) => sessionMap.has(id) || paused.byId.has(id)).length
-        const droppable = container.kind !== 'auxiliary' && container.kind !== 'scheduled' && Boolean(draggedSessionId && (manual || container.sessionIds.includes(draggedSessionId) || container.items?.some((item) => repositoryItemId(item) === draggedSessionId)))
+        // Commando's own groups (auxiliary panes, scheduled runs) are not rearranged or added to.
+        const systemContainer = container.kind === 'auxiliary' || container.kind === 'scheduled'
+        const droppable = !systemContainer && Boolean(draggedSessionId && (manual || container.sessionIds.includes(draggedSessionId) || container.items?.some((item) => repositoryItemId(item) === draggedSessionId)))
         const dropHandlers = (sessionId: string, nextId: string | undefined, repositoryGroupId?: string) => ({
           onDragOver: droppable ? (event: DragEvent<HTMLElement>) => {
             event.stopPropagation()
@@ -775,7 +777,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
           const attentionClass = `${needsYou(attention.attention) ? ` needs-you attention-${attention.attention}` : ''}${isUnread(attention.attention) || attention.asks ? ' unread' : ''}${!selected && isQuiet(attention, now) ? ' quiet' : ''}`
           return <article
             className={`managed-session${selected ? ' selected' : ''}${attentionClass}${draggedSessionId === session.id ? ' dragging' : ''}${dropMarkerClass(session.id)}`}
-            draggable={container.kind !== 'auxiliary' && container.kind !== 'scheduled'}
+            draggable={!systemContainer}
             onDragStart={(event) => {
               event.dataTransfer?.setData('text/plain', session.id)
               if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
@@ -838,7 +840,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
               <small>{sessionCount}</small>
               {containerCounts(container.sessionIds)}
             </button>
-            {props.creation && container.kind !== 'no-repo' && container.kind !== 'auxiliary' && container.kind !== 'scheduled' ? <button type="button" onClick={(event) => createSessionInContainer(container, event.currentTarget)} aria-label={`Create a new session in ${container.name}`} title={`Create a new session in ${container.name}`}><Plus /></button> : null}
+            {props.creation && container.kind !== 'no-repo' && !systemContainer ? <button type="button" onClick={(event) => createSessionInContainer(container, event.currentTarget)} aria-label={`Create a new session in ${container.name}`} title={`Create a new session in ${container.name}`}><Plus /></button> : null}
             {container.group ? <><button type="button" onClick={() => moveGroup(container.id, -1)} disabled={groupIndex === 0} aria-label={`Move ${container.name} up`}><ArrowUp /></button><button type="button" onClick={() => moveGroup(container.id, 1)} disabled={groupIndex === preferences.groups.length - 1} aria-label={`Move ${container.name} down`}><ArrowDown /></button><button type="button" onClick={() => { const name = window.prompt('Rename group', container.name)?.trim(); if (name) save({ ...preferences, groups: preferences.groups.map((group) => group.id === container.id ? { ...group, name } : group) }) }} aria-label={`Rename ${container.name}`}><Pencil /></button><button type="button" onClick={() => save({ ...preferences, groups: preferences.groups.filter((group) => group.id !== container.id), ungroupedSessionIds: [...preferences.ungroupedSessionIds, ...container.sessionIds] })} aria-label={`Delete ${container.name}`}><Trash2 /></button></> : null}
           </header>
           {renderCreations((groupId) => creationBelongsTo(container, groupId))}

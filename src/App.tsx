@@ -178,8 +178,8 @@ import type { PrQuickLookTab } from './PrQuickLook'
 import { cachedPanePrs, refreshPanePrs, usePanePrLists } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
-import { SchedulesSection } from './SchedulesSection'
-import { createSchedulesApi, describeSchedule, useSchedules } from './schedulesApi'
+import { ScheduleCreatedToast, SchedulesSection } from './SchedulesSection'
+import { createSchedulesApi, useSchedules } from './schedulesApi'
 import type { Schedule } from '../shared/schedules'
 import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
@@ -5238,15 +5238,10 @@ function HostApp() {
           ) : null}
         </main>
 
-        {createdSchedule ? (() => {
-          const schedule = scheduleData.schedules.find((candidate) => candidate.id === createdSchedule.id)
-          return <div className="schedule-created-toast" role="status">
-            <span><strong>{createdSchedule.createdBy.kind === 'agent' ? createdSchedule.createdBy.label : 'You'}</strong> created the schedule <strong>“{createdSchedule.name}”</strong>{schedule ? ` · ${describeSchedule(schedule)}` : ''}. It is live.</span>
-            <button type="button" onClick={() => { setSelectedScheduleId(createdSchedule.id); setArea('schedules'); setCreatedSchedule(null) }}>Open</button>
-            {schedule?.enabled ? <button type="button" onClick={() => { void schedulesApi.update(createdSchedule.id, { enabled: false }).then(() => scheduleData.refresh()); setCreatedSchedule(null) }}>Pause</button> : null}
-            <button type="button" aria-label="Dismiss" onClick={() => setCreatedSchedule(null)}>✕</button>
-          </div>
-        })() : null}
+        {createdSchedule ? <ScheduleCreatedToast created={createdSchedule} schedule={scheduleData.schedules.find((candidate) => candidate.id === createdSchedule.id)}
+          onOpen={() => { setSelectedScheduleId(createdSchedule.id); setArea('schedules'); setCreatedSchedule(null) }}
+          onPause={async () => { await schedulesApi.update(createdSchedule.id, { enabled: false }); await scheduleData.refresh(); setCreatedSchedule(null) }}
+          onDismiss={() => setCreatedSchedule(null)} /> : null}
 
         {area === 'workspace' ? <aside
           hidden={!local && connection.phase !== 'live'} className={`agent-hud${rightPanelOpen ? ' panel-open' : ''}`}
