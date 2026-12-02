@@ -5,7 +5,7 @@ import { ASIDE_REPORT_PROMPT, asideReportText } from '../shared/agent-chat'
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { useEffect, useRef, useState } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandoSnapshot, LayoutSpec, ServerMessage, SessionBrief, TmuxPane } from '../shared/protocol'
 import { App, AuthGate, PANE_JUMP_HIGHLIGHT_MS, PR_PANE_LOOKUP_TIMEOUT_MS, PaneActionErrorFeedback, TerminalPaneCard } from './App'
@@ -74,7 +74,10 @@ vi.mock('./TerminalPaneRenderer', () => ({
       setFailed(false)
     }, [nativeRetryKey])
 
-    useEffect(() => onRendererChange(renderer), [onRendererChange, renderer])
+    // Like the real renderer, report a change of renderer only: App passes a new callback every render.
+    const rendererChange = useRef(onRendererChange)
+    rendererChange.current = onRendererChange
+    useEffect(() => rendererChange.current(renderer), [renderer])
 
     return (
       <div
@@ -3621,4 +3624,29 @@ describe('chat asides', () => {
     await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_mcp', paneId: asidePaneId, request: { action: 'status' } })))
   })
 
+})
+
+// A daemon update useDaemon applies directly (transitions starved) lands behind one still waiting as a
+// transition, so every App render rebuilds the chats. Effects that set state on every commit then kept
+// App rendering without end; with a chat streaming beside a tile that ended in React error #185.
+it('settles when a direct daemon update lands behind a waiting transition with a tile open', async () => {
+  await renderAppWithSnapshot()
+  const session = { paneId: pane.id, provider: 'claude' as const, cwd: '/work', status: 'running' as const, hostPid: 1, hostVersion: 1 }
+  act(() => daemonMessage?.({ type: 'chat_state', chat: { paneId: pane.id, hostConnected: true, items: [], session } }))
+  act(() => daemonMessage?.({ type: 'web_panes', webPanes: [{ ...openWebPane, dock: 'panel', activeTab: true, unseen: false }] }))
+  const reply = (id: string, text: string) => ({ type: 'chat_items' as const, paneId: pane.id, items: [{ id, kind: 'assistant_message' as const, text, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1 }] })
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const reactAct = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const actEnvironment = reactAct.IS_REACT_ACT_ENVIRONMENT
+  reactAct.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    startTransition(() => daemonMessage?.(reply('first', 'First reply')))
+    daemonMessage?.(reply('second', 'Second reply'))
+    await waitFor(() => expect(screen.getByText('First reply')).toBeInTheDocument())
+    expect(screen.getByText('Second reply')).toBeInTheDocument()
+    expect(error.mock.calls.filter(([message]) => String(message).includes('Maximum update depth'))).toEqual([])
+  } finally {
+    reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment
+    error.mockRestore()
+  }
 })
