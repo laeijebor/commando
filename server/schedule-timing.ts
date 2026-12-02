@@ -26,8 +26,8 @@ export function nextOccurrence(trigger: ScheduleTrigger, after: number): number 
 }
 
 /**
- * Occurrences in (from, to], at most `cap` of them: how many a sleeping Mac missed.
- * The result's `last` is the latest one counted.
+ * Occurrences in (from, to], counting at most `cap` of them: how many a sleeping Mac missed.
+ * `last` is always the latest occurrence in the range, even past the cap.
  */
 export function occurrencesBetween(trigger: ScheduleTrigger, from: number, to: number, cap = 1000): { count: number; last: number | null } {
   if (trigger.kind === 'once') return trigger.at > from && trigger.at <= to ? { count: 1, last: trigger.at } : { count: 0, last: null }
@@ -40,5 +40,6 @@ export function occurrencesBetween(trigger: ScheduleTrigger, from: number, to: n
     last = next.getTime()
     cursor = next
   }
+  if (count === cap) last = job.previousRuns(1, new Date(to + 1))[0]?.getTime() ?? last
   return { count, last }
 }

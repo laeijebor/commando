@@ -1099,7 +1099,10 @@ async function main(): Promise<void> {
     if (change) companion?.publish()
     if (restored) pushNotifier?.observe(change)
     else pushNotifier?.handleStatusChange(change)
-    if (change?.type === 'upsert') void schedules?.observeStatus(change.status.paneId, change.status.status, change.status.summary)
+    if (change?.type === 'upsert') {
+      schedules?.observeStatus(change.status.paneId, change.status.status, change.status.summary)
+        .catch((error: unknown) => console.error('[commando] scheduled run status update failed', error))
+    }
     if (change) {
       const pane = paneForId(change.type === 'remove' ? change.paneId : change.status.paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -2198,7 +2201,7 @@ async function main(): Promise<void> {
   })
   const notifier = new PushNotifier({
     registry: pushDevices,
-    quietDone: (paneId) => schedules?.isRunChat(paneId) ?? false,
+    quietDone: (paneId) => schedules?.isQuietRunChat(paneId) ?? false,
     principalActive: (id) => pairing.isActive(id),
     sender: expoPush,
     paneContext: (paneId) => {
@@ -2438,6 +2441,7 @@ async function main(): Promise<void> {
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
         if (provider === 'claude-chat' || provider === 'cursor-chat') agent.readableDir = file.dir
       }
+      const sessionName = scheduleSessionName(schedule, run)
       let start = cwd
       let worktree: { branch: string; prepareCommand?: string } | undefined
       if (schedule.worktree) {
@@ -2445,20 +2449,26 @@ async function main(): Promise<void> {
         if (!repo.isRepo || !repo.mainRoot) throw new Error(`${cwd} is not inside a git repository`)
         start = repo.mainRoot
         const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/gu, '')
-        worktree = { branch: `cron-${scheduleSessionName(schedule, run)}-${stamp}`, prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
+        worktree = { branch: `cron-${sessionName}-${stamp}`, prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
       }
       await refreshSnapshotFresh()
       const names = new Set(snapshot.sessions.map((session) => session.name))
-      const base = scheduleSessionName(schedule, run)
-      let name = base, suffix = 2
-      while (names.has(name)) name = `${base}-${suffix++}`
+      let name = sessionName, suffix = 2
+      while (names.has(name)) name = `${sessionName}-${suffix++}`
       const result = await tmuxCreator.createSession({ name, cwd: start, ...(worktree ? { worktree } : {}), agent })
-      await refreshSnapshotFresh()
-      const pane = snapshot.panes.find((candidate) => candidate.id === result.created.paneId)
-      if (!pane?.targetId) throw new Error('The run chat was created but has no stable target yet')
       saveResurrectAfter(`starting scheduled run ${name}`)
+      // The chat is running from here on, so finding its stable target gets a few tries.
+      let pane: TmuxPane | undefined
+      for (let attempt = 0; attempt < 3 && !pane?.targetId; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 1_000))
+        await refreshSnapshotFresh().catch((error: unknown) => console.error('[commando] refresh after a scheduled run started failed', error))
+        pane = snapshot.panes.find((candidate) => candidate.id === result.created.paneId)
+      }
+      if (!pane?.targetId) throw new Error(`The chat opened as session ${name} but Commando could not track it`)
       return { targetId: pane.targetId, paneId: pane.id, sessionName: result.created.sessionName, cwd: result.created.panePath, ...(result.worktree ? { worktree: result.worktree.path } : {}) }
     },
+    paneTarget: (paneId) => paneForId(paneId)?.targetId,
+    ready: () => snapshotReady,
     chat: (targetId) => {
       const pane = snapshot.panes.find((candidate) => candidate.targetId === targetId)
       if (!pane) return undefined

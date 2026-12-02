@@ -183,6 +183,11 @@ export function describeTrigger(trigger: ScheduleTrigger): string {
 }
 
 /** Runs that still hold their chat's attention: a new occurrence is skipped while one is live. */
+/** History order: the most recently due run first. */
+export function newestRunFirst(a: ScheduleRun, b: ScheduleRun): number {
+  return b.dueAt - a.dueAt || b.number - a.number
+}
+
 export function isLiveRun(run: Pick<ScheduleRun, 'status'>): boolean {
   return run.status === 'starting' || run.status === 'running' || run.status === 'needs_you'
 }

@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,8 +23,9 @@ describe('SchedulesApi', () => {
     service = new ScheduleService({
       store: new ScheduleStore(directory),
       now: () => Date.parse('2026-12-02T08:00:00Z'),
-      createChat: async (request) => ({ targetId: 'run-target', paneId: '%7', sessionName: 's', cwd: request.cwd }),
-      chat: () => ({ paneId: '%7' }), push: () => true, archive: async () => true,
+      // The calling pane is the run's chat, so it can report.
+      createChat: async (request) => ({ targetId: 'target-7', paneId: '%7', sessionName: 's', cwd: request.cwd }),
+      chat: () => ({ paneId: '%7' }), paneTarget: () => 'target-7', push: () => true, archive: async () => true,
       defaultAgent: async () => ({ provider: 'claude-chat', configDir: '/Users/me/.claude' }),
     })
     const api = new SchedulesApi({
@@ -86,6 +87,23 @@ describe('SchedulesApi', () => {
     expect(await report.json()).toMatchObject({ run: { verdict: 'quiet', summary: 'All healthy.' } })
     expect((await agent(`/${schedule.id}`, { method: 'DELETE' })).status).toBe(200)
     expect((await agent(`/${schedule.id}`, { method: 'DELETE' })).status).toBe(404)
+  })
+
+  it('keeps agents away from schedules that bypass permissions', async () => {
+    const owner = (path: string, init: RequestInit): Promise<Response> => fetch(`${base}/api/schedules${path}`, { ...init, headers: { 'Content-Type': 'application/json' } })
+    const { schedule } = await (await owner('', { method: 'POST', body: JSON.stringify({ name: 'Ops', prompt: 'p', cron: '@daily', timezone: 'UTC', permissionMode: 'bypassPermissions' }) })).json() as { schedule: { id: string } }
+    expect((await agent(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ prompt: 'Something else.' }) })).status).toBe(403)
+    expect((await agent(`/${schedule.id}/run`, { method: 'POST' })).status).toBe(403)
+    expect((await owner(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ prompt: 'Something else.' }) })).status).toBe(200)
+    const { schedules } = await (await agent('')).json() as { schedules: Array<{ prompt: string }> }
+    expect(schedules[0].prompt).toBe('Something else.')
+  })
+
+  it('names an unreadable store file instead of a generic failure', async () => {
+    await writeFile(join(directory, 'schedules.json'), '{"version":1,')
+    const response = await fetch(`${base}/api/schedules`)
+    expect(response.status).toBe(503)
+    expect((await response.json() as { error: string }).error).toContain(join(directory, 'schedules.json'))
   })
 
   it('serves the owner routes with the default profile', async () => {
