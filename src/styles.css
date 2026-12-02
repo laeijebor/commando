@@ -463,6 +463,12 @@ kbd {
   font-weight: 700;
 }
 
+/* Holds the connection and release banners. With neither visible it must not be a
+   grid item, or it takes the cockpit's flexible row from the workspace. */
+.cockpit-banners:empty {
+  display: none;
+}
+
 .release-banner {
   min-height: 34px;
   display: flex;
