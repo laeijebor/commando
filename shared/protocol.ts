@@ -777,11 +777,39 @@ export type LayoutSpec =
   | { kind: 'pane'; paneId: string; cols: number; rows: number }
   | { kind: 'split'; direction: 'row' | 'column'; children: LayoutSpec[] }
 
+/** A commit on `main` that the running release does not have yet. */
+export type ReleaseCommit = { hash: string; subject: string }
+
+/**
+ * Release mode only (`scripts/desktop-release.sh`): how the running build
+ * compares with local `main`, and the state of an update started from the UI.
+ */
+export type ReleaseStatus = {
+  /** The commit the daemon's web UI (`dist/`) was built from. */
+  builtCommit: string
+  /** Set when local `main` has commits the build lacks. */
+  available: {
+    mainCommit: string
+    /** All commits since the build; `commits` holds only the newest few. */
+    count: number
+    commits: ReleaseCommit[]
+    /** The update changes npm dependencies. */
+    changesDependencies: boolean
+  } | null
+  /** An update started from the UI; a successful one restarts the daemon. */
+  update:
+    | { state: 'running'; startedAt: number; stage?: string }
+    | { state: 'failed'; finishedAt: number; logTail: string; logPath: string }
+    | null
+}
+
 export type ServerMessage =
   | { type: 'board:changed'; targetId: string; rev: number }
   | { type: 'snapshot'; snapshot: CommandoSnapshot }
   | { type: 'session_ides'; ides: SessionIde[] }
   | { type: 'capabilities'; capabilities: { revealInFinder: boolean } }
+  /** Release mode only: sent on connect and whenever it changes. */
+  | { type: 'release_status'; status: ReleaseStatus }
   | {
       type: 'pane_reset'
       paneId: string
