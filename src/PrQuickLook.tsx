@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, X } from 'lucide-react'
 import Markdown, { type ExtraProps } from 'react-markdown'
@@ -47,19 +47,28 @@ function MarkdownImage({ node: _node, src, ...props }: ComponentProps<'img'> & E
   return <img src={url ?? src} {...props} />
 }
 
-function MarkdownBody({ body }: { body: string }) {
+function MarkdownLink({ node: _node, ...props }: ComponentProps<'a'> & ExtraProps) {
+  return <a {...props} target="_blank" rel="noreferrer" />
+}
+
+const remarkPlugins = [remarkGfm]
+const rehypePlugins = [rehypeRaw, rehypeSanitize]
+const markdownComponents = { a: MarkdownLink, pre: MarkdownPre, img: MarkdownImage }
+
+/**
+ * Parsing a long description takes tens of milliseconds, and the side panel re-renders with
+ * the app (on every keystroke in a chat, for one), so render it again only when the text changes.
+ * Stable components also keep links and images mounted across renders.
+ */
+const MarkdownBody = memo(function MarkdownBody({ body }: { body: string }) {
   return (
     <div className="pr-quick-markdown">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw, rehypeSanitize]}
-        components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" />, pre: MarkdownPre, img: MarkdownImage }}
-      >
+      <Markdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={markdownComponents}>
         {body}
       </Markdown>
     </div>
   )
-}
+})
 
 function ConversationComment({
   entry,
