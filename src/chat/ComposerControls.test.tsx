@@ -5,7 +5,7 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatModelOption, ChatProvider, ChatSessionInfo } from '../../shared/agent-chat'
-import { ModelPicker, PermissionPicker } from './ComposerControls'
+import { ModelPicker, PermissionPicker, ProfilePicker } from './ComposerControls'
 
 const models = [
   { value: 'default', displayName: 'Default (recommended)', resolvedModel: 'claude-opus-5-5', efforts: ['low' as const, 'high' as const] },
@@ -151,5 +151,41 @@ describe('ModelPicker cross-provider handoff', () => {
     expect(screen.getByText('Wait for the current turn to finish before handing off.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Hand off' })).toBeDisabled()
     expect(onHandoff).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProfilePicker', () => {
+  const profiles = [
+    { name: 'p', configDir: '/Users/me/.claudep', label: 'Personal' },
+    { name: 'w', configDir: '/Users/me/.claudew' },
+  ]
+  const chat: ChatSessionInfo = { ...fresh, hostVersion: 12, configDir: '/Users/me/.claudew' }
+
+  it('moves the chat to another profile, and stays put on its current one', async () => {
+    const onConfigure = vi.fn()
+    render(<ProfilePicker session={chat} disabled={false} loadProfiles={async () => profiles} onConfigure={onConfigure} />)
+    fireEvent.click(screen.getByRole('button', { name: 'claudew' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Personal/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudep' })
+    fireEvent.click(screen.getByRole('button', { name: 'w' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /^w/ }))
+    expect(onConfigure).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a waiting switch, and withdraws it from the current profile', async () => {
+    const onConfigure = vi.fn()
+    render(<ProfilePicker session={{ ...chat, profileSwitch: '/Users/me/.claudep' }} disabled={false} loadProfiles={async () => profiles} onConfigure={onConfigure} />)
+    fireEvent.click(screen.getByRole('button', { name: 'claudew → claudep' }))
+    expect(await screen.findByRole('menuitemradio', { name: /Personal/ })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Stay here/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudew' })
+  })
+
+  it('is a plain label on an older host or without a profile list', () => {
+    const { rerender } = render(<ProfilePicker session={{ ...chat, hostVersion: 11 }} disabled={false} loadProfiles={async () => profiles} onConfigure={vi.fn()} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText('claudew')).toBeInTheDocument()
+    rerender(<ProfilePicker session={chat} disabled={false} onConfigure={vi.fn()} />)
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })

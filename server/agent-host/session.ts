@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { claudeConfigDirOf } from './claude-profile-move.js'
 import { getSessionInfo, getSessionMessages, getSubagentMessages, query, type CanUseTool, type FastModeDisabledReason, type FastModeState, type ModelInfo, type PermissionMode, type PermissionResult, type Query, type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage, type SlashCommand } from '@anthropic-ai/claude-agent-sdk'
 import {
   AGENT_HOST_PROTOCOL_VERSION,
@@ -951,6 +952,13 @@ export class AgentSession implements ChatProviderSession {
 
   /** Switches model, effort, speed or permission mode for the rest of the session. */
   async configure(change: ChatSettingsChange): Promise<void> {
+    if (change.configDir !== undefined) {
+      // Before the running check: a chat whose login stopped working is the one to move.
+      const { configDir, ...rest } = change
+      this.requestProfileSwitch(configDir)
+      if (!Object.keys(rest).length) return
+      change = rest
+    }
     if (this.spec.readOnly && change.permissionMode) change = { ...change, permissionMode: 'default' }
     const handle = this.queryHandle
     if (!handle || this.info.status === 'closed' || this.info.status === 'error') {
@@ -1027,6 +1035,28 @@ export class AgentSession implements ChatProviderSession {
         await this.switchPermissionMode(change.permissionMode)
       }
     }
+    this.emitSession()
+  }
+
+  /**
+   * Asks the host to move this conversation to another Claude profile once the
+   * chat and its asides are idle. Its current profile withdraws a waiting switch.
+   */
+  private requestProfileSwitch(configDir: string): void {
+    if (this.spec.aside || this.spec.claudeProvider === 'deepseek') {
+      this.emitItems(this.mapper.notice('error', this.spec.aside ? 'Switch the profile from Main: its asides move with it.' : 'DeepSeek chats use their own login.'))
+      return
+    }
+    const { profileSwitch: _previous, ...rest } = this.info
+    this.info = configDir === claudeConfigDirOf(this.spec.configDir) ? rest : { ...rest, profileSwitch: configDir }
+    this.emitSession()
+  }
+
+  /** The host couldn't switch profile: the chat carries on where it is. */
+  cancelProfileSwitch(notice: string): void {
+    const { profileSwitch: _previous, ...rest } = this.info
+    this.info = rest
+    this.emitItems(this.mapper.notice('error', notice))
     this.emitSession()
   }
 
