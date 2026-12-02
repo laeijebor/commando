@@ -1,0 +1,404 @@
+import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { AgentStatusKind } from '../shared/protocol.js'
+import {
+  defaultSchedulePermissionMode, describeTrigger, isLiveRun, parseOnceAt, schedulePermissionModes, ScheduleInputError,
+  validScheduleName, validSchedulePrompt, validScheduleProvider, validSummary,
+  type Schedule, type ScheduleAgent, type ScheduleCreator, type ScheduleInput, type ScheduleReportInput, type ScheduleRun,
+  type ScheduleRunReason, type SchedulesResponse, type ScheduleTrigger,
+} from '../shared/schedules.js'
+import type { ChatLaunchProvider } from '../shared/tmux-create.js'
+import { newScheduleId, newScheduleRunId, type ScheduleStore } from './schedule-store.js'
+import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
+
+export const SCHEDULE_TICK_MS = 30_000
+/** A due time more than this far in the past was missed (asleep, stopped), not just reached. */
+export const SCHEDULE_LATE_MS = 3 * 60_000
+/** Finished run chats are archived after this long; the latest run of each schedule stays. */
+export const SCHEDULE_RETENTION_MS = 7 * 24 * 60 * 60_000
+/** A run still `starting` this long after it was recorded was interrupted (daemon restart mid-create). */
+const STARTING_TIMEOUT_MS = 5 * 60_000
+/** A `done` this soon after start may be the chat's idle state before its first turn. */
+const EARLY_DONE_MS = 2 * 60_000
+const ARCHIVES_PER_TICK = 3
+
+export class ScheduleConflictError extends Error {}
+export class ScheduleNotFoundError extends Error {}
+
+export type ScheduleChatRequest = {
+  schedule: Schedule
+  run: ScheduleRun
+  /** The opening message, run context included. */
+  prompt: string
+  /** Where the chat starts: the schedule's folder, else the run's output folder. */
+  cwd: string
+  outputDir: string
+}
+export type ScheduleChat = NonNullable<ScheduleRun['chat']>
+export type ScheduleChatState = { paneId: string; status?: AgentStatusKind; summary?: string }
+
+export type ScheduleServiceDependencies = {
+  store: ScheduleStore
+  /** Opens the run's chat; throws when it could not be created. */
+  createChat: (request: ScheduleChatRequest) => Promise<ScheduleChat>
+  /** The live chat with this stable target id, or undefined when it is gone. */
+  chat: (targetId: string) => ScheduleChatState | undefined
+  /** Pushes a flagged result to the owner's phone; false when the pane has no session yet. */
+  push: (paneId: string, title: string, body: string, dedupeKey: string) => boolean
+  /** Archives the session holding this chat, when that session holds nothing else. */
+  archive: (targetId: string) => Promise<boolean>
+  /** Defaults for an owner-created schedule's agent. */
+  defaultAgent: () => Promise<Omit<ScheduleAgent, 'permissionMode'>>
+  changed?: (event: { created?: Schedule }) => void
+  log?: (message: string, error?: unknown) => void
+  now?: () => number
+  cliPath?: string
+}
+
+const sanitizeSessionSlug = (name: string): string =>
+  name.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32) || 'schedule'
+
+export function scheduleSessionName(schedule: Pick<Schedule, 'name'>, run: Pick<ScheduleRun, 'number'>): string {
+  return `${sanitizeSessionSlug(schedule.name)}-run-${run.number}`
+}
+
+function formatWhen(at: number, trigger: ScheduleTrigger): string {
+  const timeZone = trigger.kind === 'cron' ? trigger.timezone : undefined
+  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? { timeZone } : {}) }).format(at) + (timeZone ? ` ${timeZone}` : '')
+}
+
+/** The run's opening message: who it is for, what came before, and how to report back. */
+export function scheduleRunPrompt(input: { schedule: Schedule; run: ScheduleRun; previous?: ScheduleRun; outputDir: string; cliPath: string }): string {
+  const { schedule, run, previous, outputDir, cliPath } = input
+  const why = run.reason === 'manual' ? 'started manually by the user'
+    : run.reason === 'catch_up' ? `catching up: the run due ${formatWhen(run.dueAt, schedule.trigger)} was missed while Commando was not running or the Mac was asleep`
+      : `due ${formatWhen(run.dueAt, schedule.trigger)}`
+  const before = previous
+    ? `Previous run: #${previous.number}, started ${formatWhen(previous.startedAt ?? previous.dueAt, schedule.trigger)} (${previous.status}${previous.verdict ? `, ${previous.verdict}` : ''})${previous.summary ? ` — "${previous.summary}"` : ''}. Treat "since last time" as since then.`
+    : 'This is the first run of this schedule.'
+  const cli = JSON.stringify(cliPath)
+  return [
+    `You are running a scheduled task in Commando. Schedule "${schedule.name}" (${describeTrigger(schedule.trigger)}), run #${run.number}, ${why}.`,
+    before,
+    `Save any files you produce (briefs, decks, data) in ${outputDir}.`,
+    'Nobody is watching when this run starts: work on your own, and only stop to ask the user when you truly cannot continue.',
+    'When you have finished, report the outcome once, in one line:',
+    `- node ${cli} report --flag "<what the user should look at>"  when you found something that needs the user's attention (this notifies their phone)`,
+    `- node ${cli} report --quiet "<summary>"  when there is nothing to act on`,
+    '---',
+    schedule.prompt,
+  ].join('\n')
+}
+
+/** Due-time handling, run history and the run lifecycle; the HTTP layer and wiring live elsewhere. */
+export class ScheduleService {
+  private timer: ReturnType<typeof setInterval> | undefined
+  private ticking: Promise<void> | undefined
+  /** Runs whose chat has been seen working, so a pre-turn idle `done` isn't taken as finished. */
+  private readonly seenWorking = new Set<string>()
+
+  constructor(private readonly dependencies: ScheduleServiceDependencies) {}
+
+  private now(): number { return (this.dependencies.now ?? Date.now)() }
+  private changed(event: { created?: Schedule } = {}): void { this.dependencies.changed?.(event) }
+  private get cliPath(): string { return this.dependencies.cliPath ?? join(homedir(), '.commando', 'hooks', 'commando-cron.mjs') }
+
+  start(): void {
+    if (this.timer) return
+    this.timer = setInterval(() => { void this.tick() }, SCHEDULE_TICK_MS)
+    this.timer.unref()
+    void this.tick()
+  }
+  stop(): void { clearInterval(this.timer); this.timer = undefined }
+
+  async list(): Promise<SchedulesResponse> {
+    const { schedules, runs } = await this.dependencies.store.read()
+    return { schedules: schedules.sort((a, b) => a.createdAt - b.createdAt), runs: runs.sort((a, b) => b.dueAt - a.dueAt || b.number - a.number) }
+  }
+
+  // ── Editing ──────────────────────────────────────────────────────────────
+
+  private trigger(input: ScheduleInput, current?: ScheduleTrigger): ScheduleTrigger {
+    if (input.cron !== undefined && input.at !== undefined) throw new ScheduleInputError('Use either cron or at, not both')
+    if (input.at !== undefined) {
+      const at = parseOnceAt(input.at)
+      if (at <= this.now()) throw new ScheduleInputError('at must be in the future')
+      return { kind: 'once', at }
+    }
+    if (input.cron !== undefined) return validCronTrigger(input.cron, input.timezone ?? (current?.kind === 'cron' ? current.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone))
+    if (input.timezone !== undefined) {
+      if (current?.kind !== 'cron') throw new ScheduleInputError('timezone needs a cron schedule')
+      return validCronTrigger(current.expression, input.timezone)
+    }
+    if (!current) throw new ScheduleInputError('cron or at is required')
+    return current
+  }
+
+  private agent(input: ScheduleInput, base: Omit<ScheduleAgent, 'permissionMode'> & { permissionMode?: ScheduleAgent['permissionMode'] }): ScheduleAgent {
+    const provider: ChatLaunchProvider = input.provider !== undefined ? validScheduleProvider(input.provider) : base.provider
+    const providerChanged = provider !== base.provider
+    const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
+    const model = input.model ?? (providerChanged ? undefined : base.model)
+    if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 100 || /[\s\u0000-\u001f]/u.test(model))) throw new ScheduleInputError('Invalid model')
+    const permissionMode = input.permissionMode ?? (providerChanged ? undefined : base.permissionMode) ?? defaultSchedulePermissionMode(provider)
+    if (!schedulePermissionModes(provider).includes(permissionMode)) throw new ScheduleInputError(`${provider} does not support permission mode ${permissionMode}`)
+    return { provider, ...(configDir ? { configDir } : {}), ...(model ? { model } : {}), permissionMode }
+  }
+
+  private cwd(value: ScheduleInput['cwd']): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined
+    if (typeof value !== 'string' || !value.startsWith('/') || value.length > 1024 || /[\u0000-\u001f]/u.test(value)) throw new ScheduleInputError('cwd must be an absolute path')
+    return value
+  }
+
+  /**
+   * `defaults` is the caller's own agent for an agent-created schedule; owners get the default profile.
+   * Agent-created schedules are live at once (the owner chose that); the UI announces them.
+   */
+  async create(input: ScheduleInput, createdBy: ScheduleCreator, defaults?: Omit<ScheduleAgent, 'permissionMode'>): Promise<Schedule> {
+    const now = this.now()
+    const name = validScheduleName(input.name)
+    const prompt = validSchedulePrompt(input.prompt)
+    const trigger = this.trigger(input)
+    const agent = this.agent(input, defaults ?? await this.dependencies.defaultAgent())
+    const cwd = this.cwd(input.cwd)
+    const worktree = input.worktree === true
+    if (worktree && !cwd) throw new ScheduleInputError('worktree needs a cwd inside a git repository')
+    const enabled = input.enabled !== false
+    const schedule: Schedule = {
+      id: newScheduleId(), name, prompt, trigger, agent, ...(cwd ? { cwd } : {}), worktree, enabled,
+      nextRunAt: enabled ? nextOccurrence(trigger, now) : null, createdAt: now, updatedAt: now, createdBy,
+    }
+    await this.dependencies.store.transact((draft) => { draft.schedules.push(schedule) })
+    this.changed({ created: schedule })
+    return schedule
+  }
+
+  async update(id: string, input: ScheduleInput): Promise<Schedule> {
+    const now = this.now()
+    const updated = await this.dependencies.store.transact((draft) => {
+      const index = draft.schedules.findIndex((schedule) => schedule.id === id)
+      const current = draft.schedules[index]
+      if (!current) throw new ScheduleNotFoundError('Schedule does not exist')
+      const trigger = this.trigger(input, current.trigger)
+      const cwd = input.cwd !== undefined ? this.cwd(input.cwd) : current.cwd
+      const worktree = input.worktree ?? current.worktree
+      if (worktree && !cwd) throw new ScheduleInputError('worktree needs a cwd inside a git repository')
+      const enabled = input.enabled ?? current.enabled
+      const timingChanged = trigger !== current.trigger || enabled !== current.enabled
+      const next: Schedule = {
+        ...current,
+        name: input.name !== undefined ? validScheduleName(input.name) : current.name,
+        prompt: input.prompt !== undefined ? validSchedulePrompt(input.prompt) : current.prompt,
+        trigger, agent: this.agent(input, current.agent), worktree, enabled, updatedAt: now,
+        // Resuming starts from now: occurrences while paused are not owed.
+        nextRunAt: !enabled ? null : timingChanged || current.nextRunAt === null ? nextOccurrence(trigger, now) : current.nextRunAt,
+      }
+      if (cwd) next.cwd = cwd
+      else delete next.cwd
+      draft.schedules[index] = next
+      return next
+    })
+    this.changed()
+    return updated
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.dependencies.store.transact((draft) => {
+      const index = draft.schedules.findIndex((schedule) => schedule.id === id)
+      if (index < 0) throw new ScheduleNotFoundError('Schedule does not exist')
+      draft.schedules.splice(index, 1)
+      draft.runs = draft.runs.filter((run) => run.scheduleId !== id)
+    })
+    this.changed()
+  }
+
+  // ── Firing ───────────────────────────────────────────────────────────────
+
+  /** Starts a run now, outside the schedule. Refused while a run is live. */
+  async runNow(id: string): Promise<ScheduleRun> {
+    const run = await this.dependencies.store.transact((draft) => {
+      const schedule = draft.schedules.find((candidate) => candidate.id === id)
+      if (!schedule) throw new ScheduleNotFoundError('Schedule does not exist')
+      if (draft.runs.some((run) => run.scheduleId === id && isLiveRun(run))) throw new ScheduleConflictError('A run of this schedule is still going')
+      return this.record(draft, schedule, 'manual', this.now())
+    })
+    this.changed()
+    return await this.launch(run)
+  }
+
+  private record(draft: { runs: ScheduleRun[] }, schedule: Schedule, reason: ScheduleRunReason, dueAt: number, skipped?: { detail: string; missedCount?: number }): ScheduleRun {
+    const number = Math.max(0, ...draft.runs.filter((run) => run.scheduleId === schedule.id).map((run) => run.number)) + 1
+    const now = this.now()
+    const run: ScheduleRun = {
+      id: newScheduleRunId(), scheduleId: schedule.id, number, reason, dueAt,
+      ...(skipped ? { status: 'skipped', endedAt: now, detail: skipped.detail, ...(skipped.missedCount ? { missedCount: skipped.missedCount } : {}) } : { status: 'starting', startedAt: now }),
+    }
+    draft.runs.push(run)
+    return run
+  }
+
+  /** One pass: fire what is due, follow live runs, archive old ones. Overlapping calls share a pass. */
+  tick(): Promise<void> {
+    if (this.ticking) return this.ticking
+    this.ticking = this.pass().catch((error: unknown) => this.dependencies.log?.('Schedule tick failed', error)).finally(() => { this.ticking = undefined })
+    return this.ticking
+  }
+
+  private async pass(): Promise<void> {
+    const due = await this.collectDue()
+    for (const run of due) await this.launch(run)
+    await this.reconcile()
+    await this.retire()
+  }
+
+  /**
+   * Records what is due and moves each schedule to its next occurrence in one write, before any
+   * chat opens, so a crash or restart cannot fire the same occurrence twice.
+   */
+  private async collectDue(): Promise<ScheduleRun[]> {
+    const now = this.now()
+    let touched = false
+    const due = await this.dependencies.store.transact((draft) => {
+      const launches: ScheduleRun[] = []
+      for (const schedule of draft.schedules) {
+        if (!schedule.enabled || schedule.nextRunAt === null || schedule.nextRunAt > now) continue
+        touched = true
+        const late = now - schedule.nextRunAt > SCHEDULE_LATE_MS
+        const missed = late ? occurrencesBetween(schedule.trigger, schedule.nextRunAt - 1, now) : { count: 1, last: schedule.nextRunAt }
+        const dueAt = missed.last ?? schedule.nextRunAt
+        // Catch up once: everything but the latest missed occurrence is recorded as one skipped entry.
+        if (missed.count > 1) this.record(draft, schedule, 'schedule', schedule.nextRunAt, { detail: `Missed ${missed.count - 1} run${missed.count > 2 ? 's' : ''} while Commando was not running or the Mac was asleep`, missedCount: missed.count - 1 })
+        const reason: ScheduleRunReason = late ? 'catch_up' : 'schedule'
+        if (draft.runs.some((run) => run.scheduleId === schedule.id && isLiveRun(run))) this.record(draft, schedule, reason, dueAt, { detail: 'Skipped: the previous run was still going' })
+        else launches.push(this.record(draft, schedule, reason, dueAt))
+        schedule.nextRunAt = nextOccurrence(schedule.trigger, now)
+        if (schedule.trigger.kind === 'once') { schedule.enabled = false; schedule.nextRunAt = null }
+      }
+      return launches
+    })
+    if (touched) this.changed()
+    return due
+  }
+
+  private async launch(run: ScheduleRun): Promise<ScheduleRun> {
+    const { schedules, runs } = await this.dependencies.store.read()
+    const schedule = schedules.find((candidate) => candidate.id === run.scheduleId)
+    if (!schedule) return run
+    const previous = runs.filter((candidate) => candidate.scheduleId === schedule.id && candidate.number < run.number && candidate.status !== 'skipped')
+      .sort((a, b) => b.number - a.number)[0]
+    let patch: Partial<ScheduleRun>
+    try {
+      const outputDir = this.dependencies.store.runDirectory(schedule.id, run.id)
+      await mkdir(outputDir, { recursive: true, mode: 0o700 })
+      const prompt = scheduleRunPrompt({ schedule, run, ...(previous ? { previous } : {}), outputDir, cliPath: this.cliPath })
+      const chat = await this.dependencies.createChat({ schedule, run, prompt, cwd: schedule.cwd ?? outputDir, outputDir })
+      patch = { status: 'running', chat, outputDir }
+    } catch (error) {
+      this.dependencies.log?.(`Schedule "${schedule.name}" run #${run.number} could not start`, error)
+      patch = { status: 'failed', endedAt: this.now(), detail: `Could not open the chat: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500) }
+    }
+    const updated = await this.patchRun(run.id, (current) => current.status === 'starting' ? patch : {})
+    return updated ?? { ...run, ...patch }
+  }
+
+  private async patchRun(id: string, change: (run: ScheduleRun) => Partial<ScheduleRun>): Promise<ScheduleRun | undefined> {
+    let changed = false
+    const run = await this.dependencies.store.transact((draft) => {
+      const run = draft.runs.find((candidate) => candidate.id === id)
+      if (!run) return undefined
+      const patch = change(run)
+      if (Object.entries(patch).some(([key, value]) => run[key as keyof ScheduleRun] !== value)) { Object.assign(run, patch); changed = true }
+      return run
+    })
+    if (changed) this.changed()
+    return run
+  }
+
+  // ── Following runs ───────────────────────────────────────────────────────
+
+  /** A run's chat changed status: mirror it onto the run. */
+  async observeStatus(paneId: string, status: AgentStatusKind, summary?: string): Promise<void> {
+    // Status changes arrive for every pane; most are not runs.
+    if (!this.dependencies.store.peekRuns()?.some((run) => run.chat?.paneId === paneId && isLiveRun(run))) return
+    const { runs } = await this.dependencies.store.read()
+    const run = runs.find((candidate) => candidate.chat?.paneId === paneId && isLiveRun(candidate))
+    if (!run) return
+    if (status === 'working') this.seenWorking.add(run.id)
+    const next = this.statusFor(run, status)
+    if (!next) return
+    await this.patchRun(run.id, (current) => !isLiveRun(current) ? {} : {
+      status: next,
+      ...(next === 'done' || next === 'failed' ? { endedAt: this.now(), ...(!current.summary && summary ? { summary: summary.slice(0, 500) } : {}) } : {}),
+    })
+  }
+
+  private statusFor(run: ScheduleRun, status: AgentStatusKind): ScheduleRun['status'] | undefined {
+    if (status === 'working') return 'running'
+    if (status === 'needs_input') return 'needs_you'
+    if (status === 'failed') return 'failed'
+    if (status === 'done') {
+      const settled = this.seenWorking.has(run.id) || this.now() - (run.startedAt ?? run.dueAt) > EARLY_DONE_MS
+      return settled ? 'done' : undefined
+    }
+    return undefined
+  }
+
+  /** The agent's own report: its verdict and one line. A flagged report pushes to the phone. */
+  async report(paneId: string, input: ScheduleReportInput): Promise<ScheduleRun> {
+    if (input.verdict !== 'flagged' && input.verdict !== 'quiet') throw new ScheduleInputError('verdict must be flagged or quiet')
+    const summary = validSummary(input.summary)
+    const { schedules, runs } = await this.dependencies.store.read()
+    const run = runs.filter((candidate) => candidate.chat?.paneId === paneId && candidate.status !== 'skipped').sort((a, b) => b.number - a.number)[0]
+    if (!run) throw new ScheduleNotFoundError('This chat is not a scheduled run')
+    const schedule = schedules.find((candidate) => candidate.id === run.scheduleId)
+    const updated = await this.patchRun(run.id, () => ({ verdict: input.verdict, summary }))
+    if (input.verdict === 'flagged' && schedule) this.dependencies.push(paneId, `⏱ ${schedule.name}`, summary, `schedule:${run.id}:flagged`)
+    return updated ?? run
+  }
+
+  /** Whether this pane is a scheduled run's chat: its routine `done` pushes are suppressed. */
+  isRunChat(paneId: string): boolean {
+    return this.dependencies.store.peekRuns()?.some((run) => run.chat?.paneId === paneId && !run.archivedAt) ?? false
+  }
+
+  /** Runs whose chat vanished, or whose start was interrupted, are closed off. */
+  private async reconcile(): Promise<void> {
+    const now = this.now()
+    const { runs } = await this.dependencies.store.read()
+    for (const run of runs.filter(isLiveRun)) {
+      if (!run.chat) {
+        if (run.status === 'starting' && now - (run.startedAt ?? run.dueAt) > STARTING_TIMEOUT_MS) {
+          await this.patchRun(run.id, (current) => current.status === 'starting' ? { status: 'failed', endedAt: now, detail: 'Interrupted while starting' } : {})
+        }
+        continue
+      }
+      const chat = this.dependencies.chat(run.chat.targetId)
+      if (!chat) {
+        await this.patchRun(run.id, (current) => !isLiveRun(current) ? {} : { status: current.verdict ? 'done' : 'failed', endedAt: now, ...(current.verdict ? {} : { detail: 'The chat closed before the run finished' }) })
+        continue
+      }
+      // tmux renumbers panes after a server restart; the target id is what stays.
+      if (chat.paneId !== run.chat.paneId) await this.patchRun(run.id, (current) => current.chat ? { chat: { ...current.chat, paneId: chat.paneId } } : {})
+      if (chat.status) await this.observeStatus(chat.paneId, chat.status, chat.summary)
+    }
+  }
+
+  /** Archives finished run chats after the retention period, keeping each schedule's latest run. */
+  private async retire(): Promise<void> {
+    const now = this.now()
+    const { runs } = await this.dependencies.store.read()
+    const latest = new Map<string, number>()
+    for (const run of runs) if (run.chat && run.status !== 'skipped') latest.set(run.scheduleId, Math.max(latest.get(run.scheduleId) ?? 0, run.number))
+    const stale = runs.filter((run) => run.chat && !run.archivedAt && (run.status === 'done' || run.status === 'failed') &&
+      (run.endedAt ?? 0) < now - SCHEDULE_RETENTION_MS && latest.get(run.scheduleId) !== run.number).slice(0, ARCHIVES_PER_TICK)
+    for (const run of stale) {
+      try {
+        // A chat that is gone, or whose session now holds other work, is left alone but no longer retried.
+        await this.dependencies.archive(run.chat!.targetId)
+      } catch (error) { this.dependencies.log?.(`Could not archive scheduled run ${run.id}`, error) }
+      await this.patchRun(run.id, () => ({ archivedAt: now }))
+    }
+  }
+}

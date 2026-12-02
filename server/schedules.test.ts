@@ -1,0 +1,213 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Schedule } from '../shared/schedules.js'
+import { ScheduleStore } from './schedule-store.js'
+import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
+import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
+
+const MINUTE = 60_000
+const at = (iso: string): number => Date.parse(iso)
+
+describe('schedule timing', () => {
+  it('follows the timezone across a clock change', () => {
+    const trigger = validCronTrigger('0 9 * * 1-5', 'Europe/London')
+    // Friday 27 March 2026 is GMT; Monday 30 March is BST.
+    expect(new Date(nextOccurrence(trigger, at('2026-03-27T10:00:00Z'))!).toISOString()).toBe('2026-03-30T08:00:00.000Z')
+  })
+
+  it('rejects six-field and malformed expressions and unknown zones', () => {
+    expect(() => validCronTrigger('0 0 9 * * 1-5', 'UTC')).toThrow(/five fields/)
+    expect(() => validCronTrigger('61 * * * *', 'UTC')).toThrow(/Invalid cron/)
+    expect(() => validCronTrigger('0 9 * * *', 'Mars/Olympus')).toThrow(/Unknown timezone/)
+    expect(validCronTrigger('  0   9 * *  * ', 'UTC').expression).toBe('0 9 * * *')
+  })
+
+  it('counts missed occurrences', () => {
+    const trigger = validCronTrigger('0 * * * *', 'UTC')
+    expect(occurrencesBetween(trigger, at('2026-12-01T00:00:00Z') - 1, at('2026-12-01T05:30:00Z'))).toEqual({ count: 6, last: at('2026-12-01T05:00:00Z') })
+    expect(occurrencesBetween({ kind: 'once', at: 5 }, 4, 10)).toEqual({ count: 1, last: 5 })
+  })
+})
+
+describe('ScheduleService', () => {
+  let directory: string
+  let now: number
+  let chats: Map<string, ScheduleChatState>
+  let created: ScheduleChatRequest[]
+  let pushes: Array<{ title: string; body: string }>
+  let archived: string[]
+  let service: ScheduleService
+  let store: ScheduleStore
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'commando-schedules-'))
+    now = at('2026-12-02T08:59:00Z')
+    chats = new Map()
+    created = []
+    pushes = []
+    archived = []
+    store = new ScheduleStore(directory)
+    let pane = 10
+    service = new ScheduleService({
+      store,
+      now: () => now,
+      cliPath: '/hooks/commando-cron.mjs',
+      createChat: async (request) => {
+        created.push(request)
+        const paneId = `%${pane++}`, targetId = `t-${paneId.slice(1)}`
+        chats.set(targetId, { paneId })
+        return { targetId, paneId, sessionName: `run-${request.run.number}`, cwd: request.cwd }
+      },
+      chat: (targetId) => chats.get(targetId),
+      push: (_paneId, title, body) => { pushes.push({ title, body }); return true },
+      archive: async (targetId) => { archived.push(targetId); return true },
+      defaultAgent: async () => ({ provider: 'claude-chat', configDir: '/Users/me/.claude' }),
+    })
+  })
+  afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  const daily = (overrides: Partial<Parameters<ScheduleService['create']>[0]> = {}): Promise<Schedule> =>
+    service.create({ name: 'Daily brief', prompt: 'Summarise my day.', cron: '0 9 * * *', timezone: 'UTC', ...overrides }, { kind: 'user' })
+
+  it('defaults scheduled runs to auto mode on the default profile', async () => {
+    const schedule = await daily()
+    expect(schedule.agent).toEqual({ provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'auto' })
+    expect(schedule.nextRunAt).toBe(at('2026-12-02T09:00:00Z'))
+    expect((await service.create({ name: 'C', prompt: 'p', cron: '@daily', timezone: 'UTC', provider: 'codex-chat' }, { kind: 'user' })).agent)
+      .toEqual({ provider: 'codex-chat', permissionMode: 'default' })
+  })
+
+  it('fires a due schedule once, in the run folder, with run context', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:20Z')
+    await service.tick()
+    await service.tick()
+    expect(created).toHaveLength(1)
+    const [request] = created
+    expect(request.cwd).toBe(join(directory, schedule.id, request.run.id))
+    await expect(stat(request.cwd)).resolves.toBeTruthy()
+    expect(request.prompt).toContain('run #1')
+    expect(request.prompt).toContain('This is the first run')
+    expect(request.prompt).toContain('report --flag')
+    expect(request.prompt.endsWith('Summarise my day.')).toBe(true)
+    const { schedules, runs } = await service.list()
+    expect(runs).toMatchObject([{ number: 1, status: 'running', reason: 'schedule', chat: { paneId: '%10' } }])
+    expect(schedules[0].nextRunAt).toBe(at('2026-12-03T09:00:00Z'))
+  })
+
+  it('catches up once after sleeping and records the rest as one skipped entry', async () => {
+    await service.create({ name: 'Hourly', prompt: 'p', cron: '0 * * * *', timezone: 'UTC' }, { kind: 'user' })
+    now = at('2026-12-02T13:30:00Z')
+    await service.tick()
+    const { runs, schedules } = await service.list()
+    expect(created).toHaveLength(1)
+    expect(created[0].run).toMatchObject({ reason: 'catch_up', dueAt: at('2026-12-02T13:00:00Z') })
+    expect(created[0].prompt).toContain('catching up')
+    expect(runs.find((run) => run.status === 'skipped')).toMatchObject({ missedCount: 4 })
+    expect(schedules[0].nextRunAt).toBe(at('2026-12-02T14:00:00Z'))
+  })
+
+  it('skips an occurrence while the previous run is still going', async () => {
+    await daily({ cron: '*/10 * * * *' })
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    now = at('2026-12-02T09:10:10Z')
+    await service.tick()
+    const { runs } = await service.list()
+    expect(created).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ number: 2, status: 'skipped', detail: expect.stringMatching(/still going/) })
+    await expect(service.runNow(runs[0].scheduleId)).rejects.toBeInstanceOf(ScheduleConflictError)
+  })
+
+  it('follows the chat and passes the previous summary to the next run', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await service.observeStatus('%10', 'working')
+    await service.observeStatus('%10', 'needs_input')
+    expect((await service.list()).runs[0].status).toBe('needs_you')
+    await service.report('%10', { verdict: 'quiet', summary: 'Nothing new today.' })
+    expect(pushes).toEqual([])
+    await service.observeStatus('%10', 'done')
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'done', verdict: 'quiet', summary: 'Nothing new today.' })
+    expect(service.isRunChat('%10')).toBe(true)
+
+    await service.runNow(schedule.id)
+    expect(created[1].prompt).toContain('Previous run: #1')
+    expect(created[1].prompt).toContain('Nothing new today.')
+    await service.report('%11', { verdict: 'flagged', summary: 'Checkout errors tripled after #268.' })
+    expect(pushes).toEqual([{ title: '⏱ Daily brief', body: 'Checkout errors tripled after #268.' }])
+  })
+
+  it('ignores an idle done before the first turn', async () => {
+    await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    await service.observeStatus('%10', 'done')
+    expect((await service.list()).runs[0].status).toBe('running')
+  })
+
+  it('fails a run whose chat closed unreported and archives old runs but the latest', async () => {
+    const schedule = await daily()
+    now = at('2026-12-02T09:00:10Z')
+    await service.tick()
+    chats.delete('t-10')
+    await service.tick()
+    expect((await service.list()).runs[0]).toMatchObject({ status: 'failed', detail: expect.stringMatching(/closed/) })
+
+    await service.runNow(schedule.id)
+    await service.observeStatus('%11', 'working')
+    await service.observeStatus('%11', 'done')
+    now += SCHEDULE_RETENTION_MS + MINUTE
+    await store.transact((draft) => { draft.schedules[0].enabled = false; draft.schedules[0].nextRunAt = null })
+    await service.tick()
+    expect(archived).toEqual(['t-10'])
+    expect((await service.list()).runs.find((run) => run.number === 1)?.archivedAt).toBe(now)
+  })
+
+  it('disables a one-off after it fires and validates input', async () => {
+    const once = await service.create({ name: 'Check deploy', prompt: 'p', at: '2026-12-02T15:00:00Z' }, { kind: 'agent', targetId: 't-1', label: 'claude' })
+    expect(once.trigger).toEqual({ kind: 'once', at: at('2026-12-02T15:00:00Z') })
+    now = at('2026-12-02T15:00:05Z')
+    await service.tick()
+    expect((await service.list()).schedules[0]).toMatchObject({ enabled: false, nextRunAt: null })
+    await expect(service.create({ name: 'x', prompt: 'p', at: '2026-12-01T00:00:00Z' }, { kind: 'user' })).rejects.toThrow(/future/)
+    await expect(service.create({ name: 'x', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC', permissionMode: 'plan', provider: 'muse-chat' }, { kind: 'user' })).rejects.toThrow(/does not support/)
+    await expect(service.create({ name: 'x', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC', worktree: true }, { kind: 'user' })).rejects.toThrow(/worktree/)
+  })
+
+  it('pauses without owing missed occurrences', async () => {
+    const schedule = await daily()
+    await service.update(schedule.id, { enabled: false })
+    now = at('2026-12-05T12:00:00Z')
+    const resumed = await service.update(schedule.id, { enabled: true })
+    expect(resumed.nextRunAt).toBe(at('2026-12-06T09:00:00Z'))
+    await service.tick()
+    expect(created).toHaveLength(0)
+  })
+
+  it('records a failed run when the chat cannot open', async () => {
+    const failing = new ScheduleService({
+      store, now: () => now, chat: () => undefined, push: () => true, archive: async () => true,
+      defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn(),
+      createChat: async () => { throw new Error('tmux is not running') },
+    })
+    const schedule = await failing.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC' }, { kind: 'user' })
+    const run = await failing.runNow(schedule.id)
+    expect(run).toMatchObject({ status: 'failed', detail: expect.stringMatching(/tmux is not running/) })
+  })
+})
+
+describe('scheduleRunPrompt', () => {
+  it('formats due times in the schedule timezone', () => {
+    const schedule: Schedule = {
+      id: 'sch-000000000000', name: 'Brief', prompt: 'Go.', trigger: { kind: 'cron', expression: '30 7 * * *', timezone: 'Europe/London' },
+      agent: { provider: 'claude-chat', permissionMode: 'auto' }, worktree: false, enabled: true, nextRunAt: null, createdAt: 0, updatedAt: 0, createdBy: { kind: 'user' },
+    }
+    const prompt = scheduleRunPrompt({ schedule, run: { id: 'run-000000000000', scheduleId: schedule.id, number: 3, reason: 'schedule', dueAt: at('2026-07-01T06:30:00Z'), status: 'starting' }, outputDir: '/out', cliPath: '/c.mjs' })
+    expect(prompt).toContain('07:30 Europe/London')
+    expect(prompt).toContain('Save any files you produce (briefs, decks, data) in /out.')
+  })
+})
