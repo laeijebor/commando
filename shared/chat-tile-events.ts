@@ -100,6 +100,19 @@ export function parseTileEventIds(text: string): string[] {
   return match ? match[1]!.trim().split(' ') : []
 }
 
+/** A pushed prompt's text without its marker line. */
+export function withoutTileEventMarker(text: string): string {
+  return parseTileEventIds(text).length ? text.trimEnd().split('\n').slice(0, -1).join('\n').trimEnd() : text
+}
+
+/** The PR and round a PR auto-fix prompt names, for a prompt whose card is gone. */
+export function parseAutofixPrompt(text: string): { repo: string; number: number; round?: number; maxRounds?: number } | undefined {
+  const head = /^Auto-fix CI & address comments for ([\w.-]+\/[\w.-]+)#(\d+)/.exec(text)
+  if (!head) return undefined
+  const round = /fix round (\d+)\/(\d+)\.?\s*$/m.exec(text)
+  return { repo: head[1]!, number: Number(head[2]), ...(round ? { round: Number(round[1]), maxRounds: Number(round[2]) } : {}) }
+}
+
 export function tileEventTitle(event: Pick<ChatTileEvent, 'title' | 'fileName'>): string {
   return event.title?.trim() || event.fileName || 'Untitled'
 }
@@ -155,6 +168,20 @@ export function tileEventItems(notes: readonly WebPaneFeedbackNote[]): ChatTileE
     }
     return { kind: 'comment', target: clip(commentTarget(note)), comment: clip(note.comment), ...attachments }
   })
+}
+
+/**
+ * A chat's cards: its pane's own, plus its conversation's cards recorded under
+ * other panes. tmux pane ids change when a chat is resumed after a restart, and
+ * the daemon keeps cards under the pane they were recorded in. Returns the
+ * pane's own list unchanged when no other pane has any.
+ */
+export function chatCardEvents(byPane: Readonly<Record<string, readonly ChatCardEvent[]>>, paneId: string, sessionId?: string): readonly ChatCardEvent[] {
+  const own = byPane[paneId] ?? []
+  if (!sessionId) return own
+  const ids = new Set(own.map((event) => event.id))
+  const moved = Object.entries(byPane).flatMap(([other, events]) => other === paneId ? [] : events.filter((event) => event.sessionId === sessionId && !ids.has(event.id)))
+  return moved.length ? [...own, ...moved] : own
 }
 
 type UserMessage = Extract<ChatItem, { kind: 'user_message' }>
