@@ -85,13 +85,15 @@ test('Today: nav entry, sessions across groups, expand, answer a question, switc
   })
   const costBrief = brief(cost, 0, { asks: [ask] })
   const briefs = [costBrief, ...panes.slice(1).map((target, index) => brief(target, index + 1))]
-  const status = (target: TmuxPane, kind: AgentStatus['status'], summary: string, provider: AgentStatus['provider'] = 'claude'): AgentStatus => ({
-    paneId: target.id, provider, status: kind, summary, source: 'hook', confidence: 'high', reason: 'hook', updatedAt: now,
+  const status = (target: TmuxPane, kind: AgentStatus['status'], summary: string, provider: AgentStatus['provider'] = 'claude', settledAt?: number): AgentStatus => ({
+    paneId: target.id, provider, status: kind, summary, source: 'hook', confidence: 'high', reason: 'hook', updatedAt: now, ...(settledAt ? { settledAt } : {}),
   })
+  // Each agent last settled with its newest turn, so that turn's needs-you or stop is current.
+  const settledWith = (key: string) => records.find((entry) => entry.turnKey === key)!.endedAt
   const statuses = [
-    status(cost, 'done', 'Waiting on your pick'),
-    status(cath, 'done', 'Done'),
-    status(ipad, 'done', 'Done'),
+    status(cost, 'done', 'Waiting on your pick', 'claude', settledWith('cost-3')),
+    status(cath, 'done', 'Done', 'claude', settledWith('cath-2')),
+    status(ipad, 'done', 'Done', 'claude', settledWith('ipad-1')),
     status(tournament, 'working', '#32942 journey image is in its PR; fixing the Bugbot bug on #32945', 'codex'),
     status(palette, 'done', 'Done'),
   ]
@@ -154,7 +156,8 @@ test('Today: nav entry, sessions across groups, expand, answer a question, switc
   const strip = digest.getByRole('group', { name: 'Filter the digest' })
   await expect(strip.getByRole('button', { name: /turns today/ })).toHaveText(/^13/)
   await expect(strip.getByRole('button', { name: /PRs opened/ })).toHaveText(/^4/)
-  await expect(strip.getByRole('button', { name: /PRs merged/ })).toHaveText(/^1/)
+  await expect(strip.getByRole('button', { name: /PRs now merged/ })).toHaveText(/^1/)
+  await expect(digest.getByText(/closed panes aren’t included/)).toBeVisible()
   await expect(strip.getByRole('button', { name: /need you/ })).toHaveText(/^3/)
   const needs = digest.getByRole('region', { name: 'Needs you' })
   await expect(needs.getByRole('article', { name: /:/ })).toHaveCount(3)
