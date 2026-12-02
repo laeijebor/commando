@@ -69,3 +69,41 @@ describe('Board link harvest', () => {
     expect(store.get(target).items).toHaveLength(1)
   })
 })
+
+import { boardPromptLinks } from './board-prompt-links.js'
+describe('submitted prompt work links', () => {
+  const linear = 'https://linear.app/team/issue/KEY-123/duplicate-profiles'
+  it('reads work links past 240 characters before brief truncation and excludes arbitrary URLs and PRs', () => {
+    const message = 'x'.repeat(500) + `\nhttps://example.com https://github.com/a/b/pull/123\n[Ticket](${linear}?utm_source=chat) https://github.com/a/b/issues/1 https://figma.com/design/key/Profile https://a.atlassian.net/browse/KEY-5`
+    const store = new BoardStore(), harvest = new BoardLinkHarvest(store, 4491)
+    const links = boardPromptLinks(message)
+    expect(links).toHaveLength(4)
+    harvest.prompt(target, links.join('\n'))
+    expect(store.get(target).items.map((i) => i.ref.service)).toEqual(['linear', 'github-issue', 'figma', 'jira'])
+    expect(store.get(target).items[0].ref.url).toBe(linear)
+    expect(store.get(target).items[0].title).toBe('KEY-123 · Duplicate profiles')
+  })
+  it('uses full chat prompts while working, ignores restored prompts, and preserves user removal', () => {
+    const store = new BoardStore(), harvest = new BoardLinkHarvest(store, 4491)
+    harvest.observe({ ...turn('working', 1), restored: true }, linear)
+    expect(store.get(target).items).toHaveLength(0)
+    harvest.observe(turn('working', 2), linear)
+    const item = store.get(target).items[0]; expect(item.ref.service).toBe('linear')
+    store.remove(target, item.key); harvest.observe(turn('working', 3), linear)
+    expect(store.get(target).items).toHaveLength(0)
+  })
+  it('bounds and filters native hook input, skips fenced code, credentials and fake hosts', () => {
+    expect(boardPromptLinks(`~~~\n${linear}\n~~~\nhttps://figma.com.evil/design/key/X https://u:p@linear.app/a/issue/X-1 https://example.com`)).toEqual([])
+    expect(boardPromptLinks(' '.repeat(64 * 1024) + linear)).toEqual([])
+    expect(boardPromptLinks(Array.from({ length: 30 }, (_, n) => `https://linear.app/t/issue/K-${n}`).join(' '))).toHaveLength(20)
+    const store = new BoardStore(), harvest = new BoardLinkHarvest(store, 4491)
+    harvest.prompt(target, Array.from({ length: 25 }, (_, n) => `https://example.com/${n}`).join(' ') + ' ' + linear)
+    expect(store.get(target).items).toHaveLength(1)
+  })
+})
+
+it('normalizes before applying the prompt cap, preserving room after tracking-only duplicates', () => {
+  const url = 'https://linear.app/team/issue/KEY-123/fix-profiles'
+  const candidates = boardPromptLinks(Array.from({ length: 30 }, (_, n) => `${url}?utm_source=${n}`).join(' ') + ' https://figma.com/design/key/Other')
+  expect(candidates).toEqual([url, 'https://figma.com/design/key/Other'])
+})

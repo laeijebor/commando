@@ -19,3 +19,25 @@ describe('Board identities', () => {
     expect(BOARD_ID.test('../../escape')).toBe(false)
   })
 })
+
+import { parseWorkLink, isBoardSignInUrl } from './board.js'
+describe('work link parsing', () => {
+  it('parses Linear slug titles and ticket ids', () => {
+    expect(parseWorkLink('https://linear.app/acme/issue/key-123/duplicate-profiles-after-relogin')).toEqual({ service: 'linear', id: 'KEY-123', title: 'Duplicate profiles after relogin' })
+  })
+  it.each(['file', 'design', 'proto', 'board', 'slides'])('parses Figma %s names and node ids', (kind) => {
+    expect(parseWorkLink(`https://www.figma.com/${kind}/key/Account-%26-Settings?node-id=1%3A2`)).toEqual({ service: 'figma', title: 'Account & Settings', node: '1:2' })
+  })
+  it.each(['https://acme.atlassian.net/browse/KEY-123', 'https://acme.atlassian.net/jira/software/projects/KEY/issues/KEY-123', 'https://acme.atlassian.net/jira/software/projects/KEY/boards/1?selectedIssue=KEY-123'])('parses Jira %s', (url) => {
+    expect(parseWorkLink(url)).toEqual({ service: 'jira', id: 'KEY-123' })
+  })
+  it('recognizes GitHub issues without recognizing PRs', () => {
+    expect(parseWorkLink('https://github.com/a/b/issues/231')).toEqual({ service: 'github-issue', id: '#231' })
+    expect(parseWorkLink('https://github.com/a/b/pull/231')).toBeNull()
+  })
+  it.each(['bad', 'javascript:alert(1)', 'https://evil-linear.app/a/issue/KEY-1/name', 'https://figma.com.evil/design/a/b', 'https://a.atlassian.net.evil/browse/KEY-1', 'https://user:secret@linear.app/a/issue/KEY-1', 'https://figma.com/file/a/%ZZ', 'https://linear.app/a/issue/not-a-ticket'])('rejects %s', (url) => expect(parseWorkLink(url)).toBeNull())
+  it('blocks login-walled host families while allowing public articles and GitHub', () => {
+    for (const url of ['https://linear.app/team', 'https://www.figma.com/login', 'https://acme.atlassian.net/wiki', 'https://acme.slack.com', 'https://notion.so/doc']) expect(isBoardSignInUrl(url)).toBe(true)
+    for (const url of ['https://linear.app.evil/', 'https://github.com/a/b/issues/1', 'https://example.com']) expect(isBoardSignInUrl(url)).toBe(false)
+  })
+})

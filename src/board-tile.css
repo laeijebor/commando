@@ -174,3 +174,17 @@
 .board-closed-tiles strong, .board-closed-tiles small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .board-closed-tiles small { color: var(--muted); font-size: 10px; }
 .board-closed-tiles li > button { flex: none; padding: 4px; font-size: 11px; }
+
+.board-work-card { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; padding: 10px; box-sizing: border-box; overflow: hidden; text-align: left; }
+.board-work-service { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; }
+.board-work-card.service-linear .board-work-service { color: #9385ff; }
+.board-work-card.service-jira .board-work-service { color: #579dff; }
+.board-work-card .board-work-id { border: 1px solid currentColor; border-radius: 4px; padding: 1px 5px; font-size: 11px; }
+.board-work-card strong { font-size: 13px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.board-work-card small { font-size: 11px; opacity: .65; }
+.board-work-card.is-large { padding: 32px; gap: 16px; }
+.board-work-card.is-large strong { font-size: 24px; }
+
+.board-inbox .board-work-card { align-items: center; padding: 5px; }
+.board-inbox .board-work-service > span, .board-inbox .board-work-id { display: none; }
+.board-work-service svg { flex: none; }

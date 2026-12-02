@@ -44,3 +44,27 @@ describe('Board kind-specific cards', () => {
     expect(container.querySelector('.board-preview, img, svg, .board-card-meta')).toBeNull()
   })
 })
+
+import { BoardPreview } from './BoardCards'
+import { boardPrimaryLabel } from './BoardQuickLook'
+describe('work service cards', () => {
+  it.each([
+    ['https://linear.app/team/issue/KEY-123/fix-profiles', 'Linear', 'KEY-123'],
+    ['https://figma.com/design/key/Profile-Settings', 'Figma', undefined],
+    ['https://a.atlassian.net/browse/KEY-123', 'Jira', 'KEY-123'],
+  ])('renders %s in cards and Quick look without stale preview images', (url, service, id) => {
+    const work = { ...item, ref: { url }, thumb: { hash: 'a'.repeat(64), w: 960, h: 600 } }
+    const thumbUrl = vi.fn(() => '/must-not-load')
+    const card = render(<BoardCard item={work} thumbUrl={thumbUrl} onOpen={vi.fn()} />)
+    expect(card.container.querySelector('.board-work-service')).toHaveTextContent(service!)
+    if (id) expect(card.container.querySelector('.board-work-id')).toHaveTextContent(id)
+    expect(card.container).toHaveTextContent(new URL(url!).hostname)
+    expect(card.container.querySelector('img')).toBeNull()
+    card.unmount()
+    const quick = render(<BoardPreview item={work} thumbUrl={thumbUrl} large />)
+    expect(quick.container).toHaveTextContent(service!)
+    expect(quick.container).toHaveTextContent(new URL(url!).hostname)
+    expect(boardPrimaryLabel(work)).toBe(`Open in ${service}`)
+    expect(thumbUrl).not.toHaveBeenCalled()
+  })
+})

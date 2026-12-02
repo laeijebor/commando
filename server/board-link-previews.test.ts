@@ -316,3 +316,9 @@ describe('Board link previews', () => {
     worker.enqueue(target); await queue.idle(); expect(s.store.get(target).items).toHaveLength(0); worker.stop()
   })
 })
+
+it.each(['https://linear.app/team/issue/KEY-1', 'https://figma.com/design/key/File', 'https://acme.atlassian.net/browse/KEY-1', 'https://acme.slack.com/archives/a'])('never fetches or screenshots sign-in work host %s', async (url) => {
+  const s = setup(), item = add(s.store, url)
+  await s.previews.refresh(target, item)
+  expect(s.fetch).not.toHaveBeenCalled(); expect(s.resolve).not.toHaveBeenCalled(); expect(s.page).not.toHaveBeenCalled()
+})

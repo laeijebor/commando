@@ -72,3 +72,14 @@ describe('commando-board CLI', () => {
     const result = await run(['add', 'https://example.com']); expect(result.code).toBe(1); expect(result.stderr).toContain('409: Board is full'); expect(result.stderr).not.toContain('private-test-token')
   })
 })
+
+it.each(['#231', 'pr:owner/repo#231', 'url:https://example.com'])('passes --beside %s to add and place', async (beside) => {
+  expect((await run(['add', 'https://linear.app/a/issue/KEY-1', '--beside', beside])).code).toBe(0)
+  expect(calls()[0].body).toMatchObject({ beside })
+  expect((await run(['place', 'url:https://example.com', '--beside', beside])).code).toBe(0)
+  expect(calls()[1].body).toMatchObject({ beside })
+})
+it('rejects conflicting beside and group flags without making a request', async () => {
+  expect((await run(['add', 'https://example.com', '--beside', '#231', '--group', 'g'])).code).toBe(2)
+  expect(calls()).toHaveLength(0)
+})
