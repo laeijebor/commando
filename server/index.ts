@@ -150,6 +150,7 @@ import {
   disabledAuthBootstrap,
 } from './auth.js'
 import { createNetworkAccess, isLocalClient, isLoopbackAddress } from './network-access.js'
+import { markDevStartupListening, stopDevStackOnStartupFailure } from './dev-startup.js'
 import { openUrlInBrowser, revealInFinder } from './open-folder.js'
 import { BusyProcessWatch, DeviceLockApi } from './device-lock-api.js'
 import { DeviceLockRegistry, defaultDeviceLockStatePath, deviceLockClaimsByPane } from './device-locks.js'
@@ -3703,6 +3704,7 @@ async function main(): Promise<void> {
     })
   })))
   listening = true
+  markDevStartupListening()
 
   let reportBackUrl: string | null = null
   if (reportBackMcp) {
@@ -3822,4 +3824,5 @@ async function main(): Promise<void> {
 void main().catch((error: unknown) => {
   console.error('[commando] startup failed', error)
   process.exitCode = 1
+  stopDevStackOnStartupFailure(error)
 })
