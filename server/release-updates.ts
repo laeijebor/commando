@@ -184,6 +184,7 @@ export class ReleaseUpdates {
         mainCommit: main,
         count,
         commits,
+        rebuildsApp: files.some((file) => file.startsWith('apps/desktop/')),
         changesDependencies: files.some((file) => file === 'package.json' || file === 'package-lock.json'),
       }
     } catch (error) {

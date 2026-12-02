@@ -69,9 +69,9 @@ export const ReleaseUpdateBanner = memo(function ReleaseUpdateBanner({ status, o
     <div className="release-banner" role="status">
       <ArrowUpCircle aria-hidden="true" />
       <span>
-        {available.count === 1 ? '1 new commit' : `${available.count} new commits`} on main. Updating rebuilds
-        Commando and reopens the app.
-        {available.changesDependencies ? ' Dependencies changed: run npm install in the main checkout first.' : ''}
+        {available.count === 1 ? '1 new commit' : `${available.count} new commits`} on main.
+        {available.rebuildsApp ? ' Updating rebuilds the app, so its window closes and reopens.' : ' Updating reloads this page.'}
+        {available.changesDependencies ? ' It installs new dependencies first, so it takes longer.' : ''}
         {requestError ? ` ${requestError}` : ''}
       </span>
       <button type="button" className="release-banner-details" aria-expanded={showCommits} onClick={() => setShowCommits((open) => !open)}>

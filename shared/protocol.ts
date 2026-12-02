@@ -793,7 +793,9 @@ export type ReleaseStatus = {
     /** All commits since the build; `commits` holds only the newest few. */
     count: number
     commits: ReleaseCommit[]
-    /** The update changes npm dependencies. */
+    /** The update rebuilds the desktop app, so its window closes and reopens. */
+    rebuildsApp: boolean
+    /** The update changes npm dependencies, so it installs them first. */
     changesDependencies: boolean
   } | null
   /** An update started from the UI; a successful one restarts the daemon. */
