@@ -946,12 +946,12 @@ export function isModelValue(value: unknown): value is string {
   return typeof value === 'string' && MODEL_VALUE.test(value)
 }
 
-/** A picker change from the client or daemon: known fields only, at least one set. */
 /** An absolute folder path without control characters; the daemon checks it names a profile. */
 function isConfigDirPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 1024 && value.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(value)
 }
 
+/** A picker change from the client or daemon: known fields only, at least one set. */
 export function parseChatSettingsChange(value: unknown): ChatSettingsChange | null {
   if (!isRecord(value)) return null
   if (value.model !== undefined && !isModelValue(value.model)) return null

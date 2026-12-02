@@ -444,10 +444,13 @@ async function main(): Promise<void> {
     const label = to.replace(homedir(), '~')
     const refuse = (message: string) => {
       respawning = false
-      restarting = false
       write(color(31, message))
       session.cancelProfileSwitch?.(message)
+      // An update restart asked for meanwhile still happens.
+      checkRestart()
     }
+    // Before any wait, so a message sent now is refused rather than cut off by the close.
+    session.startProfileSwitch?.()
     if (!sessionId) {
       // Nothing written yet, so there is nothing to move.
       write(dim(`Switching to ${label}…`))
@@ -463,7 +466,11 @@ async function main(): Promise<void> {
     }
     write(dim(`Switching to ${label}…`))
     switching = true
-    const ended = new Promise<void>((resolve) => session.on('closed', () => resolve()))
+    // A chat whose Claude already stopped (its login failed, say) has nothing to wait for.
+    const { status } = session.snapshot().session
+    const ended = status === 'closed' || status === 'error'
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => session.on('closed', () => resolve()))
     await host.closeAsides(paneId)
     session.close()
     await Promise.race([ended, new Promise<void>((resolve) => setTimeout(resolve, 10_000))])
