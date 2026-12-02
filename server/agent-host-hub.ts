@@ -37,10 +37,12 @@ import {
 } from '../shared/agent-chat.js'
 import { handoffDividerText } from '../shared/chat-handoff.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp.js'
-import type { AgentInteractionAnswer, ServerMessage } from '../shared/protocol.js'
+import type { AgentInteractionAnswer, ServerMessage, SessionAsk } from '../shared/protocol.js'
 import type { ChatResumeSettings } from './agent-resume-command.js'
 import type { ChatHandoffStore } from './chat-handoffs.js'
 import type { ChatHostReport } from './agent-status-registry.js'
+import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
+import { blockAskId } from '../shared/session-asks.js'
 import { chatAnswerFor, chatHostReport, chatRequestOpen, type ChatRequestItem } from './chat-interactions.js'
 import { extractChatItemPullRequests, seedSeenPullRequestItems } from './chat-pr-tracker.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
@@ -63,6 +65,11 @@ const SUBAGENT_TRANSCRIPT_TIMEOUT_MS = 20_000
 const MCP_TIMEOUT_MS = 45_000
 /** How long a prepared provider-handoff timeline prefix waits for the new host to connect. */
 const PROVIDER_HANDOFF_TTL_MS = 2 * 60_000
+/**
+ * A block ask that opens is reported this much later, closings at once: a host empties its
+ * queue a moment before the queued answer arrives as a message, which would reopen it briefly.
+ */
+export const BLOCK_ASK_OPEN_DELAY_MS = 250
 
 type PendingProviderHandoff = {
   toProvider: ChatProvider
@@ -132,6 +139,8 @@ type HubDependencies = {
   onPullRequestsCreated?: (paneId: string, refs: PanePrRef[]) => void
   /** PRs a chat's completed command or MCP tool pushed to, reviewed, or commented on. */
   onPullRequestsImpacted?: (paneId: string, reports: PrImpactReport[]) => void
+  /** A main chat's open block asks changed (see chat-block-asks.ts); `[]` once it has none or is gone. */
+  onBlockAsks?: (paneId: string, asks: readonly SessionAsk[]) => void
 }
 
 /** A chat's unsent draft, sent with its switch to Claude Code. */
@@ -158,6 +167,13 @@ type ChatEntry = {
   hadTurn: boolean
   /** Completed command/tool item ids already inspected for PR creations/impacts. */
   processedPrItems: Set<string>
+  /** The commando-ui questions in the latest replies still waiting on the user; main chats only. */
+  blockAsks: readonly SessionAsk[]
+  /** Block asks a send named as answered, by `blockAskId`: closed even when the text isn't the block's own answer. */
+  answeredBlocks: Set<string>
+  /** What `onBlockAsks` last heard, and the pending report of newly opened ones. */
+  reportedBlockAsks: readonly SessionAsk[]
+  blockAskTimer?: ReturnType<typeof setTimeout>
 }
 
 /**
@@ -402,7 +418,11 @@ export class AgentHostHub {
           answered: new Set(),
           hadTurn: state.items.some((item) => item.kind === 'user_message'),
           processedPrItems,
+          blockAsks: previous?.blockAsks ?? [],
+          answeredBlocks: previous?.answeredBlocks ?? new Set(),
+          reportedBlockAsks: previous?.reportedBlockAsks ?? [],
         }
+        if (previous?.blockAskTimer) clearTimeout(previous.blockAskTimer)
         this.chats.set(paneId, entry)
         if (!parseAsideKey(message.session.paneId)) this.dependencies.onSessionInfo?.(message.session)
         if (takesPlanUsage(paneId, message.session)) {
@@ -412,6 +432,7 @@ export class AgentHostHub {
         if (known) {
           this.dependencies.broadcast({ type: 'chat_state', chat: state })
           this.syncInteractions(paneId, entry, state.items, true)
+          this.refreshBlockAsks(paneId, entry)
         }
         return
       }
@@ -430,6 +451,8 @@ export class AgentHostHub {
         if (entry.visible) {
           this.dependencies.broadcast({ type: 'chat_session', paneId: message.session.paneId, session: message.session, hostConnected: true })
           this.reportStatus(message.session.paneId, entry)
+          // A queued answer closes its block before the turn ends.
+          this.refreshBlockAsks(message.session.paneId, entry)
         }
         return
       }
@@ -441,6 +464,8 @@ export class AgentHostHub {
         if (!entry) return
         entry.state = { ...entry.state, items: mergeChatItems(message.replace ? [] : entry.state.items, items) }
         if (message.replace) {
+          // A cleared conversation (/clear) asks nothing any more.
+          entry.answeredBlocks.clear()
           entry.processedPrItems.clear()
           seedSeenPullRequestItems(items, entry.processedPrItems)
         } else if (!parseAsideKey(message.paneId)) {
@@ -456,6 +481,7 @@ export class AgentHostHub {
           if (message.replace) this.closeRequests(message.paneId, entry)
           this.syncInteractions(message.paneId, entry, items)
           if (startsTurn || items.some((item) => item.kind === 'user_message' && !item.parentToolUseId)) this.reportStatus(message.paneId, entry)
+          if (message.replace || items.some((item) => item.kind === 'user_message' || item.kind === 'assistant_message')) this.refreshBlockAsks(message.paneId, entry)
         }
         return
       }
@@ -574,6 +600,32 @@ export class AgentHostHub {
 
   items(paneId: string): ChatItem[] {
     return this.chats.get(paneId)?.state.items ?? []
+  }
+
+  /** The pane's open block asks, for the briefs clients get (see chat-block-asks.ts). */
+  blockAsks(paneId: string): readonly SessionAsk[] {
+    const entry = this.chats.get(paneId)
+    return entry?.visible ? entry.reportedBlockAsks : []
+  }
+
+  /** Panes whose chats have open block asks. */
+  blockAskPanes(): string[] {
+    return [...this.chats].flatMap(([paneId, entry]) => entry.visible && entry.reportedBlockAsks.length ? [paneId] : [])
+  }
+
+  /**
+   * A send named these keys as answered. A block whose own answer is in `text` needs nothing:
+   * the transcript or queue settles it, and it reopens if a queued answer is taken back or
+   * refused. One answered some other way (free text) is remembered as closed.
+   */
+  answerBlockAsks(paneId: string, keys: readonly string[], text: string): void {
+    const entry = this.chats.get(paneId)
+    if (!entry) return
+    const named = new Set(keys)
+    const closing = entry.blockAsks.filter((ask) => named.has(ask.key) && !blockAskSettledBy(ask, text))
+    if (!closing.length) return
+    for (const ask of closing) entry.answeredBlocks.add(blockAskId(ask.block!.itemId, ask.key))
+    this.refreshBlockAsks(paneId, entry)
   }
 
   /**
@@ -768,6 +820,7 @@ export class AgentHostHub {
     // An older host reports no picks; its launch flags are still right.
     if (!session || !hostTakesSettings(session) || !isChatPermissionMode(session.permissionMode)) return undefined
     return {
+      ...(session.provider === 'cursor' && session.cloud?.environment ? { cursorEnvironment: session.cloud.environment } : {}),
       permissionMode: session.permissionMode,
       ...(session.selectedModel ? { model: session.selectedModel } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
@@ -885,6 +938,7 @@ export class AgentHostHub {
         if (this.chats.get(paneId) !== entry) continue
         entry.visible = true
         this.syncInteractions(paneId, entry, entry.state.items, true)
+        this.refreshBlockAsks(paneId, entry)
       } else {
         const targetId = this.dependencies.targetIdFor(parentPaneId(paneId))
         if (!targetId || targetId === entry.state.targetId) continue
@@ -936,7 +990,28 @@ export class AgentHostHub {
     if (entry.visible) {
       this.dependencies.broadcast({ type: 'chat_removed', paneId })
       if (!parseAsideKey(paneId)) this.dependencies.interactions?.status(paneId, null)
+      if (entry.reportedBlockAsks.length) this.dependencies.onBlockAsks?.(paneId, [])
     }
+    if (entry.blockAskTimer) clearTimeout(entry.blockAskTimer)
+  }
+
+  /** Works out the chat's open block asks again and reports them when they changed. */
+  private refreshBlockAsks(paneId: string, entry: ChatEntry): void {
+    if (parseAsideKey(paneId)) return
+    const queued = entry.state.session.queue?.map((message) => message.text) ?? []
+    entry.blockAsks = chatBlockAsks(entry.state.items, queued, entry.answeredBlocks)
+    if (!entry.visible) return
+    const reported = new Set(entry.reportedBlockAsks.map((ask) => ask.key))
+    if (entry.blockAsks.every((ask) => reported.has(ask.key))) this.reportBlockAsks(paneId, entry)
+    else entry.blockAskTimer ??= setTimeout(() => this.reportBlockAsks(paneId, entry), BLOCK_ASK_OPEN_DELAY_MS)
+  }
+
+  private reportBlockAsks(paneId: string, entry: ChatEntry): void {
+    if (entry.blockAskTimer) clearTimeout(entry.blockAskTimer)
+    entry.blockAskTimer = undefined
+    if (this.chats.get(paneId) !== entry || JSON.stringify(entry.blockAsks) === JSON.stringify(entry.reportedBlockAsks)) return
+    entry.reportedBlockAsks = entry.blockAsks
+    this.dependencies.onBlockAsks?.(paneId, entry.blockAsks)
   }
 
   /**

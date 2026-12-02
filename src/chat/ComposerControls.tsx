@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import { ArrowRightLeft, Check, ChevronDown, Minimize2, Zap } from 'lucide-react'
 import {
   hostTakesSettings,
@@ -45,18 +45,18 @@ export function SectionLabel({ children }: { children: ReactNode }) {
   return <h5 className="mx-2 mt-1 mb-0.5 text-2xs font-semibold uppercase tracking-wide text-icon-muted">{children}</h5>
 }
 
-export function MenuOption({ checked, label, description, onSelect }: { checked: boolean; label: string; description?: string; onSelect: () => void }) {
+export function MenuOption({ checked, label, description, truncateLabel, onSelect }: { checked: boolean; label: string; description?: string; truncateLabel?: boolean; onSelect: () => void }) {
   return (
     <button
       type="button"
       role="menuitemradio"
       aria-checked={checked}
-      title={description}
+      title={description ?? (truncateLabel ? label : undefined)}
       onClick={onSelect}
       className={cn('flex w-full min-w-0 items-baseline gap-2 rounded-[5px] px-2 py-1 text-left', checked ? 'bg-accent text-foreground' : 'text-secondary-label hover:bg-accent')}
     >
       <span className="w-3 shrink-0 self-center text-primary">{checked ? <Check className="size-3" aria-hidden="true" /> : null}</span>
-      <span className="shrink-0">{label}</span>
+      <span className={truncateLabel ? 'min-w-0 flex-1 truncate' : 'shrink-0'}>{label}</span>
       {description ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{description}</span> : null}
     </button>
   )
@@ -170,7 +170,7 @@ function HandoffProviderSection({
 }
 
 /** Model, effort, fast mode and cross-provider handoff, after t3code's ProviderModelPicker and TraitsPicker. */
-export function ModelPicker({ session, disabled, onConfigure, providerModels, onHandoff, open: controlledOpen, onOpenChange }: {
+export const ModelPicker = memo(function ModelPicker({ session, disabled, onConfigure, providerModels, onHandoff, open: controlledOpen, onOpenChange }: {
   session: ChatSessionInfo
   disabled: boolean
   onConfigure: (change: ChatSettingsChange) => void
@@ -314,9 +314,9 @@ export function ModelPicker({ session, disabled, onConfigure, providerModels, on
       ) : null}
     </>
   )
-}
+})
 
-export function PermissionPicker({ session, disabled, onConfigure }: { session: ChatSessionInfo; disabled: boolean; onConfigure: (change: ChatSettingsChange) => void }) {
+export const PermissionPicker = memo(function PermissionPicker({ session, disabled, onConfigure }: { session: ChatSessionInfo; disabled: boolean; onConfigure: (change: ChatSettingsChange) => void }) {
   const [open, setOpen] = useState(false)
   const current = session.permissionMode
   if (!current) return null
@@ -332,7 +332,7 @@ export function PermissionPicker({ session, disabled, onConfigure }: { session: 
               key={mode}
               checked={mode === current}
               label={permissionLabel(mode, session)}
-              description={permissionDescription(mode, session)}
+              description={session.cloud && mode === 'bypassPermissions' ? "Full access in Cursor's VM." : permissionDescription(mode, session)}
               onSelect={() => {
                 setOpen(false)
                 if (mode !== current) onConfigure({ permissionMode: mode })
@@ -343,7 +343,7 @@ export function PermissionPicker({ session, disabled, onConfigure }: { session: 
       </PopoverPopup>
     </Popover>
   )
-}
+})
 
 function percent(part: number, whole: number): number {
   return Math.max(0, Math.min(100, (part / whole) * 100))
@@ -362,7 +362,7 @@ function categoryColor(name: string): string {
 }
 
 /** A ring for how full the context window is, after t3code's ContextWindowMeter. */
-export function ContextMeter({ usage, canCompact, onCompact }: { usage: ChatContextUsage; canCompact: boolean; onCompact: () => void }) {
+export const ContextMeter = memo(function ContextMeter({ usage, canCompact, onCompact }: { usage: ChatContextUsage; canCompact: boolean; onCompact: () => void }) {
   const [open, setOpen] = useState(false)
   const used = percent(usage.usedTokens, usage.maxTokens)
   const overloaded = used > 90
@@ -418,7 +418,7 @@ export function ContextMeter({ usage, canCompact, onCompact }: { usage: ChatCont
       </PopoverPopup>
     </Popover>
   )
-}
+})
 
 function sessionUsageTokenRows(usage: ChatSessionUsage): { label: string; tokens: number }[] {
   const rows = [
@@ -445,7 +445,7 @@ function sessionUsageCostRows(usage: ChatSessionUsage): { label: string; value: 
 }
 
 /** Cumulative session tokens and optional billed cost when context window size isn't reported. */
-export function SessionUsageBadge({ usage }: { usage: ChatSessionUsage }) {
+export const SessionUsageBadge = memo(function SessionUsageBadge({ usage }: { usage: ChatSessionUsage }) {
   const [open, setOpen] = useState(false)
   const summary = formatSessionUsageSummary(usage)
   const tokenRows = sessionUsageTokenRows(usage)
@@ -491,7 +491,7 @@ export function SessionUsageBadge({ usage }: { usage: ChatSessionUsage }) {
       </PopoverPopup>
     </Popover>
   )
-}
+})
 
 const SEVERITY_TEXT = { normal: '', warning: 'text-warning', critical: 'text-destructive' } as const
 const SEVERITY_FILL = { normal: 'bg-primary', warning: 'bg-warning', critical: 'bg-destructive' } as const
@@ -520,7 +520,7 @@ function resetText(limit: ChatPlanLimit, now: number): string | null {
 }
 
 /** The plan's 5h and weekly windows as two small bars, with every window in a popover. */
-export function PlanUsageMeter({ usage, profile }: { usage: ChatPlanUsage; profile: string | null }) {
+export const PlanUsageMeter = memo(function PlanUsageMeter({ usage, profile }: { usage: ChatPlanUsage; profile: string | null }) {
   const [open, setOpen] = useState(false)
   const now = useClock(30_000)
   const reached = reachedLimit(usage, now)
@@ -582,4 +582,4 @@ export function PlanUsageMeter({ usage, profile }: { usage: ChatPlanUsage; profi
       </PopoverPopup>
     </Popover>
   )
-}
+})

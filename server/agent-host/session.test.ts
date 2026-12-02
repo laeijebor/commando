@@ -10,6 +10,9 @@ import { DEEPSEEK_MODEL, DEEPSEEK_MODELS } from './deepseek.js'
 import { AgentSession, PLAN_CAPTURED_MESSAGE, type SessionStore } from './session.js'
 import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
+import { asideCardText } from './aside-brief.js'
+
+const CARD = asideCardText('read-only', true)
 
 /** A stand-in for the SDK query: records prompts and lets the test push messages. */
 function fakeQuery() {
@@ -1632,6 +1635,80 @@ describe('DeepSeek through Claude Code', () => {
   })
 })
 
+describe('Cursor cloud host flags', () => {
+  const repo = 'https://github.com/acme/app'
+  it('defaults to local and preserves explicit local and cloud settings across restarts and resume commands', () => {
+    const local = parseHostArgs(['cursor'], {})
+    expect(local).not.toHaveProperty('cloudRepo')
+    expect(parseHostArgs(['cursor', '--runtime', 'local'], {})).toMatchObject({ runtime: 'local' })
+    const args = parseHostArgs(['cursor', '--runtime', 'cloud', '--cloud-repo', repo, '--cloud-ref', 'feature/cloud', '--resume', 'bc-cloud123'], {})
+    if (typeof args === 'string') throw new Error(args)
+    expect(args).toMatchObject({ runtime: 'cloud', cloudRepo: repo, cloudRef: 'feature/cloud', resume: 'bc-cloud123', permissionMode: 'bypassPermissions' })
+    const info: ChatSessionInfo = { paneId: '%1', provider: 'cursor', cwd: '/', status: 'idle', hostPid: 1, hostVersion: 1, permissionMode: 'plan', prePlanPermissionMode: 'bypassPermissions', selectedModel: 'auto' }
+    const settings = withSessionSettings(args, info)
+    expect(sessionFlags(settings)).toEqual(['--runtime', 'cloud', '--cloud-repo', repo, '--cloud-ref', 'feature/cloud', '--model', 'auto', '--permission-mode', 'plan', '--allow-dangerously-skip-permissions', '--pre-plan-permission-mode', 'bypassPermissions'])
+    expect(chatResumeCommand('/c/commando-agent', settings)).toContain(`cursor --runtime cloud --cloud-repo ${repo} --cloud-ref feature/cloud`)
+    expect(parseHostArgs(['cursor', ...sessionFlags(settings), '--resume', 'bc-cloud123'], {})).toMatchObject({ runtime: 'cloud', cloudRepo: repo, cloudRef: 'feature/cloud', resume: 'bc-cloud123', permissionMode: 'plan' })
+    expect(parseHostArgs(['cursor', '--cloud-repo', repo, '--runtime', 'cloud'], {})).toMatchObject({ runtime: 'cloud', cloudRepo: repo })
+  })
+  it.each([
+    { flags: [] }, { flags: ['--cloud-repo'] }, { flags: ['--cloud-ref'] },
+  ])('requires cloud repo and values: $flags', ({ flags }) => {
+    expect(parseHostArgs(['cursor', '--runtime', 'cloud', ...flags], {})).toMatch(/required|needs a value/)
+  })
+  it.each(['claude', 'codex', 'muse', 'deepseek'])('rejects cloud flags for %s', (provider) => {
+    for (const [flag, value] of [['--runtime', 'local'], ['--cloud-repo', repo], ['--cloud-ref', 'main']]) expect(parseHostArgs([provider, flag, value], {})).toMatch(/only for cursor/)
+  })
+  it('rejects cloud options in a local runtime and unknown runtime values', () => {
+    expect(parseHostArgs(['cursor', '--cloud-repo', repo], {})).toMatch(/require --runtime cloud/)
+    expect(parseHostArgs(['cursor', '--runtime', 'local', '--cloud-ref', 'main'], {})).toMatch(/require --runtime cloud/)
+    expect(parseHostArgs(['cursor', '--runtime', 'remote'], {})).toMatch(/Unknown runtime/)
+    expect(parseHostArgs(['cursor', '--runtime'], {})).toMatch(/needs a value/)
+  })
+  it.each([
+    'http://github.com/acme/app', 'https://gitlab.com/acme/app', 'https://github.com/acme/app.git',
+    'https://user:password@github.com/acme/app', 'https://github.com:443/acme/app', 'https://github.com:123/acme/app',
+    'https://github.com/acme/app?query=1', 'https://github.com/acme/app#frag', 'https://github.com/acme/app/',
+    'https://github.com/acme/app/extra', 'https://github.com/acme', 'https://github.com/acme/..', 'https://github.com/acme/.',
+    'https://github.com/acme/a%70p', 'https://github.com/acme/app\n', '',
+  ])('rejects invalid cloud repo %j', (url) => {
+    expect(parseHostArgs(['cursor', '--runtime', 'cloud', '--cloud-repo', url], {})).toMatch(/Invalid cloud repository/)
+  })
+  it.each(['', '-main', 'a..b', 'main space', 'x'.repeat(201), 'main@x', 'main\n'])('rejects invalid cloud ref %j', (ref) => {
+    expect(parseHostArgs(['cursor', '--runtime', 'cloud', '--cloud-repo', repo, '--cloud-ref', ref], {})).toMatch(/Invalid cloud ref/)
+  })
+  it.each(['main', 'feature/cloud-1.2_test', 'x'.repeat(200)])('accepts cloud ref %j', (ref) => {
+    expect(parseHostArgs(['cursor', '--runtime', 'cloud', '--cloud-repo', repo, '--cloud-ref', ref], {})).toMatchObject({ cloudRef: ref })
+  })
+})
+
+describe('Cursor cloud environment host flags', () => {
+  it('parses and resumes an environment name starting with double dashes as free text', () => {
+    const flags = ['cursor', '--runtime', 'cloud', '--cloud-repo', 'https://github.com/acme/app', '--cloud-env', '--Dev Environment', '--resume', 'bc-cloud123']
+    const args = parseHostArgs(flags, {})
+    expect(args).toMatchObject({ cloudEnv: '--Dev Environment', resume: 'bc-cloud123' })
+    if (typeof args === 'string') throw new Error(args)
+    expect(parseHostArgs(['cursor', ...sessionFlags(args), '--resume', 'bc-cloud123'], {})).toMatchObject({ cloudEnv: '--Dev Environment' })
+  })
+
+  const cloud = ['cursor', '--runtime', 'cloud', '--cloud-repo', 'https://github.com/acme/app']
+  it.each(['App Dev', '--App Dev', '--prompt', 'x', 'x'.repeat(200)])('preserves valid environment %j in session flags', (name) => {
+    const args = parseHostArgs([...cloud, '--cloud-env', name], {})
+    expect(args).toMatchObject({ cloudEnv: name })
+    if (typeof args === 'string') throw new Error(args)
+    expect(sessionFlags(args)).toEqual(expect.arrayContaining(['--cloud-env', name]))
+  })
+  it.each(['', ' leading', 'trailing ', 'x'.repeat(201), 'bad\nname', 'bad\tname', 'bad\u0000', 'bad\u007f', 'bad\u0085'])('rejects invalid environment %j', (name) => {
+    expect(parseHostArgs([...cloud, '--cloud-env', name], {})).toMatch(/Invalid cloud environment|needs a value/)
+  })
+  it('requires a value, Cursor provider and cloud runtime', () => {
+    expect(parseHostArgs([...cloud, '--cloud-env'], {})).toMatch(/needs a value/)
+    expect(parseHostArgs(['claude', '--cloud-env', 'App Dev'], {})).toMatch(/only for cursor/)
+    expect(parseHostArgs(['cursor', '--cloud-env', 'App Dev'], {})).toMatch(/require --runtime cloud/)
+    expect(parseHostArgs(['cursor', '--runtime', 'local', '--cloud-env', 'App Dev'], {})).toMatch(/require --runtime cloud/)
+  })
+})
+
 describe('Claude aside forks', () => {
   const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished' }, createdAt: 1 }
   const inherited = [
@@ -1706,7 +1783,9 @@ describe('Claude aside forks', () => {
     expect(kept.fake.options.systemPrompt).toMatchObject({ append: expect.stringContaining('Do not modify files') })
     expect(kept.fake.options.systemPrompt).not.toMatchObject({ append: expect.stringContaining('Do not use tools unless strictly necessary') })
     expect(kept.fake.options.onElicitation).toBeUndefined()
-    expect(kept.session.snapshot().items).toEqual(quick.session.snapshot().items)
+    // Keeping a quick answer adds the aside card under the origin notice.
+    expect(kept.session.snapshot().items[1]).toMatchObject({ id: 'aside:abcd1234:card', text: CARD })
+    expect(kept.session.snapshot().items.filter((item) => item.id !== 'aside:abcd1234:card')).toEqual(quick.session.snapshot().items)
     expect(kept.session.snapshot().items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'assistant_message', text: 'Side answer' })]))
     const permission = kept.fake.canUseTool('AskUserQuestion', { questions: [{ question: 'Which?', options: [] }] }, signalOptions('kept-question'))
     expect(kept.session.snapshot().items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'request', requestId: 'kept-question', requestKind: 'question', status: 'running' })]))
@@ -1717,10 +1796,10 @@ describe('Claude aside forks', () => {
   it('starts a fresh fork with one origin notice and only its own live messages', async () => {
     const { session, fake, items } = started({ aside, fork: aside.forkedFrom }, { messages: async () => [...inherited, ...own], title: async () => undefined })
     await tick()
-    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main · 2 earlier messages hidden' }])
+    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main · 2 earlier messages hidden' }, { kind: 'notice', text: CARD }])
     session.send('Side question')
     await tick()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 2 earlier messages hidden', 'Side question'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main · 2 earlier messages hidden', CARD, 'Side question'])
     expect([...items.values()]).toEqual(session.snapshot().items)
     expect(fake.options).toMatchObject({ resume: 'main', forkSession: true, resumeSessionAt: 'finished' })
     session.close()
@@ -1729,7 +1808,7 @@ describe('Claude aside forks', () => {
   it('can start a fresh SDK fork even when its optional hidden-message count cannot be loaded', async () => {
     const { session, fake } = started({ aside, fork: aside.forkedFrom }, { messages: async () => { throw new Error('source transcript unavailable') }, title: async () => undefined })
     await tick()
-    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main' }])
+    expect(session.snapshot().items).toMatchObject([{ kind: 'notice', level: 'info', text: 'Forked from Main' }, { kind: 'notice', text: CARD }])
     expect(fake.options).toMatchObject({ resume: 'main', forkSession: true })
     expect(session.snapshot().session.status).toBe('idle')
     session.close()
@@ -1743,7 +1822,7 @@ describe('Claude aside forks', () => {
     const { session, items } = started({ aside, resume: 'saved-aside' }, store)
     await tick()
     expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual([
-      'Forked from Main · 2 earlier messages hidden', ...(hasReply ? ['Side question', 'Side answer'] : []),
+      'Forked from Main · 2 earlier messages hidden', CARD, ...(hasReply ? ['Side question', 'Side answer'] : []),
     ])
     expect([...items.values()]).toEqual(session.snapshot().items)
     expect(session.forkPoint()).toMatchObject({ sessionId: 'saved-aside', at: hasReply ? 'aside-finished' : 'finished' })
@@ -1753,7 +1832,7 @@ describe('Claude aside forks', () => {
   it.each([undefined, 'missing'])('keeps all resumed aside messages when the fork uuid is %s', async (at) => {
     const { session } = started({ aside: { ...aside, forkedFrom: { sessionId: 'main', at } }, resume: 'saved-aside' }, { messages: async () => own, title: async () => undefined })
     await tick()
-    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', 'Side question', 'Side answer'])
+    expect(session.snapshot().items.map((item) => 'text' in item ? item.text : '')).toEqual(['Forked from Main', CARD, 'Side question', 'Side answer'])
     expect(session.forkPoint()?.at).toBe('aside-finished')
     session.close()
   })

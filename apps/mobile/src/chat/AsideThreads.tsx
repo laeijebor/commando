@@ -111,7 +111,7 @@ function AsideBanner({ aside, disabled, reportDisabled, onAction, onReport }: {
   const now = useNow(true)
   const minutes = Math.max(0, Math.floor((now - aside.createdAt) / 60_000))
   const age = minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`
-  const mode = aside.mode === 'inherit' ? 'Full access' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
+  const mode = aside.mode === 'inherit' ? 'Main’s permissions' : aside.readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
   const act = (action: ChatAsideAction) => { setActions(false); void onAction(action) }
   return <View style={[styles.banner, { borderColor: withAlpha(theme.cyan, 0.3), backgroundColor: withAlpha(theme.cyan, 0.08) }]}>
     <Text style={{ color: theme.cyan, flex: 1 }}>Aside · forked from Main {age} · {mode}</Text>
@@ -212,7 +212,7 @@ export function AsideThreads({ host, main, client, phase, renderThread }: {
       return true
     } finally { lock.current = false; setBusy(false) }
   }
-  const open = available ? (text: string, images: ChatImageRef[]) => request({ action: 'open', text, ...(images.length ? { images } : {}), mode: 'read-only' }) : undefined
+  const open = available ? (text: string, images: ChatImageRef[]) => request({ action: 'open', text, ...(images.length ? { images } : {}), mode: 'inherit' }) : undefined
   const startReport = () => {
     if (!record || !chat || !client || chat.session.status !== 'idle' || !chat.hostConnected) return
     // Register the report before sending: a synchronous demo broadcast is still part of this draft.
@@ -289,7 +289,7 @@ export function AsideThreads({ host, main, client, phase, renderThread }: {
       return <ThreadSlot key={thread.paneId} active={active}>{renderThread(thread, { active })}</ThreadSlot>
     })}
     {selected === 'new' ? <>
-      <Text style={[styles.note, { color: theme.cyan }]}>New aside · fresh context from Main’s latest finished turn · Read-only</Text>
+      <Text style={[styles.note, { color: theme.cyan }]}>New aside · fresh context from Main’s latest finished turn · Main’s permissions</Text>
       {renderThread(newChat, { active: true, newAside: true, composerDisabled: busy, onStartAside: open })}
     </> : selected && !chat ? <View style={styles.section}>
       <Text accessibilityRole="alert" style={{ color: theme.red }}>{record && !busy ? `This aside stopped: ${record.lastError || 'The aside session closed unexpectedly'}` : 'Loading aside…'}</Text>

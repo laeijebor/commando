@@ -3,7 +3,7 @@ import type { CommanderState } from '../shared/commander'
 import { isSessionGlyph, sessionIdentityForName } from '../shared/session-identity'
 import { SessionAvatar } from './SessionAvatar'
 import { Bot, Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, FolderGit2, FolderPlus, FolderX, ListTree, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Smartphone, SmartphoneCharging, Trash2, X } from 'lucide-react'
-import { type DragEvent, type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { type DragEvent, type KeyboardEvent, type Ref, memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionAsk, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
 import { requireSessionAgentLaunch, type CreateTmuxSessionRequest, type SessionCreation, type TmuxCreatedTarget, type TmuxCreatedWorktree } from '../shared/tmux-create'
 import { SessionCreationRow } from './SessionCreationRow'
@@ -58,7 +58,7 @@ type Props = {
   onCreateCommander?: () => Promise<void>
   sessions: TmuxSession[]
   panes: TmuxPane[]
-  displayedPaneIds: string[]
+  displayedPaneIds: readonly string[]
   statuses: Record<string, AgentStatus>
   /** Questions each pane's agent is waiting on you to answer, by pane id. */
   asks?: Record<string, readonly SessionAsk[]>
@@ -188,7 +188,8 @@ function withoutUnsavedPausedIds(preferences: SessionTreePreferences): SessionTr
   }
 }
 
-export function SessionTree(props: Props) {
+/** Memoised: the app re-renders for every daemon update, and most leave the tree unchanged. */
+export const SessionTree = memo(function SessionTree(props: Props) {
   const { daemonFetch } = useHost()
   const api = useRef(createSessionManagementApi(props.token, daemonFetch)).current
   const processesApi = useRef(createTrackedProcessesApi(props.token, daemonFetch)).current
@@ -945,4 +946,4 @@ export function SessionTree(props: Props) {
       {closeRequest ? <SessionCloseDialog request={closeRequest} onCancel={() => finishClose(null)} onConfirm={finishClose} /> : null}
     </div>
   )
-}
+})
