@@ -1,7 +1,7 @@
-import { Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, createContext, memo, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ArrowDown, ChevronRight, CircleAlert, Diamond, FilePen, Info, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquareShare, Search, ShieldCheck, ShieldX, SquareTerminal, Wrench, Rabbit } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Diamond, FilePen, Info, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquareShare, Search, ShieldCheck, ShieldX, SquareTerminal, Wrench, Rabbit } from 'lucide-react'
 import { PLAN_IMPLEMENTATION_PREFIX, parseAsideReports, type AsideReport, chatPlanTitle, stripAttachmentNotes, type ChatItem, type ChatProvider, type ChatReplyDiagram, type ChatReplyEmbed, type ChatReplyImage, findChatReplyEmbed, type ChatReplyResource, type ChatTaskAction } from '../../shared/agent-chat'
 import { handoffDividerLabel, isHandoffNotice } from '../../shared/chat-handoff'
 import { normalizeMessageSearchText } from '../../shared/chat-messages'
@@ -23,7 +23,8 @@ import { EmbedFrame } from './EmbedFrame'
 import { ReplyDiagramsContext } from './DiagramBlock'
 import { SubagentGroup, useNow } from './Subagents'
 import { TileEventCard } from './TileEventCard'
-import { AutofixCard } from './AutofixCard'
+import { AutofixCard, CommandoPromptCard } from './AutofixCard'
+import { parseTileEventIds } from '../../shared/chat-tile-events'
 import type { PrQuickLookTab } from '../PrQuickLook'
 import type { OpenPaneScreenshot } from '../PaneScreenshots'
 import { activitySummary, deriveTimelineRows, isWork, mergeActivityRows, patchLines, shortPath, thoughtLabel, type ActivityRow, type ActivitySummary, type QuietTimelineRow, type ReasoningItem, type SubagentItem, type WorkItem } from '../../shared/chat-timeline'
@@ -457,14 +458,23 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
         return (
           <div className="flex flex-col items-end gap-1.5 pb-3 pt-1" data-chat-item-id={row.item.id}>
             {row.item.tileEvents.map((event) => event.kind === 'autofix'
-              ? <AutofixCard key={event.id} event={event} {...(context.onOpenPr ? { onOpenPr: context.onOpenPr } : {})} />
+              ? <div key={event.id} className="self-stretch"><AutofixCard event={event} {...(context.onOpenPr ? { onOpenPr: context.onOpenPr } : {})} /></div>
               : <TileEventCard key={event.id} event={event} {...(context.onOpenTile ? { onOpenTile: context.onOpenTile } : {})} />)}
             <AsideFromHere item={row.item} />
           </div>
         )
       }
+      // Commando pushed this prompt, but its card is no longer on record.
+      if (parseTileEventIds(row.item.text).length) {
+        return (
+          <div className="flex flex-col items-end gap-1.5 pb-3 pt-1" data-chat-item-id={row.item.id}>
+            <div className="self-stretch"><CommandoPromptCard text={row.item.text} /></div>
+            <AsideFromHere item={row.item} />
+          </div>
+        )
+      }
       return (
-        <div className="flex flex-col items-end gap-1.5 pb-3 pt-1" data-chat-item-id={row.item.id}>
+        <div className="flex flex-col items-end gap-1.5 pb-3 pt-1" data-chat-item-id={row.item.id} data-user-message="">
           {row.item.steered || row.item.relayTo ? (
             <span className="flex max-w-[85%] items-center gap-1 text-2xs text-muted-foreground">
               {row.item.relayTo ? <MessageSquareShare className="size-3" aria-hidden="true" /> : <Rabbit className="size-3" aria-hidden="true" />}
@@ -535,6 +545,77 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
       )
   }
 }
+
+/** Space left above a message the arrows scroll to. */
+const JUMP_MARGIN = 12
+
+/**
+ * Where the arrows would scroll: to the user's message above the view, or the
+ * next one below it. `tops` are the messages' offsets in the scroller, in order.
+ */
+export function userMessageJumps(tops: readonly number[], scrollTop: number, maxScrollTop: number): { previous?: number; next?: number } {
+  const targets = tops.map((top) => Math.max(0, top - JUMP_MARGIN))
+  const previous = targets.filter((target) => target < scrollTop - 4).at(-1)
+  const next = scrollTop < maxScrollTop - 4 ? targets.find((target) => target > scrollTop + 4) : undefined
+  return { ...(previous !== undefined ? { previous } : {}), ...(next !== undefined ? { next: Math.min(next, maxScrollTop) } : {}) }
+}
+
+function userMessageTops(element: HTMLElement): number[] {
+  const origin = element.getBoundingClientRect().top - element.scrollTop
+  return [...element.querySelectorAll<HTMLElement>('[data-user-message]')].map((node) => node.getBoundingClientRect().top - origin)
+}
+
+/** Small arrows that step between the messages the user sent. */
+const UserMessageNav = memo(function UserMessageNav({ scroller, content }: { scroller: RefObject<HTMLDivElement | null>; content: unknown }) {
+  const [shown, setShown] = useState({ up: false, down: false })
+  const measure = useRef<() => void>(() => undefined)
+  measure.current = () => {
+    const element = scroller.current
+    if (!element || element.clientHeight === 0) return
+    const jumps = userMessageJumps(userMessageTops(element), element.scrollTop, element.scrollHeight - element.clientHeight)
+    const next = { up: jumps.previous !== undefined, down: jumps.next !== undefined }
+    setShown((current) => current.up === next.up && current.down === next.down ? current : next)
+  }
+  useEffect(() => {
+    const element = scroller.current
+    if (!element) return
+    let frame = 0
+    const onChange = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => { frame = 0; measure.current() })
+    }
+    element.addEventListener('scroll', onChange, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(onChange)
+    observer?.observe(element)
+    return () => {
+      element.removeEventListener('scroll', onChange)
+      observer?.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [scroller])
+  useLayoutEffect(() => measure.current(), [content])
+
+  const jump = (direction: 'previous' | 'next') => {
+    const element = scroller.current
+    if (!element) return
+    const top = userMessageJumps(userMessageTops(element), element.scrollTop, element.scrollHeight - element.clientHeight)[direction]
+    if (top === undefined) return
+    if (typeof element.scrollTo === 'function') element.scrollTo({ top, behavior: 'smooth' })
+    else element.scrollTop = top
+  }
+  if (!shown.up && !shown.down) return null
+  const button = 'flex size-6 items-center justify-center rounded-full border border-border bg-background/80 text-muted-foreground opacity-70 shadow-sm backdrop-blur-sm transition-opacity hover:text-foreground hover:opacity-100 disabled:invisible'
+  return (
+    <div className="absolute bottom-3 right-3 flex flex-col gap-1" data-testid="user-message-nav">
+      <button type="button" className={button} disabled={!shown.up} aria-label="Previous message you sent" title="Previous message you sent" onClick={() => jump('previous')}>
+        <ChevronUp className="size-3.5" aria-hidden="true" />
+      </button>
+      <button type="button" className={button} disabled={!shown.down} aria-label="Next message you sent" title="Next message you sent" onClick={() => jump('next')}>
+        <ChevronDown className="size-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  )
+})
 
 export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, header, footer, emptyText, onOpenSubagent, onSavePlan, onTask, controlsDisabled, userMessageCard, onOpenTile, onOpenPr, onResourceAction, onUiAnswer, queuedAnswers, refusedAnswers, askMarkers, onShowAsks, openBlockAsks, focusMessage, onFocusMessageHandled, onOpenReport, onAsideFromHere, asideMarkers, turnRecords, turnCardActions }: {
   /** This pane's finished-turn records; each gets a card after its turn. */
@@ -703,7 +784,7 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
                 return [
                   <div key={row.id} className="chat-message-row">
                     {row.kind === 'user' && row.item.id === userMessageCard?.itemId
-                      ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id}>{userMessageCard.content}<AsideFromHere item={row.item} /></div>
+                      ? <div className="flex flex-col items-end" data-chat-item-id={row.item.id} data-user-message="">{userMessageCard.content}<AsideFromHere item={row.item} /></div>
                       : <Row row={row} cwd={cwd} highlighted={row.kind === 'user' && row.item.id === highlightedItemId} />}
                   </div>,
                   ...(markersByRow.get(index) ?? []).map((marker) => <button key={`aside-marker:${marker.id}`} type="button" className={`chat-aside-marker${marker.status === 'closed' || marker.status === 'Opened as chat' ? ' is-closed' : ''}`} onClick={marker.onSelect}>↳ Aside: {marker.title} · {marker.status}</button>),
@@ -723,6 +804,7 @@ export function ChatTimeline({ provider = 'claude', items, cwd, working, scope, 
           {footer}
         </div>
       </div>
+      <UserMessageNav scroller={scroller} content={rows} />
       {scrolledUp ? (
         <Button variant="outline" size="sm" className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md" onClick={jumpToEnd}>
           <ArrowDown aria-hidden="true" />
