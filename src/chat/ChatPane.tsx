@@ -182,7 +182,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     } finally { setBusy(false); setPendingAction(undefined) }
   }
   const pending = (id: string) => busy && (pendingAction?.action === 'open' ? !beforeOpen.current.has(id) : pendingAction?.asideId === id)
-  const open = available ? (text: string, images?: ChatImageRef[]) => request({ action: 'open', text, ...(images?.length ? { images } : {}), mode: 'read-only', ...(selected === 'new' && anchor ? { at: anchor.id } : {}) }) : undefined
+  const open = available ? (text: string, images?: ChatImageRef[]) => request({ action: 'open', text, ...(images?.length ? { images } : {}), mode: 'inherit', ...(selected === 'new' && anchor ? { at: anchor.id } : {}) }) : undefined
   const showStrip = available && (Boolean(props.chat.asides?.some((entry) => !entry.ephemeral && entry.status !== 'discarded')) || Boolean(props.chat.asidesError) || Boolean(selected) || busy)
   const quickRecord = props.chat.asides?.find((entry) => entry.ephemeral && entry.status === 'open')
   // Only bridge a result that beats its record broadcast. A newer list is authoritative,

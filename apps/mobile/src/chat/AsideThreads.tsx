@@ -212,7 +212,7 @@ export function AsideThreads({ host, main, client, phase, renderThread }: {
       return true
     } finally { lock.current = false; setBusy(false) }
   }
-  const open = available ? (text: string, images: ChatImageRef[]) => request({ action: 'open', text, ...(images.length ? { images } : {}), mode: 'read-only' }) : undefined
+  const open = available ? (text: string, images: ChatImageRef[]) => request({ action: 'open', text, ...(images.length ? { images } : {}), mode: 'inherit' }) : undefined
   const startReport = () => {
     if (!record || !chat || !client || chat.session.status !== 'idle' || !chat.hostConnected) return
     // Register the report before sending: a synchronous demo broadcast is still part of this draft.
@@ -289,7 +289,7 @@ export function AsideThreads({ host, main, client, phase, renderThread }: {
       return <ThreadSlot key={thread.paneId} active={active}>{renderThread(thread, { active })}</ThreadSlot>
     })}
     {selected === 'new' ? <>
-      <Text style={[styles.note, { color: theme.cyan }]}>New aside · fresh context from Main’s latest finished turn · Read-only</Text>
+      <Text style={[styles.note, { color: theme.cyan }]}>New aside · fresh context from Main’s latest finished turn · Main’s permissions</Text>
       {renderThread(newChat, { active: true, newAside: true, composerDisabled: busy, onStartAside: open })}
     </> : selected && !chat ? <View style={styles.section}>
       <Text accessibilityRole="alert" style={{ color: theme.red }}>{record && !busy ? `This aside stopped: ${record.lastError || 'The aside session closed unexpectedly'}` : 'Loading aside…'}</Text>
