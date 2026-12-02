@@ -60,6 +60,8 @@ export function useDaemon(
   token: string,
   sessionAuthenticated: boolean,
   onMessage: (message: ServerMessage) => void,
+  /** The message types onMessage acts on; others are dropped before they can render the caller. */
+  handles?: ReadonlySet<ServerMessage['type']>,
 ) {
   const { activeHost, local, daemonFetch } = useHost()
   const [connection, setConnection] = useState<ConnectionState>(INITIAL_CONNECTION)
@@ -147,6 +149,7 @@ export function useDaemon(
           else if (message.type === 'guide_state_changed') publishGuideStateChanged(message)
           else {
             if (local && message.type === 'web_panes') publishCanvasSpotlights(message.spotlightRequests ?? {})
+            if (handles && !handles.has(message.type)) return
             const apply = () => {
               try {
                 receiveMessage(message)

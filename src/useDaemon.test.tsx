@@ -120,3 +120,32 @@ it('passes terminal output through without rendering the app', async () => {
   expect(received).toEqual(['pane_data', 'pane_reset'])
   expect(renders).toBe(before)
 })
+
+it('drops message types the caller does not handle before they render it', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  const received: string[] = []
+  let renders = 0
+  function Harness() {
+    renders++
+    useDaemon('owner', false, (message) => { received.push(message.type) }, new Set(['error']))
+    return null
+  }
+  render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  // The snapshot fetched on connect is delivered outside the socket.
+  await waitFor(() => expect(received).toContain('snapshot'))
+  await act(async () => {})
+  const before = renders
+  received.length = 0
+  await act(async () => {
+    sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'pane_activity', paneId: '%1' }) }))
+  })
+  expect(received).toEqual([])
+  expect(renders).toBe(before)
+  await act(async () => {
+    sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'error', code: 'x', message: 'x' }) }))
+  })
+  expect(received).toEqual(['error'])
+})
