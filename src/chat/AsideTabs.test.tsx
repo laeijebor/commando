@@ -80,6 +80,11 @@ describe('aside threads', () => {
     expect(screen.queryByRole('option', { name: /Quick answer, no tools/ })).toBeNull()
     fireEvent.keyDown(composer, { key: '/', metaKey: true, ctrlKey: true })
     expect(screen.queryByRole('region', { name: 'Quick aside' })).toBeNull()
+    // A typed /btw is refused, not sent to the cloud agent.
+    fireEvent.change(composer, { target: { value: '/btw What is jitter?' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(screen.getByRole('alert')).toHaveTextContent("Quick answers aren't available in Cursor cloud chats")
+    expect(composer).toHaveValue('/btw What is jitter?')
     expect(request).not.toHaveBeenCalled()
     expect(mainHandlers.onSend).not.toHaveBeenCalled()
   })
