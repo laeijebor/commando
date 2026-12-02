@@ -7,9 +7,11 @@ import type { AgentStatusKind, SessionBrief, SessionBriefUpdateKind } from '../s
 import type { SessionBriefPatch, SessionBriefStore } from './session-briefs.js'
 import { SessionReferenceLimitError, cleanConversationTitle, referenceFieldsValid, referenceKindIsValid, referenceValueIsUrl, referenceValueLimit } from './session-briefs.js'
 import { PaneScreenshotError, type PaneScreenshotRegistry } from './pane-screenshots.js'
-import { ASK_KEY, parseSessionAsk } from '../shared/session-asks.js'
+import { ASK_KEY, dismissedAskNote, parseSessionAsk } from '../shared/session-asks.js'
 
 const API_PATH = '/api/session-brief'
+/** The pane's open and dismissed asks; reading it tells the agent about new dismissals. */
+const ASKS_PATH = '/api/session-brief/asks'
 const MAX_REQUEST_BYTES = 16 * 1024
 const PANE_ID = /^%\d+$/
 const UPDATE_KINDS = new Set<SessionBriefUpdateKind>(['changed', 'decision', 'check', 'blocker', 'note', 'screenshots'])
@@ -209,7 +211,7 @@ export class SessionBriefApi {
   }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    if (url.pathname !== API_PATH) return false
+    if (url.pathname !== API_PATH && url.pathname !== ASKS_PATH) return false
     try {
       const candidate = bearerToken(request)
       if (
@@ -224,6 +226,18 @@ export class SessionBriefApi {
       const paneId = targetPaneId(request)
       const target = this.dependencies.paneTarget(paneId)
       if (!target) throw new HttpError(404, 'Tmux pane does not exist')
+      const now = this.dependencies.now?.() ?? Date.now()
+      if (url.pathname === ASKS_PATH) {
+        const notices = (await this.dependencies.store.reportDismissedAsks(paneId, now)).map(dismissedAskNote)
+        const brief = this.dependencies.store.get(paneId)
+        writeJson(response, 200, {
+          ok: true,
+          asks: (brief?.asks ?? []).map(({ key, question }) => ({ key, question })),
+          dismissed: (brief?.dismissedAsks ?? []).map(({ key, question, dismissedAt }) => ({ key, question, dismissedAt })),
+          notices,
+        })
+        return true
+      }
       const parsed = parseSessionBriefPatch(await readJson(request))
       const { screenshots: _screenshots, complete, ...patch } = parsed
       if (complete && !parsed.screenshots && Object.keys(patch).length === 0) {
@@ -240,11 +254,16 @@ export class SessionBriefApi {
         target.sessionName,
         paneId,
         { ...patch, ...(publishedScreenshots ? { publishedScreenshots } : {}) },
-        this.dependencies.now?.() ?? Date.now(),
+        now,
       )
       this.dependencies.onChange(brief)
       if (complete) this.dependencies.onComplete?.(paneId)
-      writeJson(response, 200, { ok: true, brief })
+      // The agent runs this command often, so it is where a provider without a prompt hook hears of dismissals.
+      const notices = (await this.dependencies.store.reportDismissedAsks(paneId, now)).map(dismissedAskNote)
+      if (patch.ask && !brief.asks?.some((ask) => ask.key === patch.ask!.key)) {
+        notices.push(`Not pinned: the user already dismissed "${patch.ask.question}" (key ${patch.ask.key}). Reword the question to ask again.`)
+      }
+      writeJson(response, 200, { ok: true, brief, ...(notices.length ? { notices } : {}) })
       return true
     } catch (error) {
       if (error instanceof HttpError || error instanceof PaneScreenshotError || error instanceof SessionReferenceLimitError) {
