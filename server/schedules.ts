@@ -25,6 +25,8 @@ const ARCHIVES_PER_TICK = 3
 const ARCHIVE_ATTEMPTS = 3
 /** A run's chat must be missing from this many passes in a row before the run is closed off. */
 const MISSING_PASSES = 2
+/** Activity in a finished run's chat is recorded at most this often. */
+const ACTIVITY_INTERVAL_MS = 60_000
 /** A reported run's `done` push is suppressed while it is live and for this long after it ends. */
 const QUIET_DONE_MS = 5 * 60_000
 
@@ -70,6 +72,11 @@ const sanitizeSessionSlug = (name: string): string =>
 
 export function scheduleSessionName(schedule: Pick<Schedule, 'name'>, run: Pick<ScheduleRun, 'number'>): string {
   return `${sanitizeSessionSlug(schedule.name)}-run-${run.number}`
+}
+
+/** A worktree run's branch; the run id keeps two schedules with the same name apart. */
+export function scheduleRunBranch(schedule: Pick<Schedule, 'name'>, run: Pick<ScheduleRun, 'number' | 'id'>): string {
+  return `cron-${scheduleSessionName(schedule, run)}-${run.id.replace(/^run-/u, '')}`
 }
 
 function formatWhen(at: number, trigger: ScheduleTrigger): string {
@@ -365,10 +372,18 @@ export class ScheduleService {
     const targetId = this.dependencies.paneTarget(paneId)
     // Status changes arrive for every pane; most are not runs.
     const tracked = (run: ScheduleRun) => targetId !== undefined && run.chat?.targetId === targetId && acceptsStatus(run, status)
-    if (!targetId || !this.dependencies.store.peekRuns()?.some(tracked)) return
+    // Someone working on in a finished run's chat keeps it from being archived under them.
+    const continued = (run: ScheduleRun) => targetId !== undefined && run.chat?.targetId === targetId && !isLiveRun(run) && !run.archivedAt
+      && (status === 'working' || status === 'needs_input') && this.now() - (run.activeAt ?? 0) >= ACTIVITY_INTERVAL_MS
+    const peeked = this.dependencies.store.peekRuns()
+    if (!targetId || !peeked?.some((run) => tracked(run) || continued(run))) return
     const { runs } = await this.dependencies.store.read()
     const run = runs.find(tracked)
-    if (!run) return
+    if (!run) {
+      const finished = runs.find(continued)
+      if (finished) await this.patchRun(finished.id, () => ({ activeAt: this.now() }))
+      return
+    }
     if (status === 'working') this.seenWorking.add(run.id)
     const next = this.statusFor(run, status)
     if (!next) return
@@ -458,8 +473,9 @@ export class ScheduleService {
     const { runs } = await this.dependencies.store.read()
     const latest = new Map<string, number>()
     for (const run of runs) if (run.chat && run.status !== 'skipped') latest.set(run.scheduleId, Math.max(latest.get(run.scheduleId) ?? 0, run.number))
+    const busy = (run: ScheduleRun) => { const status = this.dependencies.chat(run.chat!.targetId)?.status; return status === 'working' || status === 'needs_input' }
     const stale = runs.filter((run) => run.chat && !run.archivedAt && (run.status === 'done' || run.status === 'failed') &&
-      (run.endedAt ?? 0) < now - SCHEDULE_RETENTION_MS && latest.get(run.scheduleId) !== run.number).slice(0, ARCHIVES_PER_TICK)
+      Math.max(run.endedAt ?? 0, run.activeAt ?? 0) < now - SCHEDULE_RETENTION_MS && latest.get(run.scheduleId) !== run.number && !busy(run)).slice(0, ARCHIVES_PER_TICK)
     for (const run of stale) {
       try {
         // A chat that is gone, or whose session now holds other work, is left alone but no longer retried.

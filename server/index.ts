@@ -93,7 +93,7 @@ import { handleLinearApi } from './linear-api.js'
 import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
 import { ScheduleStore } from './schedule-store.js'
-import { ScheduleService, scheduleSessionName } from './schedules.js'
+import { ScheduleService, scheduleRunBranch, scheduleSessionName } from './schedules.js'
 import { SchedulesApi } from './schedules-api.js'
 import { handlePrsApi } from './prs-api.js'
 import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
@@ -2448,8 +2448,7 @@ async function main(): Promise<void> {
         const repo = await gitWorktrees.probe(cwd)
         if (!repo.isRepo || !repo.mainRoot) throw new Error(`${cwd} is not inside a git repository`)
         start = repo.mainRoot
-        const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/gu, '')
-        worktree = { branch: `cron-${sessionName}-${stamp}`, prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
+        worktree = { branch: scheduleRunBranch(schedule, run), prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
       }
       await refreshSnapshotFresh()
       const names = new Set(snapshot.sessions.map((session) => session.name))
