@@ -25,8 +25,8 @@ const ask: SessionAsk = { key: 'pick', question: 'Which design for fix #1?', opt
 const brief = (index: number, fields: Partial<SessionBrief> = {}): SessionBrief => ({
   paneId: `%${index}`, targetId: `target-${index}`, sessionId: `$${index}`, sessionName: `s${index}`, state: 'done', headline: '', headlineSource: 'hook', updates: [], updatedAt: NOW, ...fields,
 })
-const status = (index: number, kind: AgentStatus['status']): AgentStatus => ({
-  paneId: `%${index}`, provider: 'claude', status: kind, summary: 'Running the e2e suite', source: 'hook', confidence: 'high', reason: 'hook', updatedAt: NOW,
+const status = (index: number, kind: AgentStatus['status'], fields: Partial<AgentStatus> = {}): AgentStatus => ({
+  paneId: `%${index}`, provider: 'claude', status: kind, summary: 'Running the e2e suite', source: 'hook', confidence: 'high', reason: 'hook', updatedAt: NOW, ...fields,
 })
 
 // 1 asks, 2 needs you, 3 works, 4–11 finished.
@@ -42,12 +42,12 @@ const records = turnRecordsByTarget([
   turn(4, 'yesterday', MIDNIGHT - 60_000),
 ])
 const briefs = { '%1': brief(1, { asks: [ask] }) }
-const statuses = { '%3': status(3, 'working') }
+const statuses = { '%2': status(2, 'done', { settledAt: at(13, 54) }), '%3': status(3, 'working') }
 const digest = (since = MIDNIGHT) => buildTodayDigest({ records, briefs, statuses, panes, sessions, since })
 
 function Digest(props: Partial<ComponentProps<typeof TodayDigest>>) {
   return <TodayDigest digest={digest()} mode="today" onModeChange={() => undefined} now={NOW} briefs={briefs} statuses={statuses} prLists={{}} local
-    answerBlocked={() => null} onAnswer={() => true} onOpenPane={() => undefined} onOpenPr={() => undefined} onOpenScreenshot={() => undefined} {...props} />
+    answerBlocked={() => null} onAnswer={() => 'request-1'} sendErrors={{}} onOpenPane={() => undefined} onOpenPr={() => undefined} onOpenScreenshot={() => undefined} {...props} />
 }
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
@@ -58,6 +58,8 @@ describe('TodayDigest', () => {
     const strip = screen.getByRole('group', { name: 'Filter the digest' })
     expect(within(strip).getByRole('button', { name: /turns today/ })).toHaveTextContent('17')
     expect(within(strip).getByRole('button', { name: /PRs opened/ })).toHaveTextContent('1')
+    expect(within(strip).getByRole('button', { name: /PRs now merged/ })).toHaveAttribute('title', expect.stringContaining('opened or pushed to'))
+    expect(screen.getByText(/closed panes aren’t included/)).toBeVisible()
     expect(within(strip).getByRole('button', { name: /need you/ })).toHaveTextContent('2')
     expect(within(strip).getByRole('button', { name: /questions open/ })).toHaveTextContent('◆ 1')
     const needs = screen.getByRole('region', { name: 'Needs you' })
@@ -98,7 +100,7 @@ describe('TodayDigest', () => {
 
   it('answers an open question from the digest and shows it sent until the ask closes', () => {
     vi.useFakeTimers({ now: NOW })
-    const onAnswer = vi.fn(() => true)
+    const onAnswer = vi.fn(() => 'request-1')
     render(<Digest onAnswer={onAnswer} />)
     const questions = screen.getByRole('group', { name: 'Questions from DO Cost analysis' })
     expect(questions).toHaveTextContent('◆Waiting on youWhich design for fix #1?asked 16m')
@@ -111,8 +113,20 @@ describe('TodayDigest', () => {
     expect(within(questions).getByRole('button', { name: 'Ring first' })).toBeEnabled()
   })
 
+  it('gives the options back with the reason when the daemon refuses the answer', () => {
+    const { rerender } = render(<Digest />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ring first' }))
+    expect(screen.getByText('Sent “Ring first”')).toBeVisible()
+    // Another request's refusal is not this answer's.
+    rerender(<Digest sendErrors={{ '%1': { message: 'Busy', refused: [{ requestId: 'other' }] } }} />)
+    expect(screen.getByText('Sent “Ring first”')).toBeVisible()
+    rerender(<Digest sendErrors={{ '%1': { message: 'No agent host is connected for this pane', refused: [{ requestId: 'request-1' }] } }} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Not sent: No agent host is connected for this pane')
+    expect(screen.getByRole('button', { name: 'Ring first' })).toBeEnabled()
+  })
+
   it('keeps the options when the answer could not be sent, and disables them where answers can’t go', () => {
-    const { rerender } = render(<Digest onAnswer={() => false} />)
+    const { rerender } = render(<Digest onAnswer={() => null} />)
     fireEvent.click(screen.getByRole('button', { name: 'Ring first' }))
     expect(screen.queryByText(/Sent/)).toBeNull()
     rerender(<Digest answerBlocked={() => 'Answer in its pane'} />)

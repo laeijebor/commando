@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { AgentStatus, PaneScreenshotFolder, SessionAsk, SessionBrief } from '../shared/protocol'
 import type { PanePrList } from '../shared/pr-types'
-import type { TurnRecordPr } from '../shared/turn-recap'
+import { TURN_RECORDS_PER_TARGET, type TurnRecordPr } from '../shared/turn-recap'
+import type { ChatSendError } from './chat/ChatComposer'
 import type { OpenPaneScreenshot } from './PaneScreenshots'
 import { plural, TurnChips } from './TurnChips'
 import { recapLastTouch, TurnRow, type RecapChipContext } from './TurnRecap'
@@ -31,8 +32,10 @@ export type TodayDigestProps = {
   local: boolean
   /** Why a pane can't take an answer from here, or null when it can. */
   answerBlocked: (paneId: string) => string | null
-  /** Sends the answer to the pane; false when it could not be sent. */
-  onAnswer: (paneId: string, ask: SessionAsk, answer: string) => boolean
+  /** Sends the answer to the pane: its request id, or null when it could not be sent. */
+  onAnswer: (paneId: string, ask: SessionAsk, answer: string) => string | null
+  /** Sends the daemon refused, by pane, so a refused answer gives its options back. */
+  sendErrors: Readonly<Record<string, ChatSendError>>
   onOpenPane: (paneId: string) => void
   onOpenPr: (paneId: string, repo: string, number: number) => void
   onOpenScreenshot: (paneId: string, ...args: Parameters<OpenPaneScreenshot>) => void
@@ -59,17 +62,23 @@ function SessionMeta({ session, now, mode }: { session: DigestSession; now: numb
   return <span className="today-s-meta"><b>{lead}</b> · {turns}</span>
 }
 
-function AskBlock({ session, now, blocked, sent, onAnswer }: {
+type SentAnswer = { answer: string; requestId: string }
+
+function AskBlock({ session, now, blocked, sent, sendError, onAnswer }: {
   session: DigestSession
   now: number
   blocked: string | null
-  sent: ReadonlyMap<string, string>
+  sent: ReadonlyMap<string, SentAnswer>
+  sendError?: ChatSendError
   onAnswer: (ask: SessionAsk, answer: string) => void
 }) {
   return (
     <div className="today-asks" role="group" aria-label={`Questions from ${session.name}`}>
       {session.asks.map((ask) => {
-        const answered = sent.get(`${session.paneId}:${ask.key}`)
+        const entry = sent.get(`${session.paneId}:${ask.key}`)
+        // A refused send leaves the ask open: its options come back with the reason.
+        const refused = entry && sendError?.refused.some((request) => request.requestId === entry.requestId) ? sendError.message : undefined
+        const answered = refused ? undefined : entry?.answer
         return (
           <div className="today-ask" key={ask.key}>
             <div className="today-ask-q">
@@ -92,6 +101,7 @@ function AskBlock({ session, now, blocked, sent, onAnswer }: {
                 ))}
               </div>
             ) : null}
+            {refused ? <p className="today-ask-error" role="alert">Not sent: {refused}</p> : null}
             {blocked && answered === undefined ? <p className="today-ask-hint">{blocked}</p> : null}
           </div>
         )
@@ -114,7 +124,8 @@ function SessionTurns({ session, status, brief, prList, local, mode, since, onOp
   const [expanded, setExpanded] = useState(false)
   const turns = useMemo(() => buildRecap({
     records: session.turns, updates: [], state: status?.status ?? 'unknown', headline: session.outcome,
-    openAsks: new Set(session.asks.map((ask) => ask.key)), ended: session.ended,
+    // Only the current conversation's newest turn can still be waiting on you.
+    openAsks: new Set(session.asks.map((ask) => ask.key)), ended: session.group !== 'needs' || session.turns[0] !== session.latest,
   }).flatMap((item) => item.kind === 'turn' ? [item.turn] : []), [session, status?.status])
   const folders: readonly PaneScreenshotFolder[] = local ? brief?.screenshots ?? [] : []
   const context: RecapChipContext = { prList, lastTouch: recapLastTouch(session.turns), folders, onOpenPr, onOpenScreenshot }
@@ -137,7 +148,7 @@ function SessionCard({ session, open, onToggle, props, sent, onAnswer }: {
   open: boolean
   onToggle: () => void
   props: TodayDigestProps
-  sent: ReadonlyMap<string, string>
+  sent: ReadonlyMap<string, SentAnswer>
   onAnswer: (ask: SessionAsk, answer: string) => void
 }) {
   const where = [session.repo, session.provider, session.paneId].filter(Boolean).join(' · ')
@@ -160,7 +171,7 @@ function SessionCard({ session, open, onToggle, props, sent, onAnswer }: {
       </div>
       <div className="today-s-body">
         {session.outcome ? <p className="today-s-outcome">{session.outcome}{showTime ? <time>{recapTime(session.outcomeAt!)}</time> : null}</p> : null}
-        {session.asks.length ? <AskBlock session={session} now={props.now} blocked={props.answerBlocked(session.paneId)} sent={sent} onAnswer={onAnswer} /> : null}
+        {session.asks.length ? <AskBlock session={session} now={props.now} blocked={props.answerBlocked(session.paneId)} sent={sent} sendError={props.sendErrors[session.paneId]} onAnswer={onAnswer} /> : null}
         <TurnChips record={session.chips} merged={merged} onOpenPr={openPr} groupPrsOver={GROUP_PRS_OVER} onOpenPrs={open ? undefined : onToggle} />
         {open ? (
           <SessionTurns session={session} status={props.statuses[session.paneId]} brief={props.briefs[session.paneId]} prList={props.prLists[session.paneId]}
@@ -173,7 +184,7 @@ function SessionCard({ session, open, onToggle, props, sent, onAnswer }: {
 }
 
 /** `className` colours the stat only while its count is above zero. */
-type Stat = { label: string; count: number; prefix?: string; filter: DigestFilter | null; className?: string }
+type Stat = { label: string; count: number; prefix?: string; filter: DigestFilter | null; className?: string; title?: string }
 
 /**
  * The Today page: a strip counting the window, then every session grouped Needs you → Active →
@@ -186,17 +197,23 @@ export function TodayDigest(props: TodayDigestProps) {
   const [filter, setFilter] = useState<DigestFilter | null>(null)
   const [showAllDone, setShowAllDone] = useState(false)
   // Answers on their way, by `paneId:askKey`; the ask stays, marked sent, until the daemon closes it.
-  const [sent, setSent] = useState<ReadonlyMap<string, string>>(new Map())
+  const [sent, setSent] = useState<ReadonlyMap<string, SentAnswer>>(new Map())
   const timers = useRef(new Set<number>())
   useEffect(() => () => { for (const timer of timers.current) window.clearTimeout(timer) }, [])
   const answer = (session: DigestSession, ask: SessionAsk, option: string) => {
-    if (!props.onAnswer(session.paneId, ask, option)) return
+    const requestId = props.onAnswer(session.paneId, ask, option)
+    if (!requestId) return
     const key = `${session.paneId}:${ask.key}`
-    setSent((current) => new Map([...current, [key, option]]))
+    setSent((current) => new Map([...current, [key, { answer: option, requestId }]]))
     // A send that never closed its ask gives the options back, so it can be tried again.
     const timer = window.setTimeout(() => {
       timers.current.delete(timer)
-      setSent((current) => { const next = new Map(current); next.delete(key); return next })
+      setSent((current) => {
+        if (current.get(key)?.requestId !== requestId) return current
+        const next = new Map(current)
+        next.delete(key)
+        return next
+      })
     }, SENT_RETRY_MS)
     timers.current.add(timer)
   }
@@ -210,7 +227,7 @@ export function TodayDigest(props: TodayDigestProps) {
     { label: mode === 'today' ? 'turns today' : 'new turns', count: counts.turns, filter: null },
     { label: 'sessions', count: counts.sessions, filter: null },
     { label: 'PRs opened', count: counts.prsOpened, filter: 'prs_opened' },
-    { label: 'PRs merged', count: counts.prsMerged, filter: 'prs_merged', className: 'is-merged' },
+    { label: 'PRs now merged', count: counts.prsMerged, filter: 'prs_merged', className: 'is-merged', title: 'PRs these turns opened or pushed to that are merged now' },
     { label: 'need you', count: counts.needYou, filter: 'needs', className: 'is-attention' },
     { label: 'questions open', count: counts.questions, prefix: '◆ ', filter: 'asks', className: 'is-ask' },
   ]
@@ -236,7 +253,7 @@ export function TodayDigest(props: TodayDigestProps) {
               return (
                 <button key={stat.label} type="button" className={`today-stat ${stat.count ? stat.className ?? '' : ''}`.trim()}
                   aria-pressed={stat.filter ? pressed : undefined}
-                  title={stat.filter ? (pressed ? 'Show every session' : `Only sessions with ${stat.label}`) : 'Show every session'}
+                  title={[stat.title, stat.filter ? (pressed ? 'Show every session' : `Only sessions with ${stat.label}`) : 'Show every session'].filter(Boolean).join('. ')}
                   onClick={() => setFilter(stat.filter === null || pressed ? null : stat.filter)}>
                   <strong>{stat.prefix}{stat.count.toLocaleString('en-US')}</strong><span>{stat.label}</span>
                 </button>
@@ -269,6 +286,7 @@ export function TodayDigest(props: TodayDigestProps) {
               </section>
             )
           })}
+          <p className="today-footnote">Open panes only: closed panes aren’t included, and each pane keeps its last {TURN_RECORDS_PER_TARGET} turns.</p>
         </div>
       </div>
     </section>
