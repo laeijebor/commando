@@ -111,14 +111,22 @@ async function main() {
   const tokenPath = process.env.COMMANDO_AGENT_HOOK_TOKEN_PATH ?? `${homedir()}/.commando/agent-hook-token`
   let token
   try { token = readFileSync(tokenPath, 'utf8').trim() } catch { console.error(`commando-cron: agent hook token not readable at ${tokenPath}; run npm run hooks:install first`); return 1 }
-  const response = await fetch(`http://127.0.0.1:${port}/api/schedules/agent${request.path}`, {
-    method: request.method,
-    headers: { Authorization: `Bearer ${token}`, 'X-Commando-Pane': pane, 'Content-Type': 'application/json' },
-    ...(request.body ? { body: JSON.stringify(request.body) } : {}),
-    signal: AbortSignal.timeout(60_000),
-  })
+  let response
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/api/schedules/agent${request.path}`, {
+      method: request.method,
+      headers: { Authorization: `Bearer ${token}`, 'X-Commando-Pane': pane, 'Content-Type': 'application/json' },
+      ...(request.body ? { body: JSON.stringify(request.body) } : {}),
+      signal: AbortSignal.timeout(60_000),
+    })
+  } catch (error) {
+    console.error(`commando-cron: Commando is not reachable on 127.0.0.1:${port} (${error?.cause?.code ?? error?.name ?? 'network error'}). Is it running? Retry once it is.`)
+    return 1
+  }
   const result = await response.json().catch(() => ({ ok: false, error: `Commando returned ${response.status}` }))
   if (!response.ok || result.ok === false) { console.error(`commando-cron: ${result.error ?? response.status}`); return 1 }
+  // A run that could not open its chat is a failure, though the request itself succeeded.
+  if (result.run?.status === 'failed') { console.error(`commando-cron: run #${result.run.number} failed: ${result.run.detail ?? 'unknown error'}`); return 1 }
   console.log(request.method === 'GET' && !request.json ? formatList(result) : JSON.stringify(result, null, 2))
   return 0
 }
