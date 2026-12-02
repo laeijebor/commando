@@ -1,7 +1,7 @@
 import { publishBoardRefresh } from './boardsApi'
 import { useHost } from './HostContext'
 import { daemonWebSocketUrl } from './hostPaths'
-import { startTransition, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
 import { publishCanvasSpotlights, publishCanvasChange, publishGuideStateChanged, publishCanvasThreadsChanged, publishCanvasPendingChanged, publishCanvasRefresh } from './webPanesApi'
 import type { ClientMessage, CommandoSnapshot, ServerMessage } from '../shared/protocol'
@@ -22,6 +22,12 @@ export type ConnectionState = {
   /** Which credential failed: this Mac's owner login, or the saved host token. */
   authSource?: 'local' | 'host'
 }
+
+/** React renders a transition held back by input this long without yielding; longer means nothing will let it through. */
+export const TRANSITION_STARVED_MS = 5_000
+
+/** Terminal bytes go straight to the terminal sinks and never set React state, so they must not render the app. */
+const SINK_ONLY_MESSAGES: ReadonlySet<ServerMessage['type']> = new Set(['pane_data', 'pane_reset'])
 
 const INITIAL_CONNECTION: ConnectionState = {
   phase: 'signed-out',
@@ -54,11 +60,24 @@ export function useDaemon(
   token: string,
   sessionAuthenticated: boolean,
   onMessage: (message: ServerMessage) => void,
+  /** The message types onMessage acts on; others are dropped before they can render the caller. */
+  handles?: ReadonlySet<ServerMessage['type']>,
 ) {
   const { activeHost, local, daemonFetch } = useHost()
   const [connection, setConnection] = useState<ConnectionState>(INITIAL_CONNECTION)
   const socketRef = useRef<WebSocket | null>(null)
   const receiveMessage = useEffectEvent(onMessage)
+  // Daemon updates are applied as transitions, which wait for every normal-priority render. A
+  // component that renders without end (an effect that sets state on every commit) holds them
+  // all back while it runs: answered asks, chat and briefs would stay as they were. So count
+  // what has committed, and once none has for a while, apply messages directly until it catches up.
+  const [committedTransition, setCommittedTransition] = useState(0)
+  const transitions = useRef({ sent: 0, waitingSince: 0, warned: false })
+  useLayoutEffect(() => {
+    const current = transitions.current
+    current.waitingSince = committedTransition === current.sent ? 0 : Date.now()
+    if (!current.waitingSince) current.warned = false
+  }, [committedTransition])
 
   useEffect(() => {
     if (!token && !sessionAuthenticated) {
@@ -130,16 +149,33 @@ export function useDaemon(
           else if (message.type === 'guide_state_changed') publishGuideStateChanged(message)
           else {
             if (local && message.type === 'web_panes') publishCanvasSpotlights(message.spotlightRequests ?? {})
-            // Daemon updates re-render most of the app. As a transition that render yields to
-            // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
-            // startTransition swallows errors from its callback, so catch them inside it.
-            startTransition(() => {
+            if (handles && !handles.has(message.type)) return
+            const apply = () => {
               try {
                 receiveMessage(message)
               } catch {
                 ignoreMalformed()
               }
-            })
+            }
+            const pending = transitions.current
+            if (SINK_ONLY_MESSAGES.has(message.type)) {
+              apply()
+            } else if (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS) {
+              // Something is rendering without end; say so once, so the loop can be found.
+              if (!pending.warned) console.warn(`Commando: daemon updates were held back for ${TRANSITION_STARVED_MS / 1000}s, probably by a component that keeps re-rendering. Applying them directly until it settles.`)
+              pending.warned = true
+              apply()
+            } else {
+              // Daemon updates re-render most of the app. As a transition that render yields to
+              // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
+              // startTransition swallows errors from its callback, so catch them inside it.
+              pending.waitingSince ||= Date.now()
+              const sent = ++pending.sent
+              startTransition(() => {
+                setCommittedTransition(sent)
+                apply()
+              })
+            }
           }
         } catch {
           ignoreMalformed()
