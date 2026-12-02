@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { watch, type FSWatcher } from 'node:fs'
+import { closeSync, openSync, watch, type FSWatcher } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -13,6 +13,8 @@ const WATCH_DEBOUNCE_MS = 500
 const STAGE_POLL_MS = 2_000
 const MAX_COMMITS = 10
 const LOG_TAIL_LINES = 20
+// tee in desktop-release.sh may still be writing when bash exits.
+const LOG_SETTLE_MS = 300
 
 /** What `vite build` writes to `dist/build.json` (see vite.config.ts). */
 export type BuildInfo = { commit: string; appCommit?: string; builtAt?: string }
@@ -25,12 +27,12 @@ export type ReleaseUpdatesOptions = {
   repo: string
   /** `scripts/desktop-release.sh`; the update runs its `rebuild`. */
   releaseScript: string
-  /** Where `rebuild` writes its log. */
-  rebuildLog: string
+  /** Gets everything the update's `rebuild` prints, including errors before it takes its lock. */
+  updateLog: string
   branch?: string
   changed: (status: ReleaseStatus) => void
   git?: Git
-  runUpdate?: (script: string, repo: string) => UpdateProcess
+  runUpdate?: (script: string, repo: string, log: string) => UpdateProcess
   now?: () => number
 }
 
@@ -40,23 +42,28 @@ export type UpdateProcess = { once(event: 'exit', listener: (code: number | null
 /**
  * The environment `desktop-release.sh daemon` exports turns this on. Nothing
  * else does, so `npm run dev`, `desktop:dev` and test daemons never offer
- * updates.
+ * updates. The variables are removed from `env` once read: a tmux server this
+ * daemon starts would otherwise pass them to every pane, and a test daemon
+ * started there could run the real rebuild.
  */
 export async function releaseUpdatesFromEnv(
   env: NodeJS.ProcessEnv,
   staticRoot: string,
   changed: (status: ReleaseStatus) => void,
 ): Promise<ReleaseUpdates | undefined> {
-  const releaseScript = env.COMMANDO_RELEASE_SCRIPT
+  const { COMMANDO_RELEASE_SCRIPT: releaseScript, COMMANDO_RELEASE_REPO: repoOverride, COMMANDO_RELEASE_LOG_DIR: logDir } = env
+  delete env.COMMANDO_RELEASE_SCRIPT
+  delete env.COMMANDO_RELEASE_REPO
+  delete env.COMMANDO_RELEASE_LOG_DIR
   if (env.NODE_ENV !== 'production' || !releaseScript || !isAbsolute(releaseScript)) return undefined
   const build = await readBuildInfo(join(staticRoot, 'build.json'))
   if (!build) {
     console.warn('[release] dist/build.json is missing or invalid; update checks are off until the next rebuild')
     return undefined
   }
-  const repo = env.COMMANDO_RELEASE_REPO || resolve(dirname(releaseScript), '..')
-  const rebuildLog = env.COMMANDO_RELEASE_REBUILD_LOG || join(env.HOME ?? '', '.commando', 'logs', 'rebuild.log')
-  return new ReleaseUpdates({ build, repo, releaseScript, rebuildLog, changed })
+  const repo = repoOverride || resolve(dirname(releaseScript), '..')
+  const updateLog = join(logDir || join(env.HOME ?? '', '.commando', 'logs'), 'release-update.log')
+  return new ReleaseUpdates({ build, repo, releaseScript, updateLog, changed })
 }
 
 export async function readBuildInfo(path: string): Promise<BuildInfo | undefined> {
@@ -194,7 +201,7 @@ export class ReleaseUpdates {
     if (this.update?.state === 'running') return { ok: false, status: 409, error: 'An update is already running' }
     let child: UpdateProcess
     try {
-      child = (this.options.runUpdate ?? spawnRebuild)(this.options.releaseScript, this.options.repo)
+      child = (this.options.runUpdate ?? spawnRebuild)(this.options.releaseScript, this.options.repo, this.options.updateLog)
     } catch (error) {
       return { ok: false, status: 500, error: error instanceof Error ? error.message : 'Could not start the update' }
     }
@@ -226,19 +233,20 @@ export class ReleaseUpdates {
       await this.check()
       return
     }
+    await new Promise((resolve) => setTimeout(resolve, LOG_SETTLE_MS))
     const lines = await this.logLines()
     this.update = {
       state: 'failed',
       finishedAt: this.now(),
       logTail: lines.slice(-LOG_TAIL_LINES).join('\n') || `The rebuild exited with ${code === null ? 'a signal' : `code ${code}`}`,
-      logPath: this.options.rebuildLog,
+      logPath: this.options.updateLog,
     }
     this.options.changed(this.status())
   }
 
   private async logLines(): Promise<string[]> {
     try {
-      return (await readFile(this.options.rebuildLog, 'utf8')).split('\n').filter((line) => line.trim())
+      return (await readFile(this.options.updateLog, 'utf8')).split('\n').filter((line) => line.trim())
     } catch {
       return []
     }
@@ -256,8 +264,18 @@ export class ReleaseUpdates {
   }
 }
 
-function spawnRebuild(script: string, repo: string): UpdateProcess {
-  const child = spawn('/bin/bash', [script, 'rebuild'], { cwd: repo, detached: true, stdio: 'ignore' })
+/**
+ * The output goes to a file rather than a pipe: the rebuild outlives this
+ * daemon, and writing to a closed pipe would kill it.
+ */
+function spawnRebuild(script: string, repo: string, log: string): UpdateProcess {
+  const fd = openSync(log, 'w', 0o600)
+  let child
+  try {
+    child = spawn('/bin/bash', [script, 'rebuild'], { cwd: repo, detached: true, stdio: ['ignore', fd, fd] })
+  } finally {
+    closeSync(fd)
+  }
   child.unref()
   // A spawn that fails emits error and no exit; report it as a failed update.
   child.once('error', (error) => {
