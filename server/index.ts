@@ -726,9 +726,11 @@ async function main(): Promise<void> {
       const provider = owns ? agentHosts.providerFor(pane.id) : status?.provider
       if (!provider || provider === 'unknown') return
       if (!owns && processStatusForPane(pane).provider !== provider) return
-      return { paneId: pane.id, provider, working: owns ? chatSessionFor(pane.id)?.status !== 'idle' : status?.status !== 'done' }
+      const sessionId = owns ? chatSessionFor(pane.id)?.sessionId : status?.agentSessionId
+      if (!sessionId) return
+      return { paneId: pane.id, provider, sessionId, working: owns ? chatSessionFor(pane.id)?.status !== 'idle' : status?.status !== 'done' }
     },
-    deliver: (paneId, text, requestId) => canvasPush?.deliverPrompt(paneId, text, requestId) ?? Promise.resolve(false),
+    deliver: (paneId, text, requestId, canSend) => canvasPush?.deliverPrompt(paneId, text, requestId, canSend) ?? Promise.resolve(false),
     onError: boardOptions.onError,
   })
   const boards = new BoardStore(boardOptions)
@@ -2337,13 +2339,15 @@ async function main(): Promise<void> {
     onMarkerIssued: (targetId) => prAutofix.noteMarkerRequest(targetId),
   })
   const canvasThreads = new CanvasThreadsStore(defaultCanvasThreadsPath(port), (webPaneId) => broadcast({ type: 'canvas_threads_changed', webPaneId }))
-  const sendAgentTerminal = async (paneId: string, text: string): Promise<void> => {
+  const sendAgentTerminal = async (paneId: string, text: string, canSend?: () => boolean): Promise<void> => {
     const pane = paneForId(paneId)
     const status = agentStatuses.get(paneId)
     if (!pane || pane.dead || agentHosts.owns(paneId) || !status || !(status.status === 'done' || (status.status === 'failed' && status.source === 'hook')) || status.provider === 'unknown' || processStatusForPane(pane).provider !== status.provider) throw new Error('Agent is unavailable')
+    if (canSend && !canSend()) throw new Error('Prompt delivery was cancelled')
     // Bracketed paste keeps the multi-line prompt as one input instead of typed newlines.
     await tmux.pasteText(paneId, text)
     await new Promise((resolve) => setTimeout(resolve, 150))
+    if (canSend && !canSend()) throw new Error('Prompt delivery was cancelled')
     await tmux.sendKey(pane.sessionId, paneId, 'Enter')
   }
   // One paste at a time per agent pane, whichever tab is pushing.

@@ -14,6 +14,59 @@ function fixture(chat = false, initial: AgentStatus['status'] = 'done') {
   return { push, sendChat, sendTerminal, pane, owns, status: (next: Partial<AgentStatus>) => { status = { ...status, ...next } } }
 }
 describe('CanvasPush (injected senders only)', () => {
+  it.each([false, true])('keeps canvas feedback owed during a Tidy paste and retries when available (busy=%s)', async (busy) => {
+    const f = fixture(); let finish!: () => void
+    f.sendTerminal.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const tidy = f.push.deliverPrompt('%1', 'Tidy', 'tidy-id')
+    await f.push.deliver(id, [note('one')]); await f.push.deliver(id, [note('two')])
+    expect(f.sendTerminal).toHaveBeenCalledTimes(1)
+    if (busy) f.status({ status: 'working' })
+    finish(); await tidy
+    if (busy) {
+      expect(f.sendTerminal).toHaveBeenCalledTimes(1)
+      f.status({ status: 'done' }); await f.push.statusChanged('%1')
+    }
+    expect(f.sendTerminal).toHaveBeenCalledTimes(2)
+    expect(f.sendTerminal.mock.calls[1][1]).toBe(canvasPushPrompt('Board', id, [note('one'), note('two')]))
+    await f.push.statusChanged('%1'); await f.push.deliver(id, [note('one'), note('two')])
+    expect(f.sendTerminal).toHaveBeenCalledTimes(2)
+  })
+  it.each(['canvas', 'redline'] as const)('drains %s feedback that arrives while Tidy holds the chat sending lock', async (kind) => {
+    let push!: CanvasPush
+    const feedback = kind === 'canvas' ? note() : { ...note(), canvas: undefined }
+    const sendChat = vi.fn((_pane: string, _text: string, requestId: string) => {
+      if (requestId === 'tidy-id') void push.deliver(id, [feedback])
+      return true
+    })
+    push = new CanvasPush({ pane: () => ({ id, anchorPaneId: '%1', ...(kind === 'canvas' ? { content: { kind: 'canvas' } } : {}) }) as WebPane,
+      title: () => 'Board', owns: () => true, sendChat, sendTerminal: vi.fn(), status: () => undefined, chatIdle: () => true })
+    expect(await push.deliverPrompt('%1', 'Tidy', 'tidy-id')).toBe(true)
+    expect(sendChat).toHaveBeenCalledTimes(2)
+    expect(sendChat.mock.calls[1][1]).toBe(kind === 'canvas' ? canvasPushPrompt('Board', id, [feedback]) : redlinePushPrompt('Board', id, 1))
+    await push.statusChanged('%1'); await push.deliver(id, [feedback]); expect(sendChat).toHaveBeenCalledTimes(2)
+  })
+  it('checks cancellation again immediately before chat submission', async () => {
+    let cancelled = false
+    const sendChat = vi.fn(() => true)
+    const push = new CanvasPush({ pane: () => undefined, title: () => '', owns: () => true, status: () => undefined,
+      chatIdle: () => { cancelled = true; return true }, sendChat, sendTerminal: vi.fn() })
+    expect(await push.deliverPrompt('%1', 'Tidy', 'tidy-id', () => !cancelled)).toBe(false)
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+  it('passes the cancellation guard through terminal delivery to prevent a delayed submit', async () => {
+    let cancelled = false, release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve }), submitted = vi.fn()
+    const sendTerminal = vi.fn(async (_pane: string, _text: string, canSend?: () => boolean) => {
+      await gate
+      if (!canSend?.()) throw new Error('Cancelled before submit')
+      submitted()
+    })
+    const push = new CanvasPush({ pane: () => undefined, title: () => '', owns: () => false, status: () => ({ provider: 'codex', status: 'done' }) as AgentStatus,
+      sendChat: vi.fn(), sendTerminal })
+    const delivery = push.deliverPrompt('%1', 'Tidy', 'tidy-id', () => !cancelled)
+    cancelled = true; release()
+    expect(await delivery).toBe(false); expect(submitted).not.toHaveBeenCalled()
+  })
   it('queues through hub.send even while a chat turn is working, and never duplicates a delivery', async () => {
     const f = fixture(true, 'working')
     await f.push.deliver(id, [note()]); await f.push.deliver(id, [note()]); await f.push.statusChanged('%1')
