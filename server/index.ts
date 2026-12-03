@@ -24,6 +24,7 @@ import { CanvasSnapshotsStore, defaultCanvasSnapshotsPath } from './canvas-snaps
 import { CanvasSpotlightStore } from './canvas-spotlight.js'
 import { CanvasThreadsStore, defaultCanvasThreadsPath } from './canvas-threads.js'
 import { CanvasWatch } from './canvas-watch.js'
+import { FolderBackups } from './durable-decks.js'
 import { Commander } from './commander.js'
 import { DiffFiltersStore } from './diff-filters.js'
 import { releaseUpdatesFromEnv } from './release-updates.js'
@@ -2834,7 +2835,10 @@ async function main(): Promise<void> {
   })
   const canvasSnapshots = new CanvasSnapshotsStore(redlineArtifacts, defaultCanvasSnapshotsPath(port))
   canvasSnapshots.prune()
+  const deckBackups = new FolderBackups(redlineArtifacts)
+  void deckBackups.prune().catch((error: unknown) => console.warn('[commando] deck backup prune failed', error))
   const canvasWatch = new CanvasWatch(redlineArtifacts, (change) => {
+    deckBackups.changed(change.artifactId)
     broadcast({ type: 'canvas_changed', ...change })
     boardThumbWorker.changed(change.artifactId)
     captureOpenBoardTabs()
@@ -2846,6 +2850,11 @@ async function main(): Promise<void> {
     agentToken: agentHookToken,
     ownerAuthorized: (request, url) => requestIsAuthorized(request, url),
     artifacts: redlineArtifacts,
+    backups: deckBackups,
+    onRegistered: (artifactId) => {
+      canvasWatch.replaced(artifactId)
+      canvasWatch.sync(webPanes.list())
+    },
     snapshots: canvasSnapshots,
     screenshot: (url, width, height) => chromiumEngine.screenshot(url, width, height),
     baseUrl: `http://127.0.0.1:${port}`,
@@ -3900,6 +3909,7 @@ async function main(): Promise<void> {
     simLive.close()
     simLogs.close()
     canvasWatch.close()
+    deckBackups.close()
     webTileRelay.close()
     chromiumEngine.dispose()
     void codeNav.dispose().catch((error: unknown) => console.error('[commando] Code navigation cleanup failed', error))

@@ -422,3 +422,81 @@ it('persists read-only registrations and protects snapshot subdirectories regist
     expect(snapshotRegistry.isReadOnly(snapshotRegistry.register(root).id)).toBe(false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+describe('folders that vanish', () => {
+  it('remembers a folder gone after a restart, says why, and revives its id when it is rebuilt there', () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), 'redline-state-')), 'artifacts.json')
+    const dir = realpathSync(artifactDir())
+    const { id } = new RedlineArtifactRegistry({ statePath }).register(dir)
+    rmSync(dir, { recursive: true, force: true })
+
+    const restarted = new RedlineArtifactRegistry({ statePath })
+    expect(restarted.resolve(id, 'index.html')).toBeNull()
+    expect(restarted.unavailableReason(id)).toContain(`This folder no longer exists: ${dir}.`)
+    expect(restarted.unavailableReason(id)).toContain('macOS empties when the Mac restarts')
+    const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as { artifacts: unknown[]; gone: Array<{ id: string; dir: string }> }
+    expect(persisted.artifacts).toEqual([])
+    expect(persisted.gone).toEqual([expect.objectContaining({ id, dir })])
+
+    // A second restart still knows; the rebuilt folder gets the same id, so the old tab works again.
+    const again = new RedlineArtifactRegistry({ statePath })
+    expect(again.unavailableReason(id)).toContain(dir)
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'index.html'), '<h1>back</h1>')
+    expect(again.register(dir)).toEqual({ id })
+    expect(again.resolve(id, 'index.html')).toBe(join(dir, 'index.html'))
+    expect(again.unavailableReason(id)).toBeNull()
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({ artifacts: [expect.objectContaining({ id, dir })] })
+  })
+
+  it('keeps serving a vanished folder\'s backup across a restart, and the rebuilt folder once it is back', () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), 'redline-state-')), 'artifacts.json')
+    const dir = realpathSync(artifactDir()), backup = realpathSync(artifactDir())
+    writeFileSync(join(backup, 'index.html'), '<h1>backup</h1>')
+    const registry = new RedlineArtifactRegistry({ statePath })
+    const { id } = registry.register(dir)
+    registry.setBackup(id, backup)
+    expect(registry.backups()).toEqual(new Set([backup]))
+    rmSync(dir, { recursive: true, force: true })
+
+    const restarted = new RedlineArtifactRegistry({ statePath })
+    expect(restarted.resolve(id, 'index.html')).toBe(join(backup, 'index.html'))
+    expect(restarted.registeredDirectory(id)).toBe(dir)
+    expect(restarted.unavailableReason(id)).toBeNull()
+
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'index.html'), '<h1>rebuilt</h1>')
+    expect(restarted.register(dir)).toEqual({ id })
+    expect(restarted.resolve(id, 'index.html')).toBe(join(dir, 'index.html'))
+    expect(restarted.backups()).toEqual(new Set([backup]))
+
+    // Both gone: nothing to serve, and the reason names the folder.
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(backup, { recursive: true, force: true })
+    expect(restarted.unavailableReason(id)).toContain(dir)
+    expect(new RedlineArtifactRegistry({ statePath }).unavailableReason(id)).toContain(dir)
+  })
+
+  it('says why while the daemon runs, and knows nothing of an id it never had', () => {
+    const registry = new RedlineArtifactRegistry()
+    const dir = realpathSync(artifactDir())
+    const { id } = registry.register(dir)
+    expect(registry.unavailableReason(id)).toBeNull()
+    rmSync(dir, { recursive: true, force: true })
+    expect(registry.unavailableReason(id)).toContain(dir)
+    expect(registry.unavailableReason('0123456789abcdef')).toBeNull()
+  })
+
+  it('forgets a vanished folder after a week', () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), 'redline-state-')), 'artifacts.json')
+    let clock = 1_000_000
+    const dir = realpathSync(artifactDir())
+    const { id } = new RedlineArtifactRegistry({ statePath, now: () => clock }).register(dir)
+    rmSync(dir, { recursive: true, force: true })
+    new RedlineArtifactRegistry({ statePath, now: () => clock })
+    clock += REDLINE_ARTIFACT_TTL_MS + 1
+    const later = new RedlineArtifactRegistry({ statePath, now: () => clock })
+    expect(later.unavailableReason(id)).toBeNull()
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({ artifacts: [] })
+  })
+})
