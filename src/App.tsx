@@ -1245,6 +1245,8 @@ function HostApp() {
   // The desktop app can pop the tiles panel out into its own window: that window runs this app in
   // tiles mode, showing only the panel of the chat highlighted here (or the one it is pinned to).
   const [tilesWindow] = useState(() => isTilesWindowLocation())
+  /** The chat whose tabs the tiles window shows; set during render, read by effects. */
+  const tilesPaneRef = useRef<TmuxPane | undefined>(undefined)
   const tilesNative = useTilesDetached()
   const tilesBridge = tilesWindow || tilesNative.supported ? getNativeWindowBridge() : null
   const tilesDetached = !tilesWindow && tilesNative.detached && tilesBridge !== null
@@ -2146,15 +2148,18 @@ function HostApp() {
     const previous = knownPanelTabs.current
     if (previous === null) return
     knownPanelTabs.current = new Map(tabs.map((tab) => [tab.id, tab.openRevision ?? 0]))
-    if (tilesWindow || !effectivePaneId || !activeGroup || !connected) return
-    const focusedTabs = panelTabs(tabs.filter((tab) => tab.windowId === activeGroup.windowId), effectivePaneId)
+    // A new tab is selected beside the chat its window shows: the highlighted one, or the tiles window's own.
+    const ownerPaneId = tilesWindow ? tilesPaneRef.current?.id : effectivePaneId
+    const ownerWindowId = tilesWindow ? tilesPaneRef.current?.windowId : activeGroup?.windowId
+    if (!ownerPaneId || !ownerWindowId || !connected) return
+    const focusedTabs = panelTabs(tabs.filter((tab) => tab.windowId === ownerWindowId), ownerPaneId)
     const newTabs = openedPanelTabs(focusedTabs, previous)
     const selected = newTabs.filter((tab) => !closingPanelTabs.current.has(tab.id)).at(-1)
     if (!selected) return
-    if (pendingTabSelection.current.get(effectivePaneId) === selected.id) return
-    pendingTabSelection.current.set(effectivePaneId, selected.id)
+    if (pendingTabSelection.current.get(ownerPaneId) === selected.id) return
+    pendingTabSelection.current.set(ownerPaneId, selected.id)
     void selectPanelTab(selected).finally(() => {
-      if (pendingTabSelection.current.get(effectivePaneId) === selected.id) pendingTabSelection.current.delete(effectivePaneId)
+      if (pendingTabSelection.current.get(ownerPaneId) === selected.id) pendingTabSelection.current.delete(ownerPaneId)
     })
   }, [webPanes, effectivePaneId, activeGroup?.windowId, connected, selectPanelTab])
 
@@ -2632,6 +2637,7 @@ function HostApp() {
     ? snapshot?.panes.find((pane) => pane.id === tilesTarget.paneId && pane.targetId === tilesTarget.targetId)
       ?? snapshot?.panes.find((pane) => pane.targetId === tilesTarget.targetId)
     : undefined
+  tilesPaneRef.current = tilesPane
   // The followed chat's session drives the status subscription its Board and tabs read.
   useEffect(() => {
     if (!tilesWindow || !tilesTarget) return

@@ -3732,6 +3732,26 @@ describe('popped-out tiles window', () => {
     expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
   })
 
+  it('selects a tab newly opened beside the chat it is pinned to', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 200 }))
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    // The workspace now highlights another chat, so only this window selects the new tab.
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
+
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [] }))
+    const opened = { ...openWebPane, anchorPaneId: adjacentPane.id, windowId: adjacentPane.windowId, dock: 'panel' as const }
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [opened] }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/web-panes/${opened.id}/active-tab`, expect.objectContaining({ method: 'POST' })))
+  })
+
   it('brings forward a tab for a chat on another host once it has switched to that host', async () => {
     window.history.replaceState({}, '', '/?commandoWindow=tiles')
     window.sessionStorage.setItem('commando.session-token', 'test-token')
