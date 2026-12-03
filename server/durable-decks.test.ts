@@ -120,6 +120,32 @@ describe('FolderBackups', () => {
     expect(readFileSync(join(backup!, 'png', '01.png'), 'utf8')).toBe('png')
   })
 
+  it('keeps the deletion guard after a restart, counting the files already in the backup', async () => {
+    const { temp, home, registry } = setup()
+    const dir = deck(temp)
+    const { id } = registry.register(dir)
+    const { backup } = await new FolderBackups(registry, { home, tempRoots: [temp], delayMs: 10 }).keep(id)
+    const restarted = new FolderBackups(registry, { home, tempRoots: [temp], delayMs: 10 })
+    rmSync(join(dir, 'png'), { recursive: true })
+    rmSync(join(dir, 'deck.html'))
+    restarted.changed(id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(readFileSync(join(backup!, 'deck.html'), 'utf8')).toContain('One')
+  })
+
+  it('does not leave a failed copy as an unhandled rejection', async () => {
+    const { temp, home, registry } = setup()
+    const { id } = registry.register(deck(temp))
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    // A file where ~/.commando should be makes every copy fail.
+    writeFileSync(join(home, '.commando'), '')
+    await expect(new FolderBackups(registry, { home, tempRoots: [temp] }).keep(id)).rejects.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    process.off('unhandledRejection', unhandled)
+    expect(unhandled).not.toHaveBeenCalled()
+  })
+
   it('does not retry a folder too large to back up until it is kept again', async () => {
     const temp = scratch(), home = scratch()
     const registry = new RedlineArtifactRegistry()
