@@ -1220,6 +1220,9 @@ export function App() {
   return <HostProvider><HostWorkspace><HostApp /></HostWorkspace></HostProvider>
 }
 
+/** A reveal for a chat on another host, kept across the remount that switching to that host causes. */
+let pendingTilesReveal: { follow: TilesFollow; reveal: TilesReveal } | null = null
+
 function HostApp() {
   const { activeHost, local, hostName, hosts, daemonFetch, path, switchHost } = useHost()
   const desktopWindowActive = useDesktopWindowActivity()
@@ -2235,11 +2238,12 @@ function HostApp() {
     })
   }, [connected, selectedSessionId, send])
 
-  // The HUD answers requests too, so hooks hold them while this window is open.
+  // The HUD answers requests too, so hooks hold them while this window is open. The tiles window
+  // shows no HUD, so it must not keep hooks waiting once the workspace windows have closed.
   useEffect(() => {
-    if (!connected) return
+    if (!connected || tilesWindow) return
     send({ type: 'watch_interactions', enabled: true, requestId: requestId('watch-interactions') })
-  }, [connected, send])
+  }, [connected, send, tilesWindow])
 
   useEffect(() => {
     if (!connected) return
@@ -2583,26 +2587,46 @@ function HostApp() {
   }
 
   // Tiles window: follow the highlighted chat unless pinned, and bring forward what the workspace reveals.
-  const [tilesFollow, setTilesFollow] = useState<TilesFollow | null>(null)
+  const [tilesFollow, setTilesFollow] = useState<TilesFollow | null>(() => tilesWindow && pendingTilesReveal?.follow.host === activeHost ? pendingTilesReveal.follow : null)
   const [tilesPin, setTilesPin] = useState<TilesFollow | null>(() => tilesWindow ? loadTilesPin() : null)
   const tilesTarget = tilesPin ?? tilesFollow
   useEffect(() => { if (tilesWindow) storeTilesPin(tilesPin) }, [tilesWindow, tilesPin])
   useTilesFollower({
     enabled: tilesWindow,
-    onFollow: setTilesFollow,
+    onFollow: (follow) => {
+      // A newer highlighted chat supersedes a tab still waiting for its host.
+      pendingTilesReveal = null
+      setTilesFollow(follow)
+    },
     onReveal: (follow, reveal) => {
       setTilesFollow(follow)
       // Opening a tab for another chat in the main window is an explicit ask to see it here.
       if (tilesPin && tilesPin.targetId !== follow.targetId) setTilesPin(null)
-      if (reveal.kind === 'web') revealWebPaneTab(reveal.webPaneId)
-      else if (reveal.kind === 'builtin') revealBuiltinTab(reveal.paneId, reveal.key)
-      else {
-        // The workspace may have opened an impacted PR's tab from its worklog.
-        const key = prPanelKey(reveal.repo, reveal.number)
-        setOpenedPrTabs((current) => current[reveal.paneId]?.includes(key) ? current : { ...current, [reveal.paneId]: [...current[reveal.paneId] ?? [], key] })
-        void revealPrTab(reveal.paneId, reveal.repo, reveal.number, reveal.subTab)
-      }
+      // Another host's tab waits for the switch below, which remounts this app on that host.
+      pendingTilesReveal = follow.host === activeHost ? null : { follow, reveal }
+      if (!pendingTilesReveal) applyTilesReveal(reveal)
     },
+  })
+  function applyTilesReveal(reveal: TilesReveal) {
+    if (reveal.kind === 'web') revealWebPaneTab(reveal.webPaneId)
+    else if (reveal.kind === 'builtin') revealBuiltinTab(reveal.paneId, reveal.key)
+    else {
+      // The workspace may have opened an impacted PR's tab from its worklog.
+      const key = prPanelKey(reveal.repo, reveal.number)
+      setOpenedPrTabs((current) => current[reveal.paneId]?.includes(key) ? current : { ...current, [reveal.paneId]: [...current[reveal.paneId] ?? [], key] })
+      void revealPrTab(reveal.paneId, reveal.repo, reveal.number, reveal.subTab)
+    }
+  }
+  useEffect(() => {
+    const pending = pendingTilesReveal
+    if (!tilesWindow || !pending || pending.follow.host !== activeHost) return
+    const { reveal } = pending
+    // Tabs arrive after the snapshot; a PR reveal needs them to restore a dismissed tab first.
+    const ready = reveal.kind === 'web' ? webPanes.some((pane) => pane.id === reveal.webPaneId)
+      : paneMap.has(reveal.paneId) && (reveal.kind !== 'pr' || knownPanelTabs.current !== null)
+    if (!ready) return
+    pendingTilesReveal = null
+    applyTilesReveal(reveal)
   })
   const tilesPane = tilesWindow && tilesTarget
     ? snapshot?.panes.find((pane) => pane.id === tilesTarget.paneId && pane.targetId === tilesTarget.targetId)

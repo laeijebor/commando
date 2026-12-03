@@ -3644,6 +3644,7 @@ describe('popped-out tiles window', () => {
     channel.close()
     delete (window as unknown as { webkit?: unknown }).webkit
     delete window.__commandoTilesDetached
+    localStorage.removeItem('commando.active-host')
     window.history.replaceState({}, '', '/')
     const { resetNativeWindowBridge } = await import('./nativeWindowBridge')
     resetNativeWindowBridge()
@@ -3699,6 +3700,8 @@ describe('popped-out tiles window', () => {
     for (const [message] of appMocks.send.mock.calls) {
       if (message.type === 'subscribe') expect(message.paneIds).toEqual([])
       expect(message.type).not.toBe('mark_panes_seen')
+      // No HUD answers requests here, so hooks must not wait on this window.
+      expect(message.type).not.toBe('watch_interactions')
     }
 
     // ⌘W belongs to the window (docking the tiles), never to a pane.
@@ -3727,5 +3730,32 @@ describe('popped-out tiles window', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
     expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
+  })
+
+  it('brings forward a tab for a chat on another host once it has switched to that host', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    await waitFor(() => expect(received).toContainEqual({ type: 'hello' }))
+
+    channel.postMessage({ type: 'reveal', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 }, reveal: { kind: 'builtin', paneId: adjacentPane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await waitFor(() => expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/Terminal/))
+
+    // A tab still waiting for its host is dropped once another chat is highlighted, so it cannot pull the window back.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('local'))
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    // The remounted window says hello; the workspace answers with the chat it highlights.
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(localStorage.getItem('commando.active-host')).toBe('hub')
   })
 })
