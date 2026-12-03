@@ -53,7 +53,11 @@ private final class DesktopWindowCommandHandlerSpy: DesktopWindowCommandHandling
     private(set) var focused: [String] = []
     private(set) var reattached: [String] = []
     private(set) var zoomCommands: [String] = []
+    private(set) var tilesCommands: [String] = []
 
+    func openTilesWindow() { tilesCommands.append("open") }
+    func showTilesWindow() { tilesCommands.append("show") }
+    func reattachTilesWindow() { tilesCommands.append("reattach") }
     func openWebPaneWindow(webPaneId: String) { opened.append(webPaneId) }
     func focusWebPaneWindow(webPaneId: String) { focused.append(webPaneId) }
     func reattachWebPaneWindow(webPaneId: String) { reattached.append(webPaneId) }
@@ -77,6 +81,13 @@ final class DesktopWebHostTests: XCTestCase {
             URLQueryItem(name: "webPaneId", value: "w-abcd1234"),
         ])
         XCTAssertEqual(DesktopWindowRole.workspace.applicationURL(baseURL: baseURL), baseURL)
+
+        let tilesURL = DesktopWindowRole.tiles.applicationURL(baseURL: url)
+        let tilesComponents = try XCTUnwrap(URLComponents(url: tilesURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(tilesComponents.queryItems, [
+            URLQueryItem(name: "existing", value: "1"),
+            URLQueryItem(name: "commandoWindow", value: "tiles"),
+        ])
     }
 
     func testNativeWindowBridgeRoutesOnlyVersionedValidPaneCommands() {
@@ -101,6 +112,22 @@ final class DesktopWebHostTests: XCTestCase {
         XCTAssertEqual(handler.opened, ["w-abcd1234"])
         XCTAssertEqual(handler.focused, ["w-abcd1234"])
         XCTAssertEqual(handler.reattached, ["w-abcd1234"])
+
+        for type in ["tiles.open", "tiles.show", "tiles.reattach"] {
+            bridge.receive(body: [
+                "protocol": NativeWindowProtocol.protocolName,
+                "version": NativeWindowProtocol.version,
+                "type": type,
+                "payload": [String: Any](),
+            ])
+        }
+        bridge.receive(body: [
+            "protocol": NativeWindowProtocol.protocolName,
+            "version": 2,
+            "type": "tiles.open",
+            "payload": [String: Any](),
+        ])
+        XCTAssertEqual(handler.tilesCommands, ["open", "show", "reattach"])
 
         bridge.receive(body: [
             "protocol": NativeWindowProtocol.protocolName,
