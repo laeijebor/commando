@@ -129,7 +129,7 @@ final class DesktopWebHost: NSObject, WKNavigationDelegate {
         windowBridge = NativeWindowBridge(commandHandler: windowCommandHandler, pasteboard: pasteboard)
         rootView = NSView(frame: NSRect(x: 0, y: 0, width: 1_180, height: 760))
         let webConfiguration = WKWebViewConfiguration()
-        webView = WKWebView(frame: rootView.bounds, configuration: webConfiguration)
+        webView = DesktopWebView(frame: rootView.bounds, configuration: webConfiguration)
         overlay = TerminalOverlayView(frame: rootView.bounds)
         connectionStatusView = ConnectionStatusView(frame: rootView.bounds)
         bridge = NativeTerminalBridge(

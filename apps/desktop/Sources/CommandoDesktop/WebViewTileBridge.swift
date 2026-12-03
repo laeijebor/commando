@@ -371,7 +371,7 @@ final class WebViewTile: NSObject, WKNavigationDelegate, WKUIDelegate {
             pageResponseAdmission = nil
             pageResponseHandler = nil
         }
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = DesktopWebView(frame: .zero, configuration: configuration)
         super.init()
         pageResponseHandler?.tile = self
         webView.navigationDelegate = self
