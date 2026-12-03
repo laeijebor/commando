@@ -74,4 +74,30 @@ final class WindowRestorationTests: XCTestCase {
 
         XCTAssertEqual(restored, [NSRect(x: 10, y: 10, width: 800, height: 600)])
     }
+
+    func testTilesWindowStateRoundTripsAndIsConstrainedToAVisibleScreen() throws {
+        let state = TilesWindowRestoration(
+            frame: NSRect(x: 100, y: 80, width: 900, height: 700),
+            open: true,
+            fullScreen: true
+        )
+        let data = try XCTUnwrap(WindowRestorationCodec.encodeTiles(state))
+
+        XCTAssertEqual(WindowRestorationCodec.decodeTiles(data, visibleFrames: [visibleFrame]), state)
+        XCTAssertNil(WindowRestorationCodec.decodeTiles(data, visibleFrames: []))
+        XCTAssertNil(WindowRestorationCodec.decodeTiles(Data("{}".utf8), visibleFrames: [visibleFrame]))
+
+        // A monitor that is no longer attached: the window lands on one that is.
+        let offscreen = TilesWindowRestoration(
+            frame: NSRect(x: 4_000, y: 80, width: 900, height: 700),
+            open: false,
+            fullScreen: false
+        )
+        let restored = try XCTUnwrap(WindowRestorationCodec.decodeTiles(
+            try XCTUnwrap(WindowRestorationCodec.encodeTiles(offscreen)),
+            visibleFrames: [visibleFrame]
+        ))
+        XCTAssertTrue(visibleFrame.contains(restored.frame))
+        XCTAssertEqual(restored.frame.size, NSSize(width: 900, height: 700))
+    }
 }
