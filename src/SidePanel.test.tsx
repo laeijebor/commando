@@ -304,6 +304,56 @@ describe('SidePanel', () => {
   })
 })
 
+describe('popped-out tiles', () => {
+  const element = (mode: 'standalone' | 'detached', revealRequest?: { tabId: string; onVisible: () => void }, actions?: ReactNode) =>
+    <SidePanel windowId="@1" mode={mode} tabs={tabs} focusedPaneId="%12" paneLabel="%12 · claude" simulatorNames={{}} titles={{}}
+      revealRequest={revealRequest} actions={actions}
+      onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={(tab) => <iframe title={tab.id} />}><div>Terminal grid</div></SidePanel>
+
+  it('fills the tiles window with the panel, which cannot collapse, even when it was collapsed in the workspace', () => {
+    localStorage.setItem('commando.side-panel.collapsed.@1', 'true')
+    const view = render(element('standalone', undefined, <button type="button">Pin to this chat</button>))
+    const layout = view.container.querySelector('.window-panel-layout') as HTMLElement
+    expect(layout).toHaveClass('is-standalone')
+    expect(layout).not.toHaveClass('is-collapsed')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).toHaveAttribute('hidden')
+    expect(view.container.querySelector('.side-panel-splitter')).toHaveAttribute('hidden')
+    expect(screen.queryByRole('button', { name: 'Collapse side panel' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pin to this chat' })).toBeInTheDocument()
+    expect(screen.getByTitle(tabs[0].id).closest('[role="tabpanel"]')).not.toHaveAttribute('hidden')
+  })
+
+  it('is never the narrow bottom drawer, so a small or zoomed tiles window still shows the panel', () => {
+    const css = readFileSync('src/styles.css', 'utf8')
+    const rule = css.match(/\.window-panel-layout\.is-standalone \.side-panel\s*\{([^}]+)\}/)![1]
+    // Beats the narrow layout's `.window-panel-layout .side-panel` drawer on specificity.
+    expect(rule).toMatch(/position:\s*relative/)
+    expect(rule).toMatch(/transform:\s*none/)
+    expect(rule).toMatch(/visibility:\s*visible/)
+    expect(rule).toMatch(/pointer-events:\s*auto/)
+    expect(rule).toMatch(/height:\s*auto/)
+  })
+
+  it('leaves the workspace only its panes while the tiles are popped out, settling reveals at once', () => {
+    const onVisible = vi.fn()
+    const view = render(element('detached', { tabId: tabs[0].id, onVisible }))
+    expect(view.container.querySelector('.side-panel')).toHaveAttribute('hidden')
+    expect(view.container.querySelector('.side-panel-splitter')).toHaveAttribute('hidden')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).not.toHaveAttribute('hidden')
+    expect(screen.getByTitle(tabs[0].id).closest('[role="tabpanel"]')).toHaveAttribute('hidden')
+    expect(onVisible).toHaveBeenCalledTimes(1)
+    // A reveal must not quietly expand the docked panel for when the tiles come back.
+    expect(localStorage.getItem('commando.side-panel.collapsed.@1')).toBeNull()
+  })
+
+  it('keeps the panes in view when a tab was maximized before popping out', () => {
+    const view = render(<SidePanel windowId="@1" mode="detached" tabs={tabs} focusedPaneId="%12" maximizedTabId={tabs[0].id} paneLabel="%12 · claude"
+      simulatorNames={{}} titles={{}} onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={(tab) => <iframe title={tab.id} />}><div>Terminal grid</div></SidePanel>)
+    expect(view.container.querySelector('.window-panel-layout')).not.toHaveClass('is-panel-maximized')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).not.toHaveAttribute('hidden')
+  })
+})
+
 describe('narrow tabs drawer', () => {
   function Drawer({ narrow = true, reveal = false, windowId = '@1', revision = 0, content, onSeen = vi.fn(), terminalClick = vi.fn(), terminalPointer = vi.fn() }: {
     narrow?: boolean; reveal?: boolean; windowId?: string; revision?: number; content?: ReactNode
