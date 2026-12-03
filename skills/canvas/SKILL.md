@@ -67,7 +67,7 @@ agent-hook-token as `Authorization: Bearer <token>`, read from
 
 | CLI action | Raw HTTP fallback |
 |---|---|
-| Open: register directory | `POST /api/redline/artifacts` with `{"dir":"/absolute/canvas/folder"}`; retain returned `id` and `url` |
+| Open: register directory | `POST /api/redline/artifacts` with `{"dir":"/absolute/canvas/folder","keep":true}`; retain returned `id` and `url`. With `keep`, a folder in a temporary folder (`/tmp`, `$TMPDIR`) gets a backup its tabs show once a restart empties it (`backup` in the response, or `warning` when it is too large); keep editing the folder itself |
 | Open: validate manifest | `GET /api/redline/artifacts/:id/canvas?manifest=canvas.json` (or custom manifest) |
 | Open `--inline` | Skip creating the tab; write `![<manifest title>](/absolute/canvas/folder)` in the reply |
 | Open: create/select tab | `POST /api/web-panes` with `{"url":"<registered url>","anchor":"<TMUX_PANE>","engine":"webkit","content":{"kind":"canvas","artifactId":"<id>","manifest":"canvas.json"}}`; retain `webPaneId` |
