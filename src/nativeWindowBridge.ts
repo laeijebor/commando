@@ -164,21 +164,31 @@ export function detachedWebPaneIdFromLocation(
   return isWebPaneId(webPaneId) ? webPaneId : null
 }
 
-/** Whether the desktop app currently shows the tiles panel in its own window. */
-export function useTilesDetached(): boolean {
-  const [detached, setDetached] = useState(() => window.__commandoTilesDetached === true)
+export type TilesDetachedState = {
+  /** The native app can pop the tiles out; an older app drops `tiles.*` messages and never publishes this. */
+  supported: boolean
+  /** The tiles panel is shown in its own window. */
+  detached: boolean
+}
+
+/** Whether the desktop app supports a tiles window, and whether it is showing one. */
+export function useTilesDetached(): TilesDetachedState {
+  const [state, setState] = useState<TilesDetachedState>(() => ({
+    supported: typeof window.__commandoTilesDetached === 'boolean',
+    detached: window.__commandoTilesDetached === true,
+  }))
 
   useEffect(() => {
     const update = (event: Event) => {
-      const next = (event as CustomEvent<unknown>).detail === true
-      window.__commandoTilesDetached = next
-      setDetached(next)
+      const detached = (event as CustomEvent<unknown>).detail === true
+      window.__commandoTilesDetached = detached
+      setState({ supported: true, detached })
     }
     window.addEventListener(TILES_DETACHED_EVENT, update)
     return () => window.removeEventListener(TILES_DETACHED_EVENT, update)
   }, [])
 
-  return detached
+  return state
 }
 
 /** True in the desktop window that shows only the popped-out tiles panel. */

@@ -3649,8 +3649,14 @@ describe('popped-out tiles window', () => {
     resetNativeWindowBridge()
   })
 
+  it('offers no pop out when the native app cannot open a tiles window', async () => {
+    await renderAppWithSnapshot()
+    expect(screen.queryByRole('button', { name: 'Pop out tiles' })).not.toBeInTheDocument()
+  })
+
   it('pops out from the panel, then leaves the workspace only its panes and sends reveals to the tiles window', async () => {
     await renderAppWithSnapshot()
+    act(() => { window.dispatchEvent(new CustomEvent('commando:desktop-tiles-detached', { detail: false })) })
     fireEvent.click(screen.getByRole('button', { name: 'Pop out tiles' }))
     expect(nativeMessages.map((message) => message.type)).toContain('tiles.open')
 
@@ -3701,14 +3707,23 @@ describe('popped-out tiles window', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
     expect(screen.getByRole('button', { name: 'Pinned to this chat' })).toHaveAttribute('aria-pressed', 'true')
+    // Highlighting another chat leaves a pinned window where it is.
     channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
-    // A reveal for another chat is ignored while pinned.
-    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'changes' } })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pinned to this chat' }))
+    // Opening a tab for another chat in the main window unpins, to show it.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 3 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'changes' } })
     await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api'))
+    expect(screen.getByRole('button', { name: 'Pin to this chat' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Unpinning goes back to the highlighted chat.
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 4 } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api')
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned to this chat' }))
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
     expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')

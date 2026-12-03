@@ -345,6 +345,13 @@ describe('popped-out tiles', () => {
     // A reveal must not quietly expand the docked panel for when the tiles come back.
     expect(localStorage.getItem('commando.side-panel.collapsed.@1')).toBeNull()
   })
+
+  it('keeps the panes in view when a tab was maximized before popping out', () => {
+    const view = render(<SidePanel windowId="@1" mode="detached" tabs={tabs} focusedPaneId="%12" maximizedTabId={tabs[0].id} paneLabel="%12 · claude"
+      simulatorNames={{}} titles={{}} onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={(tab) => <iframe title={tab.id} />}><div>Terminal grid</div></SidePanel>)
+    expect(view.container.querySelector('.window-panel-layout')).not.toHaveClass('is-panel-maximized')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).not.toHaveAttribute('hidden')
+  })
 })
 
 describe('narrow tabs drawer', () => {

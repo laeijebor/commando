@@ -1241,10 +1241,10 @@ function HostApp() {
   const detachedWebPaneIds = useDetachedWebPaneIds()
   // The desktop app can pop the tiles panel out into its own window: that window runs this app in
   // tiles mode, showing only the panel of the chat highlighted here (or the one it is pinned to).
-  const tilesBridge = getNativeWindowBridge()
   const [tilesWindow] = useState(() => isTilesWindowLocation())
-  const tilesDetachedSignal = useTilesDetached()
-  const tilesDetached = !tilesWindow && tilesDetachedSignal && tilesBridge !== null
+  const tilesNative = useTilesDetached()
+  const tilesBridge = tilesWindow || tilesNative.supported ? getNativeWindowBridge() : null
+  const tilesDetached = !tilesWindow && tilesNative.detached && tilesBridge !== null
   const [pairPhoneOpen, setPairPhoneOpen] = useState(false)
   const [token, setToken] = useState(getInitialToken)
   const [authBootstrap, setAuthBootstrap] = useState<AuthBootstrap | null>(null)
@@ -2592,7 +2592,8 @@ function HostApp() {
     onFollow: setTilesFollow,
     onReveal: (follow, reveal) => {
       setTilesFollow(follow)
-      if (tilesPin && tilesPin.targetId !== follow.targetId) return
+      // Opening a tab for another chat in the main window is an explicit ask to see it here.
+      if (tilesPin && tilesPin.targetId !== follow.targetId) setTilesPin(null)
       if (reveal.kind === 'web') revealWebPaneTab(reveal.webPaneId)
       else if (reveal.kind === 'builtin') revealBuiltinTab(reveal.paneId, reveal.key)
       else {
@@ -3481,6 +3482,11 @@ function HostApp() {
       const tile = document.querySelector<HTMLElement>(`[data-web-pane-id="${tab.id}"]`)
       tile?.scrollIntoView?.({ block: 'nearest' })
       tile?.querySelector<HTMLCanvasElement>('canvas:not([hidden])')?.focus()
+      setPendingSimulatorTileId(null)
+      return
+    }
+    if (tilesDetached) {
+      revealWebPaneTab(tab.id)
       setPendingSimulatorTileId(null)
       return
     }
@@ -4540,7 +4546,10 @@ function HostApp() {
           <section className="workspace-empty tiles-window-empty">
             {snapshot ? <PictureInPicture2 aria-hidden="true" /> : <LoaderCircle className="spin" aria-hidden="true" />}
             <h2>{tilesPin ? 'The pinned chat has closed' : 'Tiles follow the highlighted chat'}</h2>
-            <p>{tilesPin ? 'Unpin to follow the chat highlighted in the main window.' : snapshot ? 'Highlight a chat in the main window to show its tabs here.' : connection.detail}</p>
+            <p>{tilesPin ? 'Unpin to follow the chat highlighted in the main window.'
+              : !snapshot ? connection.detail
+              : tilesFollow ? 'Waiting for the highlighted chat to appear here.'
+              : 'Highlight a chat in the main window to show its tabs here.'}</p>
             <div className="tiles-window-empty-actions">
               {tilesPin ? <button type="button" onClick={() => setTilesPin(null)}>Unpin</button> : null}
               <button type="button" onClick={() => tilesBridge?.reattachTiles()}>Dock tiles</button>

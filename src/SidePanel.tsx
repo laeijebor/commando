@@ -148,9 +148,10 @@ export function SidePanel({
   const paneIds = [...new Set([...panes.map((pane) => pane.id), ...tabs.map((tab) => tab.anchorPaneId), ...(focusedPaneId ? [focusedPaneId] : [])])]
   const allTabs = paneIds.flatMap((id) => combinedPanelTabs(id, tabs, paneData[id]?.summary ?? null, panelPanePrs(paneData[id]?.prs, openedPrTabs[id]), sessionAttention[id], sessionWarnings[id], dismissedPrTabs[id]))
   useEffect(() => { onTabSets?.(allTabs) }, [allTabs, onTabSets])
-  const maximizedTab = allTabs.find((tab) => tab.id === maximizedTabId)
   const standalone = mode === 'standalone'
   const detached = mode === 'detached'
+  // A popped-out panel has nothing to maximize here; the panes stay in view.
+  const maximizedTab = detached ? undefined : allTabs.find((tab) => tab.id === maximizedTabId)
   const expanded = standalone || (!detached && (Boolean(maximizedTab) || (narrowMode ? drawerOpen : !collapsed)))
   useLayoutEffect(() => {
     if (!narrowMode || gridMaximized) { setDrawerOccluding(false); return }

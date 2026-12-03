@@ -392,6 +392,9 @@ final class DesktopApplicationTests: XCTestCase {
         XCTAssertEqual(tiles.count, 2)
         XCTAssertEqual(tiles[1].restoredFrame, windowFrame)
         XCTAssertEqual(tiles[1].enterFullScreenCount, 1)
+        // The workspace keeps focus; the tiles window only comes forward.
+        XCTAssertEqual(tiles[1].showCount, 0)
+        XCTAssertEqual(tiles[1].revealCount, 1)
         relaunched.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
@@ -863,6 +866,24 @@ final class DesktopApplicationTests: XCTestCase {
         XCTAssertEqual(shortcuts, ["-", "=", "0"])
         window.zoomShortcutWasPressed = nil
         window.orderOut(nil)
+    }
+
+    func testCommandWClosesTheTilesWindowInsteadOfAPane() throws {
+        let host = DesktopWebHostSpy()
+        let tiles = DesktopWindowSession(role: .tiles, webHost: host)
+        defer { tiles.cleanUp() }
+        let window = try XCTUnwrap(tiles.window as? DesktopWindow)
+        let closePane = NSMenuItem(title: "Close Pane", action: #selector(DesktopWindow.closePane(_:)), keyEquivalent: "w")
+        let newPane = NSMenuItem(title: "New Pane", action: #selector(DesktopWindow.newPane(_:)), keyEquivalent: "t")
+        XCTAssertTrue(window.validateMenuItem(closePane))
+        XCTAssertFalse(window.validateMenuItem(newPane))
+
+        tiles.show()
+        XCTAssertTrue(window.isVisible)
+        window.closePane(nil)
+
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(host.paneShortcuts.isEmpty)
     }
 
     func testWindowRoutesPaneShortcutsToItsOwnHostWithoutTerminalInput() throws {
