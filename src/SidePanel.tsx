@@ -1,6 +1,6 @@
 import { useHost } from './HostContext'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { FileDiff, GitPullRequest, LayoutDashboard, Presentation, ListChecks, Maximize2, Minimize2, NotebookText, Plus, Globe, PanelLeft, PanelRightClose, PanelRightOpen, PanelTop, Smartphone, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react'
+import { FileDiff, GitPullRequest, LayoutDashboard, PictureInPicture2, Presentation, ListChecks, Maximize2, Minimize2, NotebookText, Plus, Globe, PanelLeft, PanelRightClose, PanelRightOpen, PanelTop, Smartphone, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react'
 import { parsePrPanelKey, prPanelKey } from '../shared/web-pane-placement'
 import type { TmuxPane, WebPane, WebPaneEngine } from '../shared/protocol'
 import { activePanelTab, builtinPanelTab, closedPanePrs, combinedPanelTabs, panelPanePrs, panelScrimClipPath, clampDrawerHeight, rememberedDrawerHeight, defaultPanelCollapsed, isBuiltinTab, panelTabKey, panelTabsOrientation, resolveActivePanelTab, type BuiltinPanelTab, type PanelTab } from './sidePanelState'
@@ -63,9 +63,18 @@ export function tabLabel(tab: WebPane, title?: string, simulatorName?: string): 
 
 export function SidePanel({
   windowId, tabs, focusedPaneId, maximizedTabId, revealRequest, narrowMode = false, drawerOpen = false, onDrawerOpen, onDrawerClose, gridMaximized = false, paneLabel, simulatorNames, titles,
-  onSelect, onSeen, onClose, onOpen, renderTab, children, panes = [], gitApi, prsApi, connected = false, renderBuiltin, activeTabs = {}, dismissedPrTabs = {}, openedPrTabs = {}, onDismissPr, onRestorePr, sessionAttention = {}, sessionWarnings = {}, onMaximize, onTabSets,
+  mode = 'docked', actions, onPopOut, onSelect, onSeen, onClose, onOpen, renderTab, children, panes = [], gitApi, prsApi, connected = false, renderBuiltin, activeTabs = {}, dismissedPrTabs = {}, openedPrTabs = {}, onDismissPr, onRestorePr, sessionAttention = {}, sessionWarnings = {}, onMaximize, onTabSets,
 }: {
   windowId: string
+  /**
+   * `docked` sits beside the panes. `standalone` is the popped-out tiles window: the panel fills it
+   * and cannot collapse. `detached` is the workspace while the tiles are popped out: no panel at all.
+   */
+  mode?: 'docked' | 'standalone' | 'detached'
+  /** Extra buttons in the panel header, before collapse. */
+  actions?: ReactNode
+  /** Moves the panel into its own window; offered in the header and the collapsed rail. */
+  onPopOut?: () => void
   narrowMode?: boolean
   drawerOpen?: boolean
   onDrawerOpen?: () => void
@@ -140,7 +149,9 @@ export function SidePanel({
   const allTabs = paneIds.flatMap((id) => combinedPanelTabs(id, tabs, paneData[id]?.summary ?? null, panelPanePrs(paneData[id]?.prs, openedPrTabs[id]), sessionAttention[id], sessionWarnings[id], dismissedPrTabs[id]))
   useEffect(() => { onTabSets?.(allTabs) }, [allTabs, onTabSets])
   const maximizedTab = allTabs.find((tab) => tab.id === maximizedTabId)
-  const expanded = Boolean(maximizedTab) || (narrowMode ? drawerOpen : !collapsed)
+  const standalone = mode === 'standalone'
+  const detached = mode === 'detached'
+  const expanded = standalone || (!detached && (Boolean(maximizedTab) || (narrowMode ? drawerOpen : !collapsed)))
   useLayoutEffect(() => {
     if (!narrowMode || gridMaximized) { setDrawerOccluding(false); return }
     if (expanded) { setDrawerOccluding(true); return }
@@ -173,10 +184,12 @@ export function SidePanel({
     if (pane && paneData[pane.id]?.prs?.targetId === pane.targetId && !allTabs.some((tab) => tab.id === revealRequest.tabId)) revealRequest.onUnavailable()
   }, [revealRequest, paneData, allTabs])
   useEffect(() => {
-    if (!revealRequest) return
-    if (narrowMode) onDrawerOpen?.()
+    if (!revealRequest || standalone) return
+    // The tiles window shows the tab; nothing here can become visible.
+    if (detached) revealRequest.onVisible()
+    else if (narrowMode) onDrawerOpen?.()
     else changeCollapsed(false)
-  }, [revealRequest, narrowMode])
+  }, [revealRequest, narrowMode, standalone, detached])
   useEffect(() => {
     try { localStorage.setItem(`commando.side-panel.height.${storageWindowId}`, String(drawerHeight)) } catch { /* Best effort. */ }
   }, [windowId, drawerHeight])
@@ -249,9 +262,9 @@ export function SidePanel({
     setUrl('')
   }
   return (
-    <div ref={bodyRef} className={`window-panel-layout${!expanded ? ' is-collapsed' : ''}${maximizedTab ? ' is-panel-maximized' : ''}${narrowMode ? ' is-narrow' : ''}${narrowMode && expanded ? ' is-drawer-open' : ''}`}
+    <div ref={bodyRef} className={`window-panel-layout${standalone ? ' is-standalone' : ''}${detached ? ' is-detached' : ''}${!expanded && !detached ? ' is-collapsed' : ''}${maximizedTab ? ' is-panel-maximized' : ''}${narrowMode ? ' is-narrow' : ''}${narrowMode && expanded ? ' is-drawer-open' : ''}`}
       style={{ '--side-panel-width': `${width}%`, '--side-panel-height': `${drawerHeight}vh` } as CSSProperties}>
-      <div className="window-terminal-grid" hidden={Boolean(maximizedTab)}
+      <div className="window-terminal-grid" hidden={Boolean(maximizedTab) || standalone}
         onPointerDownCapture={(event) => {
           if (!narrowMode || !drawerOpen || gridMaximized || (event.target as Element).closest('[data-panel-chip], .pane-git-stats')) return
           event.preventDefault()
@@ -271,7 +284,7 @@ export function SidePanel({
       {narrowMode && expanded && !maximizedTab && !gridMaximized && <button ref={scrimRef} type="button" className="side-panel-scrim" aria-label="Close tabs drawer" tabIndex={-1} data-native-terminal-hit-blocker=""
         onPointerDown={(event) => event.preventDefault()} onClick={closeDrawer} />}
       {gitApi && prsApi && panes.map((pane) => <PanePanelSource key={pane.targetId} pane={pane} gitApi={gitApi} prsApi={prsApi} connected={connected} onData={onData} />)}
-      <div className="side-panel-splitter" hidden={narrowMode || !paneIds.length || Boolean(maximizedTab) || gridMaximized} role="separator" aria-label="Resize side panel"
+      <div className="side-panel-splitter" hidden={narrowMode || standalone || detached || !paneIds.length || Boolean(maximizedTab) || gridMaximized} role="separator" aria-label="Resize side panel"
         aria-orientation="vertical" aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(width)} tabIndex={collapsed ? -1 : 0}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
@@ -293,7 +306,7 @@ export function SidePanel({
         onPointerUp={() => { dragRef.current = null }}
         onPointerCancel={() => { dragRef.current = null }}
         onLostPointerCapture={() => { dragRef.current = null }} />
-      <aside ref={drawerRef} className={`side-panel${verticalTabs && expanded ? ' has-vertical-tabs' : ''}`} hidden={!paneIds.length || gridMaximized} aria-label="Pane tabs"
+      <aside ref={drawerRef} className={`side-panel${verticalTabs && expanded ? ' has-vertical-tabs' : ''}`} hidden={detached || !paneIds.length || gridMaximized} aria-label="Pane tabs"
         aria-hidden={narrowMode && !expanded ? true : undefined} inert={narrowMode && !expanded}
         data-native-terminal-occluder={narrowMode && !gridMaximized && (expanded || drawerOccluding) ? '' : undefined}
         onTransitionEnd={(event) => {
@@ -327,6 +340,7 @@ export function SidePanel({
             const Icon = panelTabIcon(tab)
             return <button key={tab.id} className="side-panel-expand" type="button" aria-label={`Open ${tab.prState ? 'PRs' : tab.label}`} title={tab.prState ? 'PRs' : tab.label} onClick={() => { onSelect(tab); changeCollapsed(false) }}><Icon />{tab.unseen && <i className={`side-panel-new${tab.warning ? ' is-warning' : ''}`} aria-label={tab.warning ? 'Board resume failed' : 'New updates'} />}</button>
           })}
+          {onPopOut && <button className="side-panel-expand side-panel-pop-out" type="button" aria-label="Pop out tiles" title="Pop out tiles into their own window" onClick={onPopOut}><PictureInPicture2 /></button>}
         </div> : (
           <header className="side-panel-head">
             <div className="side-panel-tabs" role="tablist" aria-orientation={verticalTabs ? 'vertical' : 'horizontal'} aria-label={`Tabs for ${paneLabel}`}>
@@ -363,7 +377,9 @@ export function SidePanel({
             {!narrowMode && <button className="web-pane-button" type="button" aria-label={verticalTabs ? 'Show tabs along the top' : 'Show tabs down the side'} title={verticalTabs ? 'Show tabs along the top' : 'Show tabs down the side'}
               onClick={() => panelTabsOrientation.set(verticalTabs ? 'horizontal' : 'vertical')}>{verticalTabs ? <PanelTop /> : <PanelLeft />}</button>}
             {active && onMaximize && <button className="web-pane-button" type="button" aria-label={maximizedTab ? 'Restore panel tab' : 'Maximize panel tab'} onClick={() => onMaximize(active)}>{maximizedTab ? <Minimize2 /> : <Maximize2 />}</button>}
-            {!maximizedTab && <button className="web-pane-button" type="button" aria-label={narrowMode ? "Close tabs drawer" : "Collapse side panel"} onClick={() => narrowMode ? closeDrawer() : changeCollapsed(true)}>{narrowMode ? <X /> : <PanelRightClose />}</button>}
+            {onPopOut && !standalone && <button className="web-pane-button" type="button" aria-label="Pop out tiles" title="Pop out tiles into their own window" onClick={onPopOut}><PictureInPicture2 /></button>}
+            {actions}
+            {!maximizedTab && !standalone && <button className="web-pane-button" type="button" aria-label={narrowMode ? "Close tabs drawer" : "Collapse side panel"} onClick={() => narrowMode ? closeDrawer() : changeCollapsed(true)}>{narrowMode ? <X /> : <PanelRightClose />}</button>}
             </div>
           </header>
         )}
