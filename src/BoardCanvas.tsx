@@ -193,7 +193,7 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
   }
   const start = (event: ReactPointerEvent<HTMLElement>, item?: BoardEntry) => {
     if (event.button !== 0 || (item && pending)) return
-    if (!item && (event.target as HTMLElement).closest('button, input, select, .board-inbox, .board-group header, .board-edit-menu')) return
+    if (!item && (event.target as Element).closest('[data-board-arrow], button, input, select, .board-inbox, .board-group header, .board-edit-menu')) return
     if (arrowFrom) { completeArrow(item?.key ?? boardGroupAt(board.groups, pointAt(event))?.id); event.stopPropagation(); return }
     if (item && event.shiftKey) {
       event.stopPropagation(); stage.current?.focus({ preventScroll: true }); suppressClick.current = true
@@ -224,7 +224,7 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
     const min = boardGroupSize(current.group, board.placements)
     return current.resize ? { ...current.group, w: Math.max(Math.ceil(min.w / 10) * 10, Math.round((current.group.w + dx) / 10) * 10), h: Math.max(Math.ceil(min.h / 10) * 10, Math.round((current.group.h + dy) / 10) * 10) } : { ...current.group, x: current.group.x + dx, y: current.group.y + dy }
   }
-  const port = (id: string) => <button type="button" className="board-arrow-port" aria-label={`Draw arrow from ${id}`} disabled={pending} onPointerDown={(event) => {
+  const port = (id: string) => <button type="button" className="board-arrow-port" data-board-arrow={id} aria-label={`Draw arrow from ${id}`} disabled={pending} onPointerDown={(event) => {
     event.stopPropagation(); event.preventDefault(); setArrowFrom(id); setArrowPoint(pointAt(event)); arrowDrag.current = true; event.currentTarget.setPointerCapture(event.pointerId)
   }} />
   const move = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -327,11 +327,11 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
             const from = endpoint(link.from), to = endpoint(link.to)
             if (!from || !to) return null
             const curve = canvasConnector(from, to)
-            return <g key={link.id} className={selectedLink === link.id ? 'is-selected' : ''} role="button" tabIndex={0} aria-label={`Arrow ${link.label || `${link.from} to ${link.to}`}`} onPointerDown={(event) => event.stopPropagation()} onClick={() => { stage.current?.focus({ preventScroll: true }); setSelectedLink(link.id) }} onFocus={() => setSelectedLink(link.id)} onDoubleClick={() => { setEditingLink(link.id); setLinkLabel(link.label ?? '') }}><path d={curve.path} markerEnd={`url(#${arrowId})`} />{link.label && <text x={(from.x + from.w / 2 + to.x + to.w / 2) / 2} y={(from.y + from.h / 2 + to.y + to.h / 2) / 2 - 8}>{link.label}</text>}</g>
+            return <g key={link.id} data-board-arrow={link.id} className={selectedLink === link.id ? 'is-selected' : ''} role="button" tabIndex={0} aria-label={`Arrow ${link.label || `${link.from} to ${link.to}`}`} onClick={() => { stage.current?.focus({ preventScroll: true }); setSelectedLink(link.id) }} onFocus={() => setSelectedLink(link.id)} onDoubleClick={() => { setEditingLink(link.id); setLinkLabel(link.label ?? '') }}><path d={curve.path} markerEnd={`url(#${arrowId})`} />{link.label && <text x={(from.x + from.w / 2 + to.x + to.w / 2) / 2} y={(from.y + from.h / 2 + to.y + to.h / 2) / 2 - 8}>{link.label}</text>}</g>
           })}
           {arrowFrom && arrowPoint && endpoint(arrowFrom) && <path className="board-link-draft" d={canvasConnector(endpoint(arrowFrom)!, { ...arrowPoint, w: 1, h: 1 }).path} />}
         </svg>
-        {editingLink && (() => { const link = board.links.find((l) => l.id === editingLink), from = link && endpoint(link.from), to = link && endpoint(link.to); if (!from || !to) return null; const save = () => { setEditingLink(null); if (api) void mutate(() => api.labelLink(targetId, editingLink, linkLabel)) }; return <input className="board-link-label" autoFocus aria-label="Arrow label" value={linkLabel} style={{ left: (from.x + from.w / 2 + to.x + to.w / 2) / 2, top: (from.y + from.h / 2 + to.y + to.h / 2) / 2 }} onChange={(event) => setLinkLabel(event.target.value)} onBlur={save} onKeyDown={(event) => { if (event.key === 'Enter') save(); if (event.key === 'Escape') setEditingLink(null) }} /> })()}
+        {editingLink && (() => { const link = board.links.find((l) => l.id === editingLink), from = link && endpoint(link.from), to = link && endpoint(link.to); if (!from || !to) return null; const save = () => { setEditingLink(null); if (api) void mutate(() => api.labelLink(targetId, editingLink, linkLabel)) }; return <input className="board-link-label" data-board-arrow={editingLink} autoFocus aria-label="Arrow label" value={linkLabel} style={{ left: (from.x + from.w / 2 + to.x + to.w / 2) / 2, top: (from.y + from.h / 2 + to.y + to.h / 2) / 2 }} onChange={(event) => setLinkLabel(event.target.value)} onBlur={save} onKeyDown={(event) => { if (event.key === 'Enter') save(); if (event.key === 'Escape') setEditingLink(null) }} /> })()}
         {marqueeBox && <div className="board-marquee" style={{ left: marqueeBox.x, top: marqueeBox.y, width: marqueeBox.w, height: marqueeBox.h }} />}
         {lod !== 'groups' && placed.filter((item) => boardInViewport({ ...board.placements[item.key], ...BOARD_CARD_SIZE }, drawCamera, size)).map((item) => {
           const p = shownPlacement(item.key)

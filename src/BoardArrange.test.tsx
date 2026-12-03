@@ -99,6 +99,57 @@ describe('Board arrange gestures', () => {
     fireEvent.click(arrow); fireEvent.keyDown(stage, { key: 'Backspace' })
     await waitFor(() => expect(remove).toHaveBeenCalledWith(board.targetId, 'arrow'))
   })
+  it.each([
+    ['group', false], ['path', false], ['text', false],
+    ['group', true], ['path', true], ['text', true],
+  ] as const)('selects and edits arrows with pointer events without starting canvas gestures (%s, shift=%s)', (part, shiftKey) => {
+    const { container } = setup(), viewport = screen.getByLabelText('Board canvas')
+    const capture = vi.fn(); viewport.setPointerCapture = capture
+    const world = container.querySelector<HTMLElement>('.board-world')!, before = world.style.transform
+    const arrow = screen.getByRole('button', { name: 'Arrow supports' })
+    const target = part === 'group' ? arrow : arrow.querySelector(part)!
+    // Do not depend on styling classes to keep SVG descendants out of pan/marquee.
+    arrow.setAttribute('class', 'renamed-arrow-style')
+    const click = (detail: number) => {
+      fireEvent.pointerDown(target, { button: 0, pointerId: 7, clientX: 470, clientY: 110, shiftKey })
+      fireEvent.pointerMove(viewport, { pointerId: 7, clientX: 478, clientY: 118, shiftKey })
+      expect(capture).not.toHaveBeenCalled()
+      expect(world.style.transform).toBe(before)
+      expect(container.querySelector('.board-marquee')).toBeNull()
+      fireEvent.pointerUp(target, { button: 0, pointerId: 7, clientX: 478, clientY: 118, shiftKey })
+      fireEvent.click(target, { detail, shiftKey })
+    }
+    click(1)
+    expect(arrow).toHaveClass('is-selected')
+    click(2); fireEvent.doubleClick(target, { shiftKey })
+    expect(screen.getByRole('textbox', { name: 'Arrow label' })).toHaveValue('supports')
+    expect(screen.getByRole('textbox', { name: 'Arrow label' })).toHaveFocus()
+    expect(capture).not.toHaveBeenCalled()
+    expect(world.style.transform).toBe(before)
+  })
+
+  it('keeps arrow label editing and port dragging out of viewport pointer capture', async () => {
+    const { api, container } = setup(), link = vi.spyOn(api, 'link'), viewport = screen.getByLabelText('Board canvas')
+    const capture = vi.fn(); viewport.setPointerCapture = capture
+    const world = container.querySelector<HTMLElement>('.board-world')!, before = world.style.transform
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Arrow supports' }))
+    const editor = screen.getByRole('textbox', { name: 'Arrow label' })
+    fireEvent.pointerDown(editor, { button: 0, clientX: 470, clientY: 110, shiftKey: true })
+    fireEvent.pointerMove(viewport, { clientX: 478, clientY: 118, shiftKey: true })
+    fireEvent.pointerUp(editor, { button: 0, clientX: 478, clientY: 118 })
+    fireEvent.click(editor)
+    expect(editor).toHaveFocus(); expect(capture).not.toHaveBeenCalled()
+    expect(container.querySelector('.board-marquee')).toBeNull()
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    const port = screen.getByRole('button', { name: 'Draw arrow from clip:a' })
+    fireEvent.pointerDown(port, { button: 0, clientX: 220, clientY: 100 })
+    fireEvent.pointerMove(viewport, { clientX: 700, clientY: 100 })
+    fireEvent.pointerUp(viewport, { button: 0, clientX: 700, clientY: 100 })
+    await waitFor(() => expect(link).toHaveBeenCalledWith(board.targetId, 'clip:a', 'h'))
+    expect(capture).not.toHaveBeenCalled()
+    expect(world.style.transform).toBe(before)
+  })
+
   it('creates a non-overlapping group near the view centre and starts inline rename', async () => {
     const { api, rerender, props } = setup(), group = vi.spyOn(api, 'group')
     rerender(<BoardCanvas {...props} newGroupRequest={1} />)
