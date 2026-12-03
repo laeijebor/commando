@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -532,4 +532,25 @@ describe('ChatPane cross-provider handoff', () => {
     expect(onHandoff).toHaveBeenCalledWith({ provider: 'cursor', model: 'claude-4-sonnet' })
     expect(await screen.findByRole('alert')).toHaveTextContent('Wait for the current turn to finish before handing off')
   })
+})
+
+it('clips chat text with bearer authentication when no cookie session exists', async () => {
+  const fetcher = vi.fn(async () => ({ ok: true, status: 201, json: async () => ({}) }))
+  vi.stubGlobal('fetch', fetcher)
+  const rect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
+  Range.prototype.getBoundingClientRect = vi.fn(() => ({ left: 30, bottom: 40 } as DOMRect))
+  try {
+    render(<ChatPane boardToken="owner-token-only" chat={chat()} connected focused={false} onSend={vi.fn()} onInterrupt={vi.fn()} onAnswer={vi.fn()} onFocus={vi.fn()} onConfigure={vi.fn()} />)
+    const message = screen.getByText('Fix the queue'), range = document.createRange()
+    fireEvent.mouseDown(message, { button: 0 })
+    window.getSelection()?.removeAllRanges(); range.selectNodeContents(message); window.getSelection()?.addRange(range)
+    expect(window.getSelection()?.toString()).toBe('Fix the queue')
+    fireEvent.mouseUp(message)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clip to Board' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/boards/by-pane/%255/items', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer owner-token-only' }), body: expect.stringContaining('Fix the queue') })))
+  } finally {
+    window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals()
+    if (rect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', rect)
+    else delete (Range.prototype as Partial<Range>).getBoundingClientRect
+  }
 })

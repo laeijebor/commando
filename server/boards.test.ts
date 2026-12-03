@@ -202,7 +202,7 @@ describe('BoardStore', () => {
     s.upsert(target, item(), 'h'); expect(s.get(target).placements[item().key].group).toBe('g')
     s.place(target, item('b').key, { group: 'g' }, 'agent'); s.link(target, 'g', item('b').key)
     expect(() => s.link(target, 'absent', 'g')).toThrow('endpoints')
-    expect(() => s.group(target, 'g', { x: 10 }, 'agent')).toThrow('coordinates')
+    expect(() => s.group(target, 'g', { x: 10 }, 'agent')).toThrow('fixed')
     s.removeGroup(target, 'g'); expect(s.get(target).placements).toEqual({}); expect(s.get(target).links).toEqual([])
   })
   it('captures brief URLs and image/video folders with correct origin and a 24 file cap', () => {

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 })
 function makeApi(revealInFinder?: (path: string) => Promise<void>) {
-  return new BoardsApi({ store, artifacts, agentToken, ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
+  return new BoardsApi({ store, artifacts, agentToken, ownerTokenAuthorized: (r, url) => r.headers.authorization === 'Bearer owner' || url.searchParams.get('token') === 'owner', uploadOrigins: [base], ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner' || r.headers.cookie === 'owner-session', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
 }
 afterEach(async () => { store.flush(); await panes.flush(); rmSync(root, { recursive: true, force: true }) })
 async function http(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
@@ -179,7 +179,7 @@ describe('BoardsApi', () => {
     const drag = await request('/place', 'POST', { key: clip.data.key, group: 'evidence', x: 50, y: 60 })
     expect(drag.data.placements[clip.data.key]).toMatchObject({ x: 50, y: 60, fixed: true })
     expect((await request('/place', 'POST', { key: clip.data.key, group: 'next' }, agentToken, true)).status).toBe(409)
-    expect((await request('/groups/evidence', 'PATCH', { x: 20 }, agentToken, true)).status).toBe(400)
+    expect((await request('/groups/evidence', 'PATCH', { x: 20 }, agentToken, true)).status).toBe(409)
     expect((await request('/groups/evidence', 'PATCH', { title: 'Findings' }, agentToken, true)).status).toBe(200)
     expect((await request(`/links/${link.data.id}`, 'DELETE')).status).toBe(200)
     expect((await request('/groups/evidence', 'DELETE')).status).toBe(200)
@@ -438,4 +438,72 @@ it('accepts a bounded real-path folder, copying temp input before its source dis
   rmSync(path, { recursive: true })
   expect(store.view(target).items[0].state).toBe('open')
   expect((await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path: result.data.ref.path })
+})
+
+describe('Board review protections', () => {
+  it('requires binary content and an exact app Origin for cookie uploads, while owner tokens need no Origin', async () => {
+    const upload = (headers: Record<string, string>) => http(`${base}/api/boards/${target}/upload?name=notes.txt`, { method: 'POST', headers, body: 'notes' })
+    const cookie = { cookie: 'owner-session', 'content-type': 'application/octet-stream' }
+    for (const origin of [undefined, 'null', 'http://localhost:9999', 'http://127.0.0.1', 'https://localhost', `${base}/path`]) {
+      const response = await upload({ ...cookie, ...(origin ? { origin } : {}) })
+      expect(response.status).toBe(403)
+    }
+    expect((await upload({ cookie: 'owner-session', origin: base, 'content-type': 'text/plain' })).status).toBe(415)
+    expect((await upload({ ...cookie, origin: base })).status).toBe(201)
+    expect((await upload({ authorization: 'Bearer owner', origin: 'http://localhost:9999', 'content-type': 'application/octet-stream' })).status).toBe(201)
+    expect((await upload({ authorization: 'Bearer owner', 'content-type': 'text/plain' })).status).toBe(415)
+  })
+
+  it.each([undefined, null, 123, {}, ['group']])('rejects a non-string bulk group ID (%j) before changing or persisting the board', async (id) => {
+    const item = (await request('/items', 'POST', { text: 'Keep' })).data
+    store.flush(); const before = store.get(target), path = join(root, 'boards', `${target}.json`), disk = readFileSync(path, 'utf8')
+    const response = await request('/bulk', 'POST', { keys: [item.key], newGroup: { id, title: 'Invalid', x: 0, y: 0, w: 464, h: 222 } })
+    expect(response.status).toBe(400); expect(store.get(target)).toEqual(before)
+    store.flush(); expect(readFileSync(path, 'utf8')).toBe(disk)
+  })
+
+  it.each(['keep', 'remove'])('does not let agents delete a user group or pinned/fixed members via items=%s', async (mode) => {
+    for (const protection of ['user group', 'pinned item', 'fixed item']) {
+      const id = protection.replace(' ', '-')
+      await request('/groups', 'POST', { id, title: protection }, protection === 'user group' ? 'owner' : agentToken, true)
+      const item = (await request('/items', 'POST', { text: protection, group: id }, agentToken, true)).data
+      if (protection === 'pinned item') await request(`/items/${encodeURIComponent(item.key)}`, 'PATCH', { pinned: true })
+      if (protection === 'fixed item') await request('/place', 'POST', { key: item.key, group: id })
+      const before = store.get(target)
+      expect((await request(`/groups/${id}?items=${mode}`, 'DELETE', undefined, agentToken, true)).status).toBe(409)
+      expect(store.get(target)).toEqual(before)
+      expect((await request(`/groups/${id}?items=${mode}`, 'DELETE')).status).toBe(200)
+    }
+  })
+
+  it('rejects agent near/coordinate moves of fixed group members, retaining owner drag behavior', async () => {
+    await request('/groups', 'POST', { id: 'g', title: 'Group' }, agentToken, true)
+    await request('/groups', 'POST', { id: 'h', title: 'Anchor' }, agentToken, true)
+    const item = (await request('/items', 'POST', { text: 'Fixed', group: 'g' })).data
+    const before = store.get(target)
+    for (const patch of [{ near: 'h' }, { x: 20 }, { y: 20 }, { w: 800 }, { h: 400 }]) {
+      expect((await request('/groups/g', 'PATCH', patch, agentToken, true)).status).toBe(409)
+      expect(store.get(target)).toEqual(before)
+    }
+    expect((await request('/groups/g', 'PATCH', { x: 50, y: 100 })).status).toBe(200)
+    expect(store.get(target).placements[item.key]).toMatchObject({ x: before.placements[item.key].x + 50, y: before.placements[item.key].y + 100, fixed: true })
+  })
+
+  it.each(['upload', 'path'])('rolls back a managed %s when capture fails and preserves its source', async (kind) => {
+    const path = join(root, 'source.txt'); writeFileSync(path, 'source')
+    const spy = vi.spyOn(store, 'upsert').mockImplementation(() => { throw new Error('Capture failed') })
+    const response = kind === 'upload'
+      ? await http(`${base}/api/boards/${target}/upload?name=notes.txt`, { method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/octet-stream' }, body: 'notes' })
+      : await http(`${base}/api/boards/${target}/items`, { method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: JSON.stringify({ path }) })
+    expect(response.status).toBe(500); expect(existsSync(path)).toBe(true)
+    expect(readdirSync(store.storageRoot())).toEqual([])
+    spy.mockRestore()
+  })
+
+  it('also rolls back a copied path when later field validation fails', async () => {
+    const path = join(root, 'source.txt'); writeFileSync(path, 'source')
+    expect((await request('/items', 'POST', { path, origin: { bad: true } })).status).toBe(400)
+    expect(readFileSync(path, 'utf8')).toBe('source')
+    expect(readdirSync(store.storageRoot())).toEqual([])
+  })
 })

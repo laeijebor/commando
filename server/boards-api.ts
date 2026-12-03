@@ -1,4 +1,4 @@
-import { BOARD_DROP_FILE_LIMIT, prepareBoardDrop, storeBoardUpload } from './board-drops.js'
+import { BOARD_DROP_FILE_LIMIT } from './board-drops.js'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -18,6 +18,8 @@ type Dependencies = {
   store: BoardStore
   thumbs?: Pick<BoardThumbCache, 'read'>
   agentToken: string
+  ownerTokenAuthorized?: (request: IncomingMessage, url: URL) => boolean
+  uploadOrigins?: readonly string[]
   ownerAuthorized: (request: IncomingMessage, url: URL) => Promise<boolean>
   paneForId: (paneId: string) => Anchor | undefined
   paneForTarget: (targetId: string) => Anchor | undefined
@@ -81,6 +83,7 @@ export class BoardsApi {
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (url.pathname !== '/api/boards' && !url.pathname.startsWith('/api/boards/')) return false
     let explicitCapture = false
+    let stagedPath: string | undefined
     try {
       const candidate = /^Bearer\s+([^\s]+)$/i.exec(request.headers.authorization ?? '')?.[1]
       const agent = !!candidate && candidate.length <= 1024 && timingSafeEqual(digest(candidate), this.tokenDigest)
@@ -128,6 +131,8 @@ export class BoardsApi {
       }
       if (section === 'upload' && parts.length === 1 && method === 'POST') {
         if (!owner) throw new BoardError(403, 'Only the owner can upload Board files')
+        if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') throw new BoardError(415, 'Content-Type must be application/octet-stream')
+        if (!this.deps.ownerTokenAuthorized?.(request, url) && (typeof request.headers.origin !== 'string' || !(this.deps.uploadOrigins ?? [url.origin]).includes(request.headers.origin))) throw new BoardError(403, 'Upload Origin must match the app origin')
         if (Number(request.headers['content-length']) > BOARD_DROP_FILE_LIMIT) throw new BoardError(413, 'File exceeds snapshot per-file size cap')
         const group = url.searchParams.get('group') ?? undefined
         if (group && !store.get(targetId).groups.some((g) => g.id === group)) throw new BoardError(404, 'Group does not exist')
@@ -137,9 +142,10 @@ export class BoardsApi {
           if (length > BOARD_DROP_FILE_LIMIT) throw new BoardError(413, 'File exceeds snapshot per-file size cap')
           chunks.push(bytes)
         }
-        const path = storeBoardUpload(store.storageRoot(), url.searchParams.get('name') ?? '', Buffer.concat(chunks))
+        const path = stagedPath = store.storeUpload(url.searchParams.get('name') ?? '', Buffer.concat(chunks))
         const item = boardInput({ path, kind: inferBoardFileKind(path) }, 'user', this.deps.artifacts)
-        json(response, 201, store.upsert(targetId, item, group)); return true
+        const added = store.upsert(targetId, item, group); stagedPath = undefined
+        json(response, 201, added); return true
       }
       if (section === 'bulk' && parts.length === 1 && method === 'POST') {
         const b = await body(request, 5 * 1024 * 1024); fields(b, ['keys', 'group', 'newGroup', 'caption', 'pinned', 'remove'])
@@ -148,7 +154,7 @@ export class BoardsApi {
         if (b.newGroup !== undefined) {
           if (!record(b.newGroup)) throw new BoardError(400, 'Invalid new group')
           const g = b.newGroup; fields(g, ['id', 'title', 'x', 'y', 'w', 'h'])
-          newGroup = { id: groupId(g, 'id')!, title: text(g, 'title', 500, true)!, x: number(g, 'x')!, y: number(g, 'y')!, w: number(g, 'w')!, h: number(g, 'h')! }
+          newGroup = { id: text(g, 'id', 128, true)!, title: text(g, 'title', 500, true)!, x: number(g, 'x')!, y: number(g, 'y')!, w: number(g, 'w')!, h: number(g, 'h')! }
         }
         const caption = b.caption === '' ? '' : text(b, 'caption', 16000)
         store.bulk(targetId, b.keys as string[], { group: groupId(b), newGroup, caption, pinned: bool(b, 'pinned'), remove: bool(b, 'remove') }, source)
@@ -174,7 +180,7 @@ export class BoardsApi {
           if (kind !== undefined && !BOARD_ITEM_KINDS.includes(kind as BoardItem['kind'])) throw new BoardError(400, 'Invalid kind')
           const tone = text(b, 'tone', 20)
           if (tone !== undefined && !['decision', 'gotcha', 'note'].includes(tone)) throw new BoardError(400, 'Invalid tone')
-          const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: owner && b.path !== undefined ? prepareBoardDrop(text(b, 'path', 4096, true)!, store.storageRoot()) : text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
+          const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: owner && b.path !== undefined ? (stagedPath = store.prepareDrop(text(b, 'path', 4096, true)!)) : text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
           if (b.origin !== undefined) {
             if (!record(b.origin)) throw new BoardError(400, 'Invalid origin')
             fields(b.origin, ['messageId', 'conversation', 'pageTitle'])
@@ -192,6 +198,7 @@ export class BoardsApi {
           if (group) store.ensureGroup(targetId, group, source, near)
           try {
             const added = store.upsert(targetId, item, group, beside)
+            stagedPath = undefined
             json(response, 201, { ...added, ...(b.path ? { captured: 1, errors: [] } : {}) })
           } catch (error) {
             if (!b.path) throw error
@@ -207,7 +214,7 @@ export class BoardsApi {
           if (b.pinned !== undefined) patch.pinned = bool(b, 'pinned')
           json(response, 200, store.patch(targetId, key, patch, source)); return true
         }
-        if (key && parts.length === 2 && method === 'DELETE') { store.remove(targetId, key); json(response, 200, { ok: true }); return true }
+        if (key && parts.length === 2 && method === 'DELETE') { store.remove(targetId, key, source); json(response, 200, { ok: true }); return true }
         if (key && parts.length === 3 && parts[2] === 'reveal' && method === 'POST') {
           if (!owner) throw new BoardError(403, 'Only the owner can reveal board items')
           const item = store.item(targetId, key)
@@ -265,7 +272,7 @@ export class BoardsApi {
           const id = key ?? groupId(b, 'id') ?? randomUUID()
           json(response, method === 'POST' ? 201 : 200, store.group(targetId, id, patch, source, method === 'POST')); return true
         }
-        if (key && method === 'DELETE') { const mode = url.searchParams.get('items') ?? 'keep'; if (!['keep', 'remove'].includes(mode)) throw new BoardError(400, 'items must be keep or remove'); store.removeGroup(targetId, key, mode as 'keep' | 'remove'); json(response, 200, { ok: true }); return true }
+        if (key && method === 'DELETE') { const mode = url.searchParams.get('items') ?? 'keep'; if (!['keep', 'remove'].includes(mode)) throw new BoardError(400, 'items must be keep or remove'); store.removeGroup(targetId, key, mode as 'keep' | 'remove', source); json(response, 200, { ok: true }); return true }
       }
       if (section === 'links' && parts.length <= 2) {
         if (!key && method === 'POST') {
@@ -285,6 +292,8 @@ export class BoardsApi {
       const message = status === 500 ? 'Unable to update board' : error instanceof Error ? error.message : 'Invalid request'
       json(response, status, { error: message, ...(explicitCapture ? { captured: 0, errors: [message] } : {}) })
       return true
+    } finally {
+      if (stagedPath) this.deps.store.rollbackStored(stagedPath)
     }
   }
 }

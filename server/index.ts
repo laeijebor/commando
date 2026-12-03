@@ -2243,6 +2243,7 @@ async function main(): Promise<void> {
   })
   const boardsApi = new BoardsApi({
     store: boards, thumbs: boardThumbCache, agentToken: agentHookToken, ownerAuthorized: requestIsOwnerAuthorized,
+    ownerTokenAuthorized: (request, url) => requestHasValidToken(request, url, digest), uploadOrigins: networkAccess.trustedOrigins,
     paneForId, paneForTarget: (targetId) => snapshot.panes.find((p) => p.targetId === targetId && !p.dead),
     agentSession: (paneId) => sessionBriefs.get(paneId)?.agentSession,
     artifacts: redlineArtifacts, onRevive: publishWebPanes,
