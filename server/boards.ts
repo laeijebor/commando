@@ -1,3 +1,4 @@
+import { managedBoardDirectory, prepareBoardDrop, reclaimBoardStorage, rollbackBoardStorage, storeBoardUpload, type BoardStoragePolicy } from './board-drops.js'
 import { isBuiltinPanelKey, parsePrPanelKey } from '../shared/web-pane-placement.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -189,6 +190,7 @@ type InputItem = Pick<BoardItem, 'key' | 'kind' | 'title' | 'source' | 'ref'> & 
 type Options = {
   root?: string
   snapshotRoot?: string
+  managedStorageLimit?: number
   origin?: string
   artifacts?: RedlineArtifactRegistry
   webPanes?: WebPaneService
@@ -265,12 +267,16 @@ export class BoardStore {
     else console.error('[commando] Board persistence failed', error)
   }
   private save(board: Board): void {
+    if (!validateBoard({ ...board, rev: board.rev + 1 }, board.targetId)) throw new BoardError(400, 'Invalid completed board')
     const payload = JSON.stringify({ version: 1, board: { ...board, rev: board.rev + 1 }, backfilledClosedTabs: [...this.backfilledClosedTabs.get(board.targetId) ?? []], observed: {} })
     if (Buffer.byteLength(payload) > MAX_BOARD_STATE_BYTES) throw new BoardError(413, 'Board state exceeds the 16 MiB limit')
+    const previous = this.boards.get(board.targetId)
+    const removedManaged = this.options.root && previous?.items.some((item) => item.ref.path && managedBoardDirectory(this.storageRoot(), item.ref.path) && !board.items.some((next) => next.ref.path === item.ref.path))
     board.rev++
     this.boards.set(board.targetId, board)
     this.schedule(board.targetId)
     this.options.onChange?.(board.targetId, board.rev)
+    if (removedManaged) this.flush()
   }
   private schedule(targetId: string): void {
     this.dirty.add(targetId)
@@ -292,6 +298,7 @@ export class BoardStore {
         this.dirty.delete(targetId)
       } finally { rmSync(tmp, { force: true }) }
     }
+    if (existsSync(this.storageRoot())) reclaimBoardStorage(this.storageRoot(), this.storagePolicy(), 0, true)
     // All references are now durable; only this store's UUID folders are collectible.
     if (this.options.snapshotRoot) {
       const retained = this.retainedSnapshots()
@@ -407,10 +414,13 @@ export class BoardStore {
       // Make the removal and markers durable before the separate web-pane writes.
       this.flush()
       for (const entry of closed) this.options.webPanes!.forgetClosed(targetId, entry.pane.id)
+      if (this.options.root && existsSync(this.storageRoot())) reclaimBoardStorage(this.storageRoot(), this.storagePolicy(), 0, true)
     }
   }
-  remove(targetId: string, key: string): void {
-    const item = this.item(targetId, key), b = this.get(targetId), finish = this.prepareRemoval(targetId, [item])
+  remove(targetId: string, key: string, by: BoardItemSource = 'user'): void {
+    const item = this.item(targetId, key), b = this.get(targetId)
+    if (by !== 'user' && (item.pinned || b.placements[key]?.fixed)) throw new BoardError(409, 'Agents cannot remove pinned or fixed items')
+    const finish = this.prepareRemoval(targetId, [item])
     this.drop(b, key); this.save(b); finish()
   }
   private pack(b: Board, key: string, group: string): void {
@@ -527,12 +537,13 @@ export class BoardStore {
     this.save(b)
   }
   group(targetId: string, id: string, patch: Partial<Omit<BoardGroup, 'id' | 'by'>> & { near?: string }, by: BoardItemSource, create = false): BoardGroup {
-    if (!BOARD_ID.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id)) throw new BoardError(400, 'Invalid group id')
+    if (typeof id !== 'string' || !BOARD_ID.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id)) throw new BoardError(400, 'Invalid group id')
     const b = this.get(targetId), current = b.groups.find((g) => g.id === id)
     if (!current && !create) throw new BoardError(404, 'Group does not exist')
     if (!current && b.groups.length >= 500) throw new BoardError(409, 'Too many groups')
     if (current?.by === 'user' && by !== 'user') throw new BoardError(409, 'Agents cannot edit user groups')
     const { near, ...fields } = patch
+    if (by !== 'user' && current && Object.values(b.placements).some((p) => p.group === id && p.fixed) && ['x', 'y', 'w', 'h'].some((k) => Object.hasOwn(fields, k))) throw new BoardError(409, 'Agents cannot reposition groups with fixed items')
     if (by !== 'user' && ['x', 'y', 'w', 'h'].some((k) => Object.hasOwn(fields, k))) throw new BoardError(400, 'Agents place groups by relationship, not coordinates')
     let next: BoardGroup = { id, title: id, x: 0, y: 0, w: by === 'user' ? 684 : 464, h: 222, ...current, ...fields, by }
     if (!current || near) next = packBoardGroup(b.groups.filter((g) => g.id !== id), next, near)
@@ -541,6 +552,7 @@ export class BoardStore {
     // Placements remain absolute: translate every member, including fixed cards.
     if (current) {
       const members = Object.values(b.placements).filter((p) => p.group === id)
+      if (by !== 'user' && members.some((p) => p.fixed) && (next.x !== current.x || next.y !== current.y)) throw new BoardError(409, 'Agents cannot reposition groups with fixed items')
       const minW = Math.max(244, ...members.map((p) => p.x - current.x + 220))
       const minH = Math.max(100, ...members.map((p) => p.y - current.y + 170))
       if ((fields.w !== undefined || fields.h !== undefined) && (next.w < minW || next.h < minH)) throw new BoardError(400, 'Group must fit its items')
@@ -553,9 +565,11 @@ export class BoardStore {
     this.save(b)
     return clone(next)
   }
-  removeGroup(targetId: string, id: string, items: 'keep' | 'remove' = 'keep'): void {
+  removeGroup(targetId: string, id: string, items: 'keep' | 'remove' = 'keep', by: BoardItemSource = 'user'): void {
     const b = this.get(targetId)
-    if (!b.groups.some((g) => g.id === id)) throw new BoardError(404, 'Group does not exist')
+    const group = b.groups.find((g) => g.id === id)
+    if (!group) throw new BoardError(404, 'Group does not exist')
+    if (by !== 'user' && (group.by === 'user' || b.items.some((i) => b.placements[i.key]?.group === id && (i.pinned || b.placements[i.key].fixed)))) throw new BoardError(409, 'Agents cannot delete user groups or groups with pinned or fixed items')
     const finish = this.prepareRemoval(targetId, items === 'remove' ? b.items.filter((i) => b.placements[i.key]?.group === id) : [])
     for (const item of [...b.items]) if (b.placements[item.key]?.group === id) {
       if (items === 'remove') this.drop(b, item.key)
@@ -569,15 +583,17 @@ export class BoardStore {
   bulk(targetId: string, keys: string[], action: { group?: string; newGroup?: Pick<BoardGroup, 'id' | 'title' | 'x' | 'y' | 'w' | 'h'>; caption?: string; pinned?: boolean; remove?: boolean }, by: BoardItemSource): void {
     const b = this.get(targetId)
     if (!keys.length || keys.length > MAX_BOARD_ITEMS || new Set(keys).size !== keys.length || keys.some((k) => !b.items.some((i) => i.key === k))) throw new BoardError(400, 'Invalid item keys')
+    if (action.group !== undefined && (typeof action.group !== 'string' || !BOARD_ID.test(action.group))) throw new BoardError(400, 'Invalid group id')
     if (action.newGroup) {
       const g = action.newGroup
-      if (by !== 'user' || action.group || b.groups.length >= 500 || !BOARD_ID.test(g.id) || ['__proto__', 'constructor', 'prototype'].includes(g.id) || b.groups.some((group) => group.id === g.id) || !safeText(g.title, 500) || !g.title.trim() || ![g.x, g.y, g.w, g.h].every(finite) || g.w < 244 || g.h < 100) throw new BoardError(400, 'Invalid new group')
+      if (by !== 'user' || action.group || b.groups.length >= 500 || typeof g.id !== 'string' || !BOARD_ID.test(g.id) || ['__proto__', 'constructor', 'prototype'].includes(g.id) || b.groups.some((group) => group.id === g.id) || !safeText(g.title, 500) || !g.title.trim() || ![g.x, g.y, g.w, g.h].every(finite) || g.w < 244 || g.h < 100) throw new BoardError(400, 'Invalid new group')
       b.groups.push({ ...g, by: 'user' })
       action = { ...action, group: g.id }
     }
     if (action.group && !b.groups.some((g) => g.id === action.group)) throw new BoardError(404, 'Group does not exist')
     if (action.caption !== undefined && !safeText(action.caption, 16000)) throw new BoardError(400, 'Invalid caption')
     if (by !== 'user' && keys.some((k) => b.placements[k]?.fixed)) throw new BoardError(409, 'Agents cannot move fixed items')
+    if (by !== 'user' && action.remove && keys.some((key) => b.items.find((i) => i.key === key)?.pinned)) throw new BoardError(409, 'Agents cannot remove pinned items')
     const finish = this.prepareRemoval(targetId, action.remove ? b.items.filter((i) => keys.includes(i.key)) : [])
     for (const key of keys) {
       if (action.remove) { this.drop(b, key); continue }
@@ -621,6 +637,18 @@ export class BoardStore {
     if (!safeText(label, 500)) throw new BoardError(400, 'Invalid link label')
     Object.assign(link, { label, by, fixed: by === 'user' }); this.save(b); return clone(link)
   }
+  private managedReferences(): Set<string> {
+    const paths = new Set([...this.boards.values()].flatMap((board) => board.items.flatMap((item) => item.ref.path ?? [])))
+    for (const url of this.options.webPanes?.retainedUrls() ?? []) {
+      const id = redlineArtifactId(url), path = id && this.options.artifacts?.directory(id)
+      if (path) paths.add(path)
+    }
+    return paths
+  }
+  private storagePolicy(): BoardStoragePolicy { return { retained: this.managedReferences(), limit: this.options.managedStorageLimit } }
+  storeUpload(name: string, bytes: Buffer): string { return storeBoardUpload(this.storageRoot(), name, bytes, this.storagePolicy()) }
+  prepareDrop(path: string): string { return prepareBoardDrop(path, this.storageRoot(), this.storagePolicy()) }
+  rollbackStored(path: string): void { rollbackBoardStorage(this.storageRoot(), path, this.managedReferences()) }
   storageRoot(): string {
     if (!this.options.root) throw new BoardError(503, 'Board file storage unavailable')
     return `${this.options.root}-files`

@@ -1,8 +1,12 @@
 import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, rmSync, truncateSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOARD_DROP_FILE_LIMIT, boardDropNeedsCopy, prepareBoardDrop, storeBoardUpload } from './board-drops.js'
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return { ...fs, realpathSync: vi.fn(fs.realpathSync) }
+})
 let root: string
 beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), 'board-drops-'))) })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -32,4 +36,19 @@ describe('Board drops', () => {
     for (const name of ['../bad', '..', '.', 'bad\0name']) expect(() => storeBoardUpload(root, name, Buffer.alloc(0))).toThrow('filename')
     expect(() => storeBoardUpload(root, 'big', Buffer.alloc(BOARD_DROP_FILE_LIMIT + 1))).toThrow('cap')
   })
+})
+
+it('classifies canonical targets of symlinked Downloads and custom temp roots', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
+  vi.mocked(realpathSync).mockImplementation((path) => {
+    if (path === '/home/custom/Downloads') return '/mount/downloads'
+    if (path === '/custom/temp-link') return '/mount/temporary'
+    return actual.realpathSync(path)
+  })
+  try {
+    expect(boardDropNeedsCopy('/mount/downloads/report.txt', '/home/custom', '/custom/temp-link')).toBe(true)
+    expect(boardDropNeedsCopy('/mount/temporary/report.txt', '/home/custom', '/custom/temp-link')).toBe(true)
+    expect(boardDropNeedsCopy('/mount/downloads-more/report.txt', '/home/custom', '/custom/temp-link')).toBe(false)
+    expect(boardDropNeedsCopy('/private/var/folders/a/b/T/report.txt', '/home/custom', '/custom/temp-link')).toBe(true)
+  } finally { vi.mocked(realpathSync).mockImplementation(actual.realpathSync) }
 })

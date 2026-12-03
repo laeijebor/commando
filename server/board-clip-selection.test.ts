@@ -26,3 +26,25 @@ describe('Board Chromium selection probe without a browser or network', () => {
     await expect(ChromiumEngine.prototype.readSelection.call(engine, 'missing', true)).resolves.toEqual({ ok: false, error: 'Tile has no live chromium target' })
   })
 })
+
+it('rejects oversized UTF-8 clips even when the page overrides its encoding globals', async () => {
+  const text = '€'.repeat(2000) // 2,000 characters, but 6,000 UTF-8 bytes.
+  const send = vi.fn(async (_method: string, params: { expression: string }) => ({ result: { value: runInNewContext(params.expression, {
+    window: { getSelection: () => ({ toString: () => text }) },
+    TextEncoder: class { encode() { return new Uint8Array(0) } },
+    TextDecoder: class { decode() { return text } },
+  }) } }))
+  const engine = { tiles: new Map([['w-11111111', { cdp: { send } }]]) } as unknown as ChromiumEngine
+  await expect(ChromiumEngine.prototype.readSelection.call(engine, 'w-11111111', true)).resolves.toEqual({ ok: false, error: 'Selection exceeds the 4 KB Board clip limit' })
+})
+
+it('accepts an exact 4 KB UTF-8 clip and keeps ordinary copy results larger than that', async () => {
+  const text = '€'.repeat(1365) + 'x'
+  expect(Buffer.byteLength(text)).toBe(4096)
+  const value = { ok: true as const, source: 'dom' as const, text }
+  const send = vi.fn(async () => ({ result: { value } }))
+  const engine = { tiles: new Map([['w-11111111', { cdp: { send } }]]) } as unknown as ChromiumEngine
+  await expect(ChromiumEngine.prototype.readSelection.call(engine, 'w-11111111', true)).resolves.toEqual(value)
+  value.text += '€'
+  await expect(ChromiumEngine.prototype.readSelection.call(engine, 'w-11111111', false)).resolves.toEqual(value)
+})

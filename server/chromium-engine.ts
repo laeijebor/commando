@@ -1293,10 +1293,11 @@ export class ChromiumEngine {
     if (evaluated.exceptionDetails) {
       return { ok: false, error: 'Page threw while reading its selection' }
     }
-    return (
-      parseTileSelectionResult(evaluated.result?.value) ??
-      { ok: false, error: 'Page returned an invalid selection result' }
-    )
+    const result = parseTileSelectionResult(evaluated.result?.value)
+    if (!result) return { ok: false, error: 'Page returned an invalid selection result' }
+    // The page can replace TextEncoder/TextDecoder; enforce the byte cap in Node too.
+    if (clip && result.ok && Buffer.byteLength(result.text, 'utf8') > 4096) return { ok: false, error: 'Selection exceeds the 4 KB Board clip limit' }
+    return result
   }
 
   /** Closes the target of a removed tile; safe to call for unknown ids. */

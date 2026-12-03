@@ -60,6 +60,7 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
   const [drawCamera, setDrawCamera] = useState(store.get)
   const arrowId = `board-arrow-${useId().replace(/:/g, '')}`
   const lod = boardLod(drawCamera.scale)
+  const displayedKeys = useMemo(() => new Set(items.map((item) => item.key)), [items])
   const placed = useMemo(() => items.filter((item) => board.placements[item.key]), [board.placements, items])
   const unplaced = useMemo(() => items.filter((item) => !board.placements[item.key]).sort((a, b) => b.addedAt - a.addedAt), [board.placements, items])
   // Search affects cards, but fitting always includes the whole board.
@@ -232,7 +233,7 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
     if (marquee.current) {
       const a = marquee.current.start, b = pointAt(event)
       setMarqueeBox({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) })
-      setSelected(new Set([...marquee.current.before, ...boardMarqueeKeys(board.placements, a, b)])); suppressClick.current = true; return
+      setSelected(new Set([...[...marquee.current.before].filter((key) => displayedKeys.has(key)), ...boardMarqueeKeys(board.placements, a, b).filter((key) => displayedKeys.has(key))])); suppressClick.current = true; return
     }
     const current = drag.current
     if (!current || current.id !== event.pointerId) return

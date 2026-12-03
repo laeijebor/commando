@@ -119,3 +119,17 @@ describe('Board arrange gestures', () => {
     await waitFor(() => expect(add).toHaveBeenCalledWith(board.targetId, { url: 'https://example.com/docs', group: 'h' }))
   })
 })
+
+it('marquee-selects and removes only displayed search results, dropping a previously selected hidden key', async () => {
+  const { api, props, rerender, container } = setup(), bulk = vi.spyOn(api, 'bulk'), stage = container.querySelector('.board-canvas')!
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Quick look: b' }), { button: 0, shiftKey: true })
+  fireEvent.click(screen.getByRole('button', { name: 'Quick look: b' }))
+  rerender(<BoardCanvas {...props} items={[board.items[0]]} />)
+  expect(screen.queryByRole('button', { name: 'Quick look: b' })).toBeNull()
+  fireEvent.pointerDown(screen.getByLabelText('Board canvas'), { button: 0, shiftKey: true, clientX: 0, clientY: 35 })
+  fireEvent.pointerMove(stage, { clientX: 450, clientY: 200 }); fireEvent.pointerUp(stage, { clientX: 450, clientY: 200 })
+  expect(screen.getByText('1 selected')).toBeInTheDocument()
+  fireEvent.click(screen.getByLabelText('Board canvas')) // consume the drag's synthetic click
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(bulk).toHaveBeenCalledExactlyOnceWith(board.targetId, ['clip:a'], { remove: true }))
+})

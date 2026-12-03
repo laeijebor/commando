@@ -437,6 +437,7 @@ function displayTime(timestamp: number) {
 }
 
 type TerminalPaneProps = {
+  boardToken?: string
   pane: TmuxPane
   lineageSnapshot?: LineageSnapshot
   lineageStatuses?: Record<string, AgentStatus>
@@ -555,6 +556,7 @@ function claudeCodeSwitchTitle(chat: ChatState): string {
 }
 
 export function TerminalPaneCard({
+  boardToken,
   pane,
   lineageSnapshot,
   lineageStatuses = {},
@@ -900,7 +902,7 @@ export function TerminalPaneCard({
       ) : null}
       <div ref={bodyRef} className="terminal-pane-body">
         {showChat && chat ? (
-          <ChatPane
+          <ChatPane boardToken={boardToken}
             {...(chatAsides ? { asides: chatAsides } : {})}
             paneId={pane.id}
             paneManagementApi={paneManagementApi}
@@ -3406,7 +3408,7 @@ function HostApp() {
     const chat = chats[row.paneId], pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
     const view = chat
       // Not given registerFocusable: the agent's own pane keeps that.
-      ? <ChatPane key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
+      ? <ChatPane boardToken={token} key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
           onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={chatTileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
           {...(turnRecords[row.targetId] ? { turnRecords: turnRecords[row.targetId] } : {})}
           focused={false} onFocus={() => {}}
@@ -5169,7 +5171,7 @@ function HostApp() {
                         }
                         return [
                           pane.id,
-                          <TerminalPaneCard
+                          <TerminalPaneCard boardToken={token}
                             key={rendererIdentity}
                             pane={pane}
                             lineageSnapshot={snapshot ?? undefined}
