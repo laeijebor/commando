@@ -55,6 +55,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('BoardTile', () => {
+  it('refreshes agent availability without a board mutation, then streams Tidy banner and completion toast', async () => {
+    const { props, api, update } = setup()
+    const rendered = render(<BoardTile {...props} />)
+    await screen.findByLabelText('Board canvas')
+    expect(screen.getByRole('button', { name: '✦ Tidy' })).toBeDisabled()
+    update({ ...fixture, tidyAgent: { provider: 'codex', working: false } })
+    rendered.rerender(<BoardTile {...props} brief={{ ...brief, agentSession: { provider: 'codex', id: 'conversation-1' } }} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '✦ Tidy' })).toBeEnabled())
+    expect(api.get).toHaveBeenCalledTimes(2)
+    const tidy = { id: 'tidy-session', scope: 'unplaced' as const, status: 'queued' as const, requestedAt: Date.now(), userChangesSince: 0, undoAvailable: false }
+    update({ ...fixture, rev: 2, tidy, tidyAgent: { provider: 'codex', working: true } })
+    act(() => publishBoardChange({ host: 'local', targetId: fixture.targetId, rev: 2 }))
+    expect(await screen.findByText('Waiting for codex to finish its turn…')).toBeInTheDocument()
+    update({ ...fixture, rev: 3, tidy: { ...tidy, status: 'done', summary: 'Sorted evidence', finishedAt: Date.now(), undoAvailable: true } })
+    act(() => publishBoardChange({ host: 'local', targetId: fixture.targetId, rev: 3 }))
+    expect(await screen.findByText('✦ Sorted evidence')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
   it('shows the newest six closed tiles above the type rows and opens them through Board quick look', async () => {
     const { props, api } = setup({ ...fixture, items: [...fixture.items.slice(1), ...Array.from({ length: 8 }, (_, i) => ({ ...fixture.items[0], key: `canvas:${i}`, title: `Closed ${i}`, closedAt: i, updatedAt: 100 - i }))] })
     render(<BoardTile {...props} />)

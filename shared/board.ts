@@ -26,7 +26,15 @@ export type BoardGroup = { id: string; title: string; tone?: 'accent' | 'blue' |
 export type BoardPlacement = { group?: string; x: number; y: number; fixed?: boolean; source?: BoardItemSource; caption?: string }
 export type BoardLink = { id: string; from: string; to: string; label?: string; by?: BoardItemSource; fixed?: boolean }
 export type Board = { targetId: string; rev: number; items: BoardItem[]; groups: BoardGroup[]; placements: Record<string, BoardPlacement>; links: BoardLink[] }
-export type BoardView = Omit<Board, 'items'> & { items: (BoardItem & { state: BoardItemState })[] }
+export type BoardTidyScope = 'unplaced' | 'all'
+export type BoardTidySession = {
+  id: string; scope: BoardTidyScope; status: 'queued' | 'running' | 'done' | 'stopped' | 'expired'
+  requestedAt: number; startedAt?: number; finishedAt?: number; summary?: string; undone?: boolean
+  userChangesSince: number
+  before: Board
+}
+export type BoardTidyView = Omit<BoardTidySession, 'before'> & { undoAvailable: boolean }
+export type BoardView = Omit<Board, 'items'> & { items: (BoardItem & { state: BoardItemState })[]; tidy?: BoardTidyView; tidyAgent?: { provider: string; working: boolean } }
 
 export const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 export const BOARD_ARTIFACT_ID = /^[0-9a-f]{16}$/

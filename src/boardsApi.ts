@@ -1,4 +1,4 @@
-import type { BoardGroup, BoardItem, BoardPlacement, BoardView } from '../shared/board'
+import type { BoardGroup, BoardItem, BoardPlacement, BoardTidyScope, BoardTidyView, BoardView } from '../shared/board'
 import { createChannel } from './webPanesApi'
 
 export type BoardChange = { targetId: string; rev: number; host: string }
@@ -30,6 +30,9 @@ export function createBoardsApi(token: string, fetcher: typeof fetch = fetch) {
   }
   const itemPath = (key: string) => `/items/${encodeURIComponent(key)}`
   return {
+    tidy: (targetId: string, scope: BoardTidyScope) => request<BoardTidyView>(targetId, '/tidy', 'POST', { scope }),
+    stopTidy: (targetId: string, id: string) => request<BoardTidyView>(targetId, `/tidy/${encodeURIComponent(id)}/stop`, 'POST'),
+    undoTidy: (targetId: string, id: string, expectedUserChanges: number) => request<BoardTidyView>(targetId, `/tidy/${encodeURIComponent(id)}/undo`, 'POST', { expectedUserChanges }),
     get: async (targetId: string, signal?: AbortSignal) => {
       const board = await request<BoardView>(targetId, '', 'GET', undefined, signal)
       if (!board || !Array.isArray(board.items) || !Array.isArray(board.groups) || !Array.isArray(board.links) || !board.placements || typeof board.rev !== 'number') throw new Error('Board response unavailable. Try reconnecting to Commando.')

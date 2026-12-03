@@ -8,6 +8,7 @@ import { BOARD_THUMB_HASH, type BoardThumbCache } from './board-thumbs.js'
 import { isCommandoTargetId } from '../shared/pane-target.js'
 import type { AgentSessionRef } from '../shared/protocol.js'
 import type { RedlineArtifactRegistry } from './redline-artifacts.js'
+import type { BoardTidy } from './board-tidy.js'
 
 const digest = (s: string) => createHash('sha256').update(s).digest()
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -16,6 +17,7 @@ const PANE_ID = /^%\d+$/
 type Anchor = { id: string; targetId: string; sessionId: string; windowId: string }
 type Dependencies = {
   store: BoardStore
+  tidy?: BoardTidy
   thumbs?: Pick<BoardThumbCache, 'read'>
   agentToken: string
   ownerTokenAuthorized?: (request: IncomingMessage, url: URL) => boolean
@@ -84,6 +86,7 @@ export class BoardsApi {
     if (url.pathname !== '/api/boards' && !url.pathname.startsWith('/api/boards/')) return false
     let explicitCapture = false
     let stagedPath: string | undefined
+    let userMutation: { targetId: string; rev: number } | undefined
     try {
       const candidate = /^Bearer\s+([^\s]+)$/i.exec(request.headers.authorization ?? '')?.[1]
       const agent = !!candidate && candidate.length <= 1024 && timingSafeEqual(digest(candidate), this.tokenDigest)
@@ -118,8 +121,37 @@ export class BoardsApi {
         pane = resolved
       }
       const source = owner ? 'user' : 'agent', store = this.deps.store, method = request.method
-      if (parts.length === 0 && method === 'GET') { json(response, 200, store.view(targetId)); return true }
+      if (parts.length === 0 && method === 'GET') { json(response, 200, { ...store.view(targetId), tidy: this.deps.tidy?.view(targetId), tidyAgent: this.deps.tidy?.agent(targetId) }); return true }
       const section = parts[0], key = parts[1]
+      if (section === 'tidy' && method === 'POST') {
+        const tidy = this.deps.tidy
+        if (!tidy) throw new BoardError(503, 'Tidy is unavailable')
+        if (parts.length === 1) {
+          if (!owner) throw new BoardError(403, 'Only the owner can start Tidy')
+          const b = await body(request); fields(b, ['scope'])
+          if (b.scope !== 'unplaced' && b.scope !== 'all') throw new BoardError(400, 'Invalid Tidy scope')
+          json(response, 201, tidy.request(targetId, b.scope))
+          void tidy.tick().catch(() => {})
+          return true
+        }
+        if (parts.length === 3 && parts[2] === 'done') {
+          if (!agent) throw new BoardError(403, 'Only the owning pane agent can finish Tidy')
+          const b = await body(request); fields(b, ['summary'])
+          const summary = text(b, 'summary', 500, true)!
+          if (/[\r\n\u2028\u2029]/.test(summary)) throw new BoardError(400, 'summary must be one line')
+          tidy.done(targetId, key, summary)
+        } else if (parts.length === 3 && ['stop', 'undo'].includes(parts[2])) {
+          if (!owner) throw new BoardError(403, 'Only the owner can stop or undo Tidy')
+          if (parts[2] === 'stop') tidy.stop(targetId, key)
+          else {
+            const b = request.headers['content-type'] === undefined ? {} : await body(request); fields(b, ['expectedUserChanges'])
+            if (b.expectedUserChanges !== undefined && (!Number.isSafeInteger(b.expectedUserChanges) || (b.expectedUserChanges as number) < 0)) throw new BoardError(400, 'expectedUserChanges must be a non-negative integer')
+            tidy.undo(targetId, key, b.expectedUserChanges as number | undefined)
+          }
+        } else throw new BoardError(405, 'Unsupported Tidy route')
+        json(response, 200, tidy.view(targetId)); return true
+      }
+      if (owner && method !== 'GET') userMutation = { targetId, rev: store.get(targetId).rev }
       if (section === 'keep' && parts.length === 1 && method === 'POST') {
         if (!owner) throw new BoardError(403, 'Only the owner can keep tiles')
         const b = await body(request); fields(b, ['webPaneId', 'tab', 'title', 'text'])
@@ -290,7 +322,7 @@ export class BoardsApi {
           const label = b.label === '' ? '' : text(b, 'label', 500, true)!
           json(response, 200, store.patchLink(targetId, key, label, source)); return true
         }
-        if (key && method === 'DELETE') { store.removeLink(targetId, key); json(response, 200, { ok: true }); return true }
+        if (key && method === 'DELETE') { store.removeLink(targetId, key, source); json(response, 200, { ok: true }); return true }
       }
       throw new BoardError(405, 'Unsupported Board route or method')
     } catch (error) {
@@ -300,6 +332,7 @@ export class BoardsApi {
       return true
     } finally {
       if (stagedPath) this.deps.store.rollbackStored(stagedPath)
+      if (userMutation && this.deps.store.get(userMutation.targetId).rev !== userMutation.rev) this.deps.tidy?.noteUserChange(userMutation.targetId)
     }
   }
 }

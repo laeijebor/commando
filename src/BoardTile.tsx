@@ -1,4 +1,5 @@
 import { BoardClosedTiles } from './BoardClosedTiles'
+import { BoardTidyButton, BoardTidyStatus } from './BoardTidy'
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Search, X } from 'lucide-react'
 import { PaneWorklog } from './PaneWorklog'
@@ -37,6 +38,14 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
   const focusSection = useRef<'notes' | 'terms' | null>(null)
   const api = useMemo(() => boardApi ?? createBoardsApi(token, daemonFetch), [boardApi, token, daemonFetch])
   const { board, error, pending, mutate, retry } = useBoard(targetId, activeHost, visible, api)
+  // Agent availability can change without a board mutation (start, finish, exit).
+  const agentState = `${brief.agentSession?.provider}:${brief.agentSession?.id}:${brief.agentSessionEnded}:${brief.state}:${worklog.hookConnected}`
+  const previousAgentState = useRef(agentState)
+  useEffect(() => {
+    if (previousAgentState.current === agentState) return
+    previousAgentState.current = agentState
+    retry()
+  }, [agentState, retry])
   useEffect(() => { setView(storedView(preferenceKey)) }, [preferenceKey])
   const changeView = (next: View) => {
     setView(next)
@@ -98,9 +107,10 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
       <button type="button" onClick={() => openDetails('notes')}>My notes</button><button type="button" onClick={() => openDetails('terms')}>Terms · {terms}</button>
       <button type="button" ref={detailsButton} aria-expanded={details} onClick={() => details ? closeDetails() : openDetails()}>Details</button>
     </header>
+    {board && <BoardTidyStatus key={`${activeHost}:${targetId}`} board={board} api={api} targetId={targetId} disabled={pending || !connected} onMutate={(request) => mutate((current) => current, request)} storageKey={`commando.board.${activeHost}:${targetId}.tidy-dismissed`} />}
     {!narrow && <div className="board-toolbar"><div className="board-view-switch" role="group" aria-label="Board view">
       <button type="button" aria-pressed={view === 'board'} onClick={() => changeView('board')}>Board</button><button type="button" aria-pressed={view === 'type'} onClick={() => changeView('type')}>By type</button>
-    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><button type="button" disabled={view !== 'board' || pending || !connected || !board} onClick={() => { changeView('board'); setNewGroupRequest((n) => n + 1) }}>＋ Group</button><label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
+    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><button type="button" disabled={view !== 'board' || pending || !connected || !board} onClick={() => { changeView('board'); setNewGroupRequest((n) => n + 1) }}>＋ Group</button>{board && <BoardTidyButton key={`${activeHost}:${targetId}`} board={board} api={api} targetId={targetId} disabled={pending || !connected} onMutate={(request) => mutate((current) => current, request)} />}<label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
     <div className="board-content">
       {error && !selected && <div className="board-error" role="alert">{error}<button type="button" onClick={retry}>Retry</button></div>}
       {!board && !error && <p className="board-loading" role="status">Loading board…</p>}

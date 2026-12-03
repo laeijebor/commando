@@ -77,6 +77,23 @@ export class CanvasPush {
   private readonly sending: Set<string>
   constructor(private readonly deps: Dependencies) { this.sending = deps.sending ?? new Set() }
 
+  /** Board requests keep their durable owed queue; use the same host/terminal delivery path. */
+  async deliverPrompt(paneId: string, text: string, requestId: string): Promise<boolean> {
+    if (this.sending.has(paneId)) return false
+    const chat = this.deps.owns(paneId), status = this.deps.status(paneId)
+    // Tidy has a durable queued state and starts its expiry clock on submission.
+    // Wait for the current chat turn so that clock measures the Tidy turn.
+    if (chat && this.deps.chatIdle && !this.deps.chatIdle(paneId)) return false
+    if (!chat && (!status || status.provider === 'unknown' || status.status !== 'done')) return false
+    this.sending.add(paneId)
+    try {
+      if (chat) return this.deps.sendChat(paneId, text, requestId)
+      await this.deps.sendTerminal(paneId, text)
+      return true
+    } catch { return false }
+    finally { this.sending.delete(paneId) }
+  }
+
   async deliver(webPaneId: string, notes: readonly WebPaneFeedbackNote[]): Promise<void> {
     const pane = this.deps.pane(webPaneId)
     if (!pane) return

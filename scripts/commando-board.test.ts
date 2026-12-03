@@ -43,6 +43,7 @@ describe('commando-board CLI', () => {
     [['clip', 'Decision with "quotes"\nand lines', '--tone', 'decision', '--group', 'g'], '/items', 'POST', { text: 'Decision with "quotes"\nand lines', tone: 'decision', group: 'g' }],
     [['group', 'g', '--title', 'Evidence', '--tone', 'green', '--near', 'h'], '/groups', 'POST', { id: 'g', title: 'Evidence', tone: 'green', near: 'h' }],
     [['link', 'g', 'url:https://example.com/a', '--label', 'supports'], '/links', 'POST', { from: 'g', to: 'url:https://example.com/a', label: 'supports' }],
+    [['tidy-done', 'session-id', '--summary', 'Sorted evidence'], '/tidy/session-id/done', 'POST', { summary: 'Sorted evidence' }],
     [['place', 'clip:one', '--group', 'g'], '/place', 'POST', { key: 'clip:one', group: 'g' }],
     [['remove', 'url:https://example.com/a?x=1'], '/items/url%3Ahttps%3A%2F%2Fexample.com%2Fa%3Fx%3D1', 'DELETE', undefined],
   ] as const)('sends %j through the pane alias', async (args, path, method, body) => {
