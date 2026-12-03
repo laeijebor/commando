@@ -55,6 +55,70 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('BoardTile', () => {
+  it.each([
+    { label: 'no agent', agentStatus: undefined, chatSession: undefined, available: false },
+    { label: 'a terminal agent', agentStatus: { provider: 'codex' as const, status: 'done' as const }, chatSession: undefined, available: true },
+    { label: 'a chat owner', agentStatus: undefined, chatSession: { provider: 'claude' as const, status: 'idle' as const }, available: true },
+  ])('keeps the same Tidy name/title before a brief and after it is dropped with $label', async ({ agentStatus, chatSession, available }) => {
+    // Neither a stale board response nor a historical brief establishes current ownership.
+    const { props, api } = setup({ ...fixture, tidyAgent: { provider: 'opencode', working: true } })
+    const fallback: SessionBrief = { ...brief, headline: 'Board', state: 'unknown', updatedAt: 0, tasks: [], references: [] }
+    const view = render(<BoardTile {...props} brief={fallback} empty hookConnected={false} agentStatus={agentStatus} chatSession={chatSession} />)
+    await screen.findByLabelText('Board canvas')
+    const control = () => screen.getByRole('button', { name: '✦ Tidy' })
+    const appearance = () => ({ name: control().textContent, title: control().parentElement?.getAttribute('title'), disabled: control().hasAttribute('disabled') })
+    const before = appearance()
+    expect(control()).toHaveAccessibleName('✦ Tidy')
+    expect(control().hasAttribute('disabled')).toBe(!available)
+    view.rerender(<BoardTile {...props} brief={{ ...brief, agentSession: { provider: 'opencode', id: 'historical-session' } }} agentStatus={agentStatus} chatSession={chatSession} />)
+    expect(appearance()).toEqual(before)
+    // Dropping a brief can leave a different fallback object with old conversation fields.
+    view.rerender(<BoardTile {...props} brief={{ ...fallback, agentSession: { provider: 'opencode', id: 'historical-session' }, agentSessionEnded: true }} empty hookConnected={false} agentStatus={agentStatus} chatSession={chatSession} />)
+    expect(appearance()).toEqual(before)
+    expect(control()).toHaveAccessibleName('✦ Tidy')
+    expect(api.get).toHaveBeenCalledOnce()
+  })
+  it('shows the same no-agent Tidy name/title while loading and after a brief is dropped', async () => {
+    const { props, api } = setup()
+    let resolve!: (value: BoardView) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise<BoardView>((done) => { resolve = done }))
+    const fallback = { ...brief, state: 'unknown' as const, headline: 'Board', updatedAt: 0 }
+    const view = render(<BoardTile {...props} brief={fallback} empty hookConnected={false} />)
+    const before = screen.getByRole('button', { name: '✦ Tidy' })
+    const title = before.parentElement?.getAttribute('title')
+    expect(title).toBe('This pane has no agent. Start an agent to tidy its board.')
+    expect(before).toBeDisabled()
+    view.rerender(<BoardTile {...props} brief={brief} />)
+    await act(async () => resolve(fixture))
+    view.rerender(<BoardTile {...props} brief={fallback} empty hookConnected={false} />)
+    const after = screen.getByRole('button', { name: '✦ Tidy' })
+    expect(after).toHaveAccessibleName('✦ Tidy')
+    expect(after.parentElement?.getAttribute('title')).toBe(title)
+    expect(after).toBeDisabled()
+    expect(api.get).toHaveBeenCalledOnce()
+  })
+  it('refreshes agent availability without a board mutation, then streams Tidy banner and completion toast', async () => {
+    const { props, api, update } = setup()
+    const rendered = render(<BoardTile {...props} />)
+    await screen.findByLabelText('Board canvas')
+    expect(screen.getByRole('button', { name: '✦ Tidy' })).toBeDisabled()
+    update({ ...fixture, tidyAgent: { provider: 'codex', working: false } })
+    rendered.rerender(<BoardTile {...props} agentStatus={{ provider: 'codex', status: 'done' }} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '✦ Tidy' })).toBeEnabled())
+    expect(api.get).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Tidy' }))
+    expect(screen.getByRole('dialog', { name: 'Tidy this board' })).toHaveTextContent('codex · idle')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    const tidy = { id: 'tidy-session', scope: 'unplaced' as const, status: 'queued' as const, requestedAt: Date.now(), userChangesSince: 0, undoAvailable: false }
+    update({ ...fixture, rev: 2, tidy, tidyAgent: { provider: 'codex', working: true } })
+    act(() => publishBoardChange({ host: 'local', targetId: fixture.targetId, rev: 2 }))
+    expect(await screen.findByText('Waiting for codex to finish its turn…')).toBeInTheDocument()
+    update({ ...fixture, rev: 3, tidy: { ...tidy, status: 'done', summary: 'Sorted evidence', finishedAt: Date.now(), undoAvailable: true } })
+    act(() => publishBoardChange({ host: 'local', targetId: fixture.targetId, rev: 3 }))
+    expect(await screen.findByText('✦ Sorted evidence')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
   it('shows the newest six closed tiles above the type rows and opens them through Board quick look', async () => {
     const { props, api } = setup({ ...fixture, items: [...fixture.items.slice(1), ...Array.from({ length: 8 }, (_, i) => ({ ...fixture.items[0], key: `canvas:${i}`, title: `Closed ${i}`, closedAt: i, updatedAt: 100 - i }))] })
     render(<BoardTile {...props} />)

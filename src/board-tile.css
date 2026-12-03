@@ -207,3 +207,21 @@
 .board-selection-bar button, .board-selection-bar select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px; }
 .board-confirm { position: absolute; inset: 0; z-index: 15; display: grid; place-items: center; background: #0008; }.board-confirm > div, .board-confirm > form { display: flex; flex-direction: column; gap: 12px; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); }
 .board-drop-overlay { position: absolute; inset: 12px; z-index: 20; pointer-events: none; border: 2px dashed var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--surface) 85%, transparent); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }.board-drop-overlay small { text-align: center; color: var(--muted); }
+.board-tile { position: relative; }
+.board-tidy-control { position: relative; }
+.board-tidy-popover { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: 340px; max-width: calc(100vw - 32px); padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-raised); box-shadow: 0 12px 40px #0005; color: var(--text); font-size: 13px; }
+.board-tidy-popover h4 { margin: 0 0 10px; font-size: 15px; }
+.board-tidy-popover p { line-height: 1.5; margin: 0 0 12px; }
+.board-tidy-agent { padding: 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px; }
+.board-tidy-popover label { display: flex; align-items: center; gap: 8px; }
+.board-tidy-popover footer { display: flex; justify-content: flex-end; gap: 8px; margin: 16px 0 10px; }
+.board-tidy-popover small { opacity: .7; }
+.board-tidy-banner, .board-tidy-toast { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+.board-tidy-banner span, .board-tidy-toast span { flex: 1; }
+.board-tidy-pulse { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--accent); animation: board-tidy-pulse 1.5s ease-in-out infinite; }
+.board-tidy-toast { position: absolute; z-index: 25; bottom: 20px; left: 20px; right: 20px; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px #0004; }
+.board-tidy-confirm { position: absolute; inset: 0; z-index: 50; display: grid; place-items: center; background: #0006; }
+.board-tidy-confirm > div { padding: 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); }
+.board-tidy-confirm button { margin-right: 8px; }
+@keyframes board-tidy-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .board-tidy-pulse { animation: none; } }

@@ -4405,6 +4405,7 @@ function HostApp() {
       state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Board', headlineSource: 'hook', updates: [], updatedAt: 0,
     }
     return <BoardTile token={token} panePrs={data.prs} key={pane.targetId} brief={worklogBrief} turns={turnRecords[pane.targetId]} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
+      agentStatus={agentStatuses[pane.id]} chatSession={chats[pane.id]?.session}
       fullWidth visible={visible} onAttentionChange={reportSessionAttention}
       empty={!brief || brief.updatedAt === 0} hookConnected={agentStatuses[pane.id]?.source === 'hook'}
       simsApi={local ? simsApi : undefined} onShowSimulator={(udid) => { void showSimulator(udid, pane.id) }} prsApi={prsApi} connected={connected}

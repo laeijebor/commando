@@ -10,7 +10,8 @@ const usage = `usage: commando-board list [--json]
        commando-board group <id> --delete [--keep-items]
        commando-board link <from> <to> [--label L]
        commando-board place <key> (--group G | --beside KEY|"#231")
-       commando-board remove <key>`
+       commando-board remove <key>
+       commando-board tidy-done <id> --summary "one line"`
 const fail = (message, code = 2) => { console.error(`commando-board: ${message}`); process.exit(code) }
 const args = process.argv.slice(2)
 if (args[0] === '--help' || args[0] === '-h') { console.log(usage); process.exit(0) }
@@ -23,6 +24,7 @@ const config = {
   link: { count: 2, flags: ['label'] },
   place: { count: 1, flags: ['group', 'beside'] },
   remove: { count: 1, flags: [] },
+  'tidy-done': { count: 1, flags: ['summary'] },
 }[command]
 if (!config) fail(usage)
 const positional = [], flags = {}
@@ -40,6 +42,7 @@ while (args.length) {
   } else positional.push(arg)
 }
 if (positional.length !== config.count) fail(usage)
+if (command === 'tidy-done' && (!flags.summary || /[\r\n]/.test(flags.summary))) fail('--summary needs one line')
 if (flags.beside && (flags.group || flags.near)) fail('--beside cannot be combined with --group or --near')
 if (flags.near && command === 'add' && !flags.group) fail('--near requires --group')
 if (command === 'group' && !flags.title && !flags.delete) fail('--title is required')
@@ -58,6 +61,7 @@ try { token = readFileSync(tokenPath, 'utf8').trim() } catch { fail(`agent hook 
 const base = `http://127.0.0.1:${port}/api/boards/by-pane/${encodeURIComponent(pane)}`
 let path = '', method = 'POST', payload
 switch (command) {
+  case 'tidy-done': path = `/tidy/${encodeURIComponent(positional[0])}/done`; payload = { summary: flags.summary }; break
   case 'list': method = 'GET'; break
   case 'add': {
     const value = positional[0]

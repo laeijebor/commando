@@ -1,4 +1,5 @@
 import { BoardClosedTiles } from './BoardClosedTiles'
+import { BoardTidyButton, BoardTidyStatus } from './BoardTidy'
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Search, X } from 'lucide-react'
 import { PaneWorklog } from './PaneWorklog'
@@ -10,15 +11,21 @@ import { BOARD_TYPES, boardMatches, boardMatchesClosed, boardPlaced, boardType, 
 import { BoardQuickLook } from './BoardQuickLook'
 import { useBoard } from './useBoard'
 import type { PanePrList, PanePrSummary } from './prsApi'
+import type { AgentStatus } from '../shared/protocol'
+import type { ChatSessionInfo } from '../shared/agent-chat'
 import './board-tile.css'
 
-type BoardTileProps = ComponentProps<typeof PaneWorklog> & { token?: string; boardApi?: BoardsApiClient; panePrs?: PanePrList | null }
+type BoardTileProps = ComponentProps<typeof PaneWorklog> & {
+  token?: string; boardApi?: BoardsApiClient; panePrs?: PanePrList | null
+  agentStatus?: Pick<AgentStatus, 'provider' | 'status'>
+  chatSession?: Pick<ChatSessionInfo, 'provider' | 'status'>
+}
 type View = 'board' | 'type'
 const storedView = (key: string): View => {
   try { return localStorage.getItem(key) === 'type' ? 'type' : 'board' } catch { return 'board' }
 }
 
-export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTileProps) {
+export function BoardTile({ token = '', boardApi, panePrs, agentStatus, chatSession, ...worklog }: BoardTileProps) {
   const { brief, paneLabel, visible = true, revealInFinder = false, connected = true } = worklog
   const { activeHost, daemonFetch, path, local } = useHost()
   const targetId = brief.targetId ?? `${brief.sessionId}:${brief.paneId}`
@@ -37,6 +44,10 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
   const focusSection = useRef<'notes' | 'terms' | null>(null)
   const api = useMemo(() => boardApi ?? createBoardsApi(token, daemonFetch), [boardApi, token, daemonFetch])
   const { board, error, pending, mutate, retry } = useBoard(targetId, activeHost, visible, api)
+  // A brief is worklog history, not evidence that an agent currently owns the pane.
+  const tidyAgent = chatSession
+    ? ['closed', 'error'].includes(chatSession.status) ? undefined : { provider: chatSession.provider, working: chatSession.status !== 'idle' }
+    : agentStatus && agentStatus.provider !== 'unknown' ? { provider: agentStatus.provider, working: agentStatus.status !== 'done' } : undefined
   useEffect(() => { setView(storedView(preferenceKey)) }, [preferenceKey])
   const changeView = (next: View) => {
     setView(next)
@@ -98,9 +109,10 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
       <button type="button" onClick={() => openDetails('notes')}>My notes</button><button type="button" onClick={() => openDetails('terms')}>Terms · {terms}</button>
       <button type="button" ref={detailsButton} aria-expanded={details} onClick={() => details ? closeDetails() : openDetails()}>Details</button>
     </header>
+    {board && <BoardTidyStatus key={`${activeHost}:${targetId}`} board={board} agent={tidyAgent} api={api} targetId={targetId} disabled={pending || !connected} onMutate={(request) => mutate((current) => current, request)} storageKey={`commando.board.${activeHost}:${targetId}.tidy-dismissed`} />}
     {!narrow && <div className="board-toolbar"><div className="board-view-switch" role="group" aria-label="Board view">
       <button type="button" aria-pressed={view === 'board'} onClick={() => changeView('board')}>Board</button><button type="button" aria-pressed={view === 'type'} onClick={() => changeView('type')}>By type</button>
-    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><button type="button" disabled={view !== 'board' || pending || !connected || !board} onClick={() => { changeView('board'); setNewGroupRequest((n) => n + 1) }}>＋ Group</button><label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
+    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><button type="button" disabled={view !== 'board' || pending || !connected || !board} onClick={() => { changeView('board'); setNewGroupRequest((n) => n + 1) }}>＋ Group</button><BoardTidyButton key={`${activeHost}:${targetId}`} board={board} agent={tidyAgent} api={api} targetId={targetId} disabled={pending || !connected} onMutate={(request) => mutate((current) => current, request)} /><label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
     <div className="board-content">
       {error && !selected && <div className="board-error" role="alert">{error}<button type="button" onClick={retry}>Retry</button></div>}
       {!board && !error && <p className="board-loading" role="status">Loading board…</p>}
