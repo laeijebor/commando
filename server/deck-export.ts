@@ -15,7 +15,10 @@ export function resolveDeck(artifacts: RedlineArtifactRegistry, id: string, valu
   const path = canvasRelativePath(value)
   if (!path || !isDeckPath(path)) return fail(400, 'deck must be a relative HTML path inside the artifact folder')
   const file = artifacts.resolve(id, encodeCanvasPath(path))
-  if (!file) return fail(404, 'Deck not found')
+  if (!file) {
+    const reason = artifacts.unavailableReason(id)
+    return reason ? fail(410, reason) : fail(404, 'Deck not found')
+  }
   return { path, file, parsed: parseDeck(readFileSync(file, 'utf8'), path) }
 }
 export function deckThemes(artifacts: RedlineArtifactRegistry, id: string, deck: unknown) {

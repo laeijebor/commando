@@ -398,6 +398,11 @@ describe('CanvasPane', () => {
     push(['assets/icon.svg']); expect(settings.getAttribute('src')).toContain('canvas-reload=2'); expect(accounts.getAttribute('src')).toContain('canvas-reload=1')
     expect(settingsSrc).toBe(`/redline/artifacts/${artifactId}/Settings.html?canvas-frame=settings`)
   })
+  it('explains a canvas whose folder is gone', async () => {
+    fetcher.mockResolvedValueOnce({ ok: false, status: 410, json: async () => ({ error: 'This folder no longer exists: /private/tmp/deck.' }) })
+    render(<CanvasPane artifactId={artifactId} manifest="board.json" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('This folder no longer exists: /private/tmp/deck.')
+  })
   it('reports missing and unparsable manifests', async () => {
     fetcher.mockResolvedValueOnce({ ok: false, status: 404 })
     const view = render(<CanvasPane artifactId={artifactId} manifest="board.json" />)

@@ -46,7 +46,11 @@ export function useCanvasLayout(artifactId: string, manifest: string, token: str
       const epoch = loadEpoch.current
       try {
         const response = await fetch(baseUrl + encodeCanvasPath(manifest), { cache: 'no-store', signal: abort.signal })
-        if (!response.ok) throw new Error(`${manifest}: could not load (${response.status})`)
+        if (!response.ok) {
+          // A gone or forgotten folder comes with the reason; a plain missing file keeps the short message.
+          const reason = await Promise.resolve().then(() => response.json()).then((body: { error?: string }) => body?.error, () => undefined)
+          throw new Error(reason && reason !== 'Not found' ? reason : `${manifest}: could not load (${response.status})`)
+        }
         const parsed = parseCanvasSource(await response.text(), manifest)
         if (!disposed && request === sequence && epoch === loadEpoch.current) {
           if (!readOnly) contentHash.current = response.headers?.get('ETag')?.replaceAll('"', '') ?? ''
