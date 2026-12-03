@@ -4,6 +4,7 @@ export const NATIVE_WINDOW_PROTOCOL = 'commando.native-window' as const
 export const NATIVE_WINDOW_VERSION = 1 as const
 export const MAX_NATIVE_CLIPBOARD_TEXT = 65_536
 export const DETACHED_WEB_PANES_EVENT = 'commando:desktop-detached-web-panes'
+export const TILES_DETACHED_EVENT = 'commando:desktop-tiles-detached'
 
 type NativeMessageHandler = {
   postMessage: (message: Record<string, unknown>) => void
@@ -12,11 +13,13 @@ type NativeMessageHandler = {
 type DesktopWindowRole =
   | { kind: 'workspace' }
   | { kind: 'web-pane'; webPaneId: string }
+  | { kind: 'tiles' }
 
 declare global {
   interface Window {
     __commandoDesktopWindowRole?: DesktopWindowRole
     __commandoDetachedWebPaneIds?: string[]
+    __commandoTilesDetached?: boolean
   }
 }
 
@@ -70,6 +73,21 @@ export class NativeWindowBridge {
 
   reattach(webPaneId: string): boolean {
     return isWebPaneId(webPaneId) && this.post('web-pane.reattach', { webPaneId })
+  }
+
+  /** Pops the pane tiles panel out into its own window, or brings that window forward. */
+  openTiles(): boolean {
+    return this.post('tiles.open', {})
+  }
+
+  /** Brings the tiles window forward without taking focus from this window. */
+  showTiles(): boolean {
+    return this.post('tiles.show', {})
+  }
+
+  /** Closes the tiles window, returning the panel to the workspace. */
+  reattachTiles(): boolean {
+    return this.post('tiles.reattach', {})
   }
 
   writeClipboardText(text: string): boolean {
@@ -144,4 +162,28 @@ export function detachedWebPaneIdFromLocation(
   if (params.get('commandoWindow') !== 'web-pane') return null
   const webPaneId = params.get('webPaneId')
   return isWebPaneId(webPaneId) ? webPaneId : null
+}
+
+/** Whether the desktop app currently shows the tiles panel in its own window. */
+export function useTilesDetached(): boolean {
+  const [detached, setDetached] = useState(() => window.__commandoTilesDetached === true)
+
+  useEffect(() => {
+    const update = (event: Event) => {
+      const next = (event as CustomEvent<unknown>).detail === true
+      window.__commandoTilesDetached = next
+      setDetached(next)
+    }
+    window.addEventListener(TILES_DETACHED_EVENT, update)
+    return () => window.removeEventListener(TILES_DETACHED_EVENT, update)
+  }, [])
+
+  return detached
+}
+
+/** True in the desktop window that shows only the popped-out tiles panel. */
+export function isTilesWindowLocation(
+  location: Pick<Location, 'search'> = window.location,
+): boolean {
+  return new URLSearchParams(location.search).get('commandoWindow') === 'tiles'
 }

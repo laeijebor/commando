@@ -42,6 +42,8 @@ import {
   PanelRightOpen,
   PanelTop,
   PanelsTopLeft,
+  PictureInPicture2,
+  Pin,
   PlugZap,
   RefreshCw,
   Rows3,
@@ -267,7 +269,8 @@ import { useDesktopWindowActivity } from './desktopWindowActivity'
 import { paneAttention, paneAttentionLabels } from './sessionIndicator'
 import { SessionTokenBroker } from './sessionTokenBroker'
 import { clearToken, getInitialToken, storeToken } from './sessionTokenStorage'
-import { getNativeWindowBridge, useDetachedWebPaneIds } from './nativeWindowBridge'
+import { getNativeWindowBridge, isTilesWindowLocation, useDetachedWebPaneIds, useTilesDetached } from './nativeWindowBridge'
+import { loadTilesPin, storeTilesPin, useTilesFollower, useTilesFollowPublisher, type TilesFollow, type TilesReveal } from './tilesWindow'
 import {
   createOwner,
   getAuthBootstrap,
@@ -1236,6 +1239,12 @@ function HostApp() {
   useEffect(() => { setOpenDrawers({}) }, [narrowPanel])
   const nativeWindowBridge = local ? getNativeWindowBridge() : null
   const detachedWebPaneIds = useDetachedWebPaneIds()
+  // The desktop app can pop the tiles panel out into its own window: that window runs this app in
+  // tiles mode, showing only the panel of the chat highlighted here (or the one it is pinned to).
+  const tilesBridge = getNativeWindowBridge()
+  const [tilesWindow] = useState(() => isTilesWindowLocation())
+  const tilesDetachedSignal = useTilesDetached()
+  const tilesDetached = !tilesWindow && tilesDetachedSignal && tilesBridge !== null
   const [pairPhoneOpen, setPairPhoneOpen] = useState(false)
   const [token, setToken] = useState(getInitialToken)
   const [authBootstrap, setAuthBootstrap] = useState<AuthBootstrap | null>(null)
@@ -1947,7 +1956,7 @@ function HostApp() {
     : connection.phase === 'unauthorized' || hostHealth === 'unauthorized' ? 'unauthorized'
       : connection.phase === 'reconnecting' || connection.attempt > 0 || hostHealth === 'offline' ? 'offline'
         : 'connecting'
-  const resizeAuthorityActive = desktopWindowActive && connected && area === 'workspace'
+  const resizeAuthorityActive = desktopWindowActive && connected && (tilesWindow || area === 'workspace')
   resizeAuthorityActiveRef.current = resizeAuthorityActive
 
   useEffect(() => {
@@ -1964,7 +1973,7 @@ function HostApp() {
   }, [localAuthRejected, token])
   const maximizedTmuxPaneId =
     maximizedPaneId && !isWebPaneLeafId(maximizedPaneId) ? maximizedPaneId : null
-  const activeResizePaneId = resizeAuthorityActive
+  const activeResizePaneId = resizeAuthorityActive && !tilesWindow
     ? maximizedTmuxPaneId ?? (webLayoutAuthoritative ? null : focusedPaneId)
     : null
 
@@ -2091,6 +2100,24 @@ function HostApp() {
     setFocusedPaneId((current) => effectiveFocusedPane(current, allVisiblePaneIds, tmuxActivePaneId) ?? null)
   }, [snapshot, activeGroup?.windowId, focusedPaneId])
 
+  const tilesTargetFor = (pane: TmuxPane): Omit<TilesFollow, 'activeAt'> =>
+    ({ host: activeHost, sessionId: pane.sessionId, paneId: pane.id, targetId: pane.targetId })
+  const highlightedPane = effectivePaneId ? paneMap.get(effectivePaneId) : undefined
+  const forwardTilesReveal = useTilesFollowPublisher({
+    enabled: tilesDetached,
+    target: highlightedPane ? tilesTargetFor(highlightedPane) : null,
+    active: desktopWindowActive,
+  })
+  /** While the tiles are popped out, a tab is brought forward there, beside its now highlighted chat. */
+  const revealInTilesWindow = (paneId: string, reveal: TilesReveal): boolean => {
+    const pane = paneMap.get(paneId)
+    if (!pane) return false
+    setFocusedPaneId(paneId)
+    forwardTilesReveal(tilesTargetFor(pane), reveal)
+    tilesBridge?.showTiles()
+    return true
+  }
+
   const selectPanelTabLocally = useCallback((tab: PanelTab) => {
     const maximized = maximizedBuiltinTab?.anchorPaneId === tab.anchorPaneId || webPanes.some((pane) => pane.id === maximizedPaneId && pane.dock !== 'split' && pane.anchorPaneId === tab.anchorPaneId)
     if (maximized) {
@@ -2116,7 +2143,7 @@ function HostApp() {
     const previous = knownPanelTabs.current
     if (previous === null) return
     knownPanelTabs.current = new Map(tabs.map((tab) => [tab.id, tab.openRevision ?? 0]))
-    if (!effectivePaneId || !activeGroup || !connected) return
+    if (tilesWindow || !effectivePaneId || !activeGroup || !connected) return
     const focusedTabs = panelTabs(tabs.filter((tab) => tab.windowId === activeGroup.windowId), effectivePaneId)
     const newTabs = openedPanelTabs(focusedTabs, previous)
     const selected = newTabs.filter((tab) => !closingPanelTabs.current.has(tab.id)).at(-1)
@@ -2134,7 +2161,8 @@ function HostApp() {
     allVisiblePaneIds.map((paneId) => paneMap.get(paneId)).find((pane) => pane?.active) ??
     (allVisiblePaneIds[0] ? paneMap.get(allVisiblePaneIds[0]) : undefined)
   )
-  const subscribedPaneIds = area === 'workspace'
+  // The tiles window shows no panes, only tabs: it needs their statuses, not their output.
+  const subscribedPaneIds = area === 'workspace' && !tilesWindow
     ? maximizedPaneId
       ? isWebPaneLeafId(maximizedPaneId) ? allVisiblePaneIds : [maximizedPaneId]
       : allVisiblePaneIds
@@ -2154,7 +2182,7 @@ function HostApp() {
   const statusSubscriptionKey = statusOnlyPaneIds.join('\u0000')
   // The selected session's panes are in front of the user while the window is
   // active, so a turn that ended there is seen rather than left to review.
-  const unseenViewedPaneKey = desktopWindowActive
+  const unseenViewedPaneKey = desktopWindowActive && !tilesWindow
     ? [...subscribedPaneIds, ...statusOnlyPaneIds]
         .filter((paneId) => {
           const settledAt = agentStatuses[paneId]?.settledAt
@@ -2335,6 +2363,8 @@ function HostApp() {
   }, [])
 
   useEffect(() => {
+    // The tiles window has no palette, panes or chats for these shortcuts to act on.
+    if (tilesWindow) return
     const handleGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -2499,6 +2529,10 @@ function HostApp() {
   }
 
   const revealBuiltinTab = (paneId: string, key: BuiltinPanelKey, persistSelection = true) => {
+    if (tilesDetached) {
+      revealInTilesWindow(paneId, { kind: 'builtin', paneId, key })
+      return
+    }
     const tab = builtinPanelTab(paneId, key)
     setMaximizedPaneId((current) => webPanes.some((pane) => pane.id === current && pane.dock !== 'split' && pane.anchorPaneId === paneId) ? current : null)
     setMaximizedBuiltinTab((current) => current?.id === tab.id ? current : null)
@@ -2521,6 +2555,10 @@ function HostApp() {
   const revealWebPaneTab = (webPaneId: string): boolean => {
     const tab = webPanes.find((pane) => pane.id === webPaneId)
     if (!tab) return false
+    if (tilesDetached) {
+      void selectPanelTab(tab)
+      return revealInTilesWindow(tab.anchorPaneId, { kind: 'web', webPaneId })
+    }
     setFocusedPaneId(tab.anchorPaneId)
     void selectPanelTab(tab)
     setPanelRevealRequest({ tabId: tab.id, onVisible: () => setPanelRevealRequest(null), onUnavailable: () => setPanelRevealRequest(null) })
@@ -2529,6 +2567,7 @@ function HostApp() {
 
   /** Selects a linked PR's side-panel tab on a sub-tab, restoring it first if it was closed. */
   const revealPrTab = (paneId: string, repo: string, number: number, subTab: PrQuickLookTab): boolean | Promise<boolean> => {
+    if (tilesDetached) return revealInTilesWindow(paneId, { kind: 'pr', paneId, repo, number, subTab })
     const key = prPanelKey(repo, number)
     const tab = builtinPanelTab(paneId, key)
     const open = (selected = false) => {
@@ -2542,6 +2581,42 @@ function HostApp() {
       return true
     })
   }
+
+  // Tiles window: follow the highlighted chat unless pinned, and bring forward what the workspace reveals.
+  const [tilesFollow, setTilesFollow] = useState<TilesFollow | null>(null)
+  const [tilesPin, setTilesPin] = useState<TilesFollow | null>(() => tilesWindow ? loadTilesPin() : null)
+  const tilesTarget = tilesPin ?? tilesFollow
+  useEffect(() => { if (tilesWindow) storeTilesPin(tilesPin) }, [tilesWindow, tilesPin])
+  useTilesFollower({
+    enabled: tilesWindow,
+    onFollow: setTilesFollow,
+    onReveal: (follow, reveal) => {
+      setTilesFollow(follow)
+      if (tilesPin && tilesPin.targetId !== follow.targetId) return
+      if (reveal.kind === 'web') revealWebPaneTab(reveal.webPaneId)
+      else if (reveal.kind === 'builtin') revealBuiltinTab(reveal.paneId, reveal.key)
+      else {
+        // The workspace may have opened an impacted PR's tab from its worklog.
+        const key = prPanelKey(reveal.repo, reveal.number)
+        setOpenedPrTabs((current) => current[reveal.paneId]?.includes(key) ? current : { ...current, [reveal.paneId]: [...current[reveal.paneId] ?? [], key] })
+        void revealPrTab(reveal.paneId, reveal.repo, reveal.number, reveal.subTab)
+      }
+    },
+  })
+  const tilesPane = tilesWindow && tilesTarget
+    ? snapshot?.panes.find((pane) => pane.id === tilesTarget.paneId && pane.targetId === tilesTarget.targetId)
+      ?? snapshot?.panes.find((pane) => pane.targetId === tilesTarget.targetId)
+    : undefined
+  // The followed chat's session drives the status subscription its Board and tabs read.
+  useEffect(() => {
+    if (!tilesWindow || !tilesTarget) return
+    if (tilesTarget.host !== activeHost) {
+      switchHost(tilesTarget.host)
+      return
+    }
+    const sessionId = tilesPane?.sessionId ?? tilesTarget.sessionId
+    if (sessionId !== selectedSessionId && snapshot?.sessions.some((session) => session.id === sessionId)) setSelectedSessionId(sessionId)
+  }, [tilesWindow, tilesTarget, tilesPane?.sessionId, activeHost, selectedSessionId, snapshot?.sessions])
 
   const openLoadedPanePr = (pr: PrSummary, subTab: PrQuickLookTab, refresh = true): boolean | Promise<boolean> => {
     const targetId = pr.commandoMarker?.targetId
@@ -3759,6 +3834,7 @@ function HostApp() {
 
   // The workspace picker also resumes beside running terminals and into empty panes.
   useEffect(() => {
+    if (tilesWindow) return
     // Only in the workspace: elsewhere the last focused chat is hidden.
     const canToggle = (paneId: string | null | undefined): paneId is string => Boolean(connected && area === 'workspace' && !paletteOpen && paneId && paneMap.has(paneId))
     const toggle = (paneId: string) => {
@@ -3826,6 +3902,7 @@ function HostApp() {
   }
 
   useEffect(() => {
+    if (tilesWindow) return
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 't') return
       if (!connected || area !== 'workspace' || paletteOpen) return
@@ -3845,6 +3922,8 @@ function HostApp() {
   })
 
   useEffect(() => {
+    // ⌘W there closes the tiles window (docking them), never a pane.
+    if (tilesWindow) return
     const runPaneShortcut = (key: string) => {
       if (!connected || area !== 'workspace' || paletteOpen || paneMenu || renamingPaneId || screenshotLightbox) return
       if (!currentPrPane || currentPrPane.sessionId !== selectedSessionId) return
@@ -4419,6 +4498,72 @@ function HostApp() {
       } : {}} />
   }
 
+  if (tilesWindow) {
+    const pane = tilesPane
+    const panelWebPanes = pane ? webPanes.filter((webPane) => webPane.windowId === pane.windowId && webPane.dock !== 'split') : []
+    const windowPanes = pane ? (snapshot?.panes ?? []).filter((candidate) => candidate.windowId === pane.windowId) : []
+    const paneLabel = pane ? pane.title || pane.command || `Pane ${pane.index}` : ''
+    const sessionName = pane ? sessionMap.get(pane.sessionId)?.name : undefined
+    const dockButton = <button className="web-pane-button" type="button" aria-label="Dock tiles" title="Dock tiles back into the main window"
+      onClick={() => tilesBridge?.reattachTiles()}><PanelRightOpen /></button>
+    const pinButton = <button className={`web-pane-button tiles-window-pin${tilesPin ? ' is-pinned' : ''}`} type="button" aria-pressed={Boolean(tilesPin)}
+      aria-label={tilesPin ? 'Pinned to this chat' : 'Pin to this chat'}
+      title={tilesPin ? 'Pinned: click to follow the highlighted chat again' : 'Pin to this chat: stop following the highlighted chat'}
+      disabled={!tilesPin && !tilesFollow} onClick={() => setTilesPin(tilesPin ? null : tilesFollow)}><Pin /></button>
+    return (
+      <TileVisibilityContext.Provider value={tileVisibility}>
+      <ChatStashContext.Provider value={chatStash}>
+      <PlanUsageContext.Provider value={planUsageByProfile}>
+      <div className="tiles-window">
+        {pane ? (
+          <SidePanel key={pane.windowId} windowId={pane.windowId} mode="standalone" tabs={panelWebPanes} focusedPaneId={pane.id}
+            revealRequest={panelRevealRequest && (panelWebPanes.some((tab) => tab.id === panelRevealRequest.tabId) || windowPanes.some((candidate) => panelRevealRequest.tabId.startsWith(`panel:${candidate.id}:`))) ? panelRevealRequest : undefined}
+            paneLabel={sessionName ? `${sessionName} · ${paneLabel}` : paneLabel}
+            simulatorNames={simulatorNames}
+            titles={webPaneTitles}
+            onTabSets={rememberPanelTabs}
+            panes={windowPanes} gitApi={gitDiffApi} prsApi={prsApi} connected={connected}
+            activeTabs={panelActiveTabs} dismissedPrTabs={dismissedPrTabs} openedPrTabs={openedPrTabs}
+            onDismissPr={(tab, signature, next) => { void dismissPanePrTab(tab, signature, next) }}
+            onRestorePr={(tab) => { void restorePanePrTab(tab).then(() => revealBuiltinTab(tab.anchorPaneId, tab.key, false)).catch((error: unknown) => setPaneActionError(error instanceof Error ? error.message : 'Could not restore PR tab')) }}
+            sessionAttention={sessionAttention} sessionWarnings={sessionWarnings}
+            actions={<>{pinButton}{dockButton}</>}
+            renderBuiltin={renderBuiltinPanelTab}
+            onSelect={(tab) => { void selectPanelTab(tab) }}
+            onSeen={connected ? markPanelTabSeen : undefined}
+            onClose={(id) => { void closeWebPane(id) }}
+            onOpen={(url, anchor, engine) => { void openWebPane(url, anchor, engine) }}
+            renderTab={(tab, visible) => renderWebPane(tab, visible)}>
+            {null}
+          </SidePanel>
+        ) : (
+          <section className="workspace-empty tiles-window-empty">
+            {snapshot ? <PictureInPicture2 aria-hidden="true" /> : <LoaderCircle className="spin" aria-hidden="true" />}
+            <h2>{tilesPin ? 'The pinned chat has closed' : 'Tiles follow the highlighted chat'}</h2>
+            <p>{tilesPin ? 'Unpin to follow the chat highlighted in the main window.' : snapshot ? 'Highlight a chat in the main window to show its tabs here.' : connection.detail}</p>
+            <div className="tiles-window-empty-actions">
+              {tilesPin ? <button type="button" onClick={() => setTilesPin(null)}>Unpin</button> : null}
+              <button type="button" onClick={() => tilesBridge?.reattachTiles()}>Dock tiles</button>
+            </div>
+          </section>
+        )}
+        {paneActionError ? <PaneActionErrorFeedback message={paneActionError} onDismiss={() => setPaneActionError('')} /> : null}
+        {local && screenshotLightbox ? (
+          <PaneScreenshotLightbox
+            request={screenshotLightbox}
+            screenshotsApi={paneScreenshotsApi}
+            paneManagementApi={paneManagementApi}
+            revealInFinder={revealInFinder}
+            onClose={() => setScreenshotLightbox(null)}
+          />
+        ) : null}
+      </div>
+      </PlanUsageContext.Provider>
+      </ChatStashContext.Provider>
+      </TileVisibilityContext.Provider>
+    )
+  }
+
   return (
     <TileVisibilityContext.Provider value={tileVisibility}>
     <ChatStashContext.Provider value={chatStash}>
@@ -4757,6 +4902,10 @@ function HostApp() {
               ) : null}
             </div>
             <div className="workspace-actions">
+              {tilesDetached ? <div className="tiles-detached-controls" role="group" aria-label="Tiles window">
+                <button type="button" onClick={() => tilesBridge?.openTiles()} title="Bring the tiles window forward"><PictureInPicture2 aria-hidden="true" />Tiles window</button>
+                <button type="button" className="icon-button" onClick={() => tilesBridge?.reattachTiles()} aria-label="Dock tiles" title="Dock tiles back into this window"><PanelRightOpen aria-hidden="true" /></button>
+              </div> : null}
               <button type="button" className="open-session-ide" disabled={!local || !connected || !selectedSessionId} title={!local ? 'Only on this Mac for now' : undefined} onClick={() => { if (selectedSessionId) void openSessionIde(selectedSessionId) }}><Code2 />{sessionIdes.some((ide) => ide.sessionIds.includes(selectedSessionId ?? '')) ? 'IDE' : 'Open IDE'}</button>
               <label
                 className={`web-layout-toggle${webLayoutAuthoritative ? ' active' : ''}${webLayoutError ? ' has-error' : ''}`}
@@ -4869,7 +5018,9 @@ function HostApp() {
                   </header>
                   <SidePanel key={group.windowId} windowId={group.windowId} tabs={panelWebPanes}
                     focusedPaneId={panelPaneId}
-                    narrowMode={narrowPanel} drawerOpen={Boolean(openDrawers[group.windowId])}
+                    mode={tilesDetached ? 'detached' : 'docked'}
+                    onPopOut={tilesBridge ? () => tilesBridge.openTiles() : undefined}
+                    narrowMode={narrowPanel && !tilesDetached} drawerOpen={Boolean(openDrawers[group.windowId])}
                     onDrawerOpen={() => setOpenDrawers((current) => current[group.windowId] ? current : { ...current, [group.windowId]: true })}
                     onDrawerClose={() => setOpenDrawers((current) => ({ ...current, [group.windowId]: false }))}
                     maximizedTabId={builtinMaximized?.id ?? maximizedPanelTab?.id}
@@ -4918,7 +5069,7 @@ function HostApp() {
                           : undefined
                         const paneTabs = panelTabs(panelWebPanes, pane.id)
                         const hasNew = paneTabs.some((tab) => tab.unseen) || sessionAttention[pane.id] || sessionWarnings[pane.id]
-                        const panelTrigger = narrowPanel ? <button type="button" className={`pane-tab-count pane-tab-button${hasNew ? ' has-new' : ''}`}
+                        const panelTrigger = narrowPanel && !tilesDetached ? <button type="button" className={`pane-tab-count pane-tab-button${hasNew ? ' has-new' : ''}`}
                           data-panel-chip={pane.id} aria-label={`Open tabs for ${pane.title || pane.command || `Pane ${pane.index}`}`}
                           aria-expanded={Boolean(openDrawers[group.windowId]) && panelPaneId === pane.id}
                           onClick={(event) => {
