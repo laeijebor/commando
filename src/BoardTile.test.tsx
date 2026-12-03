@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BoardView } from '../shared/board'
+import type { BoardGroup, BoardView } from '../shared/board'
 import type { SessionBrief } from '../shared/protocol'
 import { BoardTile } from './BoardTile'
 import { createBoardsApi, boardThumbPath, publishBoardChange, publishBoardRefresh, type BoardsApiClient } from './boardsApi'
@@ -27,6 +27,11 @@ function setup(initial = fixture) {
   const api: BoardsApiClient = {
     ...createBoardsApi('', vi.fn()),
     get: vi.fn(async () => structuredClone(server)),
+    group: vi.fn(async (_target, patch, id) => {
+      const group: BoardGroup = { title: 'New group', x: 0, y: 0, w: 464, h: 222, ...server.groups.find((g) => g.id === id), ...patch, id: id ?? patch.id!, by: 'user' }
+      server = { ...server, rev: server.rev + 1, groups: [...server.groups.filter((g) => g.id !== group.id), group] }
+      return structuredClone(group)
+    }),
     place: vi.fn(async (_target, key, placement) => { server = { ...boardPlaced(server, key, placement), rev: server.rev + 1 }; return structuredClone(server) }),
     patch: vi.fn(async (_target, key, patch) => { server = { ...server, rev: server.rev + 1, items: server.items.map((item) => item.key === key ? { ...item, ...patch } : item) } }),
     remove: vi.fn(async (_target, key) => { server = { ...server, rev: server.rev + 1, items: server.items.filter((item) => item.key !== key) } }),
@@ -496,4 +501,42 @@ it.each([
   expect(dialog.querySelector('.board-work-card.is-large')).toHaveTextContent(new URL(url!).hostname)
   fireEvent.click(within(dialog).getByRole('button', { name: `Open in ${service}` }))
   await waitFor(() => expect(api.revive).toHaveBeenCalledWith(brief.targetId, key, brief.paneId))
+})
+
+it.each([false, true])('creates a fully visible group and saves a focused rename at 55%% (viewport occupied=%s)', async (occupied) => {
+  const cameraKey = `commando.board.local:${brief.targetId}.camera`
+  const initialCamera = { x: 0, y: 0, scale: .55 }
+  sessionStorage.setItem(cameraKey, JSON.stringify(initialCamera))
+  // A 760px Board tile has only 580px of canvas after the Unplaced column.
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+    const width = this.classList.contains('board-viewport') ? 580 : 760
+    return { width, height: 500, left: 1015, right: 1015 + width, top: 150, bottom: 650, x: 1015, y: 150, toJSON() {} }
+  })
+  const obstacle = occupied ? { x: -1000, y: -1000, w: 4000, h: 4000 } : { x: 0, y: 0, w: 400, h: 1000 }
+  const initial: BoardView = { ...fixture, groups: [{ ...fixture.groups[0], ...obstacle }] }
+  const { api, props } = setup(initial)
+  render(<BoardTile {...props} />)
+  await screen.findByLabelText('Board canvas')
+  fireEvent.click(screen.getByRole('button', { name: '＋ Group' }))
+  const input = await screen.findByRole('textbox', { name: 'Group title' }) as HTMLInputElement
+  await waitFor(() => expect(input).toHaveFocus())
+  expect(input.selectionStart).toBe(0)
+  expect(input.selectionEnd).toBe('New group'.length)
+  const created = vi.mocked(api.group).mock.calls[0][1] as BoardGroup
+  const camera = storedBoardCamera(cameraKey)!
+  // Assert transformed screen bounds, rather than merely checking DOM visibility in jsdom.
+  expect(1015 + camera.x + created.x * camera.scale).toBeGreaterThanOrEqual(1015 + 16 - 1e-8)
+  expect(1015 + camera.x + (created.x + created.w) * camera.scale).toBeLessThanOrEqual(1595 - 16 + 1e-8)
+  expect(150 + camera.y + created.y * camera.scale).toBeGreaterThanOrEqual(150 + 16 - 1e-8)
+  expect(150 + camera.y + (created.y + created.h) * camera.scale).toBeLessThanOrEqual(650 - 16 + 1e-8)
+  expect(created.x + created.w + 20 <= obstacle.x || created.x >= obstacle.x + obstacle.w + 20
+    || created.y + created.h + 20 <= obstacle.y || created.y >= obstacle.y + obstacle.h + 20).toBe(true)
+  if (occupied) expect(camera).not.toEqual(initialCamera)
+  else expect(camera).toEqual(initialCamera)
+  expect(camera.scale).toBe(.55)
+  fireEvent.change(document.activeElement!, { target: { value: 'Ship' } })
+  fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+  await waitFor(() => expect(api.group).toHaveBeenLastCalledWith(brief.targetId, { title: 'Ship' }, created.id))
+  expect(await screen.findByLabelText('Group: Ship')).toHaveTextContent('Ship')
+  expect(screen.queryByRole('textbox', { name: 'Group title' })).toBeNull()
 })

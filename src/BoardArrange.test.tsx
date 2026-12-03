@@ -38,6 +38,34 @@ describe('Board arrange gestures', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete group, keep items' }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith(board.targetId, 'g', 'keep'))
   })
+
+  it.each(['Escape outside the canvas', 'backdrop click', 'outside pointer down'])('cancels group deletion on %s and restores focus', (action) => {
+    const { api } = setup(), remove = vi.spyOn(api, 'removeGroup')
+    const trigger = screen.getByRole('button', { name: 'Edit group Spec' })
+    fireEvent.click(trigger); fireEvent.click(screen.getByRole('menuitem', { name: 'Delete group' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete group' })
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    fireEvent.click(screen.getByText('Delete Spec?'))
+    expect(dialog).toBeInTheDocument()
+    if (action === 'Escape outside the canvas') {
+      document.body.focus()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+    } else if (action === 'backdrop click') fireEvent.click(dialog)
+    else fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('alertdialog', { name: 'Delete group' })).toBeNull()
+    expect(trigger).toHaveFocus()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1, 3])('uses the correct deletion label for %s items, keeping both choices', (count) => {
+    const { props, rerender } = setup()
+    const entries = Array.from({ length: count }, (_, i) => ({ ...board.items[0], key: `clip:${i}` }))
+    const placements = Object.fromEntries(entries.map((item, i) => [item.key, { x: i * 220 + 12, y: 40, group: 'g' }]))
+    rerender(<BoardCanvas {...props} board={{ ...board, items: entries, placements }} items={entries} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit group Spec' })); fireEvent.click(screen.getByRole('menuitem', { name: 'Delete group' }))
+    expect(screen.getByRole('button', { name: `Delete group and its ${count} ${count === 1 ? 'item' : 'items'}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete group, keep items' })).toBeInTheDocument()
+  })
   it('previews all members on header drag and snaps resize above the member bounds', async () => {
     const { api, container } = setup(), group = vi.spyOn(api, 'group')
     const stage = container.querySelector('.board-canvas')!, header = screen.getByLabelText('Group: Spec').querySelector('header')!
