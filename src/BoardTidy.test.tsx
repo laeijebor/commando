@@ -57,15 +57,15 @@ describe('Board Tidy controls', () => {
     rerender(<BoardTidyStatus {...props} board={{ ...props.board, tidy: { ...props.board.tidy!, id: 'next' } }} />)
     expect(screen.getByRole('status')).toBeInTheDocument()
   })
-  it('requires confirmation when Undo would revert later user edits', async () => {
-    const props = setup({ ...board, tidy: { ...session, status: 'done', summary: 'Done', finishedAt: Date.now(), undoAvailable: true, userChangesSince: 2 } })
+  it.each([1, 2])('warns about %s owner edits since Tidy started before confirming Undo', async (count) => {
+    const props = setup({ ...board, tidy: { ...session, status: 'done', summary: 'Done', finishedAt: Date.now(), undoAvailable: true, userChangesSince: count } })
     render(<BoardTidyStatus {...props} />)
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('Undo also reverts 2 changes you made since.')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(`Undo also reverts ${count} ${count === 1 ? 'change' : 'changes'} you made since Tidy started.`)
     expect(props.api.undoTidy).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); expect(screen.queryByRole('alertdialog')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Undo' })); fireEvent.click(screen.getByRole('button', { name: 'Undo Tidy' }))
-    await waitFor(() => expect(props.api.undoTidy).toHaveBeenCalledWith('board', 'session', 2))
+    await waitFor(() => expect(props.api.undoTidy).toHaveBeenCalledWith('board', 'session', count))
   })
   it('expires the toast after ten minutes and hides already-undone sessions', () => {
     vi.useFakeTimers()

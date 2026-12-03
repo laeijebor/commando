@@ -54,7 +54,7 @@ type Dependencies = {
   owns: (paneId: string) => boolean
   sendChat: (paneId: string, text: string, requestId: string) => boolean
   status: (paneId: string) => AgentStatus | undefined
-  sendTerminal: (paneId: string, text: string) => Promise<void>
+  sendTerminal: (paneId: string, text: string, canSend?: () => boolean) => Promise<void>
   /** Redline: the notes no poll has picked up yet; only those are pushed. */
   undelivered?: (webPaneId: string, deliveryKeys: readonly string[]) => string[]
   /** Redline: the chat has no turn running, so a prompt starts one instead of joining it. */
@@ -78,8 +78,8 @@ export class CanvasPush {
   constructor(private readonly deps: Dependencies) { this.sending = deps.sending ?? new Set() }
 
   /** Board requests keep their durable owed queue; use the same host/terminal delivery path. */
-  async deliverPrompt(paneId: string, text: string, requestId: string): Promise<boolean> {
-    if (this.sending.has(paneId)) return false
+  async deliverPrompt(paneId: string, text: string, requestId: string, canSend = () => true): Promise<boolean> {
+    if (this.sending.has(paneId) || !canSend()) return false
     const chat = this.deps.owns(paneId), status = this.deps.status(paneId)
     // Tidy has a durable queued state and starts its expiry clock on submission.
     // Wait for the current chat turn so that clock measures the Tidy turn.
@@ -87,11 +87,17 @@ export class CanvasPush {
     if (!chat && (!status || status.provider === 'unknown' || status.status !== 'done')) return false
     this.sending.add(paneId)
     try {
+      if (!canSend()) return false
       if (chat) return this.deps.sendChat(paneId, text, requestId)
-      await this.deps.sendTerminal(paneId, text)
-      return true
+      await this.deps.sendTerminal(paneId, text, canSend)
+      return canSend()
     } catch { return false }
-    finally { this.sending.delete(paneId) }
+    finally {
+      this.sending.delete(paneId)
+      // Feedback arriving during Tidy's paste stays owed and gets the same drain
+      // as feedback arriving during another canvas paste. Recheck availability.
+      await this.statusChanged(paneId)
+    }
   }
 
   async deliver(webPaneId: string, notes: readonly WebPaneFeedbackNote[]): Promise<void> {

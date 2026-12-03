@@ -31,7 +31,7 @@ beforeEach(async () => {
   revealed = vi.fn(async () => {})
   panes = new WebPaneService(join(root, 'web.json'))
   store = new BoardStore({ root: join(root, 'boards'), snapshotRoot: join(root, 'snapshots'), artifacts, webPanes: panes, onChange: changed })
-  tidy = new BoardTidy({ store, agent: () => ({ paneId: '%1', provider: 'codex', working: false }), deliver: async () => true })
+  tidy = new BoardTidy({ store, agent: () => ({ paneId: '%1', provider: 'codex', sessionId: 'session-one', working: false }), deliver: async () => true })
   api = makeApi(revealed)
 
 })
@@ -54,6 +54,21 @@ async function request(path = '', method = 'GET', data?: unknown, auth = 'owner'
 }
 
 describe('BoardsApi', () => {
+  it('counts owner mutations while queued and running, and preserves their warning through completion', async () => {
+    const queued = vi.spyOn(tidy, 'tick').mockResolvedValue(undefined)
+    const created = await request('/tidy', 'POST', { scope: 'unplaced' }), id = created.data.id
+    await request('/items', 'POST', { text: 'Added while queued' })
+    expect((await request('')).data.tidy).toMatchObject({ status: 'queued', userChangesSince: 1 })
+    queued.mockRestore(); await tidy.tick()
+    await request('/groups', 'POST', { id: 'owner-group', title: 'Added while running' })
+    expect((await request('')).data.tidy).toMatchObject({ status: 'running', userChangesSince: 2 })
+    expect((await request(`/tidy/${id}/done`, 'POST', { summary: 'Done' }, agentToken)).status).toBe(200)
+    expect((await request('')).data.tidy).toMatchObject({ status: 'done', userChangesSince: 2 })
+    expect((await request(`/tidy/${id}/undo`, 'POST', { expectedUserChanges: 0 })).status).toBe(409)
+    expect(store.get(target).items).toHaveLength(1); expect(store.get(target).groups).toHaveLength(1)
+    expect((await request(`/tidy/${id}/undo`, 'POST', { expectedUserChanges: 2 })).status).toBe(200)
+    expect(store.get(target).items).toEqual([]); expect(store.get(target).groups).toEqual([])
+  })
   it('authorizes Tidy creation and completion only for the owning pane, hides the undo blob and counts later owner edits', async () => {
     expect((await request('/tidy', 'POST', { scope: 'all' }, agentToken)).status).toBe(403)
     expect((await request('/tidy', 'POST', { scope: 'bad' })).status).toBe(400)
