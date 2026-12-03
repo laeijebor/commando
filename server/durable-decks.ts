@@ -55,6 +55,12 @@ export async function replaceWithCopy(folder: string, root: string, name: string
   }
 }
 
+/** Files in a backup, which holds no symlinks or hidden entries. */
+async function countFiles(dir: string): Promise<number> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])
+  return entries.filter((entry) => entry.isFile()).length
+}
+
 /** Where agents build decks and canvases that must outlive a restart. */
 export function durableDecksRoot(home = homedir()): string {
   return join(home, '.commando', 'decks')
@@ -144,9 +150,13 @@ export class FolderBackups {
     clearTimeout(this.timers.get(id))
     this.timers.set(id, setTimeout(() => {
       this.timers.delete(id)
-      // A folder that lost more than half its files is more likely being deleted than edited.
-      const minFiles = Math.ceil((this.fileCounts.get(backupName(dir)) ?? 0) / 2)
-      void this.copy(id, dir, minFiles).catch((error: unknown) => console.warn('[commando] deck backup failed', error))
+      void (async () => {
+        // A folder that lost more than half its files is more likely being deleted than edited. After a restart the
+        // count is not known yet, so it is taken from the backup itself.
+        const backup = this.registry.backupDirectory(id)
+        const known = this.fileCounts.get(backupName(dir)) ?? (backup ? await countFiles(backup) : 0)
+        await this.copy(id, dir, Math.ceil(known / 2))
+      })().catch((error: unknown) => console.warn('[commando] deck backup failed', error))
     }, this.options.delayMs ?? 2_000))
   }
 
@@ -182,7 +192,8 @@ export class FolderBackups {
       this.registry.setBackup(id, backup.dir)
       return backup.dir
     })
-    const settled = next.finally(() => { if (this.running.get(name) === settled) this.running.delete(name) })
+    // The caller handles `next` failing; the bookkeeping copy must not reject unhandled.
+    const settled: Promise<unknown> = next.catch(() => undefined).finally(() => { if (this.running.get(name) === settled) this.running.delete(name) })
     this.running.set(name, settled)
     return next
   }
