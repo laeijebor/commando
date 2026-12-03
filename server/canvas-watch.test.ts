@@ -32,6 +32,16 @@ describe('canvas watch', () => {
     callbacks[1]('change', 'canvas.json'); watcher.close(); vi.advanceTimersByTime(150)
     expect(notify).toHaveBeenCalledTimes(2); expect(closes[1]).toHaveBeenCalledOnce()
   })
+  it('moves its watcher when the folder it serves moves, to its backup and back', () => {
+    const directory = vi.fn().mockReturnValue('/private/tmp/q4'), close = vi.fn()
+    const factory = vi.fn().mockReturnValue({ close, on: vi.fn() })
+    const watcher = new CanvasWatch({ directory }, vi.fn(), factory as typeof watch)
+    watcher.sync([pane('q4')]); watcher.sync([pane('q4')])
+    expect(factory).toHaveBeenCalledTimes(1)
+    directory.mockReturnValue('/home/.commando/deck-backups/q4'); watcher.sync([pane('q4')])
+    expect(close).toHaveBeenCalledOnce()
+    expect(factory).toHaveBeenLastCalledWith('/home/.commando/deck-backups/q4', { recursive: true }, expect.any(Function))
+  })
   it('ignores unregistered artifacts and closes watchers after unregistering', () => {
     const directory = vi.fn().mockReturnValue(null), close = vi.fn()
     const factory = vi.fn().mockReturnValue({ close, on: vi.fn() })

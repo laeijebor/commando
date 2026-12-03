@@ -1,5 +1,5 @@
 import { constants, realpathSync } from 'node:fs'
-import { mkdir, open, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { randomBytes, createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -12,10 +12,11 @@ export const FOLDER_COPY_LIMITS: FolderCopyLimits = { files: 2000, bytes: 200 * 
 
 /**
  * Copies `folder`, without hidden entries, `node_modules` or symlinks, to `root/name`, replacing an earlier copy in
- * one rename. Files are opened without following symlinks, so one swapped in mid-copy is skipped, not followed.
- * Undefined when the folder is over `limits`.
+ * one rename. Files are opened without following symlinks and folders are checked again before entering, so a
+ * symlink swapped in mid-copy is skipped, not followed. Undefined, leaving any earlier copy, when the folder is over
+ * `limits` or holds fewer than `minFiles` files.
  */
-export async function replaceWithCopy(folder: string, root: string, name: string, limits: FolderCopyLimits): Promise<string | undefined> {
+export async function replaceWithCopy(folder: string, root: string, name: string, limits: FolderCopyLimits, minFiles = 0): Promise<{ dir: string; files: number } | undefined> {
   await mkdir(root, { recursive: true, mode: 0o700 })
   const realRoot = await realpath(root)
   const target = join(realRoot, name)
@@ -27,6 +28,7 @@ export async function replaceWithCopy(folder: string, root: string, name: string
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
       const source = join(from, entry.name)
       if (entry.isDirectory()) {
+        if (!(await lstat(source).then((stats) => stats.isDirectory(), () => false))) continue
         if (!(await copy(source, join(to, entry.name)))) return false
       } else if (entry.isFile()) {
         let handle
@@ -42,12 +44,12 @@ export async function replaceWithCopy(folder: string, root: string, name: string
     return true
   }
   try {
-    if (!(await copy(folder, temporary))) return undefined
+    if (!(await copy(folder, temporary)) || files < minFiles) return undefined
     const previous = `${temporary}.old`
     await rename(target, previous).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
     await rename(temporary, target)
     await rm(previous, { recursive: true, force: true })
-    return target
+    return { dir: target, files }
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
@@ -85,8 +87,10 @@ export function backupName(folder: string): string {
 type BackupRegistry = {
   /** The folder an artifact was registered for, whether or not it still exists. */
   registeredDirectory(id: string): string | null
+  backupDirectory(id: string): string | null
   setBackup(id: string, backup: string): void
-  backups(): ReadonlySet<string>
+  /** Every folder a registration serves or may serve. */
+  servedFolders(): ReadonlySet<string>
 }
 
 export type BackupOptions = {
@@ -109,6 +113,10 @@ export type BackupOptions = {
 export class FolderBackups {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly running = new Map<string, Promise<unknown>>()
+  /** Files in each backup, so a refresh from a half-deleted folder can't replace a good backup. */
+  private readonly fileCounts = new Map<string, number>()
+  /** Folders too large to back up, not retried until they are kept again. */
+  private readonly tooLarge = new Set<string>()
 
   constructor(private readonly registry: BackupRegistry, private readonly options: BackupOptions = {}) {}
 
@@ -121,7 +129,9 @@ export class FolderBackups {
   async keep(id: string): Promise<{ backup?: string; warning?: string }> {
     const dir = this.registry.registeredDirectory(id)
     if (!dir || !isTemporaryPath(dir, this.options.tempRoots)) return {}
-    const backup = await this.copy(id, dir)
+    this.tooLarge.delete(id)
+    const backup = await this.copy(id, dir, 0)
+    if (!backup) this.tooLarge.add(id)
     void this.prune().catch((error: unknown) => console.warn('[commando] deck backup prune failed', error))
     if (backup) return { backup }
     return { warning: `${dir} is in a temporary folder that macOS empties when the Mac restarts, and it is too large to back up. Move it somewhere permanent, such as ~/.commando/decks, and open it again.` }
@@ -130,11 +140,13 @@ export class FolderBackups {
   /** The watched folder changed: refresh its backup shortly, if it has one. */
   changed(id: string): void {
     const dir = this.registry.registeredDirectory(id)
-    if (!dir || !isTemporaryPath(dir, this.options.tempRoots)) return
+    if (!dir || !this.registry.backupDirectory(id) || this.tooLarge.has(id)) return
     clearTimeout(this.timers.get(id))
     this.timers.set(id, setTimeout(() => {
       this.timers.delete(id)
-      void this.copy(id, dir).catch((error: unknown) => console.warn('[commando] deck backup failed', error))
+      // A folder that lost more than half its files is more likely being deleted than edited.
+      const minFiles = Math.ceil((this.fileCounts.get(backupName(dir)) ?? 0) / 2)
+      void this.copy(id, dir, minFiles).catch((error: unknown) => console.warn('[commando] deck backup failed', error))
     }, this.options.delayMs ?? 2_000))
   }
 
@@ -142,7 +154,7 @@ export class FolderBackups {
   async prune(): Promise<void> {
     let entries
     try { entries = await readdir(this.root, { withFileTypes: true }) } catch { return }
-    const used = this.registry.backups(), root = await realpath(this.root)
+    const used = this.registry.servedFolders(), root = await realpath(this.root)
     const cutoff = (this.options.now ?? Date.now)() - (this.options.pruneAfterMs ?? 24 * 60 * 60 * 1_000)
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
@@ -159,14 +171,16 @@ export class FolderBackups {
     this.timers.clear()
   }
 
-  private copy(id: string, dir: string): Promise<string | undefined> {
+  private copy(id: string, dir: string, minFiles: number): Promise<string | undefined> {
     const name = backupName(dir)
     const previous = this.running.get(name) ?? Promise.resolve()
     const next = previous.catch(() => undefined).then(async () => {
       if (!(await stat(dir).then((stats) => stats.isDirectory(), () => false))) return undefined
-      const backup = await replaceWithCopy(dir, this.root, name, this.options.limits ?? FOLDER_COPY_LIMITS)
-      if (backup) this.registry.setBackup(id, backup)
-      return backup
+      const backup = await replaceWithCopy(dir, this.root, name, this.options.limits ?? FOLDER_COPY_LIMITS, minFiles)
+      if (!backup) return undefined
+      this.fileCounts.set(name, backup.files)
+      this.registry.setBackup(id, backup.dir)
+      return backup.dir
     })
     const settled = next.finally(() => { if (this.running.get(name) === settled) this.running.delete(name) })
     this.running.set(name, settled)

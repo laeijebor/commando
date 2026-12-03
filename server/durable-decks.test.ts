@@ -49,12 +49,16 @@ describe('backupName', () => {
 describe('replaceWithCopy', () => {
   it('copies without hidden entries, node_modules or symlinks, and gives up over the limits', async () => {
     const source = deck(scratch()), root = scratch()
-    const copy = (await replaceWithCopy(source, root, 'deck', { files: 10, bytes: 1024 }))!
+    const { dir: copy, files } = (await replaceWithCopy(source, root, 'deck', { files: 10, bytes: 1024 }))!
+    expect(files).toBe(2)
     expect(readFileSync(join(copy, 'deck.html'), 'utf8')).toContain('One')
     expect(readFileSync(join(copy, 'png', '01.png'), 'utf8')).toBe('png')
     for (const skipped of ['.slides', 'node_modules', 'hosts']) expect(existsSync(join(copy, skipped))).toBe(false)
     expect(await replaceWithCopy(source, root, 'deck', { files: 1, bytes: 1024 })).toBeUndefined()
-    expect(readFileSync(join(copy, 'deck.html'), 'utf8')).toContain('One')
+    // Too few files (a folder being deleted) leaves the earlier copy too.
+    rmSync(join(source, 'png'), { recursive: true })
+    expect(await replaceWithCopy(source, root, 'deck', { files: 10, bytes: 1024 }, 2)).toBeUndefined()
+    expect(readFileSync(join(copy, 'png', '01.png'), 'utf8')).toBe('png')
   })
 })
 
@@ -97,6 +101,38 @@ describe('FolderBackups', () => {
     await vi.waitFor(() => expect(readFileSync(join(backup!, 'deck.html'), 'utf8')).toContain('Two'))
   })
 
+  it('refreshes only folders that have a backup, and never from a half-deleted folder', async () => {
+    const { temp, registry, backups } = setup()
+    const dir = deck(temp)
+    const { id } = registry.register(dir)
+    backups.changed(id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(registry.backupDirectory(id)).toBeNull()
+
+    const { backup } = await backups.keep(id)
+    writeFileSync(join(dir, 'png', '02.png'), 'png')
+    writeFileSync(join(dir, 'deck.html'), '<section id="two">Two</section>')
+    backups.changed(id)
+    await vi.waitFor(() => expect(readFileSync(join(backup!, 'deck.html'), 'utf8')).toContain('Two'))
+    rmSync(join(dir, 'png'), { recursive: true })
+    backups.changed(id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(readFileSync(join(backup!, 'png', '01.png'), 'utf8')).toBe('png')
+  })
+
+  it('does not retry a folder too large to back up until it is kept again', async () => {
+    const temp = scratch(), home = scratch()
+    const registry = new RedlineArtifactRegistry()
+    const backups = new FolderBackups(registry, { home, tempRoots: [temp], limits: { files: 1, bytes: 1024 }, delayMs: 10 })
+    const { id } = registry.register(deck(temp))
+    registry.setBackup(id, scratch())
+    expect((await backups.keep(id)).warning).toMatch(/too large/)
+    backups.changed(id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(existsSync(deckBackupsRoot(home))).toBe(true)
+    expect((await import('node:fs')).readdirSync(deckBackupsRoot(home)).filter((name) => !name.startsWith('.'))).toEqual([])
+  })
+
   it('warns instead of backing up a folder over the limits', async () => {
     const temp = scratch(), home = scratch()
     const registry = new RedlineArtifactRegistry()
@@ -113,8 +149,14 @@ describe('FolderBackups', () => {
     mkdirSync(stale)
     utimesSync(stale, new Date(0), new Date(0))
     utimesSync(backup!, new Date(0), new Date(0))
+    // A board reopening a tab registers the backup folder itself; that registration protects it too.
+    const reopened = join(deckBackupsRoot(home), 'reopened-deck-00000000')
+    mkdirSync(reopened)
+    utimesSync(reopened, new Date(0), new Date(0))
+    registry.register(reopened)
     await backups.prune()
     expect(existsSync(stale)).toBe(false)
     expect(existsSync(backup!)).toBe(true)
+    expect(existsSync(reopened)).toBe(true)
   })
 })
