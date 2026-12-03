@@ -153,7 +153,7 @@ function validItem(value: unknown): value is BoardItem {
   }
   return true
 }
-function validateBoard(value: unknown, targetId: string): value is Board {
+export function validateBoard(value: unknown, targetId: string): value is Board {
   if (!record(value) || value.targetId !== targetId || !Number.isSafeInteger(value.rev) || (value.rev as number) < 0 || !Array.isArray(value.items) || value.items.length > MAX_BOARD_ITEMS || !value.items.every(validItem) || !Array.isArray(value.groups) || value.groups.length > 500 || !Array.isArray(value.links) || value.links.length > 2000 || !record(value.placements)) return false
   const keys = new Set(value.items.map((i) => i.key))
   const ids = new Set<string>()
@@ -198,6 +198,7 @@ type Options = {
   onChange?: (targetId: string, rev: number) => void
   onError?: (error: unknown) => void
   onRead?: (targetId: string) => void
+  retainedBoards?: () => readonly Board[]
 }
 
 /** Per-target durable boards. Derived state is never written to disk. */
@@ -247,6 +248,11 @@ export class BoardStore {
     return { ...b, items: b.items.map((i) => ({ ...i, state: this.state(i, targetId, paths) })) }
   }
   targets(): string[] { return [...this.boards.keys()] }
+  /** Restore content exactly, keeping revisions monotonic for connected clients. */
+  restore(snapshot: Board): void {
+    this.save({ ...clone(snapshot), rev: this.get(snapshot.targetId).rev })
+  }
+  notify(targetId: string): void { this.save(this.get(targetId)) }
   /** Derived previews do not change source, user edits, placements, or auto-retention timestamps. */
   setPreview(targetId: string, key: string, patch: Pick<Partial<BoardItem>, 'thumb' | 'preview'>): void {
     const b = this.get(targetId), item = b.items.find((i) => i.key === key)
@@ -326,9 +332,10 @@ export class BoardStore {
     return prefix + retained.map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`).join(',') + '}}'
   }
   private retainedSnapshots(): Set<string> {
-    const ids = new Set([...this.boards.values()].flatMap((b) => b.items.flatMap((i) => i.ref.snapshotId ?? [])))
+    const retainedBoards = [...this.boards.values(), ...(this.options.retainedBoards?.() ?? [])]
+    const ids = new Set(retainedBoards.flatMap((b) => b.items.flatMap((i) => i.ref.snapshotId ?? [])))
     if (!this.options.snapshotRoot) return ids
-    const paths = [...this.boards.values()].flatMap((b) => b.items.flatMap((i) => i.ref.path ?? []))
+    const paths = retainedBoards.flatMap((b) => b.items.flatMap((i) => i.ref.path ?? []))
     for (const url of this.options.webPanes?.retainedUrls() ?? []) {
       const artifact = redlineArtifactId(url), dir = artifact && this.options.artifacts?.directory(artifact)
       if (dir) paths.push(dir)
@@ -634,11 +641,12 @@ export class BoardStore {
   patchLink(targetId: string, id: string, label: string, by: BoardItemSource): BoardLink {
     const b = this.get(targetId), link = b.links.find((l) => l.id === id)
     if (!link) throw new BoardError(404, 'Link does not exist')
+    if (by !== 'user' && (link.fixed || link.by === 'user')) throw new BoardError(409, 'Agents cannot edit user links')
     if (!safeText(label, 500)) throw new BoardError(400, 'Invalid link label')
     Object.assign(link, { label, by, fixed: by === 'user' }); this.save(b); return clone(link)
   }
   private managedReferences(): Set<string> {
-    const paths = new Set([...this.boards.values()].flatMap((board) => board.items.flatMap((item) => item.ref.path ?? [])))
+    const paths = new Set([...this.boards.values(), ...(this.options.retainedBoards?.() ?? [])].flatMap((board) => board.items.flatMap((item) => item.ref.path ?? [])))
     for (const url of this.options.webPanes?.retainedUrls() ?? []) {
       const id = redlineArtifactId(url), path = id && this.options.artifacts?.directory(id)
       if (path) paths.add(path)
@@ -653,12 +661,13 @@ export class BoardStore {
     if (!this.options.root) throw new BoardError(503, 'Board file storage unavailable')
     return `${this.options.root}-files`
   }
-  removeLink(targetId: string, id: string): void {
+  removeLink(targetId: string, id: string, by: BoardItemSource = 'user'): void {
     const b = this.get(targetId)
     if (!b.links.some((l) => l.id === id)) throw new BoardError(404, 'Link does not exist')
+    if (by !== 'user' && b.links.some((l) => l.id === id && (l.fixed || l.by === 'user'))) throw new BoardError(409, 'Agents cannot remove user links')
     b.links = b.links.filter((l) => l.id !== id); this.save(b)
   }
-  artifactIds(): string[] { return [...new Set([...this.boards.values()].flatMap((b) => b.items.flatMap((i) => i.ref.artifactId ?? [])))] }
+  artifactIds(): string[] { return [...new Set([...this.boards.values(), ...(this.options.retainedBoards?.() ?? [])].flatMap((b) => b.items.flatMap((i) => i.ref.artifactId ?? [])))] }
   private livePane(item: BoardItem, targetId?: string): WebPane | undefined {
     const service = this.options.webPanes
     return service?.list().find((p) => {

@@ -178,6 +178,7 @@ import { sweepStaleBoardCaptureProfiles } from './board-capture-profiles.js'
 import { BoardLinkPreviews, defaultBoardLinkPreviewsPath } from './board-link-previews.js'
 import { BoardLinkHarvest } from './board-link-harvest.js'
 import { BoardsApi } from './boards-api.js'
+import { BoardTidy } from './board-tidy.js'
 import { PaneTargetApi } from './pane-target-api.js'
 import { SessionBriefStore } from './session-briefs.js'
 import {
@@ -623,6 +624,7 @@ async function main(): Promise<void> {
   const webPaneAgentRequests = new WebPaneAgentRequests()
   const canvasSpotlight = new CanvasSpotlightStore()
   let canvasPush: CanvasPush | undefined
+  let boardTidy: BoardTidy | undefined
   const chatTileEvents = new ChatTileEvents({
     path: defaultChatTileEventsPath(port),
     publish: (paneId, events) => broadcast({ type: 'chat_tile_events', paneId, events }),
@@ -712,7 +714,23 @@ async function main(): Promise<void> {
     onChange: undefined as ((targetId: string, rev: number) => void) | undefined,
     onError: (error: unknown) => console.warn('[commando] Board capture/persistence failed', error),
     onRead: undefined as ((targetId: string) => void) | undefined,
+    retainedBoards: () => boardTidy?.retainedBoards() ?? [],
   }
+  // Load undo references before BoardStore's startup pruning can reclaim files.
+  boardTidy = new BoardTidy({
+    root: `${defaultBoardsPath(port)}-tidy`, store: () => boards,
+    agent: (targetId) => {
+      const pane = snapshot.panes.find((p) => p.targetId === targetId && !p.dead)
+      if (!pane) return
+      const owns = agentHosts.owns(pane.id), status = agentStatuses.get(pane.id)
+      const provider = owns ? agentHosts.providerFor(pane.id) : status?.provider
+      if (!provider || provider === 'unknown') return
+      if (!owns && processStatusForPane(pane).provider !== provider) return
+      return { paneId: pane.id, provider, working: owns ? chatSessionFor(pane.id)?.status !== 'idle' : status?.status !== 'done' }
+    },
+    deliver: (paneId, text, requestId) => canvasPush?.deliverPrompt(paneId, text, requestId) ?? Promise.resolve(false),
+    onError: boardOptions.onError,
+  })
   const boards = new BoardStore(boardOptions)
   const boardThumbCache = new BoardThumbCache({ root: defaultBoardThumbsPath(port), origin: `http://127.0.0.1:${port}`, capture: (url, w, h) => chromiumEngine.screenshot(url, w, h), capturePage: (url, w, h, destination) => chromiumEngine.screenshotPage(url, w, h, destination) })
   const boardPreviewQueue = new BoardPreviewQueue(boardOptions.onError)
@@ -1059,6 +1077,7 @@ async function main(): Promise<void> {
       seedPaneActivity?.(change.status)
       if (reconcileWebPaneAgentSession(change.status.paneId)) publishWebPanes()
       void canvasPush?.statusChanged(change.status.paneId)
+      void boardTidy?.tick().catch(boardOptions.onError)
       void guides?.statusChanged(change.status.paneId)
     }
     for (const client of clients) sendAgentStatusChange(client, change)
@@ -1198,6 +1217,7 @@ async function main(): Promise<void> {
       if (message.type === 'chat_session' && (message.session.status === 'running' || message.session.status === 'waiting')) noteChatBusy?.(message.paneId)
       // An idle chat can take the redline answers that arrived while it worked.
       if (message.type === 'chat_session' && message.session.status === 'idle') void canvasPush?.statusChanged(message.paneId)
+      if (message.type === 'chat_session' && message.session.status === 'idle') void boardTidy?.tick().catch(boardOptions.onError)
       broadcast(message)
     },
     verifyHost: async (paneId, hostPid) => {
@@ -2243,6 +2263,7 @@ async function main(): Promise<void> {
   })
   const boardsApi = new BoardsApi({
     store: boards, thumbs: boardThumbCache, agentToken: agentHookToken, ownerAuthorized: requestIsOwnerAuthorized,
+    get tidy() { return boardTidy },
     ownerTokenAuthorized: (request, url) => requestHasValidToken(request, url, digest), uploadOrigins: networkAccess.trustedOrigins,
     paneForId, paneForTarget: (targetId) => snapshot.panes.find((p) => p.targetId === targetId && !p.dead),
     agentSession: (paneId) => sessionBriefs.get(paneId)?.agentSession,
@@ -2365,6 +2386,7 @@ async function main(): Promise<void> {
     status: (paneId) => agentStatuses.get(paneId),
     sendTerminal: sendAgentTerminal,
   })
+  boardTidy.start()
   guides = new Guides({
     store: new GuideStateStore(defaultGuideStatePath(port)),
     pane: (id) => webPanes.get(id),
@@ -3729,6 +3751,7 @@ async function main(): Promise<void> {
     paneSeen.flush()
     paneViews.flush()
     tileViews.flush()
+    boardTidy?.close()
     try { boards.flush() } catch (error) { boardOptions.onError(error) }
     stopRunningGit()
     hostsHealth.stop()

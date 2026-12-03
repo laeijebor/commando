@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BoardsApi } from './boards-api.js'
+import { BoardTidy } from './board-tidy.js'
 import { BoardStore } from './boards.js'
 import { RedlineArtifactRegistry } from './redline-artifacts.js'
 import { WebPaneService } from './web-panes.js'
@@ -14,6 +15,7 @@ const other = '00000000-0000-4000-8000-000000000002'
 const agentToken = 'a'.repeat(64)
 const anchor = { id: '%1', targetId: target, sessionId: '$1', windowId: '@1' }
 let api: BoardsApi, root: string, store: BoardStore, panes: WebPaneService
+let tidy: BoardTidy
 let artifacts: RedlineArtifactRegistry
 let revealed: ReturnType<typeof vi.fn<(path: string) => Promise<void>>>
 const base = 'http://localhost'
@@ -25,11 +27,12 @@ beforeEach(async () => {
   revealed = vi.fn(async () => {})
   panes = new WebPaneService(join(root, 'web.json'))
   store = new BoardStore({ root: join(root, 'boards'), snapshotRoot: join(root, 'snapshots'), artifacts, webPanes: panes, onChange: changed })
+  tidy = new BoardTidy({ store, agent: () => ({ paneId: '%1', provider: 'codex', working: false }), deliver: async () => true })
   api = makeApi(revealed)
 
 })
 function makeApi(revealInFinder?: (path: string) => Promise<void>) {
-  return new BoardsApi({ store, artifacts, agentToken, ownerTokenAuthorized: (r, url) => r.headers.authorization === 'Bearer owner' || url.searchParams.get('token') === 'owner', uploadOrigins: [base], ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner' || r.headers.cookie === 'owner-session', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
+  return new BoardsApi({ store, tidy, artifacts, agentToken, ownerTokenAuthorized: (r, url) => r.headers.authorization === 'Bearer owner' || url.searchParams.get('token') === 'owner', uploadOrigins: [base], ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner' || r.headers.cookie === 'owner-session', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
 }
 afterEach(async () => { store.flush(); await panes.flush(); rmSync(root, { recursive: true, force: true }) })
 async function http(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
@@ -47,6 +50,37 @@ async function request(path = '', method = 'GET', data?: unknown, auth = 'owner'
 }
 
 describe('BoardsApi', () => {
+  it('authorizes Tidy creation and completion only for the owning pane, hides the undo blob and counts later owner edits', async () => {
+    expect((await request('/tidy', 'POST', { scope: 'all' }, agentToken)).status).toBe(403)
+    expect((await request('/tidy', 'POST', { scope: 'bad' })).status).toBe(400)
+    const created = await request('/tidy', 'POST', { scope: 'unplaced' })
+    expect(created.status).toBe(201)
+    const id = created.data.id
+    await tidy.tick()
+    expect((await request('')).data).toMatchObject({ tidy: { id, status: 'running' }, tidyAgent: { provider: 'codex' } })
+    expect((await request('')).data.tidy).not.toHaveProperty('before')
+    expect((await request('/tidy', 'POST', { scope: 'all' })).status).toBe(409)
+    expect((await request(`/tidy/${id}/done`, 'POST', { summary: 'Done' })).status).toBe(403)
+    const wrongPane = await http(`${base}/api/boards/${target}/tidy/${id}/done`, { method: 'POST', headers: { Authorization: `Bearer ${agentToken}`, 'X-Commando-Pane': '%2', 'Content-Type': 'application/json' }, body: JSON.stringify({ summary: 'Done' }) })
+    expect(wrongPane.status).toBe(403)
+    expect((await request('/tidy/wrong/done', 'POST', { summary: 'Done' }, agentToken, true)).status).toBe(404)
+    expect((await request(`/tidy/${id}/done`, 'POST', { summary: 'Two\nlines' }, agentToken, true)).status).toBe(400)
+    expect((await request(`/tidy/${id}/done`, 'POST', { summary: 'Sorted evidence' }, agentToken, true)).status).toBe(200)
+    await request('/items', 'POST', { text: 'User edit' })
+    expect((await request('')).data.tidy.userChangesSince).toBe(1)
+    expect((await request(`/tidy/${id}/undo`, 'POST', { expectedUserChanges: 1 }, agentToken)).status).toBe(403)
+    expect((await request(`/tidy/${id}/undo`, 'POST', { expectedUserChanges: 0 })).status).toBe(409)
+    expect((await request(`/tidy/${id}/undo`, 'POST', { expectedUserChanges: 1 })).data).toMatchObject({ undone: true, status: 'done' })
+    expect(store.get(target).items).toEqual([])
+  })
+  it('allows only the owner to stop Tidy, preserving normal fixed/user protections while it runs', async () => {
+    const item = await request('/items', 'POST', { text: 'User item', pinned: true })
+    const created = await request('/tidy', 'POST', { scope: 'all' })
+    await tidy.tick()
+    expect((await request(`/items/${encodeURIComponent(item.data.key)}`, 'DELETE', undefined, agentToken)).status).toBe(409)
+    expect((await request(`/tidy/${created.data.id}/stop`, 'POST', undefined, agentToken)).status).toBe(403)
+    expect((await request(`/tidy/${created.data.id}/stop`, 'POST')).data).toMatchObject({ status: 'stopped', undoAvailable: true })
+  })
   it('returns explicit folder capture counts and per-file failures, including total failure', async () => {
     const dir = join(root, 'evidence'); mkdirSync(dir)
     writeFileSync(join(dir, 'one.png'), 'one'); writeFileSync(join(dir, 'two.png'), 'two')
