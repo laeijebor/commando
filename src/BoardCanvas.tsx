@@ -5,7 +5,7 @@ import type { PanePrSummary } from './prsApi'
 import { canvasTransform, createCanvasCameraStore, unionCanvasBounds, zoomAt, type CanvasCamera } from './canvasCamera'
 import { canvasGestureStep, snapCanvasMove } from './canvasInteraction'
 import { canvasConnector } from './canvasGeometry'
-import { BOARD_CARD_SIZE, boardFreeGroup, boardGroupSize, boardMarqueeKeys, boardGroupAt, boardInViewport, boardLod, boardWorldPoint, fitBoard, storedBoardCamera, type BoardEntry } from './BoardGeometry'
+import { BOARD_CARD_SIZE, boardNewGroup, boardRevealGroup, boardGroupSize, boardMarqueeKeys, boardGroupAt, boardInViewport, boardLod, boardWorldPoint, fitBoard, storedBoardCamera, type BoardEntry } from './BoardGeometry'
 import { BoardCard, type BoardThumbUrl } from './BoardCards'
 
 type Drag = { id: number; key?: string; start: { x: number; y: number }; origin: { x: number; y: number }; camera: CanvasCamera; moved: boolean }
@@ -19,6 +19,10 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<string | null>(null)
+  const renameInput = useRef<HTMLInputElement>(null)
+  const deletePanel = useRef<HTMLDivElement>(null)
+  const cancelDeleteButton = useRef<HTMLButtonElement>(null)
+  const groupMenuButtons = useRef(new Map<string, HTMLButtonElement>())
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [captioning, setCaptioning] = useState(false)
   const [caption, setCaption] = useState('')
@@ -62,7 +66,12 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
   const boxes = useMemo(() => [...board.groups, ...board.items.filter((item) => board.placements[item.key]).map((item) => ({ ...board.placements[item.key], ...BOARD_CARD_SIZE }))], [board.groups, board.items, board.placements])
   const addGroup = async (keys?: string[]) => {
     if (!api || pending) return
-    const id = crypto.randomUUID(), patch = { id, title: 'New group', ...boardFreeGroup(boxes, boardWorldPoint({ x: size.w / 2, y: size.h / 2 }, store.get())) }
+    // Read the canvas itself now: its width excludes the Unplaced column and can
+    // change before ResizeObserver publishes the next cached measurement.
+    const rect = viewport.current?.getBoundingClientRect()
+    const viewSize = rect?.width && rect.height ? { w: rect.width, h: rect.height } : size
+    if (!viewSize.w || !viewSize.h) return
+    const id = crypto.randomUUID(), patch = { id, title: 'New group', ...boardNewGroup(boxes, store.get(), viewSize) }
     if (await mutate(() => keys?.length ? api.bulk(targetId, keys, { newGroup: patch }) : api.group(targetId, patch))) {
       setRenaming(id); setRenameText('New group')
       if (keys?.length) setSelected(new Set())
@@ -75,6 +84,39 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
     void addGroup()
   }, [newGroupRequest])
 
+  useLayoutEffect(() => {
+    const group = board.groups.find((g) => g.id === renaming), rect = viewport.current?.getBoundingClientRect()
+    if (!group || !rect?.width || !rect.height) return
+    const camera = boardRevealGroup(group, store.get(), { w: rect.width, h: rect.height })
+    store.set(camera); setDrawCamera(camera)
+    if (renameInput.current && document.activeElement !== renameInput.current) {
+      renameInput.current.focus({ preventScroll: true })
+      renameInput.current.select()
+    }
+  }, [renaming, board.groups, store])
+
+  useLayoutEffect(() => {
+    if (!deleting) return
+    const trigger = groupMenuButtons.current.get(deleting)
+    const cancel = () => setDeleting(null)
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel() }
+    }
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !deletePanel.current?.contains(event.target)) cancel()
+    }
+    cancelDeleteButton.current?.focus({ preventScroll: true })
+    window.addEventListener('keydown', keydown, true)
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('click', outside, true)
+    return () => {
+      window.removeEventListener('keydown', keydown, true)
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('click', outside, true)
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      else stage.current?.focus({ preventScroll: true })
+    }
+  }, [deleting])
 
   useLayoutEffect(() => {
     let settle = 0
@@ -235,6 +277,7 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
   }
   const endpoint = (id: string) => (groupPreview?.id === id ? groupPreview : board.groups.find((group) => group.id === id)) ?? (shownPlacement(id) ? { ...shownPlacement(id), ...BOARD_CARD_SIZE } : undefined)
   const zoom = (factor: number) => store.set((camera) => zoomAt(camera, factor, { x: size.w / 2, y: size.h / 2 }))
+  const deletingCount = Object.values(board.placements).filter((p) => p.group === deleting).length
   return <div className="board-canvas" ref={stage} tabIndex={0} onKeyDown={(event) => {
     if (event.key === 'Escape') { setSelected(new Set()); setSelectedLink(null); setMenu(null); setArrowFrom(null); setDeleting(null); setCaptioning(false); return }
     if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]')) return
@@ -259,14 +302,14 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
     onClickCapture={(event) => { if (suppressClick.current) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false } }}>
     <div className="board-viewport" ref={viewport} aria-label="Board canvas" onPointerDown={(event) => start(event)}>
       <div className={`board-world lod-${lod}`} ref={world}>
-        {board.groups.filter((group) => boardInViewport(group, drawCamera, size)).map((original) => {
+        {board.groups.filter((group) => group.id === renaming || boardInViewport(group, drawCamera, size)).map((original) => {
           const group = groupPreview?.id === original.id ? groupPreview : original
           return <section key={group.id} className="board-group" data-tone={group.tone ?? 'accent'} data-board-endpoint={group.id}
             style={{ left: group.x, top: group.y, width: group.w, height: group.h } as CSSProperties} aria-label={`Group: ${group.title}`}>
             <header onPointerDown={(event) => beginGroup(event, group)}>
-              {renaming === group.id ? <input autoFocus aria-label="Group title" value={renameText} onChange={(event) => setRenameText(event.target.value)} onBlur={saveRename} onKeyDown={(event) => { if (event.key === 'Enter') saveRename(); if (event.key === 'Escape') setRenaming(null) }} /> : <strong onDoubleClick={() => rename(group)}>{group.title}</strong>}
+              {renaming === group.id ? <input ref={renameInput} aria-label="Group title" value={renameText} onChange={(event) => setRenameText(event.target.value)} onBlur={saveRename} onKeyDown={(event) => { if (event.key === 'Enter') saveRename(); if (event.key === 'Escape') setRenaming(null) }} /> : <strong onDoubleClick={() => rename(group)}>{group.title}</strong>}
               <small>placed by {group.by === 'user' ? 'you' : group.by}</small>
-              <button type="button" aria-label={`Edit group ${group.title}`} disabled={pending} onClick={() => setMenu(menu === group.id ? null : group.id)}>⋯</button>
+              <button type="button" ref={(button) => { if (button) groupMenuButtons.current.set(group.id, button); else groupMenuButtons.current.delete(group.id) }} aria-label={`Edit group ${group.title}`} disabled={pending} onClick={() => setMenu(menu === group.id ? null : group.id)}>⋯</button>
             </header>
             {menu === group.id && <div className="board-edit-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
               <button role="menuitem" onClick={() => rename(group)}>Rename</button>
@@ -308,9 +351,9 @@ export function BoardCanvas({ board, items, thumbUrl, prs, pending, onOpen, onPl
       <button disabled={pending} onClick={() => { setCaptioning(true); setCaption('') }}>Caption…</button><button disabled={pending} onClick={() => bulk({ pinned: true })}>Pin</button><button disabled={pending} onClick={() => bulk({ remove: true })}>Remove</button>
     </div>}
     {captioning && <div className="board-confirm" role="dialog" aria-modal="true" aria-label="Caption selected items"><form onSubmit={(event) => { event.preventDefault(); bulk({ caption }); setCaptioning(false) }}><label>Caption<input autoFocus value={caption} maxLength={16000} onChange={(event) => setCaption(event.target.value)} /></label><button type="submit" disabled={pending}>Save</button><button type="button" onClick={() => setCaptioning(false)}>Cancel</button></form></div>}
-    {deleting && <div className="board-confirm" role="alertdialog" aria-modal="true" aria-label="Delete group"><div><strong>Delete {board.groups.find((g) => g.id === deleting)?.title}?</strong>
-      <button disabled={pending} onClick={() => { if (api) void mutate(() => api.removeGroup(targetId, deleting, 'remove')).then((ok) => { if (ok) setDeleting(null) }) }}>Delete group and its {Object.values(board.placements).filter((p) => p.group === deleting).length} items</button>
-      <button disabled={pending} onClick={() => { if (api) void mutate(() => api.removeGroup(targetId, deleting, 'keep')).then((ok) => { if (ok) setDeleting(null) }) }}>Delete group, keep items</button><button onClick={() => setDeleting(null)}>Cancel</button></div></div>}
+    {deleting && <div className="board-confirm" role="alertdialog" aria-modal="true" aria-label="Delete group"><div ref={deletePanel}><strong>Delete {board.groups.find((g) => g.id === deleting)?.title}?</strong>
+      <button disabled={pending} onClick={() => { if (api) void mutate(() => api.removeGroup(targetId, deleting, 'remove')).then((ok) => { if (ok) setDeleting(null) }) }}>Delete group and its {deletingCount} {deletingCount === 1 ? 'item' : 'items'}</button>
+      <button disabled={pending} onClick={() => { if (api) void mutate(() => api.removeGroup(targetId, deleting, 'keep')).then((ok) => { if (ok) setDeleting(null) }) }}>Delete group, keep items</button><button ref={cancelDeleteButton} onClick={() => setDeleting(null)}>Cancel</button></div></div>}
     {dropping && <div className="board-drop-overlay"><strong>Drop to add to the Board</strong><small>Files stay where they are · from Downloads or /tmp they’re copied<br />Drop on a group to put them straight in it</small></div>}
     <aside className="board-inbox" aria-label="Unplaced inbox"><h3>Unplaced <b>{unplaced.length}</b></h3><p>Captured automatically. Drag onto the board or into a group.</p>
       {unplaced.map((item) => <div key={item.key} className={selected.has(item.key) ? 'is-selected' : undefined}>{card(item, true)}</div>)}
