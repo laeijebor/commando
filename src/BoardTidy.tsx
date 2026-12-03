@@ -3,13 +3,13 @@ import type { BoardView } from '../shared/board'
 import type { BoardsApiClient } from './boardsApi'
 
 type Props = {
-  board: BoardView; api: BoardsApiClient; targetId: string; disabled: boolean
+  board: BoardView; agent: BoardView['tidyAgent']; api: BoardsApiClient; targetId: string; disabled: boolean
   onMutate: (request: () => Promise<unknown>) => Promise<boolean>
 }
-export function BoardTidyButton({ board, api, targetId, disabled, onMutate }: Props) {
+export function BoardTidyButton({ board, agent, api, targetId, disabled, onMutate }: Omit<Props, 'board'> & { board: BoardView | null }) {
   const [open, setOpen] = useState(false), [all, setAll] = useState(false)
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null)
-  const running = board.tidy?.status === 'queued' || board.tidy?.status === 'running'
+  const running = board?.tidy?.status === 'queued' || board?.tidy?.status === 'running'
   const close = () => { setOpen(false); trigger.current?.focus() }
   useEffect(() => {
     if (!open) return
@@ -19,10 +19,9 @@ export function BoardTidyButton({ board, api, targetId, disabled, onMutate }: Pr
     root.current?.querySelector<HTMLButtonElement>('.board-tidy-popover button')?.focus()
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
   }, [open])
-  const agent = board.tidyAgent
   return <div className="board-tidy-control" ref={root}>
-    <span title={!agent ? 'This pane has no agent. Start an agent to tidy its board.' : undefined}><button type="button" ref={trigger} disabled={disabled || running || !agent} aria-expanded={open} onClick={() => setOpen((v) => !v)}>{running ? '✦ Tidying…' : '✦ Tidy'}</button></span>
-    {open && <div className="board-tidy-popover" role="dialog" aria-label="Tidy this board">
+    <span title={!agent ? 'This pane has no agent. Start an agent to tidy its board.' : undefined}><button type="button" ref={trigger} disabled={disabled || !board || running || !agent} aria-expanded={open} onClick={() => setOpen((v) => !v)}>{running ? '✦ Tidying…' : '✦ Tidy'}</button></span>
+    {open && board && <div className="board-tidy-popover" role="dialog" aria-label="Tidy this board">
       <h4>✦ Tidy this board</h4>
       <p>Sorts {board.items.filter((i) => !board.placements[i.key]).length} unplaced items into groups, names groups, adds one-line captions to evidence and drops duplicate or noise links. Your fixed and user items never move. You can undo it.</p>
       <div className="board-tidy-agent">This pane's agent · {agent?.provider} · {agent?.working ? 'working — will run when its turn ends' : 'idle'}</div>
@@ -33,7 +32,7 @@ export function BoardTidyButton({ board, api, targetId, disabled, onMutate }: Pr
   </div>
 }
 
-export function BoardTidyStatus({ board, api, targetId, disabled, onMutate, storageKey }: Props & { storageKey: string }) {
+export function BoardTidyStatus({ board, agent: currentAgent, api, targetId, disabled, onMutate, storageKey }: Props & { storageKey: string }) {
   const tidy = board.tidy
   const [dismissed, setDismissed] = useState(() => { try { return sessionStorage.getItem(storageKey) } catch { return null } })
   const [now, setNow] = useState(Date.now), [confirm, setConfirm] = useState(false)
@@ -52,7 +51,7 @@ export function BoardTidyStatus({ board, api, targetId, disabled, onMutate, stor
     return () => document.removeEventListener('keydown', escape)
   }, [confirm])
   if (!tidy) return null
-  const agent = board.tidyAgent?.provider ?? 'The agent'
+  const agent = currentAgent?.provider ?? 'The agent'
   if (tidy.status === 'queued' || tidy.status === 'running') return <div className="board-tidy-banner" role="status"><i className="board-tidy-pulse" /><span>{tidy.status === 'queued' ? `Waiting for ${agent} to finish its turn…` : `${agent} is tidying — moves appear live; your items stay put`}</span><button type="button" disabled={disabled} onClick={() => { void onMutate(() => api.stopTidy(targetId, tidy.id)) }}>Stop</button></div>
   if (tidy.undone || dismissed === tidy.id || now >= (tidy.finishedAt ?? tidy.requestedAt) + 10 * 60_000) return null
   const undo = () => { void onMutate(() => api.undoTidy(targetId, tidy.id, tidy.userChangesSince)).then(() => setConfirm(false)) }
