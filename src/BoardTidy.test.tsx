@@ -12,7 +12,7 @@ function setup(b = board) {
   vi.spyOn(api, 'tidy').mockResolvedValue(session)
   vi.spyOn(api, 'stopTidy').mockResolvedValue({ ...session, status: 'stopped' })
   vi.spyOn(api, 'undoTidy').mockResolvedValue({ ...session, undone: true })
-  return { board: b, api, targetId: 'board', disabled: false, onMutate, storageKey: 'test.tidy' }
+  return { board: b, agent: b.tidyAgent, api, targetId: 'board', disabled: false, onMutate, storageKey: 'test.tidy' }
 }
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); vi.useRealTimers() })
 describe('Board Tidy controls', () => {
@@ -26,7 +26,7 @@ describe('Board Tidy controls', () => {
     fireEvent.click(screen.getByRole('button', { name: '✦ Tidy' })); fireEvent.click(screen.getByRole('button', { name: 'Tidy' }))
     await waitFor(() => expect(props.api.tidy).toHaveBeenCalledWith('board', 'unplaced'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<BoardTidyButton {...props} board={{ ...board, tidyAgent: { provider: 'Claude', working: false } }} />)
+    rerender(<BoardTidyButton {...props} agent={{ provider: 'Claude', working: false }} />)
     fireEvent.click(screen.getByRole('button', { name: '✦ Tidy' })); expect(screen.getByRole('dialog')).toHaveTextContent('Claude · idle')
     fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Tidy' }))
     await waitFor(() => expect(props.api.tidy).toHaveBeenLastCalledWith('board', 'all'))
