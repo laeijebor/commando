@@ -1,4 +1,4 @@
-import { managedBoardDirectory, prepareBoardDrop, reclaimBoardStorage, rollbackBoardStorage, storeBoardUpload, type BoardStoragePolicy } from './board-drops.js'
+import { managedBoardDirectory, prepareBoardDrop, prepareBoardDropInput, reclaimBoardStorage, rollbackBoardStorage, storeBoardUpload, type BoardStoragePolicy, type PreparedBoardDropInput } from './board-drops.js'
 import { isBuiltinPanelKey, parsePrPanelKey } from '../shared/web-pane-placement.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -655,7 +655,8 @@ export class BoardStore {
   }
   private storagePolicy(): BoardStoragePolicy { return { retained: this.managedReferences(), limit: this.options.managedStorageLimit } }
   storeUpload(name: string, bytes: Buffer): string { return storeBoardUpload(this.storageRoot(), name, bytes, this.storagePolicy()) }
-  prepareDrop(path: string): string { return prepareBoardDrop(path, this.storageRoot(), this.storagePolicy()) }
+  prepareDrop(path: string, kind?: BoardItemKind): string { return prepareBoardDrop(path, this.storageRoot(), this.storagePolicy(), kind) }
+  prepareDropInput(path: string, kind?: BoardItemKind): PreparedBoardDropInput { return prepareBoardDropInput(path, this.storageRoot(), this.storagePolicy(), kind) }
   rollbackStored(path: string): void { rollbackBoardStorage(this.storageRoot(), path, this.managedReferences()) }
   storageRoot(): string {
     if (!this.options.root) throw new BoardError(503, 'Board file storage unavailable')
@@ -963,6 +964,8 @@ export function boardInput(input: { url?: string; path?: string; text?: string; 
         kind = 'slides'; key = boardItemKeyForCanvas(parent, basename(path)); ref = { path: parent, manifest: basename(path), artifactId: artifacts?.register(parent).id }
       } else if (input.kind === 'guide' && guideRelativePath(basename(path))) {
         kind = 'guide'; key = boardItemKeyForGuide(parent, basename(path)); ref = { path: parent, file: basename(path), artifactId: artifacts?.register(parent).id }
+      } else if (input.kind === 'redline' && extname(path).toLowerCase() === '.html') {
+        kind = 'redline'; key = `redline:${path}`; ref = { path: parent, file: basename(path), artifactId: artifacts?.register(parent).id }
       } else if (extname(path).toLowerCase() === '.html' && existsSync(join(parent, 'canvas.json'))) {
         kind = 'canvas'; key = boardItemKeyForCanvas(parent); ref = { path: parent, manifest: 'canvas.json', artifactId: artifacts?.register(parent).id }
       } else { kind = inferBoardFileKind(path); key = boardItemKeyForFile(path); ref = { path } }

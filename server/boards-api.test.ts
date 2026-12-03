@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BoardsApi } from './boards-api.js'
@@ -10,6 +10,10 @@ import { BoardStore } from './boards.js'
 import { RedlineArtifactRegistry } from './redline-artifacts.js'
 import { WebPaneService } from './web-panes.js'
 import type { BoardItemKind } from '../shared/board.js'
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>()
+  return { ...os, homedir: vi.fn(os.homedir), tmpdir: vi.fn(os.tmpdir) }
+})
 const target = '00000000-0000-4000-8000-000000000001'
 const other = '00000000-0000-4000-8000-000000000002'
 const agentToken = 'a'.repeat(64)
@@ -539,5 +543,96 @@ describe('Board review protections', () => {
     expect((await request('/items', 'POST', { path, origin: { bad: true } })).status).toBe(400)
     expect(readFileSync(path, 'utf8')).toBe('source')
     expect(readdirSync(store.storageRoot())).toEqual([])
+  })
+})
+
+describe('temporary artifact entrypoints', () => {
+  it.each([undefined, 'canvas'] as const)('keeps an HTML canvas, manifest and assets together (kind=%s)', async (kind) => {
+    const dir = join(root, 'canvas'); mkdirSync(dir)
+    writeFileSync(join(dir, 'canvas.json'), JSON.stringify({ title: 'Canvas', frames: [{ id: 'one', src: 'entry.html', x: 0, y: 0, w: 320, h: 200 }] }))
+    writeFileSync(join(dir, 'entry.html'), '<img src="asset.svg">'); writeFileSync(join(dir, 'asset.svg'), '<svg/>')
+    const result = await request('/items', 'POST', { path: join(dir, 'entry.html'), kind })
+    expect(result.status).toBe(201)
+    expect(result.data).toMatchObject({ kind: 'canvas', source: 'user', ref: { manifest: 'canvas.json' } })
+    const { path, artifactId } = result.data.ref
+    expect(path).not.toBe(dir); expect(artifacts.directory(artifactId)).toBe(path)
+    expect(artifacts.hasDirectory(dir)).toBe(false)
+    rmSync(dir, { recursive: true })
+    expect(readFileSync(artifacts.resolve(artifactId, 'canvas.json')!, 'utf8')).toContain('entry.html')
+    expect(readFileSync(artifacts.resolve(artifactId, 'entry.html')!, 'utf8')).toContain('asset.svg')
+    expect(readFileSync(artifacts.resolve(artifactId, 'asset.svg')!, 'utf8')).toBe('<svg/>')
+    expect(store.view(target).items[0].state).toBe('closed')
+    const reopened = await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })
+    expect(reopened.status).toBe(200)
+    expect(panes.get(reopened.data.webPaneId)?.content).toMatchObject({ kind: 'canvas', artifactId, manifest: 'canvas.json' })
+  })
+
+  it.each(['slides', 'guide', 'redline'] as const)('preserves an explicit %s entrypoint and its sibling assets', async (kind) => {
+    const dir = join(root, kind); mkdirSync(dir)
+    const entry = kind === 'guide' ? 'instructions.md' : 'entry.html'
+    writeFileSync(join(dir, entry), kind === 'guide' ? '# Guide' : '<img src="asset.svg">'); writeFileSync(join(dir, 'asset.svg'), '<svg/>')
+    const result = await request('/items', 'POST', { path: join(dir, entry), kind })
+    expect(result.status).toBe(201); expect(result.data.kind).toBe(kind)
+    const { path, artifactId } = result.data.ref
+    expect(path).not.toBe(dir)
+    expect(result.data.ref[kind === 'slides' ? 'manifest' : 'file']).toBe(entry)
+    rmSync(dir, { recursive: true })
+    expect(readFileSync(artifacts.resolve(artifactId, entry)!, 'utf8')).not.toBe('')
+    expect(readFileSync(artifacts.resolve(artifactId, 'asset.svg')!, 'utf8')).toBe('<svg/>')
+    const reopened = await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })
+    expect(reopened.status).toBe(200)
+    if (kind === 'redline') expect(panes.get(reopened.data.webPaneId)?.url).toContain(`/artifacts/${artifactId}/${entry}`)
+  })
+
+  it.each(['per-file', 'aggregate'])('rejects the whole artifact when sibling assets exceed the %s cap', async (cap) => {
+    const dir = join(root, 'canvas'); mkdirSync(dir)
+    writeFileSync(join(dir, 'canvas.json'), '{}'); writeFileSync(join(dir, 'entry.html'), '<p>Canvas</p>')
+    for (let i = 0; i < (cap === 'aggregate' ? 11 : 1); i++) {
+      const file = join(dir, `asset-${i}`); writeFileSync(file, '')
+      truncateSync(file, 5 * 1024 * 1024 + (cap === 'per-file' ? 1 : 0))
+    }
+    const before = store.get(target)
+    const result = await request('/items', 'POST', { path: join(dir, 'entry.html'), kind: 'canvas' })
+    expect(result.status).toBe(413); expect(result.data.error).toBe('Artifact directory exceeds snapshot size cap')
+    expect(store.get(target)).toEqual(before)
+    expect(artifacts.hasDirectory(dir)).toBe(false)
+    expect(!existsSync(store.storageRoot()) || readdirSync(store.storageRoot()).length === 0).toBe(true)
+    expect(readFileSync(join(dir, 'entry.html'), 'utf8')).toContain('Canvas')
+  })
+})
+
+describe('artifact root and in-place regressions', () => {
+  it.each([undefined, 'canvas', 'slides', 'guide', 'redline'] as const)('adds an entry at Downloads itself as a plain file despite kind=%s', async (kind) => {
+    const os = await vi.importActual<typeof import('node:os')>('node:os')
+    const home = join(root, 'home'), downloads = join(home, 'Downloads'); mkdirSync(downloads, { recursive: true })
+    const name = kind === 'guide' ? 'report.md' : 'report.html'
+    writeFileSync(join(downloads, 'canvas.json'), '{}'); writeFileSync(join(downloads, name), 'Report')
+    const unrelated = join(downloads, 'large-unrelated'); writeFileSync(unrelated, ''); truncateSync(unrelated, 5 * 1024 * 1024 + 1)
+    symlinkSync(join(root, 'missing'), join(downloads, 'unrelated-link'))
+    vi.mocked(homedir).mockReturnValue(home)
+    try {
+      const result = await request('/items', 'POST', { path: join(downloads, name), kind })
+      expect(result.status).toBe(201); expect(result.data.kind).toBe('file')
+      const path = result.data.ref.path
+      expect(path).not.toBe(join(downloads, name)); expect(readFileSync(path, 'utf8')).toBe('Report')
+      expect(result.data.ref.manifest).toBeUndefined(); expect(result.data.ref.artifactId).toBeUndefined()
+      expect(readdirSync(join(path, '..'))).toEqual([name])
+      expect(artifacts.hasDirectory(downloads)).toBe(false)
+    } finally { vi.mocked(homedir).mockImplementation(os.homedir) }
+  })
+
+  it.each([undefined, 'redline'] as const)('registers an artifact outside temporary roots in place without traversing the project (kind=%s)', async (kind) => {
+    const project = realpathSync(mkdtempSync(join(process.cwd(), '.board-drop-project-')))
+    try {
+      writeFileSync(join(project, 'canvas.json'), '{}'); writeFileSync(join(project, 'entry.html'), '<p>Project entry</p>')
+      symlinkSync(root, join(project, 'node_modules'))
+      const large = join(project, 'large'); writeFileSync(large, ''); truncateSync(large, 5 * 1024 * 1024 + 1)
+      const result = await request('/items', 'POST', { path: join(project, 'entry.html'), kind })
+      expect(result.status).toBe(201); expect(result.data.kind).toBe(kind ?? 'canvas')
+      expect(result.data.ref.path).toBe(project)
+      expect(artifacts.directory(result.data.ref.artifactId)).toBe(project)
+      expect(store.view(target).items[0].state).toBe('closed')
+      expect(!existsSync(store.storageRoot()) || readdirSync(store.storageRoot()).length === 0).toBe(true)
+    } finally { rmSync(project, { recursive: true, force: true }) }
   })
 })

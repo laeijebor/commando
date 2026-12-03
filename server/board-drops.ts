@@ -2,19 +2,32 @@ import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { BoardError } from './boards.js'
+import { BoardError, boardInput } from './boards.js'
+import type { BoardItemKind } from '../shared/board.js'
 import { CANVAS_SNAPSHOT_ENTRY_LIMIT, CANVAS_SNAPSHOT_FILE_LIMIT, CANVAS_SNAPSHOT_TOTAL_LIMIT } from './canvas-snapshots.js'
 
 export const BOARD_DROP_FILE_LIMIT = CANVAS_SNAPSHOT_FILE_LIMIT
 export const BOARD_STORAGE_LIMIT = 1024 * 1024 * 1024
 export type BoardStoragePolicy = { retained?: ReadonlySet<string>; limit?: number }
+export type PreparedBoardDropInput = { path: string; kind?: BoardItemKind; copied: boolean }
 const MANAGED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const inside = (path: string, root: string) => path === root || path.startsWith(root + sep)
+function boardDropRoots(home: string, temp: string): string[] {
+  return [...new Set([join(home, 'Downloads'), '/tmp', '/private/tmp', temp, '/private/var/folders'].flatMap((root) => {
+    try { return [root, realpathSync(root)] } catch { return [root] }
+  }))]
+}
 export function boardDropNeedsCopy(path: string, home = homedir(), temp = tmpdir()): boolean {
-  const roots = [join(home, 'Downloads'), '/tmp', '/private/tmp', temp, '/private/var/folders']
-  return roots.some((root) => {
-    try { return inside(path, root) || inside(path, realpathSync(root)) } catch { return inside(path, root) }
-  })
+  return boardDropRoots(home, temp).some((root) => inside(path, root))
+}
+
+/** Copy artifact folders, never an entire Downloads/temp root or its ancestors. */
+export function boardDropArtifactDirectoryAllowed(path: string, home = homedir(), temp = tmpdir()): boolean {
+  const roots = boardDropRoots(home, temp)
+  const mac = /^(\/private\/var\/folders\/[^/]+\/[^/]+)(?:\/|$)/.exec(path)
+  if (mac) roots.push(join(mac[1], 'T'))
+  if (/^\/private\/var\/folders(?:\/[^/]+){0,2}$/.test(path)) return false
+  return roots.some((root) => path !== root && inside(path, root)) && roots.every((root) => !inside(root, path))
 }
 
 /** Only UUID directories created beneath this exact storage root are managed. */
@@ -68,36 +81,47 @@ export function storeBoardUpload(root: string, name: string, bytes: Buffer, poli
   catch (error) { rmSync(dir, { recursive: true, force: true }); throw error }
 }
 /** Reject an oversized directory in full, instead of silently dropping files like a preview snapshot. */
-export function prepareBoardDrop(path: string, root: string, policy: BoardStoragePolicy = {}): string {
-  let real: string
-  try { real = realpathSync(path) } catch { throw new BoardError(400, 'path must exist') }
+export function prepareBoardDrop(path: string, root: string, policy: BoardStoragePolicy = {}, kind?: BoardItemKind): string {
+  return prepareBoardDropInput(path, root, policy, kind).path
+}
+export function prepareBoardDropInput(path: string, root: string, policy: BoardStoragePolicy = {}, kind?: BoardItemKind): PreparedBoardDropInput {
+  // Classify before copying, while sibling manifests still exist. Do not register
+  // the original: only the successfully prepared copy should become an artifact.
+  const item = boardInput({ path, kind }, 'user')
+  const entry = realpathSync(path)
+  if (!boardDropNeedsCopy(entry)) return { path: entry, kind, copied: false }
+  const candidate = ['canvas', 'slides', 'guide', 'redline'].includes(item.kind) && (item.ref.manifest || item.ref.file)
+  const artifact = candidate && boardDropArtifactDirectoryAllowed(item.ref.path!)
+  const preparedKind = candidate && !artifact ? 'file' : kind
+  const real = artifact ? item.ref.path! : entry
+  if (lstatSync(real).isDirectory() && !boardDropArtifactDirectoryAllowed(real)) throw new BoardError(400, 'Drop an artifact folder below Downloads or temporary roots, not the root itself')
+  const entryPath = relative(real, entry)
+  if (entryPath === '..' || entryPath.startsWith(`..${sep}`) || isAbsolute(entryPath)) throw new BoardError(400, 'Artifact entry must be inside its directory')
+  const label = artifact ? 'Artifact directory' : 'Drop'
   let total = 0, entries = 0
-  const files: { path: string; bytes?: Buffer }[] = [], copy = boardDropNeedsCopy(real)
+  const files: { path: string; bytes: Buffer }[] = []
   const walk = (current: string, depth: number) => {
-    if (++entries > CANVAS_SNAPSHOT_ENTRY_LIMIT || depth > 64) throw new BoardError(413, 'Directory exceeds snapshot entry cap')
+    if (++entries > CANVAS_SNAPSHOT_ENTRY_LIMIT || depth > 64) throw new BoardError(413, `${label} exceeds snapshot entry/depth cap`)
     const info = lstatSync(current)
     if (info.isSymbolicLink()) throw new BoardError(400, 'Dropped directories cannot contain symbolic links')
     if (info.isDirectory()) { for (const name of readdirSync(current)) walk(join(current, name), depth + 1); return }
     if (!info.isFile()) throw new BoardError(400, 'Drop must contain regular files')
-    if (info.size > BOARD_DROP_FILE_LIMIT || (total += info.size) > CANVAS_SNAPSHOT_TOTAL_LIMIT) throw new BoardError(413, 'Drop exceeds snapshot size cap')
-    let bytes: Buffer | undefined
-    if (copy) {
-      const fd = openSync(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      try {
-        const opened = fstatSync(fd)
-        if (!opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev || opened.size !== info.size || realpathSync(current) !== current) throw new BoardError(409, 'Dropped file changed; try again')
-        const buffer = Buffer.alloc(info.size + 1)
-        let length = 0, n: number
-        do { n = readSync(fd, buffer, length, buffer.length - length, null); length += n } while (n && length < buffer.length)
-        if (length > info.size) throw new BoardError(413, 'Dropped file grew beyond size cap')
-        bytes = buffer.subarray(0, length)
-      } finally { closeSync(fd) }
-    }
+    if (info.size > BOARD_DROP_FILE_LIMIT || (total += info.size) > CANVAS_SNAPSHOT_TOTAL_LIMIT) throw new BoardError(413, `${label} exceeds snapshot size cap`)
+    let bytes: Buffer
+    const fd = openSync(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const opened = fstatSync(fd)
+      if (!opened.isFile() || opened.ino !== info.ino || opened.dev !== info.dev || opened.size !== info.size || realpathSync(current) !== current) throw new BoardError(409, 'Dropped file changed; try again')
+      const buffer = Buffer.alloc(info.size + 1)
+      let length = 0, n: number
+      do { n = readSync(fd, buffer, length, buffer.length - length, null); length += n } while (n && length < buffer.length)
+      if (length > info.size) throw new BoardError(413, 'Dropped file grew beyond size cap')
+      bytes = buffer.subarray(0, length)
+    } finally { closeSync(fd) }
     files.push({ path: current, bytes })
   }
   const directory = lstatSync(real).isDirectory()
   walk(real, 0)
-  if (!copy) return real
   reclaimBoardStorage(root, policy, total)
   const dir = join(root, randomUUID()), destination = join(dir, basename(real))
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -106,8 +130,8 @@ export function prepareBoardDrop(path: string, root: string, policy: BoardStorag
     for (const file of files) {
       const dest = file.path === real ? destination : join(destination, relative(real, file.path))
       mkdirSync(join(dest, '..'), { recursive: true, mode: 0o700 })
-      writeFileSync(dest, file.bytes!, { mode: 0o600, flag: 'wx' })
+      writeFileSync(dest, file.bytes, { mode: 0o600, flag: 'wx' })
     }
-    return destination
+    return { path: entryPath ? join(destination, entryPath) : destination, kind: preparedKind, copied: true }
   } catch (error) { rmSync(dir, { recursive: true, force: true }); throw error }
 }

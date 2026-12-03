@@ -212,7 +212,13 @@ export class BoardsApi {
           if (kind !== undefined && !BOARD_ITEM_KINDS.includes(kind as BoardItem['kind'])) throw new BoardError(400, 'Invalid kind')
           const tone = text(b, 'tone', 20)
           if (tone !== undefined && !['decision', 'gotcha', 'note'].includes(tone)) throw new BoardError(400, 'Invalid tone')
-          const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: owner && b.path !== undefined ? (stagedPath = store.prepareDrop(text(b, 'path', 4096, true)!)) : text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
+          const input = { kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }
+          if (owner && input.path !== undefined) {
+            const prepared = store.prepareDropInput(input.path, input.kind)
+            if (prepared.copied) stagedPath = prepared.path
+            input.path = prepared.path; input.kind = prepared.kind
+          }
+          const item = boardInput(input, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
           if (b.origin !== undefined) {
             if (!record(b.origin)) throw new BoardError(400, 'Invalid origin')
             fields(b.origin, ['messageId', 'conversation', 'pageTitle'])
