@@ -190,7 +190,7 @@ describe('BoardStore', () => {
     const custom = s.group(target, 'custom', { title: 'Custom', w: 900 }, 'user', true)
     expect(custom.w).toBe(900)
     expect(custom.y).toBe(second.y + second.h + 32)
-    expect(s.group(target, 'custom', { title: 'Renamed' }, 'agent').w).toBe(900)
+    expect(() => s.group(target, 'custom', { title: 'Renamed' }, 'agent')).toThrow('user groups')
     expect(s.group(target, 'manual', { title: 'Manual', w: 800, x: 100, y: 200 }, 'user', true)).toMatchObject({ w: 800, x: 100, y: 200 })
   })
   it('packs group items, protects user drags, removes group into unplaced inbox and cascades links', () => {
@@ -202,8 +202,8 @@ describe('BoardStore', () => {
     s.upsert(target, item(), 'h'); expect(s.get(target).placements[item().key].group).toBe('g')
     s.place(target, item('b').key, { group: 'g' }, 'agent'); s.link(target, 'g', item('b').key)
     expect(() => s.link(target, 'absent', 'g')).toThrow('endpoints')
-    expect(() => s.group(target, 'g', { x: 10 }, 'agent')).toThrow('coordinates')
-    s.removeGroup(target, 'g'); expect(s.get(target).placements).toEqual({ [item().key]: { x: 10, y: 10, fixed: true } }); expect(s.get(target).links).toEqual([])
+    expect(() => s.group(target, 'g', { x: 10 }, 'agent')).toThrow('fixed')
+    s.removeGroup(target, 'g'); expect(s.get(target).placements).toEqual({}); expect(s.get(target).links).toEqual([])
   })
   it('captures brief URLs and image/video folders with correct origin and a 24 file cap', () => {
     const dir = temp(), s = store()
@@ -447,6 +447,22 @@ describe('artifact lifetime, snapshot and revive', () => {
     expect(s.get(target).rev).toBe(rev)
     await f.webPanes.flush()
   })
+  it.each(['bulk', 'group'] as const)('does not resurrect a closed tile after %s removal', async (mode) => {
+    const f = await fixture()
+    const pane = f.webPanes.open({ ...anchor, url: 'http://localhost/removed', openedBy: 'user' })
+    f.webPanes.close(pane.id)
+    const item = f.s.get(target).items.find((i) => i.ref.webPaneId === pane.id)!
+    f.s.group(target, 'remove', { title: 'Remove' }, 'user', true)
+    f.s.place(target, item.key, { group: 'remove' }, 'user')
+    const rev = f.s.get(target).rev
+    if (mode === 'bulk') f.s.bulk(target, [item.key], { remove: true }, 'user')
+    else f.s.removeGroup(target, 'remove', 'remove')
+    expect(f.s.get(target).rev).toBe(rev + 1)
+    expect(f.webPanes.closedEntries()).toHaveLength(0)
+    f.s.backfillClosedTabs()
+    expect(f.s.get(target).items).toHaveLength(0)
+    await f.webPanes.flush()
+  })
   it.each(['canvas', 'slides', 'guide', 'redline', 'page'] as const)('removing a closed %s card forgets only its retained tab', async (kind) => {
     const f = await fixture()
     const content: WebPane['content'] = kind === 'canvas' || kind === 'slides' ? { kind: 'canvas', artifactId: f.id, manifest: kind === 'slides' ? 'deck.html' : 'canvas.json' } : kind === 'guide' ? { kind, artifactId: f.id, file: 'guide.md' } : undefined
@@ -643,4 +659,60 @@ it.each(['user', 'agent'] as const)('preserves %s provenance and captions throug
   now += BOARD_AUTO_TTL_MS + 1
   loaded.prune()
   expect(loaded.item(target, saved.key)).toEqual(saved)
+})
+
+describe('user Board arrangement', () => {
+  it('moves every group member, locks the gesture, fits contents and rejects shrinking through cards', () => {
+    const s = store(); s.group(target, 'g', { title: 'Group' }, 'agent', true)
+    s.upsert(target, item('a'), 'g'); s.upsert(target, item('b'), 'g')
+    s.place(target, item('a').key, { group: 'g', x: 12, y: 40 }, 'user')
+    const before = s.get(target), rev = before.rev
+    s.group(target, 'g', { x: 100, y: 200 }, 'user')
+    const after = s.get(target)
+    expect(after.rev).toBe(rev + 1); expect(after.groups[0].by).toBe('user')
+    for (const [key, p] of Object.entries(before.placements)) expect(after.placements[key]).toMatchObject({ x: p.x + 100, y: p.y + 200, group: 'g', fixed: true, source: 'user' })
+    expect(() => s.group(target, 'g', { w: 244, h: 100 }, 'user')).toThrow('fit')
+    expect(s.get(target).rev).toBe(after.rev)
+    expect(() => s.place(target, item('b').key, { group: 'g' }, 'agent')).toThrow('fixed')
+  })
+  it.each(['keep', 'remove'] as const)('deletes group with items=%s, including fixed cards and connected links', (mode) => {
+    const s = store(); s.group(target, 'g', { title: 'Group' }, 'user', true)
+    s.upsert(target, item(), 'g'); s.place(target, item().key, { group: 'g' }, 'user'); s.link(target, item().key, 'g')
+    s.removeGroup(target, 'g', mode)
+    const board = s.get(target)
+    expect(board.groups).toEqual([]); expect(board.placements).toEqual({}); expect(board.links).toEqual([])
+    expect(board.items).toHaveLength(mode === 'keep' ? 1 : 0)
+    if (mode === 'keep') expect(board.items[0].ref.autoPlace).toBe(false)
+  })
+  it('places a bulk selection atomically in one revision and validates all keys before changing anything', () => {
+    const s = store(); s.group(target, 'g', { title: 'Group' }, 'agent', true)
+    const a = s.upsert(target, item('a')), b = s.upsert(target, item('b')), rev = s.get(target).rev
+    s.bulk(target, [a.key, b.key], { group: 'g', caption: 'Evidence', pinned: true }, 'user')
+    const board = s.get(target)
+    expect(board.rev).toBe(rev + 1)
+    expect(board.placements[a.key]).toMatchObject({ group: 'g', x: 12, y: 40, fixed: true })
+    expect(board.placements[b.key]).toMatchObject({ group: 'g', x: 232, y: 40, fixed: true })
+    expect(board.items.every((item) => item.caption === 'Evidence' && item.pinned && item.source === 'user')).toBe(true)
+    expect(() => s.bulk(target, [a.key, 'clip:missing'], { remove: true }, 'user')).toThrow('keys')
+    expect(s.get(target)).toEqual(board)
+  })
+  it('links item and group endpoints and edits labels without changing identity', () => {
+    const s = store(), a = s.upsert(target, item('a')), b = s.upsert(target, item('b'))
+    s.group(target, 'g', { title: 'Group' }, 'agent', true)
+    for (const [from, to] of [[a.key, b.key], [a.key, 'g'], ['g', b.key]]) {
+      const link = s.link(target, from, to, undefined, 'user'), rev = s.get(target).rev
+      expect(s.patchLink(target, link.id, 'supports', 'user')).toEqual({ ...link, label: 'supports' })
+      expect(s.get(target).rev).toBe(rev + 1)
+    }
+    expect(() => s.link(target, a.key, 'clip:missing')).toThrow('endpoints')
+  })
+})
+
+it('creates a destination group and places a selection in one revision', () => {
+  const s = store(), a = s.upsert(target, item('a')), b = s.upsert(target, item('b')), rev = s.get(target).rev
+  s.bulk(target, [a.key, b.key], { newGroup: { id: 'new', title: 'New', x: 100, y: 200, w: 464, h: 222 } }, 'user')
+  const board = s.get(target)
+  expect(board.rev).toBe(rev + 1); expect(board.groups[0]).toMatchObject({ id: 'new', by: 'user' })
+  expect(board.placements[a.key]).toMatchObject({ group: 'new', fixed: true })
+  expect(board.placements[b.key]).toMatchObject({ group: 'new', fixed: true })
 })

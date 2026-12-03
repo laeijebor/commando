@@ -29,3 +29,13 @@ describe('Board API', () => {
     await expect(api.reveal('target', 'file:/tmp/a')).rejects.toThrow('Reveal unavailable')
   })
 })
+
+it('routes capture and uploaded bytes through the owning host', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 201 }))
+  const api = createBoardsApi('owner', createHostFetch('remote', undefined, fetcher))
+  await api.keep('%1', 'w-11111111')
+  const file = new File(['bytes'], 'proof.png')
+  await api.upload('target', file, 'g')
+  expect(fetcher.mock.calls[0][0]).toBe('/h/remote/api/boards/by-pane/%251/keep')
+  expect(fetcher.mock.calls[1]).toEqual(['/h/remote/api/boards/target/upload?name=proof.png&group=g', expect.objectContaining({ method: 'POST', body: file, headers: expect.objectContaining({ Authorization: 'Bearer owner', 'Content-Type': 'application/octet-stream' }) })])
+})

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const script = fileURLToPath(new URL('./commando-board', import.meta.url))
 let root: string, env: NodeJS.ProcessEnv, status: number
-function calls(): { url: string; method: string; authorization: string; body: unknown }[] {
+function calls(): { url: string; method: string; authorization: string; body: unknown; search: string }[] {
   try { return readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) } catch { return [] }
 }
 beforeEach(async () => {
@@ -16,7 +16,7 @@ beforeEach(async () => {
 import fs from 'node:fs'
 const root = ${JSON.stringify(root)}
 globalThis.fetch = async (url, init) => {
-  fs.appendFileSync(root + '/calls', JSON.stringify({url: new URL(url).pathname, method: init.method, authorization: init.headers.Authorization, body: init.body ? JSON.parse(init.body) : undefined}) + '\\n')
+  fs.appendFileSync(root + '/calls', JSON.stringify({url: new URL(url).pathname, search: new URL(url).search, method: init.method, authorization: init.headers.Authorization, body: init.body ? JSON.parse(init.body) : undefined}) + '\\n')
   if (fs.existsSync(root + '/result')) return { ok: true, status: 200, json: async () => JSON.parse(fs.readFileSync(root + '/result', 'utf8')) }
   const status = Number(fs.readFileSync(root + '/status', 'utf8'))
   return {ok: status < 400, status, json: async () => status < 400 ? {items: [{key: 'url:https://example.com/a', kind: 'link', state: 'closed', title: 'Example'}]} : {error: 'Board is full'}}
@@ -82,4 +82,9 @@ it.each(['#231', 'pr:owner/repo#231', 'url:https://example.com'])('passes --besi
 it('rejects conflicting beside and group flags without making a request', async () => {
   expect((await run(['add', 'https://example.com', '--beside', '#231', '--group', 'g'])).code).toBe(2)
   expect(calls()).toHaveLength(0)
+})
+
+ it.each([false, true])('deletes a group with an explicit item policy (keep=%s)', async (keep) => {
+  expect((await run(['group', 'g', '--delete', ...(keep ? ['--keep-items'] : [])])).code).toBe(0)
+  expect(calls()[0]).toMatchObject({ url: '/api/boards/by-pane/%2512/groups/g', method: 'DELETE', search: `?items=${keep ? 'keep' : 'remove'}` })
 })

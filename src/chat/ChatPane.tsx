@@ -1,3 +1,4 @@
+import { BoardSelectionCapture } from '../BoardSelectionCapture'
 import type { PaneManagementApiClient, ResourceActionHandler } from '../paneManagementApi'
 import type { CommanderState } from '../../shared/commander'
 import { AgentsInbox, type AgentsInboxProps } from './AgentsInbox'
@@ -291,6 +292,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
 }
 
 function ChatColumn({
+  boardToken = '',
   chat: hostChat,
   externalRuns = EMPTY_EXTERNAL_RUNS,
   tileEvents = EMPTY_TILE_EVENTS,
@@ -339,6 +341,7 @@ function ChatColumn({
   turnRecords,
   turnCardActions,
 }: {
+  boardToken?: string
   /** This pane's finished-turn records, shown as a card after each turn. */
   turnRecords?: readonly TurnRecord[]
   turnCardActions?: Parameters<typeof ChatTimeline>[0]['turnCardActions']
@@ -641,6 +644,7 @@ function ChatColumn({
       }
       onFocus()
     }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane" data-chat-overlay-root="">
+      <BoardSelectionCapture token={boardToken} root={shell} paneId={resourcePaneId} conversation={chat.session.sessionId ?? resourcePaneId} />
       <RichLinksContext value={richLinks}>
       {!connected ? (
         <div className="flex items-center gap-1.5 border-b border-border bg-warning-surface px-3 py-1.5 text-xs text-warning" role="status">

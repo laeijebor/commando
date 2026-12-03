@@ -23,6 +23,7 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
   const { activeHost, daemonFetch, path, local } = useHost()
   const targetId = brief.targetId ?? `${brief.sessionId}:${brief.paneId}`
   const preferenceKey = `commando.board.${activeHost}:${targetId}.view`
+  const [newGroupRequest, setNewGroupRequest] = useState(0)
   const [view, setView] = useState<View>(() => storedView(preferenceKey))
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<BoardType | null>(null)
@@ -99,7 +100,7 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
     </header>
     {!narrow && <div className="board-toolbar"><div className="board-view-switch" role="group" aria-label="Board view">
       <button type="button" aria-pressed={view === 'board'} onClick={() => changeView('board')}>Board</button><button type="button" aria-pressed={view === 'type'} onClick={() => changeView('type')}>By type</button>
-    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
+    </div><span className="board-item-count">{board?.items.length ?? 0} items</span><button type="button" disabled={view !== 'board' || pending || !connected || !board} onClick={() => { changeView('board'); setNewGroupRequest((n) => n + 1) }}>＋ Group</button><label className="board-search"><Search size={14} /><input aria-label="Search board" value={query} placeholder="Search this board" onChange={(event) => setQuery(event.target.value)} /></label></div>}
     <div className="board-content">
       {error && !selected && <div className="board-error" role="alert">{error}<button type="button" onClick={retry}>Retry</button></div>}
       {!board && !error && <p className="board-loading" role="status">Loading board…</p>}
@@ -111,7 +112,7 @@ export function BoardTile({ token = '', boardApi, panePrs, ...worklog }: BoardTi
         <section><h3>On the board</h3><div className="board-type-counts">{BOARD_TYPES.map((type) => <span key={type.id}>{type.label}<b>{counts[type.id]}</b></span>)}</div>
           <button type="button" disabled title="Widen this tile to at least 420 px to open the board">Open board ↗</button><small>Widen this tile to open the board.</small></section>
         <section><h3>Tasks <small>{completed}/{tasks.length}</small></h3><ul className="board-compact-tasks">{tasks.slice(0, 4).map((task) => <li key={task.id} data-status={task.status}><span aria-hidden="true">{task.status === 'completed' ? '✓' : '□'}</span>{task.content}</li>)}</ul>{tasks.length > 4 && <button type="button" onClick={() => openDetails()}>All {tasks.length} tasks</button>}</section>
-      </div> : view === 'board' ? <BoardCanvas key={`${activeHost}:${targetId}`} cameraKey={`commando.board.${activeHost}:${targetId}.camera`} board={board} items={items} thumbUrl={thumbUrl} prs={prs} pending={pending || !connected} onOpen={open}
+      </div> : view === 'board' ? <BoardCanvas key={`${activeHost}:${targetId}`} cameraKey={`commando.board.${activeHost}:${targetId}.camera`} board={board} api={api} targetId={targetId} onMutate={(request) => mutate((current) => current, request)} newGroupRequest={newGroupRequest} items={items} thumbUrl={thumbUrl} prs={prs} pending={pending || !connected} onOpen={open}
         onPlace={(key, placement) => { void mutate((current) => boardPlaced(current, key, placement), () => api.place(targetId, key, placement)) }} />
         : <div className="board-by-type"><div className="board-filter-chips" role="group" aria-label="Filter by type">
           <button type="button" aria-pressed={filter === null} onClick={() => setFilter(null)}>All <b>{Object.values(counts).reduce((sum, count) => sum + count, 0)}</b></button>

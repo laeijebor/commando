@@ -1,3 +1,5 @@
+import { managedBoardDirectory, prepareBoardDrop, prepareBoardDropInput, reclaimBoardStorage, rollbackBoardStorage, storeBoardUpload, type BoardStoragePolicy, type PreparedBoardDropInput } from './board-drops.js'
+import { isBuiltinPanelKey, parsePrPanelKey } from '../shared/web-pane-placement.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -144,6 +146,7 @@ function validItem(value: unknown): value is BoardItem {
   if (value.tone !== undefined && !['decision', 'gotcha', 'note'].includes(value.tone as string)) return false
   if (value.origin !== undefined) {
     if (!record(value.origin) || !Number.isSafeInteger(value.origin.at) || (value.origin.at as number) < 0) return false
+    for (const field of ['messageId', 'conversation', 'pageTitle']) if (value.origin[field] !== undefined && !safeText(value.origin[field], 500)) return false
     if (value.origin.prompt !== undefined && !safeText(value.origin.prompt)) return false
     const session = value.origin.agentSession
     if (session !== undefined && (!record(session) || !['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek', 'unknown'].includes(session.provider as string) || typeof session.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(session.id))) return false
@@ -187,6 +190,7 @@ type InputItem = Pick<BoardItem, 'key' | 'kind' | 'title' | 'source' | 'ref'> & 
 type Options = {
   root?: string
   snapshotRoot?: string
+  managedStorageLimit?: number
   origin?: string
   artifacts?: RedlineArtifactRegistry
   webPanes?: WebPaneService
@@ -263,12 +267,16 @@ export class BoardStore {
     else console.error('[commando] Board persistence failed', error)
   }
   private save(board: Board): void {
+    if (!validateBoard({ ...board, rev: board.rev + 1 }, board.targetId)) throw new BoardError(400, 'Invalid completed board')
     const payload = JSON.stringify({ version: 1, board: { ...board, rev: board.rev + 1 }, backfilledClosedTabs: [...this.backfilledClosedTabs.get(board.targetId) ?? []], observed: {} })
     if (Buffer.byteLength(payload) > MAX_BOARD_STATE_BYTES) throw new BoardError(413, 'Board state exceeds the 16 MiB limit')
+    const previous = this.boards.get(board.targetId)
+    const removedManaged = this.options.root && previous?.items.some((item) => item.ref.path && managedBoardDirectory(this.storageRoot(), item.ref.path) && !board.items.some((next) => next.ref.path === item.ref.path))
     board.rev++
     this.boards.set(board.targetId, board)
     this.schedule(board.targetId)
     this.options.onChange?.(board.targetId, board.rev)
+    if (removedManaged) this.flush()
   }
   private schedule(targetId: string): void {
     this.dirty.add(targetId)
@@ -290,6 +298,7 @@ export class BoardStore {
         this.dirty.delete(targetId)
       } finally { rmSync(tmp, { force: true }) }
     }
+    if (existsSync(this.storageRoot())) reclaimBoardStorage(this.storageRoot(), this.storagePolicy(), 0, true)
     // All references are now durable; only this store's UUID folders are collectible.
     if (this.options.snapshotRoot) {
       const retained = this.retainedSnapshots()
@@ -366,8 +375,11 @@ export class BoardStore {
       }
       b.items.push(next)
     }
-    if (group && !(input.source !== 'user' && b.placements[next.key]?.fixed)) this.pack(b, next.key, group)
+    if (group && !(input.source !== 'user' && b.placements[next.key]?.fixed)) {
+      this.pack(b, next.key, group)
+    }
     if (beside) this.insertBeside(b, next.key, beside, input.source)
+    if (input.source === 'user' && b.placements[next.key]) Object.assign(b.placements[next.key], { fixed: true, source: 'user' })
     this.associateWorkLinks(b)
     this.save(b)
     return clone(next)
@@ -388,23 +400,28 @@ export class BoardStore {
     const item = this.item(targetId, key)
     return this.upsert(targetId, { ...item, ...patch, source: by })
   }
-  remove(targetId: string, key: string): void {
-    const item = this.item(targetId, key), b = this.get(targetId)
-    const closed = (this.options.webPanes?.closedEntries() ?? []).filter((entry) => {
-      if (entry.targetId !== targetId) return false
+  /** Keep the closed-tab backfill tombstones consistent for single, group and bulk removal. */
+  private prepareRemoval(targetId: string, items: BoardItem[]): () => void {
+    const closed = (this.options.webPanes?.closedEntries() ?? []).filter((entry) => entry.targetId === targetId && items.some((item) => {
       if (entry.pane.id === item.ref.webPaneId) return true
       if (entry.pane.content) return false
       const identity = urlIdentity(item)
       return !!identity?.engine && entry.pane.engine === identity.engine && normalizeBoardUrl(entry.pane.url) === identity.url
-    })
+    }))
     for (const entry of closed) this.rememberClosedTab(targetId, entry.pane.id)
-    this.drop(b, key)
-    this.save(b)
-    if (closed.length) {
+    return () => {
+      if (!closed.length) return
       // Make the removal and markers durable before the separate web-pane writes.
       this.flush()
       for (const entry of closed) this.options.webPanes!.forgetClosed(targetId, entry.pane.id)
+      if (this.options.root && existsSync(this.storageRoot())) reclaimBoardStorage(this.storageRoot(), this.storagePolicy(), 0, true)
     }
+  }
+  remove(targetId: string, key: string, by: BoardItemSource = 'user'): void {
+    const item = this.item(targetId, key), b = this.get(targetId)
+    if (by !== 'user' && (item.pinned || b.placements[key]?.fixed)) throw new BoardError(409, 'Agents cannot remove pinned or fixed items')
+    const finish = this.prepareRemoval(targetId, [item])
+    this.drop(b, key); this.save(b); finish()
   }
   private pack(b: Board, key: string, group: string): void {
     const result = packBoardItem(b, key, group)
@@ -513,44 +530,129 @@ export class BoardStore {
     else if (p.group) this.pack(b, key, p.group)
     else if (by === 'user' && p.fixed !== undefined && b.placements[key]) b.placements[key].fixed = p.fixed
     else delete b.placements[key]
-    if (by === 'user') b.items.find((i) => i.key === key)!.ref.autoPlace = false
+    if (by === 'user') {
+      const item = b.items.find((i) => i.key === key)!; item.ref.autoPlace = false; item.source = 'user'
+      if (b.placements[key]) Object.assign(b.placements[key], { fixed: true, source: 'user' })
+    }
     this.save(b)
   }
   group(targetId: string, id: string, patch: Partial<Omit<BoardGroup, 'id' | 'by'>> & { near?: string }, by: BoardItemSource, create = false): BoardGroup {
-    if (!BOARD_ID.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id)) throw new BoardError(400, 'Invalid group id')
+    if (typeof id !== 'string' || !BOARD_ID.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id)) throw new BoardError(400, 'Invalid group id')
     const b = this.get(targetId), current = b.groups.find((g) => g.id === id)
     if (!current && !create) throw new BoardError(404, 'Group does not exist')
     if (!current && b.groups.length >= 500) throw new BoardError(409, 'Too many groups')
+    if (current?.by === 'user' && by !== 'user') throw new BoardError(409, 'Agents cannot edit user groups')
     const { near, ...fields } = patch
+    if (by !== 'user' && current && Object.values(b.placements).some((p) => p.group === id && p.fixed) && ['x', 'y', 'w', 'h'].some((k) => Object.hasOwn(fields, k))) throw new BoardError(409, 'Agents cannot reposition groups with fixed items')
     if (by !== 'user' && ['x', 'y', 'w', 'h'].some((k) => Object.hasOwn(fields, k))) throw new BoardError(400, 'Agents place groups by relationship, not coordinates')
-    let next: BoardGroup = { id, title: id, x: 0, y: 0, w: by === 'user' ? 684 : 464, h: 222, by, ...current, ...fields }
+    let next: BoardGroup = { id, title: id, x: 0, y: 0, w: by === 'user' ? 684 : 464, h: 222, ...current, ...fields, by }
     if (!current || near) next = packBoardGroup(b.groups.filter((g) => g.id !== id), next, near)
     if (!current && by === 'user' && fields.x !== undefined && fields.y !== undefined) next = { ...next, x: fields.x, y: fields.y }
     if (!safeText(next.title, 500) || !next.title.trim() || (next.tone !== undefined && !BOARD_GROUP_TONES.includes(next.tone)) || ![next.x, next.y, next.w, next.h].every(finite) || next.w < 244 || next.h < 100) throw new BoardError(400, 'Invalid group')
-    // Moving a group follows its non-fixed items; a user's fixed coordinates stay absolute.
-    if (current) for (const p of Object.values(b.placements)) if (p.group === id && !p.fixed) { p.x += next.x - current.x; p.y += next.y - current.y }
+    // Placements remain absolute: translate every member, including fixed cards.
+    if (current) {
+      const members = Object.values(b.placements).filter((p) => p.group === id)
+      if (by !== 'user' && members.some((p) => p.fixed) && (next.x !== current.x || next.y !== current.y)) throw new BoardError(409, 'Agents cannot reposition groups with fixed items')
+      const minW = Math.max(244, ...members.map((p) => p.x - current.x + 220))
+      const minH = Math.max(100, ...members.map((p) => p.y - current.y + 170))
+      if ((fields.w !== undefined || fields.h !== undefined) && (next.w < minW || next.h < minH)) throw new BoardError(400, 'Group must fit its items')
+      for (const p of members) {
+        p.x += next.x - current.x; p.y += next.y - current.y
+        if (by === 'user') Object.assign(p, { fixed: true, source: 'user' })
+      }
+    }
     b.groups = [...b.groups.filter((g) => g.id !== id), next]
     this.save(b)
     return clone(next)
   }
-  removeGroup(targetId: string, id: string): void {
+  removeGroup(targetId: string, id: string, items: 'keep' | 'remove' = 'keep', by: BoardItemSource = 'user'): void {
     const b = this.get(targetId)
-    if (!b.groups.some((g) => g.id === id)) throw new BoardError(404, 'Group does not exist')
-    b.groups = b.groups.filter((g) => g.id !== id)
-    for (const i of b.items) if (b.placements[i.key]?.group === id) i.ref.autoPlace = false
-    for (const [key, p] of Object.entries(b.placements)) if (p.group === id) {
-      if (p.fixed) delete p.group
-      else delete b.placements[key]
+    const group = b.groups.find((g) => g.id === id)
+    if (!group) throw new BoardError(404, 'Group does not exist')
+    if (by !== 'user' && (group.by === 'user' || b.items.some((i) => b.placements[i.key]?.group === id && (i.pinned || b.placements[i.key].fixed)))) throw new BoardError(409, 'Agents cannot delete user groups or groups with pinned or fixed items')
+    const finish = this.prepareRemoval(targetId, items === 'remove' ? b.items.filter((i) => b.placements[i.key]?.group === id) : [])
+    for (const item of [...b.items]) if (b.placements[item.key]?.group === id) {
+      if (items === 'remove') this.drop(b, item.key)
+      else { delete b.placements[item.key]; item.ref.autoPlace = false; item.source = 'user' }
     }
+    b.groups = b.groups.filter((g) => g.id !== id)
     b.links = b.links.filter((l) => l.from !== id && l.to !== id)
-    this.save(b)
+    this.save(b); finish()
   }
-  link(targetId: string, from: string, to: string, label?: string): BoardLink {
+  /** Validate the entire batch before saving once; one gesture emits one revision. */
+  bulk(targetId: string, keys: string[], action: { group?: string; newGroup?: Pick<BoardGroup, 'id' | 'title' | 'x' | 'y' | 'w' | 'h'>; caption?: string; pinned?: boolean; remove?: boolean }, by: BoardItemSource): void {
+    const b = this.get(targetId)
+    if (!keys.length || keys.length > MAX_BOARD_ITEMS || new Set(keys).size !== keys.length || keys.some((k) => !b.items.some((i) => i.key === k))) throw new BoardError(400, 'Invalid item keys')
+    if (action.group !== undefined && (typeof action.group !== 'string' || !BOARD_ID.test(action.group))) throw new BoardError(400, 'Invalid group id')
+    if (action.newGroup) {
+      const g = action.newGroup
+      if (by !== 'user' || action.group || b.groups.length >= 500 || typeof g.id !== 'string' || !BOARD_ID.test(g.id) || ['__proto__', 'constructor', 'prototype'].includes(g.id) || b.groups.some((group) => group.id === g.id) || !safeText(g.title, 500) || !g.title.trim() || ![g.x, g.y, g.w, g.h].every(finite) || g.w < 244 || g.h < 100) throw new BoardError(400, 'Invalid new group')
+      b.groups.push({ ...g, by: 'user' })
+      action = { ...action, group: g.id }
+    }
+    if (action.group && !b.groups.some((g) => g.id === action.group)) throw new BoardError(404, 'Group does not exist')
+    if (action.caption !== undefined && !safeText(action.caption, 16000)) throw new BoardError(400, 'Invalid caption')
+    if (by !== 'user' && keys.some((k) => b.placements[k]?.fixed)) throw new BoardError(409, 'Agents cannot move fixed items')
+    if (by !== 'user' && action.remove && keys.some((key) => b.items.find((i) => i.key === key)?.pinned)) throw new BoardError(409, 'Agents cannot remove pinned items')
+    const finish = this.prepareRemoval(targetId, action.remove ? b.items.filter((i) => keys.includes(i.key)) : [])
+    for (const key of keys) {
+      if (action.remove) { this.drop(b, key); continue }
+      const item = b.items.find((i) => i.key === key)!
+      if (action.group) this.pack(b, key, action.group)
+      if (action.caption !== undefined) item.caption = action.caption
+      if (action.pinned !== undefined) item.pinned = action.pinned
+      item.source = by; item.updatedAt = this.now(); item.ref.autoPlace = false
+      if (by === 'user' && b.placements[key]) Object.assign(b.placements[key], { fixed: true, source: 'user' })
+    }
+    this.save(b); finish()
+  }
+  keepPanelTab(targetId: string, tab: string, title: string, text: string): BoardItem {
+    if (!isBuiltinPanelKey(tab) || !safeText(title, 500) || !title.trim() || !safeText(text, 4096)) throw new BoardError(400, 'Invalid panel tab')
+    const pr = parsePrPanelKey(tab)
+    if (pr) {
+      const input = boardInput({ url: `https://github.com/${pr.repo}/pull/${pr.number}`, title, pinned: true }, 'user')
+      input.title = this.get(targetId).items.find((i) => i.key === input.key)?.title ?? title
+      return this.upsert(targetId, input)
+    }
+    return this.upsert(targetId, { key: `clip:panel-${tab}`, kind: 'clip', title, caption: text || title, pinned: true, source: 'user', ref: {}, origin: { at: this.now() } })
+  }
+  keepWebPane(targetId: string, id: string, anchorPaneId?: string): BoardItem {
+    const pane = this.options.webPanes?.get(id)
+    if (!pane || (pane.anchorPaneId !== anchorPaneId && this.options.webPanes?.closedTabHooks?.targetIdFor(pane.anchorPaneId) !== targetId)) throw new BoardError(404, 'Tile does not belong to this Board')
+    if (pane.content?.kind === 'simulator') return this.upsert(targetId, { key: `clip:tile-${pane.id}`, kind: 'clip', title: pane.title || 'Simulator', caption: `Simulator · ${pane.content.udid}`, source: 'user', pinned: true, ref: { webPaneId: pane.id }, origin: { at: this.now() } })
+    const key = this.captureWebPane(targetId, pane, pane.agentSession, pane.title)
+    if (!key) throw new BoardError(400, 'This tile cannot be kept on Board')
+    return this.patch(targetId, key, { pinned: true }, 'user')
+  }
+  link(targetId: string, from: string, to: string, label?: string, by: BoardItemSource = 'agent'): BoardLink {
     const b = this.get(targetId), endpoints = new Set([...b.items.map((i) => i.key), ...b.groups.map((g) => g.id)])
     if (!endpoints.has(from) || !endpoints.has(to) || (label !== undefined && !safeText(label, 500))) throw new BoardError(400, 'Link endpoints must exist and label must be valid')
     if (b.links.length >= 2000) throw new BoardError(409, 'Too many links')
-    const link = { id: randomUUID(), from, to, ...(label !== undefined ? { label } : {}) }
+    const link = { id: randomUUID(), from, to, by, fixed: by === 'user', ...(label !== undefined ? { label } : {}) }
     b.links.push(link); this.save(b); return link
+  }
+  patchLink(targetId: string, id: string, label: string, by: BoardItemSource): BoardLink {
+    const b = this.get(targetId), link = b.links.find((l) => l.id === id)
+    if (!link) throw new BoardError(404, 'Link does not exist')
+    if (!safeText(label, 500)) throw new BoardError(400, 'Invalid link label')
+    Object.assign(link, { label, by, fixed: by === 'user' }); this.save(b); return clone(link)
+  }
+  private managedReferences(): Set<string> {
+    const paths = new Set([...this.boards.values()].flatMap((board) => board.items.flatMap((item) => item.ref.path ?? [])))
+    for (const url of this.options.webPanes?.retainedUrls() ?? []) {
+      const id = redlineArtifactId(url), path = id && this.options.artifacts?.directory(id)
+      if (path) paths.add(path)
+    }
+    return paths
+  }
+  private storagePolicy(): BoardStoragePolicy { return { retained: this.managedReferences(), limit: this.options.managedStorageLimit } }
+  storeUpload(name: string, bytes: Buffer): string { return storeBoardUpload(this.storageRoot(), name, bytes, this.storagePolicy()) }
+  prepareDrop(path: string, kind?: BoardItemKind): string { return prepareBoardDrop(path, this.storageRoot(), this.storagePolicy(), kind) }
+  prepareDropInput(path: string, kind?: BoardItemKind): PreparedBoardDropInput { return prepareBoardDropInput(path, this.storageRoot(), this.storagePolicy(), kind) }
+  rollbackStored(path: string): void { rollbackBoardStorage(this.storageRoot(), path, this.managedReferences()) }
+  storageRoot(): string {
+    if (!this.options.root) throw new BoardError(503, 'Board file storage unavailable')
+    return `${this.options.root}-files`
   }
   removeLink(targetId: string, id: string): void {
     const b = this.get(targetId)
@@ -575,7 +677,7 @@ export class BoardStore {
     try {
       if (realpathSync(path) !== path) return false
       const child = manifest ?? file
-      if (!child) return statSync(path).isFile()
+      if (!child) { const info = statSync(path); return info.isFile() || info.isDirectory() }
       const resolved = realpathSync(join(path, child))
       return resolved.startsWith(path + sep) && statSync(resolved).isFile()
     } catch { return false }
@@ -844,8 +946,8 @@ export function boardInput(input: { url?: string; path?: string; text?: string; 
     let path: string
     try { path = realpathSync(input.path) } catch { throw new BoardError(400, 'path must exist') }
     if (statSync(path).isDirectory()) {
-      if (!existsSync(join(path, 'canvas.json'))) throw new BoardError(400, 'Directory must contain canvas.json')
-      kind = 'canvas'; key = boardItemKeyForCanvas(path); ref = { path, manifest: 'canvas.json', artifactId: artifacts?.register(path).id }
+      if (existsSync(join(path, 'canvas.json'))) { kind = 'canvas'; key = boardItemKeyForCanvas(path); ref = { path, manifest: 'canvas.json', artifactId: artifacts?.register(path).id } }
+      else { kind = 'file'; key = boardItemKeyForFile(path); ref = { path } }
     } else {
       if (!statSync(path).isFile()) throw new BoardError(400, 'path must be a file or canvas directory')
       const parent = dirname(path)
@@ -853,6 +955,8 @@ export function boardInput(input: { url?: string; path?: string; text?: string; 
         kind = 'slides'; key = boardItemKeyForCanvas(parent, basename(path)); ref = { path: parent, manifest: basename(path), artifactId: artifacts?.register(parent).id }
       } else if (input.kind === 'guide' && guideRelativePath(basename(path))) {
         kind = 'guide'; key = boardItemKeyForGuide(parent, basename(path)); ref = { path: parent, file: basename(path), artifactId: artifacts?.register(parent).id }
+      } else if (input.kind === 'redline' && extname(path).toLowerCase() === '.html') {
+        kind = 'redline'; key = `redline:${path}`; ref = { path: parent, file: basename(path), artifactId: artifacts?.register(parent).id }
       } else if (extname(path).toLowerCase() === '.html' && existsSync(join(parent, 'canvas.json'))) {
         kind = 'canvas'; key = boardItemKeyForCanvas(parent); ref = { path: parent, manifest: 'canvas.json', artifactId: artifacts?.register(parent).id }
       } else { kind = inferBoardFileKind(path); key = boardItemKeyForFile(path); ref = { path } }

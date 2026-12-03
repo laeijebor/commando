@@ -1276,14 +1276,15 @@ export class ChromiumEngine {
     await tile.cdp.send('Runtime.evaluate', { expression, returnByValue: true })
   }
 
-  /** Returns the text Chromium currently considers selected in this tile. */
-  async readSelection(webPaneId: string): Promise<TileSelectionResult> {
+  /** Returns the selected text. clip=true uses the Board's 4 KB DOM-only probe;
+   * false (the default) retains the normal copy probe, including form selections. */
+  async readSelection(webPaneId: string, clip = false): Promise<TileSelectionResult> {
     const tile = this.tiles.get(webPaneId)
     if (!tile) return { ok: false, error: 'Tile has no live chromium target' }
     let evaluated: { result?: { value?: unknown }; exceptionDetails?: unknown }
     try {
       evaluated = (await tile.cdp.send('Runtime.evaluate', {
-        expression: selectionExpression(),
+        expression: clip ? `(() => { const text = new TextDecoder().decode(new TextEncoder().encode(window.getSelection()?.toString() || '').slice(0, 4096)).replace(/�$/, ''); return { ok: true, source: text ? 'dom' : 'none', text }; })()` : selectionExpression(),
         returnByValue: true,
       })) as typeof evaluated
     } catch {
@@ -1292,10 +1293,11 @@ export class ChromiumEngine {
     if (evaluated.exceptionDetails) {
       return { ok: false, error: 'Page threw while reading its selection' }
     }
-    return (
-      parseTileSelectionResult(evaluated.result?.value) ??
-      { ok: false, error: 'Page returned an invalid selection result' }
-    )
+    const result = parseTileSelectionResult(evaluated.result?.value)
+    if (!result) return { ok: false, error: 'Page returned an invalid selection result' }
+    // The page can replace TextEncoder/TextDecoder; enforce the byte cap in Node too.
+    if (clip && result.ok && Buffer.byteLength(result.text, 'utf8') > 4096) return { ok: false, error: 'Selection exceeds the 4 KB Board clip limit' }
+    return result
   }
 
   /** Closes the target of a removed tile; safe to call for unknown ids. */

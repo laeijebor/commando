@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BoardsApi } from './boards-api.js'
@@ -9,6 +9,10 @@ import { BoardStore } from './boards.js'
 import { RedlineArtifactRegistry } from './redline-artifacts.js'
 import { WebPaneService } from './web-panes.js'
 import type { BoardItemKind } from '../shared/board.js'
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>()
+  return { ...os, homedir: vi.fn(os.homedir), tmpdir: vi.fn(os.tmpdir) }
+})
 const target = '00000000-0000-4000-8000-000000000001'
 const other = '00000000-0000-4000-8000-000000000002'
 const agentToken = 'a'.repeat(64)
@@ -29,7 +33,7 @@ beforeEach(async () => {
 
 })
 function makeApi(revealInFinder?: (path: string) => Promise<void>) {
-  return new BoardsApi({ store, artifacts, agentToken, ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
+  return new BoardsApi({ store, artifacts, agentToken, ownerTokenAuthorized: (r, url) => r.headers.authorization === 'Bearer owner' || url.searchParams.get('token') === 'owner', uploadOrigins: [base], ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner' || r.headers.cookie === 'owner-session', paneForId: (id) => id === '%1' ? anchor : id === '%2' ? { ...anchor, id: '%2', targetId: other } : undefined, paneForTarget: (t) => t === target ? anchor : undefined, agentSession: () => ({ provider: 'codex', id: 'session-one' }), onRevive: revived, revealInFinder })
 }
 afterEach(async () => { store.flush(); await panes.flush(); rmSync(root, { recursive: true, force: true }) })
 async function http(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
@@ -179,11 +183,11 @@ describe('BoardsApi', () => {
     const drag = await request('/place', 'POST', { key: clip.data.key, group: 'evidence', x: 50, y: 60 })
     expect(drag.data.placements[clip.data.key]).toMatchObject({ x: 50, y: 60, fixed: true })
     expect((await request('/place', 'POST', { key: clip.data.key, group: 'next' }, agentToken, true)).status).toBe(409)
-    expect((await request('/groups/evidence', 'PATCH', { x: 20 }, agentToken, true)).status).toBe(400)
+    expect((await request('/groups/evidence', 'PATCH', { x: 20 }, agentToken, true)).status).toBe(409)
     expect((await request('/groups/evidence', 'PATCH', { title: 'Findings' }, agentToken, true)).status).toBe(200)
     expect((await request(`/links/${link.data.id}`, 'DELETE')).status).toBe(200)
     expect((await request('/groups/evidence', 'DELETE')).status).toBe(200)
-    expect((await request()).data.placements).toEqual({ [clip.data.key]: { x: 50, y: 60, fixed: true } })
+    expect((await request()).data.placements).toEqual({})
   })
   it('creates narrow agent groups below existing ones unless near is explicit', async () => {
     const first = await request('/groups', 'POST', { id: 'first', title: 'First' }, agentToken, true)
@@ -208,9 +212,10 @@ describe('BoardsApi', () => {
     expect(added.status).toBe(201)
     expect((await request()).data.items[0]).toMatchObject({ kind, state: 'open' })
     const endpoint = `/items/${encodeURIComponent(added.data.key)}/revive`
-    expect((await request(endpoint, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path })
+    expect((await request(endpoint, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path: added.data.ref.path })
     expect(panes.list()).toEqual([])
-    rmSync(path)
+    expect(added.data.ref.path).not.toBe(path)
+    rmSync(added.data.ref.path)
     expect((await request()).data.items[0].state).toBe('missing')
     expect((await request(endpoint, 'POST', { anchorPaneId: '%1' })).status).toBe(409)
   })
@@ -221,9 +226,9 @@ describe('BoardsApi', () => {
     const path = join(root, 'image.png'); writeFileSync(path, 'image')
     const image = await request('/items', 'POST', { path })
     const endpoint = `/items/${encodeURIComponent(image.data.key)}/revive`
-    expect((await request(endpoint, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path })
+    expect((await request(endpoint, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path: image.data.ref.path })
     expect((await request(endpoint, 'POST', { anchorPaneId: '%999' })).status).toBe(400)
-    rmSync(path)
+    rmSync(image.data.ref.path)
     const missing = await request(endpoint, 'POST', { anchorPaneId: '%1' })
     expect(missing.status).toBe(409); expect(missing.data.error).toContain('missing')
   })
@@ -370,4 +375,230 @@ it('rejects group overflow without altering the board or an existing item', asyn
   expect(store.get(target)).toEqual(before)
   expect((await request('/place', 'POST', { key: existing.data.key, beside: '#231' }, agentToken)).status).toBe(409)
   expect(store.get(target)).toEqual(before)
+})
+
+describe('Board arrange API', () => {
+  it('saves clips with their message and page citation and validates source URLs', async () => {
+    const origin = { messageId: '42', conversation: 'conversation-one', pageTitle: 'Identity docs' }
+    const clip = await request('/items', 'POST', { text: 'Compare IDs', tone: 'gotcha', ref: { url: 'https://example.com/docs' }, origin })
+    expect(clip.status).toBe(201)
+    expect(clip.data).toMatchObject({ source: 'user', tone: 'gotcha', ref: { url: 'https://example.com/docs' }, origin })
+    expect((await request('/items', 'POST', { text: 'bad', ref: { url: 'javascript:alert(1)' } })).status).toBe(400)
+  })
+  it('accepts item link endpoints, label PATCH, bulk placement and both group deletion modes', async () => {
+    const a = (await request('/items', 'POST', { text: 'A' })).data, b = (await request('/items', 'POST', { text: 'B' })).data
+    await request('/groups', 'POST', { id: 'g', title: 'Group' })
+    const link = await request('/links', 'POST', { from: a.key, to: b.key })
+    expect(link.status).toBe(201); expect(link.data).toMatchObject({ by: 'user', fixed: true })
+    expect((await request(`/links/${link.data.id}`, 'PATCH', { label: 'because' })).data.label).toBe('because')
+    expect((await request('/links', 'POST', { from: a.key, to: 'clip:missing' })).status).toBe(400)
+    const rev = store.get(target).rev
+    const bulk = await request('/bulk', 'POST', { keys: [a.key, b.key], group: 'g' })
+    expect(bulk.status).toBe(200); expect(bulk.data.rev).toBe(rev + 1)
+    expect((await request('/groups/g?items=bad', 'DELETE')).status).toBe(400)
+    expect((await request('/groups/g?items=keep', 'DELETE')).status).toBe(200)
+    expect(store.get(target).placements).toEqual({}); expect(store.get(target).items).toHaveLength(2)
+    await request('/groups', 'POST', { id: 'g', title: 'Group' }); await request('/bulk', 'POST', { keys: [a.key, b.key], group: 'g' })
+    expect((await request('/groups/g?items=remove', 'DELETE')).status).toBe(200)
+    expect(store.get(target).items).toHaveLength(0); expect(store.get(target).links).toHaveLength(0)
+  })
+  it('keeps the exact owning tile once and pins it as a user item', async () => {
+    const pane = panes.open({ anchorPaneId: '%1', sessionId: '$1', windowId: '@1', url: 'http://localhost:9999/docs', openedBy: 'agent' })
+    const first = await request('/keep', 'POST', { webPaneId: pane.id })
+    expect(first.status).toBe(200); expect(first.data).toMatchObject({ source: 'user', pinned: true, ref: { webPaneId: pane.id } })
+    expect((await request('/keep', 'POST', { webPaneId: pane.id })).data.key).toBe(first.data.key)
+    expect(store.get(target).items).toHaveLength(1)
+    expect((await request('/keep', 'POST', { webPaneId: pane.id }, agentToken, true)).status).toBe(403)
+    expect((await request('/keep', 'POST', { webPaneId: 'w-99999999' })).status).toBe(404)
+  })
+  it('streams owner-only uploads, caps bytes and files them straight into a group', async () => {
+    await request('/groups', 'POST', { id: 'g', title: 'Group' })
+    const upload = (auth: string, name = 'proof.txt', body = 'bytes', headers: Record<string, string> = {}) => http(`${base}/api/boards/${target}/upload?name=${encodeURIComponent(name)}&group=g`, { method: 'POST', headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/octet-stream', ...(auth === agentToken ? { 'x-commando-pane': '%1' } : {}), ...headers }, body })
+    expect((await upload(agentToken)).status).toBe(403)
+    expect((await upload('owner', '../bad')).status).toBe(400)
+    expect((await upload('owner', 'big', '', { 'content-length': String(5 * 1024 * 1024 + 1) })).status).toBe(413)
+    expect((await upload('owner', 'big', 'x'.repeat(5 * 1024 * 1024 + 1))).status).toBe(413)
+    const response = await upload('owner'), item = await response.json()
+    expect(response.status).toBe(201); expect(item.source).toBe('user'); expect(item.ref.path).toContain('boards-files/')
+    expect(store.get(target).placements[item.key]).toMatchObject({ group: 'g', fixed: true, source: 'user' })
+  })
+})
+
+it('keeps built-in tabs as stable pinned snapshots and PR tabs as PR items', async () => {
+  const first = await request('/keep', 'POST', { tab: 'changes', title: 'Changes', text: '+12 −4 in board.ts' })
+  expect(first.status).toBe(200); expect(first.data).toMatchObject({ key: 'clip:panel-changes', kind: 'clip', source: 'user', pinned: true })
+  const second = await request('/keep', 'POST', { tab: 'changes', title: 'Changes', text: 'Updated diff' })
+  expect(second.data.key).toBe(first.data.key); expect(store.get(target).items).toHaveLength(1)
+  expect(second.data.caption).toBe('Updated diff')
+  const pr = await request('/keep', 'POST', { tab: 'pr:owner:repo:123', title: '#123', text: 'PR contents' })
+  expect(pr.status).toBe(200); expect(pr.data).toMatchObject({ key: 'pr:owner/repo#123', kind: 'pr', pinned: true, source: 'user' })
+  expect((await request('/keep', 'POST', { tab: 'arbitrary', title: 'bad', text: 'bad' })).status).toBe(400)
+})
+
+it('accepts a bounded real-path folder, copying temp input before its source disappears', async () => {
+  const path = join(root, 'folder'); mkdirSync(path); writeFileSync(join(path, 'notes.txt'), 'Notes')
+  const result = await request('/items', 'POST', { path })
+  expect(result.status).toBe(201); expect(result.data.kind).toBe('file'); expect(result.data.ref.path).not.toBe(path)
+  rmSync(path, { recursive: true })
+  expect(store.view(target).items[0].state).toBe('open')
+  expect((await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })).data).toEqual({ path: result.data.ref.path })
+})
+
+describe('Board review protections', () => {
+  it('requires binary content and an exact app Origin for cookie uploads, while owner tokens need no Origin', async () => {
+    const upload = (headers: Record<string, string>) => http(`${base}/api/boards/${target}/upload?name=notes.txt`, { method: 'POST', headers, body: 'notes' })
+    const cookie = { cookie: 'owner-session', 'content-type': 'application/octet-stream' }
+    for (const origin of [undefined, 'null', 'http://localhost:9999', 'http://127.0.0.1', 'https://localhost', `${base}/path`]) {
+      const response = await upload({ ...cookie, ...(origin ? { origin } : {}) })
+      expect(response.status).toBe(403)
+    }
+    expect((await upload({ cookie: 'owner-session', origin: base, 'content-type': 'text/plain' })).status).toBe(415)
+    expect((await upload({ ...cookie, origin: base })).status).toBe(201)
+    expect((await upload({ authorization: 'Bearer owner', origin: 'http://localhost:9999', 'content-type': 'application/octet-stream' })).status).toBe(201)
+    expect((await upload({ authorization: 'Bearer owner', 'content-type': 'text/plain' })).status).toBe(415)
+  })
+
+  it.each([undefined, null, 123, {}, ['group']])('rejects a non-string bulk group ID (%j) before changing or persisting the board', async (id) => {
+    const item = (await request('/items', 'POST', { text: 'Keep' })).data
+    store.flush(); const before = store.get(target), path = join(root, 'boards', `${target}.json`), disk = readFileSync(path, 'utf8')
+    const response = await request('/bulk', 'POST', { keys: [item.key], newGroup: { id, title: 'Invalid', x: 0, y: 0, w: 464, h: 222 } })
+    expect(response.status).toBe(400); expect(store.get(target)).toEqual(before)
+    store.flush(); expect(readFileSync(path, 'utf8')).toBe(disk)
+  })
+
+  it.each(['keep', 'remove'])('does not let agents delete a user group or pinned/fixed members via items=%s', async (mode) => {
+    for (const protection of ['user group', 'pinned item', 'fixed item']) {
+      const id = protection.replace(' ', '-')
+      await request('/groups', 'POST', { id, title: protection }, protection === 'user group' ? 'owner' : agentToken, true)
+      const item = (await request('/items', 'POST', { text: protection, group: id }, agentToken, true)).data
+      if (protection === 'pinned item') await request(`/items/${encodeURIComponent(item.key)}`, 'PATCH', { pinned: true })
+      if (protection === 'fixed item') await request('/place', 'POST', { key: item.key, group: id })
+      const before = store.get(target)
+      expect((await request(`/groups/${id}?items=${mode}`, 'DELETE', undefined, agentToken, true)).status).toBe(409)
+      expect(store.get(target)).toEqual(before)
+      expect((await request(`/groups/${id}?items=${mode}`, 'DELETE')).status).toBe(200)
+    }
+  })
+
+  it('rejects agent near/coordinate moves of fixed group members, retaining owner drag behavior', async () => {
+    await request('/groups', 'POST', { id: 'g', title: 'Group' }, agentToken, true)
+    await request('/groups', 'POST', { id: 'h', title: 'Anchor' }, agentToken, true)
+    const item = (await request('/items', 'POST', { text: 'Fixed', group: 'g' })).data
+    const before = store.get(target)
+    for (const patch of [{ near: 'h' }, { x: 20 }, { y: 20 }, { w: 800 }, { h: 400 }]) {
+      expect((await request('/groups/g', 'PATCH', patch, agentToken, true)).status).toBe(409)
+      expect(store.get(target)).toEqual(before)
+    }
+    expect((await request('/groups/g', 'PATCH', { x: 50, y: 100 })).status).toBe(200)
+    expect(store.get(target).placements[item.key]).toMatchObject({ x: before.placements[item.key].x + 50, y: before.placements[item.key].y + 100, fixed: true })
+  })
+
+  it.each(['upload', 'path'])('rolls back a managed %s when capture fails and preserves its source', async (kind) => {
+    const path = join(root, 'source.txt'); writeFileSync(path, 'source')
+    const spy = vi.spyOn(store, 'upsert').mockImplementation(() => { throw new Error('Capture failed') })
+    const response = kind === 'upload'
+      ? await http(`${base}/api/boards/${target}/upload?name=notes.txt`, { method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/octet-stream' }, body: 'notes' })
+      : await http(`${base}/api/boards/${target}/items`, { method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: JSON.stringify({ path }) })
+    expect(response.status).toBe(500); expect(existsSync(path)).toBe(true)
+    expect(readdirSync(store.storageRoot())).toEqual([])
+    spy.mockRestore()
+  })
+
+  it('also rolls back a copied path when later field validation fails', async () => {
+    const path = join(root, 'source.txt'); writeFileSync(path, 'source')
+    expect((await request('/items', 'POST', { path, origin: { bad: true } })).status).toBe(400)
+    expect(readFileSync(path, 'utf8')).toBe('source')
+    expect(readdirSync(store.storageRoot())).toEqual([])
+  })
+})
+
+describe('temporary artifact entrypoints', () => {
+  it.each([undefined, 'canvas'] as const)('keeps an HTML canvas, manifest and assets together (kind=%s)', async (kind) => {
+    const dir = join(root, 'canvas'); mkdirSync(dir)
+    writeFileSync(join(dir, 'canvas.json'), JSON.stringify({ title: 'Canvas', frames: [{ id: 'one', src: 'entry.html', x: 0, y: 0, w: 320, h: 200 }] }))
+    writeFileSync(join(dir, 'entry.html'), '<img src="asset.svg">'); writeFileSync(join(dir, 'asset.svg'), '<svg/>')
+    const result = await request('/items', 'POST', { path: join(dir, 'entry.html'), kind })
+    expect(result.status).toBe(201)
+    expect(result.data).toMatchObject({ kind: 'canvas', source: 'user', ref: { manifest: 'canvas.json' } })
+    const { path, artifactId } = result.data.ref
+    expect(path).not.toBe(dir); expect(artifacts.directory(artifactId)).toBe(path)
+    expect(artifacts.hasDirectory(dir)).toBe(false)
+    rmSync(dir, { recursive: true })
+    expect(readFileSync(artifacts.resolve(artifactId, 'canvas.json')!, 'utf8')).toContain('entry.html')
+    expect(readFileSync(artifacts.resolve(artifactId, 'entry.html')!, 'utf8')).toContain('asset.svg')
+    expect(readFileSync(artifacts.resolve(artifactId, 'asset.svg')!, 'utf8')).toBe('<svg/>')
+    expect(store.view(target).items[0].state).toBe('closed')
+    const reopened = await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })
+    expect(reopened.status).toBe(200)
+    expect(panes.get(reopened.data.webPaneId)?.content).toMatchObject({ kind: 'canvas', artifactId, manifest: 'canvas.json' })
+  })
+
+  it.each(['slides', 'guide', 'redline'] as const)('preserves an explicit %s entrypoint and its sibling assets', async (kind) => {
+    const dir = join(root, kind); mkdirSync(dir)
+    const entry = kind === 'guide' ? 'instructions.md' : 'entry.html'
+    writeFileSync(join(dir, entry), kind === 'guide' ? '# Guide' : '<img src="asset.svg">'); writeFileSync(join(dir, 'asset.svg'), '<svg/>')
+    const result = await request('/items', 'POST', { path: join(dir, entry), kind })
+    expect(result.status).toBe(201); expect(result.data.kind).toBe(kind)
+    const { path, artifactId } = result.data.ref
+    expect(path).not.toBe(dir)
+    expect(result.data.ref[kind === 'slides' ? 'manifest' : 'file']).toBe(entry)
+    rmSync(dir, { recursive: true })
+    expect(readFileSync(artifacts.resolve(artifactId, entry)!, 'utf8')).not.toBe('')
+    expect(readFileSync(artifacts.resolve(artifactId, 'asset.svg')!, 'utf8')).toBe('<svg/>')
+    const reopened = await request(`/items/${encodeURIComponent(result.data.key)}/revive`, 'POST', { anchorPaneId: '%1' })
+    expect(reopened.status).toBe(200)
+    if (kind === 'redline') expect(panes.get(reopened.data.webPaneId)?.url).toContain(`/artifacts/${artifactId}/${entry}`)
+  })
+
+  it.each(['per-file', 'aggregate'])('rejects the whole artifact when sibling assets exceed the %s cap', async (cap) => {
+    const dir = join(root, 'canvas'); mkdirSync(dir)
+    writeFileSync(join(dir, 'canvas.json'), '{}'); writeFileSync(join(dir, 'entry.html'), '<p>Canvas</p>')
+    for (let i = 0; i < (cap === 'aggregate' ? 11 : 1); i++) {
+      const file = join(dir, `asset-${i}`); writeFileSync(file, '')
+      truncateSync(file, 5 * 1024 * 1024 + (cap === 'per-file' ? 1 : 0))
+    }
+    const before = store.get(target)
+    const result = await request('/items', 'POST', { path: join(dir, 'entry.html'), kind: 'canvas' })
+    expect(result.status).toBe(413); expect(result.data.error).toBe('Artifact directory exceeds snapshot size cap')
+    expect(store.get(target)).toEqual(before)
+    expect(artifacts.hasDirectory(dir)).toBe(false)
+    expect(!existsSync(store.storageRoot()) || readdirSync(store.storageRoot()).length === 0).toBe(true)
+    expect(readFileSync(join(dir, 'entry.html'), 'utf8')).toContain('Canvas')
+  })
+})
+
+describe('artifact root and in-place regressions', () => {
+  it.each([undefined, 'canvas', 'slides', 'guide', 'redline'] as const)('adds an entry at Downloads itself as a plain file despite kind=%s', async (kind) => {
+    const os = await vi.importActual<typeof import('node:os')>('node:os')
+    const home = join(root, 'home'), downloads = join(home, 'Downloads'); mkdirSync(downloads, { recursive: true })
+    const name = kind === 'guide' ? 'report.md' : 'report.html'
+    writeFileSync(join(downloads, 'canvas.json'), '{}'); writeFileSync(join(downloads, name), 'Report')
+    const unrelated = join(downloads, 'large-unrelated'); writeFileSync(unrelated, ''); truncateSync(unrelated, 5 * 1024 * 1024 + 1)
+    symlinkSync(join(root, 'missing'), join(downloads, 'unrelated-link'))
+    vi.mocked(homedir).mockReturnValue(home)
+    try {
+      const result = await request('/items', 'POST', { path: join(downloads, name), kind })
+      expect(result.status).toBe(201); expect(result.data.kind).toBe('file')
+      const path = result.data.ref.path
+      expect(path).not.toBe(join(downloads, name)); expect(readFileSync(path, 'utf8')).toBe('Report')
+      expect(result.data.ref.manifest).toBeUndefined(); expect(result.data.ref.artifactId).toBeUndefined()
+      expect(readdirSync(join(path, '..'))).toEqual([name])
+      expect(artifacts.hasDirectory(downloads)).toBe(false)
+    } finally { vi.mocked(homedir).mockImplementation(os.homedir) }
+  })
+
+  it.each([undefined, 'redline'] as const)('registers an artifact outside temporary roots in place without traversing the project (kind=%s)', async (kind) => {
+    const project = realpathSync(mkdtempSync(join(process.cwd(), '.board-drop-project-')))
+    try {
+      writeFileSync(join(project, 'canvas.json'), '{}'); writeFileSync(join(project, 'entry.html'), '<p>Project entry</p>')
+      symlinkSync(root, join(project, 'node_modules'))
+      const large = join(project, 'large'); writeFileSync(large, ''); truncateSync(large, 5 * 1024 * 1024 + 1)
+      const result = await request('/items', 'POST', { path: join(project, 'entry.html'), kind })
+      expect(result.status).toBe(201); expect(result.data.kind).toBe(kind ?? 'canvas')
+      expect(result.data.ref.path).toBe(project)
+      expect(artifacts.directory(result.data.ref.artifactId)).toBe(project)
+      expect(store.view(target).items[0].state).toBe('closed')
+      expect(!existsSync(store.storageRoot()) || readdirSync(store.storageRoot()).length === 0).toBe(true)
+    } finally { rmSync(project, { recursive: true, force: true }) }
+  })
 })

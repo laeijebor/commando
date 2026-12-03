@@ -188,3 +188,22 @@
 .board-inbox .board-work-card { align-items: center; padding: 5px; }
 .board-inbox .board-work-service > span, .board-inbox .board-work-id { display: none; }
 .board-work-service svg { flex: none; }
+.board-group header { cursor: grab; }
+.board-group header input { width: 180px; color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: 3px; }
+.board-group header button { color: var(--text); border: 0; background: transparent; cursor: pointer; }
+.board-group:has(.board-edit-menu) { z-index: 6; }
+.board-edit-menu { position: absolute; top: 34px; right: 10px; z-index: 10; width: 200px; padding: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px #0006; }
+.board-edit-menu > button { display: block; width: 100%; padding: 7px; text-align: left; background: transparent; color: var(--text); border: 0; cursor: pointer; }
+.board-swatches { display: flex; gap: 8px; padding: 7px; }
+.board-swatches button { width: 20px; height: 20px; border: 1px solid var(--border); border-radius: 50%; background: var(--accent); cursor: pointer; }
+.board-swatches [data-tone=blue] { background: #7cb8ff; }.board-swatches [data-tone=green] { background: #6fd39a; }.board-swatches [data-tone=amber] { background: #f2c46b; }.board-swatches [data-tone=pink] { background: #ff8fb8; }.board-swatches [data-tone=teal] { background: #6fd6d0; }
+.board-resize-handle, .board-arrow-port { position: absolute; width: 13px; height: 13px; border: 2px solid var(--accent); background: var(--surface); z-index: 3; padding: 0; touch-action: none; }
+.board-resize-handle { right: -6px; bottom: -6px; cursor: nwse-resize; border-radius: 3px; }.board-arrow-port { right: -7px; top: 50%; border-radius: 50%; cursor: crosshair; }
+.board-links { z-index: 2; }.board-links g { pointer-events: visibleStroke; cursor: pointer; }.board-links g > path { stroke: var(--muted); stroke-width: 3; }.board-links g.is-selected > path { stroke: var(--accent); stroke-width: 4; }.board-links text { pointer-events: auto; }.board-link-draft { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 4; }
+.board-placed-item { z-index: 3; }.board-placed-item.is-selected .board-card, .board-inbox .is-selected .board-card { outline: 2px solid var(--accent); }
+.board-marquee { position: absolute; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none; z-index: 5; }
+.board-link-label { position: absolute; z-index: 8; width: 180px; background: var(--surface); color: var(--text); border: 1px solid var(--accent); }
+.board-selection-bar, .board-draw-hint { position: absolute; z-index: 8; bottom: 16px; left: 16px; display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 9px; box-shadow: 0 4px 20px #0005; font-size: 11px; }
+.board-selection-bar button, .board-selection-bar select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px; }
+.board-confirm { position: absolute; inset: 0; z-index: 15; display: grid; place-items: center; background: #0008; }.board-confirm > div, .board-confirm > form { display: flex; flex-direction: column; gap: 12px; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); }
+.board-drop-overlay { position: absolute; inset: 12px; z-index: 20; pointer-events: none; border: 2px dashed var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--surface) 85%, transparent); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }.board-drop-overlay small { text-align: center; color: var(--muted); }

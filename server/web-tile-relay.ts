@@ -274,7 +274,7 @@ export class WebTileRelay {
       const request = parseTileSelectionRequest(message)
       if (!request) return
       void this.dependencies.engine
-        .readSelection(webPaneId)
+        .readSelection(webPaneId, request.id.startsWith('clip-'))
         .catch(() => ({ ok: false as const, error: 'Could not read the page selection' }))
         .then((result) => {
           if (socket.readyState !== WebSocket.OPEN) return

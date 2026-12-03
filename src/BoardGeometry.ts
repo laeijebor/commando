@@ -61,3 +61,72 @@ export function boardPlaced(board: BoardView, key: string, placement: Partial<Bo
 export function boardMatches(item: BoardEntry, query: string): boolean {
   return `${item.title}\n${item.caption ?? ''}\n${item.ref.url ?? ''}\n${item.preview?.title ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
 }
+
+export function boardGroupSize(group: BoardGroup, placements: Record<string, BoardPlacement>) {
+  const members = Object.values(placements).filter((p) => p.group === group.id)
+  return { w: Math.max(244, ...members.map((p) => p.x - group.x + BOARD_CARD_SIZE.w + 12)), h: Math.max(100, ...members.map((p) => p.y - group.y + BOARD_CARD_SIZE.h + 12)) }
+}
+export function boardFreeGroup(boxes: readonly CanvasBounds[], centre: { x: number; y: number }, w = 464, h = 222): CanvasBounds {
+  const origin = { x: Math.round((centre.x - w / 2) / 10) * 10, y: Math.round((centre.y - h / 2) / 10) * 10, w, h }
+  const free = (box: CanvasBounds) => !boxes.some((b) => box.x < b.x + b.w + 20 && box.x + box.w + 20 > b.x && box.y < b.y + b.h + 20 && box.y + box.h + 20 > b.y)
+  if (free(origin)) return origin
+  for (let radius = 1; ; radius++) for (let y = -radius; y <= radius; y++) for (let x = -radius; x <= radius; x++) {
+    if (Math.abs(x) !== radius && Math.abs(y) !== radius) continue
+    const box = { ...origin, x: origin.x + x * (w + 30), y: origin.y + y * (h + 30) }
+    if (free(box)) return box
+  }
+}
+
+/** Search the visible canvas (the inbox is outside this viewport) before using free space elsewhere. */
+export function boardNewGroup(boxes: readonly CanvasBounds[], camera: CanvasCamera, viewport: { w: number; h: number }): CanvasBounds {
+  const w = 464, h = 222, padding = 16
+  const centre = boardWorldPoint({ x: viewport.w / 2, y: viewport.h / 2 }, camera)
+  const minX = Math.ceil((padding - camera.x) / camera.scale / 10) * 10
+  const maxX = Math.floor(((viewport.w - padding - camera.x) / camera.scale - w) / 10) * 10
+  const minY = Math.ceil((padding - camera.y) / camera.scale / 10) * 10
+  const maxY = Math.floor(((viewport.h - padding - camera.y) / camera.scale - h) / 10) * 10
+  if (minX > maxX || minY > maxY) return boardFreeGroup(boxes, centre, w, h)
+  const preferred = { x: centre.x - w / 2, y: centre.y - h / 2 }
+  const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(n / 10) * 10))
+  // A nearest free rectangle is centred, on a viewport edge, or beside an obstacle.
+  // For each possible x, merge the blocked y intervals rather than scanning a 2D grid.
+  const xs = new Set([clamp(preferred.x, minX, maxX), minX, maxX])
+  for (const box of boxes) {
+    xs.add(clamp(Math.floor((box.x - 20 - w) / 10) * 10, minX, maxX))
+    xs.add(clamp(Math.ceil((box.x + box.w + 20) / 10) * 10, minX, maxX))
+  }
+  let nearest: CanvasBounds | undefined, distance = Infinity
+  for (const x of xs) {
+    const intervals = boxes.filter((b) => x < b.x + b.w + 20 && x + w + 20 > b.x)
+      .map((b) => ({ start: Math.floor((b.y - h - 20) / 10) * 10 + 10, end: Math.ceil((b.y + b.h + 20) / 10) * 10 - 10 }))
+      .sort((a, b) => a.start - b.start)
+    let start = minY
+    const consider = (end: number) => {
+      if (start > end) return
+      const y = clamp(preferred.y, start, end), d = (x - preferred.x) ** 2 + (y - preferred.y) ** 2
+      if (d < distance) { nearest = { x, y, w, h }; distance = d }
+    }
+    for (const interval of intervals) {
+      if (interval.end < start) continue
+      if (interval.start > maxY) break
+      consider(Math.min(maxY, interval.start - 10))
+      start = Math.max(start, interval.end + 10)
+      if (start > maxY) break
+    }
+    consider(maxY)
+  }
+  return nearest ?? boardFreeGroup(boxes, centre, w, h)
+}
+
+/** Pan only when necessary; reduce zoom only if the group cannot fit at the current scale. */
+export function boardRevealGroup(group: CanvasBounds, camera: CanvasCamera, viewport: { w: number; h: number }): CanvasCamera {
+  const padding = 16
+  const scale = Math.min(camera.scale, Math.max(.1, (viewport.w - 2 * padding) / group.w), Math.max(.1, (viewport.h - 2 * padding) / group.h))
+  if (scale === camera.scale && camera.x + group.x * scale >= padding && camera.y + group.y * scale >= padding
+    && camera.x + (group.x + group.w) * scale <= viewport.w - padding && camera.y + (group.y + group.h) * scale <= viewport.h - padding) return camera
+  return { scale, x: viewport.w / 2 - (group.x + group.w / 2) * scale, y: viewport.h / 2 - (group.y + group.h / 2) * scale }
+}
+export function boardMarqueeKeys(placements: Record<string, BoardPlacement>, a: { x: number; y: number }, b: { x: number; y: number }): string[] {
+  const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x), top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y)
+  return Object.entries(placements).filter(([, p]) => p.x < right && p.x + BOARD_CARD_SIZE.w > left && p.y < bottom && p.y + BOARD_CARD_SIZE.h > top).map(([key]) => key)
+}
