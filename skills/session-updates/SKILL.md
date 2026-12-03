@@ -191,6 +191,7 @@ JSON
 Name groups for the work with `commando-board group <id> --title "…"`.
 Give each evidence item a one-line caption (`add <path> --caption "…"`).
 Use `commando-board remove <key>` to remove noise links and stale evidence.
+Add the relevant ticket or design with `node "$HOME/.commando/hooks/commando-board.mjs" add <linear-or-figma-url> --beside "#231"`; `--issue URL` keeps working and auto-associates by ticket id.
 Keep the spec and its evidence together with groups and `--near`, never pixels.
 
 ## Content rules

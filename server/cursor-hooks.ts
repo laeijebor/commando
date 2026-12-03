@@ -1,6 +1,11 @@
+import { boardPromptLinks } from './board-prompt-links.js'
 import { createHash } from 'node:crypto'
 import { discoverCursorAssociation } from './cursor-hook-ownership.js'
 import { createdPullRequestsFor, pullRequestImpactsFor } from './pr-impact-hook.js'
+
+function extractCursorPromptLinks(value: unknown) {
+  return boardPromptLinks(value)
+}
 
 function extractCursorCreatedPullRequests(value: unknown) {
   return createdPullRequestsFor(value)
@@ -85,7 +90,11 @@ export function normalizeCursorHook(value: unknown): Record<string, unknown> | n
     if (!['completed', 'error', 'aborted'].includes(input.status as string)) return null
     result.status = input.status
   }
-  if (event === 'beforeSubmitPrompt') result.intent = text(input.prompt ?? input.intent, 240)
+  if (event === 'beforeSubmitPrompt') {
+    result.intent = text(input.prompt ?? input.intent, 240)
+    const promptLinks = input.boardPromptLinks ?? extractCursorPromptLinks(input.prompt)
+    if (Array.isArray(promptLinks) && promptLinks.length) result.boardPromptLinks = promptLinks
+  }
   if (event === 'afterAgentResponse') {
     // Prefer the final explicit recap convention; redact it before transmitting.
     const message = input.text ?? input.finalMessage
@@ -192,6 +201,8 @@ ${createdPullRequestsFor.toString()}
 ${pullRequestImpactsFor.toString()}
 function extractCursorCreatedPullRequests(value) { return createdPullRequestsFor(value) }
 function extractCursorPullRequestImpacts(value) { return pullRequestImpactsFor(value) }
+${boardPromptLinks.toString()}
+function extractCursorPromptLinks(value) { return boardPromptLinks(value) }
 ${normalizeCursorHook.toString()}
 ${discoverCursorAssociation.toString()}
 const emittedAt = process.hrtime.bigint().toString()

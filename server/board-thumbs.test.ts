@@ -233,3 +233,17 @@ describe('Board thumbnails', () => {
     expect((await request(`${hash}/320`, 'Bearer owner', 'POST')).status).toBe(405)
   })
 })
+
+it('skips work-host page captures and link previews before DNS or screenshot work', async () => {
+  const resolve = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]), capture = vi.fn(async () => png())
+  const store = new BoardStore(), thumbs = cache({ resolve, capture }), queue = new BoardPreviewQueue(), refresh = vi.fn(async () => {})
+  const worker = new BoardThumbWorker(store, thumbs, queue, { refresh })
+  for (const kind of ['link', 'page'] as const) for (const host of ['linear.app', 'figma.com', 'a.atlassian.net']) {
+    const url = `https://${host}/work`
+    const item = store.upsert(target, { key: `${kind === 'link' ? 'url' : 'page'}:${url}`, kind, title: 'Work', ref: { url }, source: 'agent' })
+    expect(await thumbs.source(item)).toBeUndefined()
+    expect(await thumbs.page(url)).toBeUndefined()
+  }
+  worker.enqueue(target); await queue.idle(); worker.stop()
+  expect(refresh).not.toHaveBeenCalled(); expect(resolve).not.toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled()
+})
