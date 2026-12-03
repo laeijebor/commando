@@ -5086,7 +5086,7 @@ function HostApp() {
                       ))}
                     </div>
                   </header>
-                  <SidePanel key={group.windowId} windowId={group.windowId} tabs={panelWebPanes}
+                  <SidePanel key={group.windowId} boardToken={token} windowId={group.windowId} tabs={panelWebPanes}
                     focusedPaneId={panelPaneId}
                     mode={tilesDetached ? 'detached' : 'docked'}
                     onPopOut={tilesBridge ? () => tilesBridge.openTiles() : undefined}

@@ -1,0 +1,6 @@
+.board-clip-popover, .board-capture-actions { position: fixed; z-index: 180; min-width: 190px; padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, #242424); box-shadow: 0 8px 30px #0006; color: var(--text); }
+.board-clip-popover button, .board-capture-actions button { display: block; width: 100%; text-align: left; padding: 7px 10px; background: transparent; color: inherit; border: 0; border-radius: 4px; cursor: pointer; }
+.board-clip-popover button:hover, .board-capture-actions button:hover { background: var(--hover, #ffffff15); }
+.board-capture-menu { position: relative; display: inline-flex; }
+
+.board-capture-menu small { color: var(--muted); }

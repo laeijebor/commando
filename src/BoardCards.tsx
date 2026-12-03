@@ -21,7 +21,7 @@ export function BoardStateChip({ item }: { item: BoardEntry }) {
 export function BoardClipText({ item, large = false }: { item: BoardEntry; large?: boolean }) {
   return <div className={`board-clip-text${large ? ' is-large' : ''}`} data-tone={item.tone ?? 'note'}>
     <blockquote>{item.caption?.trim() || item.title}</blockquote>
-    <cite>{item.tone ?? 'note'} · {item.source === 'user' ? 'you' : item.source === 'agent' ? 'agent' : 'auto'} · {new Date(item.origin?.at ?? item.addedAt).toLocaleDateString()}</cite>
+    <cite>{item.tone ?? 'note'} · {item.source === 'user' ? 'you' : item.source === 'agent' ? 'agent' : 'auto'} · {new Date(item.origin?.at ?? item.addedAt).toLocaleDateString()}{item.origin?.pageTitle && ` · from ${item.origin.pageTitle}`}</cite>
   </div>
 }
 

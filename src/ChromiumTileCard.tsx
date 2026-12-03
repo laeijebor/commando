@@ -1,3 +1,4 @@
+import { BoardClipPopover, boundedBoardClip } from './BoardClipPopover'
 import { useEffect, useRef, useState } from 'react'
 import type { WebPane, WebPanePendingSnapshot } from '../shared/protocol'
 import {
@@ -101,6 +102,8 @@ export function ChromiumTileCard({
   const nextSelectorResolveId = useRef(0)
   const nextSelectionId = useRef(0)
   const pendingSelectionId = useRef('')
+  const pendingClip = useRef<{ id: string; x: number; y: number } | null>(null)
+  const [boardClip, setBoardClip] = useState<{ text: string; x: number; y: number } | null>(null)
   const inspectRequests = useRef(new Map<string, (result: TileInspectResult) => void>())
   const selectorRequests = useRef(new Map<string, {
     receive: (anchors: readonly TileSelectorAnchor[]) => void
@@ -229,6 +232,11 @@ export function ChromiumTileCard({
     }
 
     const routeSelectionResult = (message: TileSocketMessage) => {
+      if (pendingClip.current && pendingClip.current.id === message.id) {
+        const point = pendingClip.current; pendingClip.current = null
+        setBoardClip(message.ok === true && typeof message.text === 'string' && message.text.trim() ? { text: boundedBoardClip(message.text), x: point.x, y: point.y } : null)
+        return
+      }
       if (message.id !== pendingSelectionId.current) return
       pendingSelectionId.current = ''
       if (message.ok !== true || typeof message.text !== 'string' || !message.text) return
@@ -351,7 +359,7 @@ export function ChromiumTileCard({
       connectedSocket.addEventListener('close', (event) => {
         if (socketRef.current !== connectedSocket) return
         socketRef.current = null
-        pendingSelectionId.current = ''
+        pendingSelectionId.current = ''; pendingClip.current = null; setBoardClip(null)
         cancelReviewRequests()
         disarmStallWatchdog()
         if (disposed || !visible || (!keepStreamingWhenHidden && document.hidden)) return
@@ -398,7 +406,7 @@ export function ChromiumTileCard({
       socket?.close()
       if (socketRef.current === socket) {
         socketRef.current = null
-        pendingSelectionId.current = ''
+        pendingSelectionId.current = ''; pendingClip.current = null; setBoardClip(null)
         cancelReviewRequests()
       }
     }
@@ -459,6 +467,7 @@ export function ChromiumTileCard({
       className={`chromium-tile${reviewMode ? ' is-reviewing' : ''}`}
       data-stream-state={state}
     >
+      {boardClip && <BoardClipPopover paneId={webPane.anchorPaneId} token={wsToken} {...boardClip} url={webPane.url} origin={{ pageTitle: (webPane.title || webPane.url).slice(0, 500) }} onClose={() => setBoardClip(null)} />}
       <canvas
         ref={canvasRef}
         className="chromium-tile-canvas"
@@ -487,6 +496,12 @@ export function ChromiumTileCard({
           const message = tileMouseMessage(event.nativeEvent)
           if (message) send(message)
           if (activePointer.current?.id === event.pointerId) activePointer.current = null
+          const socket = socketRef.current
+          if (socket?.readyState === WebSocket.OPEN) {
+            const id = `clip-${nextSelectionId.current++}`
+            pendingClip.current = { id, x: event.clientX, y: event.clientY }
+            socket.send(JSON.stringify({ type: 'selection', id }))
+          }
           if (event.currentTarget.hasPointerCapture(event.pointerId)) {
             event.currentTarget.releasePointerCapture(event.pointerId)
           }

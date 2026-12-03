@@ -143,19 +143,22 @@ describe('web tile relay inspect routing', () => {
 })
 
 describe('web tile relay selection routing', () => {
-  it('returns a correlated selection result', async () => {
+  it.each([
+    { purpose: 'copy', id: 's-7', clip: false },
+    { purpose: 'Board clip', id: 'clip-7', clip: true },
+  ])('returns a correlated selection result for $purpose', async ({ id, clip }) => {
     const { socket, engine } = await startRelay()
     const reply = nextMessage(socket, 'selection_result')
-    socket.send(JSON.stringify({ type: 'selection', id: 's-7' }))
+    socket.send(JSON.stringify({ type: 'selection', id }))
 
     expect(await reply).toEqual({
       type: 'selection_result',
-      id: 's-7',
+      id,
       ok: true,
       source: 'dom',
       text: 'selected text',
     })
-    expect(engine.readSelection).toHaveBeenCalledWith('w-11111111')
+    expect(engine.readSelection).toHaveBeenCalledExactlyOnceWith('w-11111111', clip)
   })
 
   it('ignores malformed selection requests', async () => {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BoardView } from '../shared/board'
 import type { SessionBrief } from '../shared/protocol'
 import { BoardTile } from './BoardTile'
-import { boardThumbPath, publishBoardChange, publishBoardRefresh, type BoardsApiClient } from './boardsApi'
+import { createBoardsApi, boardThumbPath, publishBoardChange, publishBoardRefresh, type BoardsApiClient } from './boardsApi'
 import { boardPlaced, storedBoardCamera } from './BoardGeometry'
 import { HostProvider } from './HostContext'
 
@@ -25,6 +25,7 @@ const fixture: BoardView = {
 function setup(initial = fixture) {
   let server = structuredClone(initial)
   const api: BoardsApiClient = {
+    ...createBoardsApi('', vi.fn()),
     get: vi.fn(async () => structuredClone(server)),
     place: vi.fn(async (_target, key, placement) => { server = { ...boardPlaced(server, key, placement), rev: server.rev + 1 }; return structuredClone(server) }),
     patch: vi.fn(async (_target, key, patch) => { server = { ...server, rev: server.rev + 1, items: server.items.map((item) => item.key === key ? { ...item, ...patch } : item) } }),

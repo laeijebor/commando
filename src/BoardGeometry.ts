@@ -61,3 +61,22 @@ export function boardPlaced(board: BoardView, key: string, placement: Partial<Bo
 export function boardMatches(item: BoardEntry, query: string): boolean {
   return `${item.title}\n${item.caption ?? ''}\n${item.ref.url ?? ''}\n${item.preview?.title ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
 }
+
+export function boardGroupSize(group: BoardGroup, placements: Record<string, BoardPlacement>) {
+  const members = Object.values(placements).filter((p) => p.group === group.id)
+  return { w: Math.max(244, ...members.map((p) => p.x - group.x + BOARD_CARD_SIZE.w + 12)), h: Math.max(100, ...members.map((p) => p.y - group.y + BOARD_CARD_SIZE.h + 12)) }
+}
+export function boardFreeGroup(boxes: readonly CanvasBounds[], centre: { x: number; y: number }, w = 464, h = 222): CanvasBounds {
+  const origin = { x: Math.round((centre.x - w / 2) / 10) * 10, y: Math.round((centre.y - h / 2) / 10) * 10, w, h }
+  const free = (box: CanvasBounds) => !boxes.some((b) => box.x < b.x + b.w + 20 && box.x + box.w + 20 > b.x && box.y < b.y + b.h + 20 && box.y + box.h + 20 > b.y)
+  if (free(origin)) return origin
+  for (let radius = 1; ; radius++) for (let y = -radius; y <= radius; y++) for (let x = -radius; x <= radius; x++) {
+    if (Math.abs(x) !== radius && Math.abs(y) !== radius) continue
+    const box = { ...origin, x: origin.x + x * (w + 30), y: origin.y + y * (h + 30) }
+    if (free(box)) return box
+  }
+}
+export function boardMarqueeKeys(placements: Record<string, BoardPlacement>, a: { x: number; y: number }, b: { x: number; y: number }): string[] {
+  const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x), top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y)
+  return Object.entries(placements).filter(([, p]) => p.x < right && p.x + BOARD_CARD_SIZE.w > left && p.y < bottom && p.y + BOARD_CARD_SIZE.h > top).map(([key]) => key)
+}

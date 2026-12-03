@@ -57,3 +57,13 @@ it('restricts Closed tiles to closed or snapshot tile kinds', () => {
     }
   }
 })
+
+it('finds nearby free group space, fits all members and intersects marquee selections', async () => {
+  const { boardFreeGroup, boardGroupSize, boardMarqueeKeys } = await import('./BoardGeometry')
+  const group = { id: 'g', title: 'G', by: 'user' as const, x: 100, y: 100, w: 464, h: 222 }
+  const free = boardFreeGroup([group], { x: 332, y: 211 })
+  expect(free.x + free.w + 20 <= group.x || free.x >= group.x + group.w + 20 || free.y + free.h + 20 <= group.y || free.y >= group.y + group.h + 20).toBe(true)
+  const placements = { a: { x: 112, y: 140, group: 'g', fixed: true }, b: { x: 332, y: 310, group: 'g' }, c: { x: 2000, y: 1000 } }
+  expect(boardGroupSize(group, placements)).toEqual({ w: 452, h: 380 })
+  expect(boardMarqueeKeys(placements, { x: 400, y: 400 }, { x: 100, y: 100 })).toEqual(['a', 'b'])
+})

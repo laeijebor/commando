@@ -1,7 +1,8 @@
+import { BOARD_DROP_FILE_LIMIT, prepareBoardDrop, storeBoardUpload } from './board-drops.js'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { BOARD_GROUP_TONES, BoardError, BoardStore, boardInput, isBoardFileItem } from './boards.js'
+import { BOARD_GROUP_TONES, BoardError, BoardStore, boardInput, inferBoardFileKind, isBoardFileItem } from './boards.js'
 import { BOARD_ID, BOARD_ITEM_KEY, BOARD_ITEM_KINDS, type BoardGroup, type BoardItem, type BoardPlacement } from '../shared/board.js'
 import { BOARD_THUMB_HASH, type BoardThumbCache } from './board-thumbs.js'
 import { isCommandoTargetId } from '../shared/pane-target.js'
@@ -31,15 +32,15 @@ function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   response.end(body)
 }
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(request: IncomingMessage, limit = MAX_BODY): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new BoardError(415, 'Content-Type must be application/json')
-  if (Number(request.headers['content-length']) > MAX_BODY) throw new BoardError(413, 'Request body is too large')
+  if (Number(request.headers['content-length']) > limit) throw new BoardError(413, 'Request body is too large')
   const chunks: Buffer[] = []
   let length = 0
   for await (const chunk of request) {
     const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     length += b.length
-    if (length > MAX_BODY) throw new BoardError(413, 'Request body is too large')
+    if (length > limit) throw new BoardError(413, 'Request body is too large')
     chunks.push(b)
   }
   try {
@@ -116,6 +117,43 @@ export class BoardsApi {
       const source = owner ? 'user' : 'agent', store = this.deps.store, method = request.method
       if (parts.length === 0 && method === 'GET') { json(response, 200, store.view(targetId)); return true }
       const section = parts[0], key = parts[1]
+      if (section === 'keep' && parts.length === 1 && method === 'POST') {
+        if (!owner) throw new BoardError(403, 'Only the owner can keep tiles')
+        const b = await body(request); fields(b, ['webPaneId', 'tab', 'title', 'text'])
+        if (b.tab !== undefined) {
+          if (b.webPaneId !== undefined || !pane) throw new BoardError(400, 'Choose one owning tile or panel tab')
+          json(response, 200, store.keepPanelTab(targetId, text(b, 'tab', 200, true)!, text(b, 'title', 500, true)!, text(b, 'text', 4096) ?? '')); return true
+        }
+        json(response, 200, store.keepWebPane(targetId, text(b, 'webPaneId', 128, true)!, pane?.id)); return true
+      }
+      if (section === 'upload' && parts.length === 1 && method === 'POST') {
+        if (!owner) throw new BoardError(403, 'Only the owner can upload Board files')
+        if (Number(request.headers['content-length']) > BOARD_DROP_FILE_LIMIT) throw new BoardError(413, 'File exceeds snapshot per-file size cap')
+        const group = url.searchParams.get('group') ?? undefined
+        if (group && !store.get(targetId).groups.some((g) => g.id === group)) throw new BoardError(404, 'Group does not exist')
+        const chunks: Buffer[] = []; let length = 0
+        for await (const chunk of request) {
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); length += bytes.length
+          if (length > BOARD_DROP_FILE_LIMIT) throw new BoardError(413, 'File exceeds snapshot per-file size cap')
+          chunks.push(bytes)
+        }
+        const path = storeBoardUpload(store.storageRoot(), url.searchParams.get('name') ?? '', Buffer.concat(chunks))
+        const item = boardInput({ path, kind: inferBoardFileKind(path) }, 'user', this.deps.artifacts)
+        json(response, 201, store.upsert(targetId, item, group)); return true
+      }
+      if (section === 'bulk' && parts.length === 1 && method === 'POST') {
+        const b = await body(request, 5 * 1024 * 1024); fields(b, ['keys', 'group', 'newGroup', 'caption', 'pinned', 'remove'])
+        if (!Array.isArray(b.keys) || !b.keys.every((k) => typeof k === 'string' && BOARD_ITEM_KEY.test(k))) throw new BoardError(400, 'Invalid item keys')
+        let newGroup: Pick<BoardGroup, 'id' | 'title' | 'x' | 'y' | 'w' | 'h'> | undefined
+        if (b.newGroup !== undefined) {
+          if (!record(b.newGroup)) throw new BoardError(400, 'Invalid new group')
+          const g = b.newGroup; fields(g, ['id', 'title', 'x', 'y', 'w', 'h'])
+          newGroup = { id: groupId(g, 'id')!, title: text(g, 'title', 500, true)!, x: number(g, 'x')!, y: number(g, 'y')!, w: number(g, 'w')!, h: number(g, 'h')! }
+        }
+        const caption = b.caption === '' ? '' : text(b, 'caption', 16000)
+        store.bulk(targetId, b.keys as string[], { group: groupId(b), newGroup, caption, pinned: bool(b, 'pinned'), remove: bool(b, 'remove') }, source)
+        json(response, 200, store.view(targetId)); return true
+      }
       if (section === 'folders' && parts.length === 1 && method === 'POST') {
         explicitCapture = true
         const b = await body(request); fields(b, ['dir', 'group'])
@@ -131,12 +169,22 @@ export class BoardsApi {
         if (!key && method === 'POST') {
           const b = await body(request)
           explicitCapture = b.path !== undefined
-          fields(b, ['kind', 'url', 'path', 'text', 'title', 'caption', 'tone', 'group', 'near', 'pinned', 'beside'])
+          fields(b, ['kind', 'url', 'path', 'text', 'title', 'caption', 'tone', 'group', 'near', 'pinned', 'beside', 'origin', 'ref'])
           const kind = text(b, 'kind', 20)
           if (kind !== undefined && !BOARD_ITEM_KINDS.includes(kind as BoardItem['kind'])) throw new BoardError(400, 'Invalid kind')
           const tone = text(b, 'tone', 20)
           if (tone !== undefined && !['decision', 'gotcha', 'note'].includes(tone)) throw new BoardError(400, 'Invalid tone')
-          const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
+          const item = boardInput({ kind: kind as BoardItem['kind'] | undefined, url: text(b, 'url', 8192), path: owner && b.path !== undefined ? prepareBoardDrop(text(b, 'path', 4096, true)!, store.storageRoot()) : text(b, 'path', 4096), text: text(b, 'text', 16000), title: text(b, 'title'), caption: text(b, 'caption', 16000), tone: tone as BoardItem['tone'], pinned: bool(b, 'pinned') }, source, this.deps.artifacts, pane && this.deps.agentSession(pane.id))
+          if (b.origin !== undefined) {
+            if (!record(b.origin)) throw new BoardError(400, 'Invalid origin')
+            fields(b.origin, ['messageId', 'conversation', 'pageTitle'])
+            item.origin = { ...item.origin!, messageId: text(b.origin, 'messageId'), conversation: text(b.origin, 'conversation'), pageTitle: text(b.origin, 'pageTitle') }
+          }
+          if (b.ref !== undefined) {
+            if (item.kind !== 'clip' || !record(b.ref)) throw new BoardError(400, 'Only clips accept a source URL')
+            fields(b.ref, ['url'])
+            item.ref.url = text(b.ref, 'url', 8192, true)
+          }
           if (item.kind === 'pr' && b.title === undefined) item.title = store.get(targetId).items.find((i) => i.key === item.key)?.title ?? item.title
           const group = groupId(b), near = groupId(b, 'near'), beside = text(b, 'beside', 8192)
           if (beside && (group || near)) throw new BoardError(400, 'beside cannot be combined with group or near')
@@ -171,7 +219,7 @@ export class BoardsApi {
             : undefined
           if (!path) throw new BoardError(404, 'Board item has no revealable path')
           const info = await stat(path).catch(() => undefined)
-          if (!info || (file ? !info.isFile() : !info.isDirectory())) throw new BoardError(404, 'Board item path does not exist')
+          if (!info || (file ? !info.isFile() && !info.isDirectory() : !info.isDirectory())) throw new BoardError(404, 'Board item path does not exist')
           if (!this.deps.revealInFinder) throw new BoardError(501, 'Revealing files in Finder is unavailable on this host')
           await this.deps.revealInFinder(path)
           response.writeHead(204, { 'Cache-Control': 'no-store' }); response.end(); return true
@@ -217,12 +265,17 @@ export class BoardsApi {
           const id = key ?? groupId(b, 'id') ?? randomUUID()
           json(response, method === 'POST' ? 201 : 200, store.group(targetId, id, patch, source, method === 'POST')); return true
         }
-        if (key && method === 'DELETE') { store.removeGroup(targetId, key); json(response, 200, { ok: true }); return true }
+        if (key && method === 'DELETE') { const mode = url.searchParams.get('items') ?? 'keep'; if (!['keep', 'remove'].includes(mode)) throw new BoardError(400, 'items must be keep or remove'); store.removeGroup(targetId, key, mode as 'keep' | 'remove'); json(response, 200, { ok: true }); return true }
       }
       if (section === 'links' && parts.length <= 2) {
         if (!key && method === 'POST') {
           const b = await body(request); fields(b, ['from', 'to', 'label'])
-          json(response, 201, store.link(targetId, text(b, 'from', 8192, true)!, text(b, 'to', 8192, true)!, text(b, 'label'))); return true
+          json(response, 201, store.link(targetId, text(b, 'from', 8192, true)!, text(b, 'to', 8192, true)!, text(b, 'label'), source)); return true
+        }
+        if (key && method === 'PATCH') {
+          const b = await body(request); fields(b, ['label'])
+          const label = b.label === '' ? '' : text(b, 'label', 500, true)!
+          json(response, 200, store.patchLink(targetId, key, label, source)); return true
         }
         if (key && method === 'DELETE') { store.removeLink(targetId, key); json(response, 200, { ok: true }); return true }
       }

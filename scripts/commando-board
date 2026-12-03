@@ -7,6 +7,7 @@ const usage = `usage: commando-board list [--json]
        commando-board add <path|url> [--title T] [--caption C] [--group G] [--near G] [--beside KEY|"#231"] [--pin]
        commando-board clip "text" [--tone decision|gotcha|note] [--group G]
        commando-board group <id> --title T [--tone green] [--near G]
+       commando-board group <id> --delete [--keep-items]
        commando-board link <from> <to> [--label L]
        commando-board place <key> (--group G | --beside KEY|"#231")
        commando-board remove <key>`
@@ -18,7 +19,7 @@ const config = {
   list: { count: 0, flags: ['json'] },
   add: { count: 1, flags: ['title', 'caption', 'group', 'near', 'pin', 'beside'] },
   clip: { count: 1, flags: ['tone', 'group'] },
-  group: { count: 1, flags: ['title', 'tone', 'near'] },
+  group: { count: 1, flags: ['title', 'tone', 'near', 'delete', 'keep-items'] },
   link: { count: 2, flags: ['label'] },
   place: { count: 1, flags: ['group', 'beside'] },
   remove: { count: 1, flags: [] },
@@ -30,7 +31,7 @@ while (args.length) {
   if (arg.startsWith('--')) {
     const flag = arg.slice(2)
     if (!config.flags.includes(flag) || Object.hasOwn(flags, flag)) fail(`unexpected flag ${arg}`)
-    if (flag === 'json' || flag === 'pin') flags[flag] = true
+    if (flag === 'json' || flag === 'pin' || flag === 'delete' || flag === 'keep-items') flags[flag] = true
     else {
       const value = args.shift()
       if (value === undefined || value.startsWith('--') || !value.trim()) fail(`${arg} needs a value`)
@@ -41,7 +42,9 @@ while (args.length) {
 if (positional.length !== config.count) fail(usage)
 if (flags.beside && (flags.group || flags.near)) fail('--beside cannot be combined with --group or --near')
 if (flags.near && command === 'add' && !flags.group) fail('--near requires --group')
-if (command === 'group' && !flags.title) fail('--title is required')
+if (command === 'group' && !flags.title && !flags.delete) fail('--title is required')
+if (flags['keep-items'] && !flags.delete) fail('--keep-items requires --delete')
+if (flags.delete && (flags.title || flags.tone || flags.near)) fail('--delete cannot be combined with editing flags')
 if (command === 'place' && !flags.group && !flags.beside) fail('--group or --beside is required')
 if (command === 'clip' && flags.tone && !['decision', 'gotcha', 'note'].includes(flags.tone)) fail('invalid clip tone')
 if (command === 'group' && flags.tone && !['accent', 'blue', 'green', 'amber', 'pink', 'teal'].includes(flags.tone)) fail('invalid group tone')
@@ -63,7 +66,7 @@ switch (command) {
     path = '/items'; break
   }
   case 'clip': payload = { text: positional[0], tone: flags.tone, group: flags.group }; path = '/items'; break
-  case 'group': payload = { id: positional[0], title: flags.title, tone: flags.tone, near: flags.near }; path = '/groups'; break
+  case 'group': if (flags.delete) { method = 'DELETE'; path = `/groups/${encodeURIComponent(positional[0])}?items=${flags['keep-items'] ? 'keep' : 'remove'}`; break } payload = { id: positional[0], title: flags.title, tone: flags.tone, near: flags.near }; path = '/groups'; break
   case 'link': payload = { from: positional[0], to: positional[1], label: flags.label }; path = '/links'; break
   case 'place': payload = { key: positional[0], group: flags.group, beside: flags.beside }; path = '/place'; break
   case 'remove': method = 'DELETE'; path = `/items/${encodeURIComponent(positional[0])}`; break

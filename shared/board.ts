@@ -11,7 +11,7 @@ export type BoardItem = {
   title: string
   source: BoardItemSource
   ref: { service?: WorkLink['service']; headRefName?: string; bodyExcerpt?: string; autoPlace?: false; engine?: WebPaneEngine; url?: string; path?: string; artifactId?: string; manifest?: string; file?: string; webPaneId?: string; snapshotId?: string; snapshotAt?: number; pr?: { repo: string; number: number } }
-  origin?: { at: number; agentSession?: AgentSessionRef; prompt?: string }
+  origin?: { at: number; agentSession?: AgentSessionRef; prompt?: string; messageId?: string; conversation?: string; pageTitle?: string }
   caption?: string
   tone?: 'decision' | 'gotcha' | 'note'
   pinned?: boolean
@@ -24,7 +24,7 @@ export type BoardItem = {
 }
 export type BoardGroup = { id: string; title: string; tone?: 'accent' | 'blue' | 'green' | 'amber' | 'pink' | 'teal'; x: number; y: number; w: number; h: number; by: BoardItemSource }
 export type BoardPlacement = { group?: string; x: number; y: number; fixed?: boolean; source?: BoardItemSource; caption?: string }
-export type BoardLink = { id: string; from: string; to: string; label?: string }
+export type BoardLink = { id: string; from: string; to: string; label?: string; by?: BoardItemSource; fixed?: boolean }
 export type Board = { targetId: string; rev: number; items: BoardItem[]; groups: BoardGroup[]; placements: Record<string, BoardPlacement>; links: BoardLink[] }
 export type BoardView = Omit<Board, 'items'> & { items: (BoardItem & { state: BoardItemState })[] }
 
