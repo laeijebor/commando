@@ -323,6 +323,17 @@ describe('popped-out tiles', () => {
     expect(screen.getByTitle(tabs[0].id).closest('[role="tabpanel"]')).not.toHaveAttribute('hidden')
   })
 
+  it('is never the narrow bottom drawer, so a small or zoomed tiles window still shows the panel', () => {
+    const css = readFileSync('src/styles.css', 'utf8')
+    const rule = css.match(/\.window-panel-layout\.is-standalone \.side-panel\s*\{([^}]+)\}/)![1]
+    // Beats the narrow layout's `.window-panel-layout .side-panel` drawer on specificity.
+    expect(rule).toMatch(/position:\s*relative/)
+    expect(rule).toMatch(/transform:\s*none/)
+    expect(rule).toMatch(/visibility:\s*visible/)
+    expect(rule).toMatch(/pointer-events:\s*auto/)
+    expect(rule).toMatch(/height:\s*auto/)
+  })
+
   it('leaves the workspace only its panes while the tiles are popped out, settling reveals at once', () => {
     const onVisible = vi.fn()
     const view = render(element('detached', { tabId: tabs[0].id, onVisible }))

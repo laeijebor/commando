@@ -5087,7 +5087,18 @@ body.is-resizing-hud-pinned-note {
 .window-panel-layout.is-panel-maximized .side-panel { flex: 1 1 auto; }
 /* The popped-out tiles window: the panel is the whole window. */
 .window-panel-layout.is-standalone { min-height: 0; }
-.window-panel-layout.is-standalone .side-panel { flex: 1 1 auto; }
+.window-panel-layout.is-standalone .side-panel {
+  /* Never the narrow layout's bottom drawer: a small or zoomed tiles window is still all panel. */
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  height: auto;
+  border-top: 0;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition: none;
+}
 
 .tiles-window {
   display: flex;
