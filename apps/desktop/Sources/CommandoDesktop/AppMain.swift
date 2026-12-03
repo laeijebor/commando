@@ -12,13 +12,24 @@ final class DesktopWindow: NSWindow {
     var zoomShortcutWasPressed: ((String) -> Void)?
     var commandCopyWasPressed: (() -> Void)?
     var paneShortcutWasPressed: ((String) -> Void)?
+    /// A window without panes (the tiles window) treats ⌘W as Close Window.
+    var commandWClosesWindow = false
 
     @objc func newPane(_ sender: Any?) { paneShortcutWasPressed?("t") }
-    @objc func closePane(_ sender: Any?) { paneShortcutWasPressed?("w") }
+    @objc func closePane(_ sender: Any?) {
+        if let paneShortcutWasPressed {
+            paneShortcutWasPressed("w")
+        } else if commandWClosesWindow {
+            performClose(sender)
+        }
+    }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(newPane(_:)) || menuItem.action == #selector(closePane(_:)) {
+        if menuItem.action == #selector(newPane(_:)) {
             return paneShortcutWasPressed != nil && attachedSheet == nil
+        }
+        if menuItem.action == #selector(closePane(_:)) {
+            return (paneShortcutWasPressed != nil || commandWClosesWindow) && attachedSheet == nil
         }
         return super.validateMenuItem(menuItem)
     }
@@ -373,6 +384,7 @@ final class DesktopWindowSession: DesktopWindowControlling {
                 webHost?.sendPaneShortcut(key)
             }
         }
+        window.commandWClosesWindow = role == .tiles
         if let restoredFrame {
             window.setFrame(restoredFrame, display: false)
         } else {
@@ -661,13 +673,18 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     /// The tiles window is a singleton: opening it again only brings it forward.
     func openTilesWindow() {
+        openTilesWindow(takingFocus: true)
+    }
+
+    /// Restoring at launch leaves focus with the workspace, so typing goes to the chat.
+    private func openTilesWindow(takingFocus: Bool) {
         if let existing = registry.tiles {
             existing.show()
             return
         }
         let restored = restorationStore.loadTilesWindow(visibleFrames: visibleFramesProvider())
         let controller = tilesSessionFactory(restored?.frame)
-        prepare(controller)
+        prepare(controller, takingFocus: takingFocus)
         persistTilesWindow()
     }
 
@@ -679,13 +696,17 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         registry.tiles?.close()
     }
 
-    private func prepare(_ controller: any DesktopWindowControlling) {
+    private func prepare(_ controller: any DesktopWindowControlling, takingFocus: Bool = true) {
         controller.setWindowCommandHandler(self)
         controller.applyZoomPercent(zoomPercent)
         controller.window.delegate = self
         registry.register(controller)
         publishDetachedWebPaneIds()
-        controller.show()
+        if takingFocus {
+            controller.show()
+        } else {
+            controller.reveal()
+        }
     }
 
     func restoreWindows() {
@@ -702,7 +723,7 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         else {
             return
         }
-        openTilesWindow()
+        openTilesWindow(takingFocus: false)
         if tiles.fullScreen {
             registry.tiles?.enterFullScreen()
         }
