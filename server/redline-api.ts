@@ -12,8 +12,11 @@ import { RedlineArtifactError, type RedlineArtifactRegistry } from './redline-ar
 import { canvasContentHash, writeCanvas } from './canvas-write.js'
 import type { CanvasSnapshotsStore } from './canvas-snapshots.js'
 import { WebPaneError } from './web-panes.js'
+import type { FolderBackups } from './durable-decks.js'
 
 const require_ = createRequire(import.meta.url)
+/** An artifact id the registry no longer knows at all. */
+const UNKNOWN_ARTIFACT = 'Commando no longer has this folder: it was deleted, moved, or not opened for over a week. Ask the agent to open it again.'
 const staticDir = join(dirname(fileURLToPath(import.meta.url)), 'static')
 
 const MAX_REQUEST_BYTES = 16 * 1024
@@ -114,6 +117,10 @@ type RedlineApiDependencies = {
   baseUrl: string
   snapshots?: CanvasSnapshotsStore
   screenshot?: (url: string, width: number, height: number) => Promise<Buffer>
+  /** Backs up folders registered with `keep` that are in a temporary folder. */
+  backups?: Pick<FolderBackups, 'keep'>
+  /** A folder was registered: tabs already showing it (a rebuilt folder, say) reload. */
+  onRegistered?: (artifactId: string) => void
 }
 
 /**
@@ -193,7 +200,13 @@ export class RedlineApi {
     if (artifact || snapshot) {
       const file = artifact ? this.dependencies.artifacts.resolve(artifact[1], artifact[2])
         : this.dependencies.snapshots?.resolve(snapshot![1], snapshot![2], snapshot![3])
-      if (!file) throw new HttpError(404, 'Not found')
+      if (!file) {
+        // 410 says the whole folder is gone, with why; 404 is one missing file in a folder that is still there.
+        const reason = artifact ? this.dependencies.artifacts.unavailableReason(artifact[1]) : null
+        if (reason) throw new HttpError(410, reason)
+        if (artifact && !this.dependencies.artifacts.directory(artifact[1])) throw new HttpError(404, UNKNOWN_ARTIFACT)
+        throw new HttpError(404, 'Not found')
+      }
       // Artifacts change during a review loop — never cache them.
       const frameId = url.searchParams.get('canvas-frame')
       if (frameId !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(frameId)) throw new HttpError(400, 'Invalid canvas frame id')
@@ -322,11 +335,16 @@ export class RedlineApi {
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
       const body = await this.readJson(request)
       if (typeof body.dir !== 'string') throw new HttpError(400, 'dir must be a string')
+      if (body.keep !== undefined && typeof body.keep !== 'boolean') throw new HttpError(400, 'keep must be a boolean')
       const { id } = this.dependencies.artifacts.register(body.dir)
+      // With `keep`, a folder in /tmp gets a backup that its tabs show once a restart has emptied /tmp.
+      const kept = body.keep && this.dependencies.backups ? await this.dependencies.backups.keep(id) : {}
+      this.dependencies.onRegistered?.(id)
       this.writeJson(response, 201, {
         ok: true,
         id,
         url: `${this.dependencies.baseUrl}/redline/artifacts/${id}/`,
+        ...kept,
       })
       return
     }

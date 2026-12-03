@@ -105,9 +105,15 @@ if [ "$command" != open ]; then
   cat "$body_file"; echo
   exit 0
 fi
-body=$(node -e 'console.log(JSON.stringify({dir:process.argv[1]}))' "$dir")
+# keep: a folder in /tmp gets a backup, which its tabs show once a restart has emptied /tmp.
+body=$(node -e 'console.log(JSON.stringify({dir:process.argv[1],keep:true}))' "$dir")
 request -X POST -H 'Content-Type: application/json' --data "$body" "$base/api/redline/artifacts"
 artifact_id=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).id)' "$body_file")
+node -e '
+  const result = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+  if (result.warning) console.error("commando-canvas: " + result.warning);
+  if (result.backup) console.error("commando-canvas: " + process.argv[2] + " is in a temporary folder that macOS empties when the Mac restarts. Commando keeps a backup so this tab survives that, but build decks in ~/.commando/decks instead.");
+' "$body_file" "$dir"
 artifact_url=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).url)' "$body_file")
 request --get --data-urlencode "manifest=$manifest" "$base/api/redline/artifacts/$artifact_id/canvas"
 node -e '
