@@ -40,6 +40,16 @@ describe('canvas watch', () => {
     directory.mockReturnValue('/tmp/registered'); watcher.sync([pane('missing')])
     directory.mockReturnValue(null); watcher.sync([pane('missing')]); expect(close).toHaveBeenCalledOnce()
   })
+  it('moves its watcher when the folder it serves moves, to its backup and back', () => {
+    const directory = vi.fn().mockReturnValue('/private/tmp/q4'), close = vi.fn()
+    const factory = vi.fn().mockReturnValue({ close, on: vi.fn() })
+    const watcher = new CanvasWatch({ directory }, vi.fn(), factory as typeof watch)
+    watcher.sync([pane('q4')]); watcher.sync([pane('q4')])
+    expect(factory).toHaveBeenCalledTimes(1)
+    directory.mockReturnValue('/home/.commando/deck-backups/q4'); watcher.sync([pane('q4')])
+    expect(close).toHaveBeenCalledOnce()
+    expect(factory).toHaveBeenLastCalledWith('/home/.commando/deck-backups/q4', { recursive: true }, expect.any(Function))
+  })
   it('rebinds to a folder replaced in place and tells open tabs everything changed', () => {
     const closes: ReturnType<typeof vi.fn>[] = []
     const factory = vi.fn(() => { const close = vi.fn(); closes.push(close); return { close, on: vi.fn() } as unknown as FSWatcher })

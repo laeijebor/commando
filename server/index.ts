@@ -2838,7 +2838,8 @@ async function main(): Promise<void> {
   const deckBackups = new FolderBackups(redlineArtifacts)
   void deckBackups.prune().catch((error: unknown) => console.warn('[commando] deck backup prune failed', error))
   const canvasWatch = new CanvasWatch(redlineArtifacts, (change) => {
-    deckBackups.changed(change.artifactId)
+    // `['*']` is the daemon's own reload signal (a registration, a replaced copy), not an edit.
+    if (change.changed.some((path) => path !== '*')) deckBackups.changed(change.artifactId)
     broadcast({ type: 'canvas_changed', ...change })
     boardThumbWorker.changed(change.artifactId)
     captureOpenBoardTabs()

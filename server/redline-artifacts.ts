@@ -110,6 +110,15 @@ export class RedlineArtifactRegistry {
     try {
       real = realpathSync(dir)
     } catch {
+      // A folder /tmp lost that still has a backup (a board reopening it, say) keeps its registration.
+      for (const [id, entry] of this.entries) {
+        if (entry.dir !== dir || !entry.backup || !isDirectory(entry.backup)) continue
+        const nextEntries = new Map(this.entries)
+        nextEntries.set(id, { ...entry, registeredAt: this.now() })
+        if (retain) this.retained.add(id)
+        this.commit(nextEntries)
+        return { id }
+      }
       throw new RedlineArtifactError(404, 'dir does not exist')
     }
     if (!statSync(real).isDirectory()) {
@@ -186,9 +195,13 @@ export class RedlineArtifactRegistry {
     this.commit(nextEntries)
   }
 
-  /** Every backup a registration may still serve. */
-  backups(): ReadonlySet<string> {
-    return new Set([...this.entries.values()].flatMap((entry) => entry.backup ? [entry.backup] : []))
+  backupDirectory(id: string): string | null {
+    return this.live(id)?.backup ?? null
+  }
+
+  /** Every folder a registration serves or may serve: its own, and its backup. */
+  servedFolders(): ReadonlySet<string> {
+    return new Set([...this.entries.values()].flatMap((entry) => entry.backup ? [entry.dir, entry.backup] : [entry.dir]))
   }
 
   private live(id: string): Entry | undefined {

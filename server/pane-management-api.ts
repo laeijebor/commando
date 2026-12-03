@@ -322,7 +322,7 @@ export class PaneManagementApi {
   /** Copies a deck into a private per-deck folder under the snapshot root, replacing an earlier copy. */
   private async snapshotDeck(folder: string, root: string): Promise<string | undefined> {
     const key = createHash('sha256').update(`deck:${folder}`).digest('hex').slice(0, 16)
-    return replaceWithCopy(folder, root, key, this.dependencies.deckSnapshotLimits ?? DECK_SNAPSHOT_LIMITS)
+    return (await replaceWithCopy(folder, root, key, this.dependencies.deckSnapshotLimits ?? DECK_SNAPSHOT_LIMITS))?.dir
   }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {

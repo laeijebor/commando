@@ -456,19 +456,21 @@ describe('folders that vanish', () => {
     const registry = new RedlineArtifactRegistry({ statePath })
     const { id } = registry.register(dir)
     registry.setBackup(id, backup)
-    expect(registry.backups()).toEqual(new Set([backup]))
+    expect(registry.servedFolders()).toEqual(new Set([dir, backup]))
     rmSync(dir, { recursive: true, force: true })
 
     const restarted = new RedlineArtifactRegistry({ statePath })
     expect(restarted.resolve(id, 'index.html')).toBe(join(backup, 'index.html'))
     expect(restarted.registeredDirectory(id)).toBe(dir)
     expect(restarted.unavailableReason(id)).toBeNull()
+    // Registering the vanished folder again (a board reopening it) keeps the registration and its backup.
+    expect(restarted.register(dir)).toEqual({ id })
 
     mkdirSync(dir)
     writeFileSync(join(dir, 'index.html'), '<h1>rebuilt</h1>')
     expect(restarted.register(dir)).toEqual({ id })
     expect(restarted.resolve(id, 'index.html')).toBe(join(dir, 'index.html'))
-    expect(restarted.backups()).toEqual(new Set([backup]))
+    expect(restarted.backupDirectory(id)).toBe(backup)
 
     // Both gone: nothing to serve, and the reason names the folder.
     rmSync(dir, { recursive: true, force: true })
