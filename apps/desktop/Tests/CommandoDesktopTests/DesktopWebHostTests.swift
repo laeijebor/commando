@@ -63,6 +63,12 @@ private final class DesktopWindowCommandHandlerSpy: DesktopWindowCommandHandling
 }
 
 @MainActor
+private final class CancelOperationRecorderView: NSView {
+    private(set) var cancelOperations = 0
+    override func cancelOperation(_ sender: Any?) { cancelOperations += 1 }
+}
+
+@MainActor
 final class DesktopWebHostTests: XCTestCase {
     func testWebPaneRoleAddsOnlyTheFocusedRouteQuery() throws {
         let baseURL = try XCTUnwrap(URL(string: "http://127.0.0.1:5173/?existing=1"))
@@ -180,6 +186,22 @@ final class DesktopWebHostTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(layoutEvents, 1)
         host.cleanUp()
+    }
+
+    func testAnEscapeThePageIgnoresStopsAtTheWebViewInsteadOfLeavingFullscreen() {
+        // WebKit runs an unhandled Escape's cancelOperation: up the responder chain from
+        // the web view; in fullscreen the next responder that answers leaves fullscreen.
+        let container = CancelOperationRecorderView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let host = DesktopWebHost()
+        defer { host.cleanUp() }
+        XCTAssertTrue(host.webView is DesktopWebView)
+        host.webView.removeFromSuperview()
+        container.addSubview(host.webView)
+
+        XCTAssertTrue(host.webView.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil))
+        host.webView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+
+        XCTAssertEqual(container.cancelOperations, 0)
     }
 
     func testApplyingAZoomPercentScalesWebContentAndIgnoresUnusableValues() {
