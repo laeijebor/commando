@@ -56,7 +56,7 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const [choice, setChoice] = useState(''), [grid, setGrid] = useState(false), [notes, setNotes] = useState(false), [commentMode, setCommentMode] = useState(false)
   const [menu, setMenu] = useState<'theme' | 'export' | null>(null), [themes, setThemes] = useState<string[] | null>(null), [brand, setBrand] = useState('')
   const [saved, setSaved] = useState<{ path: string; name: string } | null>(null)
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [presenting, setPresenting] = useState(false)
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [themesError, setThemesError] = useState(''), [presenting, setPresenting] = useState(false)
   const [spotlight, setSpotlight] = useState<CanvasSpotlightRequest | null>(null), [selected, setSelected] = useState<CanvasLabelRef | null>(null)
   const pane = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), screen = useRef<HTMLDivElement>(null)
   const hitSequence = useRef(0), readOnly = savedCopy || !!snapshot
@@ -83,7 +83,7 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
   useEffect(() => {
     const abort = new AbortController()
     void canvasRequest(`${apiUrl}/deck-themes?${new URLSearchParams({ deck: manifestPath })}`, token, { signal: abort.signal }, 'Could not load themes')
-      .then((response) => response.json()).then((data: { themes: string[] }) => { if (!abort.signal.aborted) setThemes(data.themes) }).catch((reason: Error) => { if (!abort.signal.aborted) setError(reason.message) })
+      .then((response) => response.json()).then((data: { themes: string[] }) => { if (!abort.signal.aborted) { setThemes(data.themes); setThemesError('') } }).catch((reason: Error) => { if (!abort.signal.aborted) setThemesError(reason.message) })
     return () => abort.abort()
   }, [apiUrl, manifestPath, token, result.deck?.theme, revisions])
   const go = (next: number) => { ++hitSequence.current; comments.close(); setChoice(frames[Math.max(0, Math.min(frames.length - 1, next))]?.id ?? ''); setSelected(null); setSpotlight(null) }
@@ -195,6 +195,8 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
       {error && <span role="alert">{error}</span>}
     </div>}
     {error && !menu && <div className="canvas-errors" role="alert">{error}</div>}
+    {/* A gone folder fails the deck and its themes with the same reason; show it once. */}
+    {themesError && !menu && !result.errors.includes(themesError) && <div className="canvas-errors" role="alert">{themesError}</div>}
     {saved && !menu && <div className="slides-saved" role="status"><span>Saved to Downloads · <b>{saved.name}</b></span>
       <button type="button" onClick={() => void canvasRequest(`${apiUrl}/deck-reveal`, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: saved.path }) }, 'Could not show the file').catch((reason: Error) => setError(reason.message))}>Show in Finder</button>
       <button type="button" aria-label="Dismiss" onClick={() => setSaved(null)}>×</button></div>}
