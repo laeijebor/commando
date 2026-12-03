@@ -2,6 +2,8 @@ import { useHost } from './HostContext'
 import type { CommanderState } from '../shared/commander'
 import { isSessionGlyph, sessionIdentityForName } from '../shared/session-identity'
 import { SessionAvatar } from './SessionAvatar'
+import { CURSOR_CLOUD_LABEL } from './chatIdentity'
+import { ChatLocationIcon } from './ChatLocationIcon'
 import { Bot, Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, FolderGit2, FolderPlus, FolderX, ListTree, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Smartphone, SmartphoneCharging, Trash2, X } from 'lucide-react'
 import { type DragEvent, type KeyboardEvent, type Ref, memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionAsk, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
@@ -16,6 +18,7 @@ import { NATIVE_TERMINAL_SHORTCUT_EVENT } from './nativeTerminalBridge'
 import { SessionCreateDialog } from './SessionCreateDialog'
 import { TmuxCreateControls, type SessionCreateRequest, type TmuxCreateControlsProps } from './TmuxCreateControls'
 import './session-tree.css'
+import './chat-identity.css'
 import { OpenedByMarker } from './OpenedByMarker'
 import { AgentChatRequestBadge } from './AgentChatRequestBadge'
 import type { AgentChatRequest } from '../shared/agent-chats'
@@ -68,6 +71,10 @@ type Props = {
   /** When each pane's agent last did real work, by daemon clock. */
   activity?: Record<string, number>
   agentChatRequests?: Record<string, AgentChatRequest>
+  /** Panes whose chat runs in Cursor Cloud. */
+  cloudPaneIds?: ReadonlySet<string>
+  /** Set while another Mac is being viewed, so each of its sessions is marked remote. */
+  remoteHostName?: string
   /** Leased simulators keyed by pane id. */
   simulators?: Record<string, SimulatorClaim>
   /** Device locks each pane holds or waits for, keyed by pane id. */
@@ -769,6 +776,9 @@ export const SessionTree = memo(function SessionTree(props: Props) {
             .sort((left, right) => (displayedPaneOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (displayedPaneOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER))
           const indicator = sessionIndicator(sessionPanes, props.statuses, marks, seen, askCounts)
           const sessionIndicatorLabel = indicatorLabel(sessionPanes)
+          const location = sessionPanes.some((pane) => props.cloudPaneIds?.has(pane.id))
+            ? { kind: 'cloud' as const, label: CURSOR_CLOUD_LABEL }
+            : props.remoteHostName ? { kind: 'host' as const, label: props.remoteHostName } : undefined
           const simulatorPane = sessionPanes.find((pane) => props.simulators?.[pane.id])
           const simulator = simulatorPane && props.simulators?.[simulatorPane.id]
           const devices = sessionPanes.flatMap((pane) => props.devices?.[pane.id] ?? [])
@@ -806,6 +816,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
                   title={devices.map((device) => device.state === 'held' ? `Holding ${device.name}` : device.state === 'offered' ? `${device.name} offered` : `Waiting for ${device.name} (#${device.position})`).join(' · ')}
                   onClick={() => props.onShowDevices?.()}><SmartphoneCharging /></button> : null}
                 {simulator && simulatorPane ? <button type="button" className={`session-sim-glyph${simulator.idle ? ' idle' : ''}`} aria-label={`Show leased simulator for ${session.name}`} title={`Simulator · ${simulator.label}${simulator.task ? ` · ${simulator.task}` : ''}`} onClick={() => props.onShowSimulator?.(simulator.udid, simulatorPane.id)}><Smartphone /></button> : null}
+                {location ? <span className={`session-location is-${location.kind}`} role="img" aria-label={`${session.name} runs on ${location.label}`} title={`Runs on ${location.label}`}><ChatLocationIcon kind={location.kind} /></span> : null}
                 {attention.attention && attentionPill[attention.attention] ? <span className={`session-attention-pill attention-${attention.attention}`}>{attentionPill[attention.attention]}</span> : null}
                 {attention.lastActivityAt !== undefined ? <span className="session-row-age" title={`Last agent activity ${new Date(attention.lastActivityAt).toLocaleString()}`}>{compactAge(attention.lastActivityAt, now)}</span> : null}
               </span>
