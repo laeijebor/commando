@@ -1,3 +1,6 @@
+import { createBoardsApi, publishBoardRefresh } from './boardsApi'
+import { boundedBoardClip } from './BoardClipPopover'
+import { BoardCaptureMenu } from './BoardCaptureMenu'
 import { useHost } from './HostContext'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { FileDiff, GitPullRequest, LayoutDashboard, Presentation, ListChecks, Maximize2, Minimize2, NotebookText, Plus, Globe, PanelLeft, PanelRightClose, PanelRightOpen, PanelTop, Smartphone, SquareTerminal, Wrench, X, type LucideIcon } from 'lucide-react'
@@ -62,10 +65,11 @@ export function tabLabel(tab: WebPane, title?: string, simulatorName?: string): 
 }
 
 export function SidePanel({
-  windowId, tabs, focusedPaneId, maximizedTabId, revealRequest, narrowMode = false, drawerOpen = false, onDrawerOpen, onDrawerClose, gridMaximized = false, paneLabel, simulatorNames, titles,
+  windowId, tabs, boardToken = '', focusedPaneId, maximizedTabId, revealRequest, narrowMode = false, drawerOpen = false, onDrawerOpen, onDrawerClose, gridMaximized = false, paneLabel, simulatorNames, titles,
   onSelect, onSeen, onClose, onOpen, renderTab, children, panes = [], gitApi, prsApi, connected = false, renderBuiltin, activeTabs = {}, dismissedPrTabs = {}, openedPrTabs = {}, onDismissPr, onRestorePr, sessionAttention = {}, sessionWarnings = {}, onMaximize, onTabSets,
 }: {
   windowId: string
+  boardToken?: string
   narrowMode?: boolean
   drawerOpen?: boolean
   onDrawerOpen?: () => void
@@ -100,7 +104,8 @@ export function SidePanel({
   renderTab: (tab: WebPane, visible: boolean) => ReactNode
   children: ReactNode
 }) {
-  const { activeHost, local } = useHost()
+  const { activeHost, local, daemonFetch } = useHost()
+  const [captureError, setCaptureError] = useState('')
   const storageWindowId = activeHost === 'local' ? windowId : `${activeHost}:${windowId}`
   const [drawerHeight, setDrawerHeight] = useState(() => loadDrawerHeight(storageWindowId))
   const [drawerOccluding, setDrawerOccluding] = useState(false)
@@ -334,26 +339,27 @@ export function SidePanel({
                 if (isBuiltinTab(tab)) {
                   const pr = parsePrPanelKey(tab.key)
                   const Icon = panelTabIcon(tab)
-                  return <div className={`side-panel-tab${active?.id === tab.id ? ' is-active' : ''}`} key={tab.id}>
+                  return <div className={`side-panel-tab${active?.id === tab.id ? ' is-active' : ''}`} key={tab.id} onContextMenu={(event) => { event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>('.board-capture-menu > button')?.click() }}>
                     <button type="button" role="tab" aria-label={tab.prState ? `${tab.label} ${tab.prState}` : tab.key === 'session' ? tab.label : undefined} aria-selected={active?.id === tab.id} aria-controls={`panel-tab-${tab.id}`} onClick={() => onSelect(tab)}>
                       <Icon aria-hidden="true" className={tab.prState ? `side-panel-pr-state ${tab.prState}` : undefined} /><span>{tab.label}</span>
                       {tab.prState && <i className={`side-panel-pr-indicator ${tab.prState}`} aria-label={tab.prState} />}
                       {tab.key === 'changes' && <span className="side-panel-counts"><b className="added">+{tab.additions}</b> <b className="deleted">−{tab.deletions}</b></span>}
                       {tab.unseen && <i className={`side-panel-new${tab.warning ? ' is-warning' : ''}`} aria-label={tab.warning ? 'Board resume failed' : 'New updates'} />}
                     </button>
+                    <BoardCaptureMenu pane={tab} title={tab.label} token={boardToken} />
                     {pr && <button type="button" className="side-panel-tab-close" aria-label={`Close PR #${pr.number} tab`} onClick={() => onDismissPr?.(tab, tab.prSignature!, active?.id === tab.id
                       ? resolveActivePanelTab(focusedTabs.filter((candidate) => candidate.id !== tab.id), tab.key, focusedTabs) : undefined)}><X /></button>}
                   </div>
                 }
                 const Icon = panelTabIcon(tab)
                 const label = tabLabel(tab, titles[tab.id], tab.content?.kind === 'simulator' ? simulatorNames[tab.content.udid] : undefined)
-                return <div className={`side-panel-tab${active?.id === tab.id ? ' is-active' : ''}${tab.id === focusedTabs.find((item) => !isBuiltinTab(item))?.id ? ' first-web-tab' : ''}`} key={tab.id}>
+                return <div className={`side-panel-tab${active?.id === tab.id ? ' is-active' : ''}${tab.id === focusedTabs.find((item) => !isBuiltinTab(item))?.id ? ' first-web-tab' : ''}`} key={tab.id} onContextMenu={(event) => { event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>('.board-capture-menu > button')?.click() }}>
                   <button type="button" role="tab" aria-selected={active?.id === tab.id} aria-controls={`panel-tab-${tab.id}`} onClick={() => onSelect(tab)} title={tab.url || label}>
                     <Icon aria-hidden="true" />
                     <span className="side-panel-tab-label" dir={!tab.title && !titles[tab.id] && !tab.content ? 'rtl' : undefined}><bdi dir="ltr">{label}</bdi></span>
                     {tab.unseen && <i className="side-panel-new" aria-label="New tab" />}
                   </button>
-                  <button type="button" className="side-panel-tab-close" aria-label={`Close ${label}`} onClick={() => onClose(tab.id)}><X /></button>
+                  <BoardCaptureMenu pane={tab} title={label} token={boardToken} /><button type="button" className="side-panel-tab-close" aria-label={`Close ${label}`} onClick={() => onClose(tab.id)}><X /></button>
                 </div>
               })}
               <button type="button" disabled={!local} title={!local ? 'Only on this Mac for now' : undefined} className="web-pane-button side-panel-add" aria-label="Add web tab" aria-expanded={adding !== null} onClick={() => setAdding(adding ? null : 'webkit')}><Plus /></button>
@@ -382,7 +388,14 @@ export function SidePanel({
             <button type="submit" disabled={!focusedPaneId || !url.trim()}>Open</button>
           </form>
         </div>}
-        <div className="side-panel-content">
+        <div className="side-panel-content" onKeyDownCapture={(event) => {
+          if (active && isBuiltinTab(active) && event.metaKey && event.shiftKey && event.key.toLowerCase() === 'b') {
+            event.preventDefault(); event.stopPropagation(); setCaptureError('')
+            const text = boundedBoardClip(document.getElementById(`panel-tab-${active.id}`)?.textContent?.trim() || active.label)
+            void createBoardsApi(boardToken, daemonFetch).keepPanel(active.anchorPaneId, active.key, active.label, text).then(() => publishBoardRefresh(activeHost)).catch((cause: Error) => setCaptureError(cause.message))
+          }
+        }}>
+          {captureError && <div role="alert">{captureError}</div>}
           {allTabs.filter(isBuiltinTab).map((tab) => {
             const visible = !gridMaximized && expanded && tab.id === active?.id
             return <div id={`panel-tab-${tab.id}`} role="tabpanel" className="side-panel-tab-body" hidden={!visible} key={tab.id}>

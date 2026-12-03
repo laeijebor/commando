@@ -4688,7 +4688,7 @@ function HostApp() {
                       ))}
                     </div>
                   </header>
-                  <SidePanel key={group.windowId} windowId={group.windowId} tabs={panelWebPanes}
+                  <SidePanel key={group.windowId} boardToken={token} windowId={group.windowId} tabs={panelWebPanes}
                     focusedPaneId={panelPaneId}
                     narrowMode={narrowPanel} drawerOpen={Boolean(openDrawers[group.windowId])}
                     onDrawerOpen={() => setOpenDrawers((current) => current[group.windowId] ? current : { ...current, [group.windowId]: true })}

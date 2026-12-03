@@ -921,6 +921,24 @@ describe('ChromiumTileCard browser selection', () => {
     expect(releasePointerCapture).toHaveBeenCalledWith(4)
   })
 
+  it('offers a Board clip after a correlated remote selection, keeping the source URL', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, status: 201, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetcher)
+    renderTile()
+    const socket = FakeWebSocket.instances[0]; act(() => socket.open())
+    const canvas = screen.getByLabelText(`Chromium tile: ${webPane.url}`)
+    Object.assign(canvas, { hasPointerCapture: () => false })
+    fireEvent.pointerUp(canvas, { pointerId: 4, button: 0, clientX: 30, clientY: 40 })
+    const request = socket.sent.find((message) => (message as { id?: string }).id?.startsWith('clip-')) as { id: string }
+    expect(request).toBeDefined()
+    act(() => socket.message({ type: 'selection_result', id: 'clip-stale', ok: true, source: 'dom', text: 'stale' }))
+    expect(screen.queryByRole('menuitem', { name: 'Clip to Board' })).toBeNull()
+    act(() => socket.message({ type: 'selection_result', id: request.id, ok: true, source: 'dom', text: 'Selected evidence' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clip to Board' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`/api/boards/by-pane/${encodeURIComponent(webPane.anchorPaneId)}/items`, expect.objectContaining({ body: expect.stringContaining('Selected evidence') })))
+    expect(JSON.parse((fetcher.mock.calls[0] as unknown as [string, { body: string }])[1].body)).toMatchObject({ ref: { url: webPane.url } })
+  })
+
   it('copies the correlated remote selection on Command-C', async () => {
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', {

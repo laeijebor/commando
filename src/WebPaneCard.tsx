@@ -1,3 +1,7 @@
+import { BoardCaptureMenu } from './BoardCaptureMenu'
+import { BoardSelectionCapture } from './BoardSelectionCapture'
+import { createBoardsApi, publishBoardRefresh } from './boardsApi'
+import { useHost } from './HostContext'
 import { SnapshotCopyBanner } from './SnapshotCopyBanner'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ExternalLink, Globe, Maximize2, MessageSquarePlus, Minimize2, PanelRightOpen, PictureInPicture2, Columns2, RotateCw, ShieldAlert, Smartphone, Wrench, X } from 'lucide-react'
@@ -157,6 +161,9 @@ export function WebPaneCard({
 }) {
   // A popped-out tile shows in its own window, which reports it; this card is its placeholder.
   useReportTileVisible(webPane.id, visible && !detached)
+  const captureRoot = useRef<HTMLElement>(null)
+  const { daemonFetch, activeHost } = useHost()
+  const [boardCaptureError, setBoardCaptureError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const lastReloadRevision = useRef(reloadRevision)
   const [review, setReview] = useState(false)
@@ -249,23 +256,33 @@ export function WebPaneCard({
     </button>
   ) : null
 
+  const keepOnBoard = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.metaKey && event.shiftKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault(); event.stopPropagation(); setBoardCaptureError('')
+      void createBoardsApi(wsToken, daemonFetch).keep(webPane.anchorPaneId, webPane.id).then(() => publishBoardRefresh(activeHost)).catch((cause: Error) => setBoardCaptureError(cause.message))
+    }
+  }
   const CanvasView = webPane.content?.kind === 'canvas' && isDeckPath(webPane.content.manifest) ? SlidesPane : CanvasPane
   if (webPane.content?.kind === 'canvas') return (
-    <article className="web-pane" data-web-pane-id={webPane.id}>
+    <article className="web-pane" ref={captureRoot} data-web-pane-id={webPane.id} onKeyDownCapture={keepOnBoard}>
+      <BoardSelectionCapture root={captureRoot} webPaneId={webPane.id} paneId={webPane.anchorPaneId} token={wsToken} frames url={webPane.url} pageTitle={webPane.title} />
+      {boardCaptureError && <div role="alert">{boardCaptureError}</div>}
       <CanvasView key={`${webPane.content.artifactId}/${webPane.content.manifest}`} webPaneId={webPane.id} token={wsToken} artifactId={webPane.content.artifactId} manifest={webPane.content.manifest} readOnly={webPane.readOnly || webPane.content.readOnly} snapshotSavedAt={webPane.snapshotSavedAt} artifactUrl={webPane.url} onTitle={onTitle} onClose={onClose} />
     </article>
   )
 
   if (webPane.content?.kind === 'guide') return (
-    <article className="web-pane" data-web-pane-id={webPane.id}>
+    <article className="web-pane" ref={captureRoot} data-web-pane-id={webPane.id} onKeyDownCapture={keepOnBoard}>
+      <BoardSelectionCapture root={captureRoot} webPaneId={webPane.id} paneId={webPane.anchorPaneId} token={wsToken} frames url={webPane.url} pageTitle={webPane.title} />
+      {boardCaptureError && <div role="alert">{boardCaptureError}</div>}
       <GuidePane key={`${webPane.content.artifactId}/${webPane.content.file}`} webPaneId={webPane.id} token={wsToken} artifactId={webPane.content.artifactId} file={webPane.content.file} readOnly={webPane.readOnly || webPane.content.readOnly} snapshotSavedAt={webPane.snapshotSavedAt} artifactUrl={webPane.url} onTitle={onTitle} />
     </article>
   )
 
   if (webPane.content?.kind === 'simulator') return (
-    <article className="web-pane" data-web-pane-id={webPane.id} onPointerDownCapture={onActivateSimulator}>
+    <article className="web-pane" data-web-pane-id={webPane.id} onPointerDownCapture={onActivateSimulator} onKeyDownCapture={keepOnBoard}>
       <header className="web-pane-head" draggable={onDragStart ? 'true' : 'false'} onDragStart={onDragStart} onDragEnd={onDragEnd}>
-        <Smartphone className="web-pane-glyph" aria-hidden="true" />
+        <Smartphone className="web-pane-glyph" aria-hidden="true" /><BoardCaptureMenu pane={webPane} token={wsToken} />
         <button type="button" className="web-pane-url is-editable" onClick={onActivateSimulator} aria-label="Focus simulator tile">
           <span className="web-pane-host">Simulator</span>
           <span className="web-pane-path">{webPane.content.udid}</span>
@@ -282,7 +299,9 @@ export function WebPaneCard({
   )
 
   return (
-    <article className="web-pane" data-web-pane-id={webPane.id}>
+    <article className="web-pane" ref={captureRoot} data-web-pane-id={webPane.id} onKeyDownCapture={keepOnBoard}>
+      <BoardSelectionCapture root={captureRoot} webPaneId={webPane.id} paneId={webPane.anchorPaneId} token={wsToken} frames url={webPane.url} pageTitle={webPane.title} />
+      {boardCaptureError && <div role="alert">{boardCaptureError}</div>}
       <header
         className="web-pane-head"
         draggable={onDragStart && !detached ? 'true' : 'false'}
@@ -290,7 +309,7 @@ export function WebPaneCard({
         onDragEnd={onDragEnd}
         title={onDragStart && !detached ? 'Drag onto a terminal pane to move this tile' : undefined}
       >
-        <Globe className="web-pane-glyph" aria-hidden="true" />
+        <Globe className="web-pane-glyph" aria-hidden="true" /><BoardCaptureMenu pane={webPane} token={wsToken} />
         {!webPane.readOnly && urlDraft !== null && onNavigate ? (
           <form
             className="web-pane-url-form"
