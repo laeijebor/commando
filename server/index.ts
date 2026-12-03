@@ -2901,8 +2901,9 @@ async function main(): Promise<void> {
     artifacts: redlineArtifacts,
     backups: deckBackups,
     onRegistered: (artifactId) => {
-      canvasWatch.replaced(artifactId)
+      // Watch the folder where it is now and reload open tabs, so a rebuilt folder replaces its error message.
       canvasWatch.sync(webPanes.list())
+      broadcast({ type: 'canvas_changed', artifactId, changed: ['*'] })
     },
     snapshots: canvasSnapshots,
     screenshot: (url, width, height) => chromiumEngine.screenshot(url, width, height),
