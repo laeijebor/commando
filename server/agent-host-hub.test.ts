@@ -1077,6 +1077,30 @@ describe('AgentHostHub block asks', () => {
     expect(reported.map((entry) => entry.keys)).toEqual([['ui:storage'], [], ['ui:storage'], []])
   })
 
+  it('closes a dismissed block ask without a send and returns it for its question', async () => {
+    const { hub, socket } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await opened()
+    expect(hub.dismissBlockAsk('%1', 'ui:other')).toBeUndefined()
+    expect(hub.dismissBlockAsk('%1', 'ui:storage')?.question).toBe('Archive storage')
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(socket.sent.filter((message) => (message as { type?: string }).type === 'send')).toEqual([])
+  })
+
+  it('keeps a dismissed block ask closed when a restarted daemon rebuilds the chat', async () => {
+    // A new hub has no memory of the dismissal; only the brief's saved record does.
+    const hub = new AgentHostHub({ paneExists: () => true, targetIdFor: () => undefined, broadcast: () => undefined, dismissedAsks: () => [{ key: 'ui:storage', dismissedAt: 10 }] })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice, { createdAt: 5 })] })
+    await opened()
+    expect(hub.blockAsks('%1')).toEqual([])
+    // The same block in a later reply is a new question.
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice, { createdAt: 5 }), item('u', 'Next', { kind: 'user_message', createdAt: 15 }), item('b', choice, { createdAt: 20 })] })
+    await opened()
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
+  })
+
   it('leaves a block answered in its own format to the queue, so it reopens when the queued answer is removed or edited', async () => {
     const { hub, socket } = blockSetup()
     socket.host({ type: 'session_snapshot', session: session('%1', { status: 'running' }), items: [item('a', choice)] })

@@ -141,6 +141,8 @@ type HubDependencies = {
   onPullRequestsImpacted?: (paneId: string, reports: PrImpactReport[]) => void
   /** A main chat's open block asks changed (see chat-block-asks.ts); `[]` once it has none or is gone. */
   onBlockAsks?: (paneId: string, asks: readonly SessionAsk[]) => void
+  /** Asks the user dismissed, as saved on the pane's brief: a dismissed block stays closed across a daemon restart. */
+  dismissedAsks?: (paneId: string) => readonly { key: string; dismissedAt: number }[]
 }
 
 /** A chat's unsent draft, sent with its switch to Claude Code. */
@@ -628,6 +630,13 @@ export class AgentHostHub {
     this.refreshBlockAsks(paneId, entry)
   }
 
+  /** The user dismissed a block ask: it closes like one answered in free text. Returns the ask it closed. */
+  dismissBlockAsk(paneId: string, key: string): SessionAsk | undefined {
+    const ask = this.chats.get(paneId)?.blockAsks.find((candidate) => candidate.key === key)
+    if (ask) this.answerBlockAsks(paneId, [key], '')
+    return ask
+  }
+
   /**
    * Captures the pane's current items and a handoff divider notice so the new
    * provider's `session_snapshot` continues visually in one timeline.
@@ -999,7 +1008,11 @@ export class AgentHostHub {
   private refreshBlockAsks(paneId: string, entry: ChatEntry): void {
     if (parseAsideKey(paneId)) return
     const queued = entry.state.session.queue?.map((message) => message.text) ?? []
+    // answeredBlocks lives in memory; a dismissal is also saved, so a restarted daemon doesn't reopen it.
+    // Only blocks asked before the dismissal: the same block in a later reply is a new question.
+    const dismissed = this.dependencies.dismissedAsks?.(paneId) ?? []
     entry.blockAsks = chatBlockAsks(entry.state.items, queued, entry.answeredBlocks)
+      .filter((ask) => !dismissed.some((record) => record.key === ask.key && ask.askedAt <= record.dismissedAt))
     if (!entry.visible) return
     const reported = new Set(entry.reportedBlockAsks.map((ask) => ask.key))
     if (entry.blockAsks.every((ask) => reported.has(ask.key))) this.reportBlockAsks(paneId, entry)
