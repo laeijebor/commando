@@ -183,11 +183,15 @@ type ChatEntry = {
 
 type CarriedPrefix = { provider: ChatProvider; sessionId?: string; items: readonly ChatItem[] }
 
-/** The carried prefix still belongs to a snapshot from the same provider and conversation. */
+/**
+ * The carried prefix still belongs to a session from the same provider and conversation. Once the
+ * conversation's id is known, a host on it always reports it (a resume starts with it), so a
+ * session without that id is another conversation.
+ */
 function carriedPrefixFor(prefix: CarriedPrefix | undefined, session: ChatSessionInfo): CarriedPrefix | undefined {
   if (!prefix || prefix.provider !== session.provider) return undefined
-  if (prefix.sessionId && session.sessionId && prefix.sessionId !== session.sessionId) return undefined
-  return session.sessionId && !prefix.sessionId ? { ...prefix, sessionId: session.sessionId } : prefix
+  if (prefix.sessionId) return prefix.sessionId === session.sessionId ? prefix : undefined
+  return session.sessionId ? { ...prefix, sessionId: session.sessionId } : prefix
 }
 
 /**
@@ -466,7 +470,11 @@ export class AgentHostHub {
         }
         entry.state = { ...entry.state, session: message.session }
         // The incoming conversation learns its id after the handoff; a reconnect matches on it.
-        if (entry.carriedPrefix) entry.carriedPrefix = carriedPrefixFor(entry.carriedPrefix, message.session)
+        if (entry.carriedPrefix) {
+          const carried = carriedPrefixFor(entry.carriedPrefix, message.session)
+          if (carried) entry.carriedPrefix = carried
+          else this.dropCarriedPrefix(message.session.paneId, entry)
+        }
         if (!parseAsideKey(message.session.paneId)) this.dependencies.onSessionInfo?.(message.session)
         if (entry.visible) {
           this.dependencies.broadcast({ type: 'chat_session', paneId: message.session.paneId, session: message.session, hostConnected: true })
@@ -691,6 +699,16 @@ export class AgentHostHub {
   /** Discards a prepared handoff carry-over when respawning the pane fails. */
   cancelProviderHandoff(paneId: string): void {
     this.providerHandoffs.delete(paneId)
+  }
+
+  /** The carried history belongs to another conversation now: take it out of the timeline. */
+  private dropCarriedPrefix(paneId: string, entry: ChatEntry): void {
+    const carried = new Set(entry.carriedPrefix?.items.map((item) => item.id))
+    entry.carriedPrefix = undefined
+    const items = entry.state.items.filter((item) => !carried.has(item.id))
+    if (items.length === entry.state.items.length) return
+    entry.state = { ...entry.state, items }
+    if (entry.visible) this.dependencies.broadcast({ type: 'chat_items', paneId, items, replace: true })
   }
 
   private takeProviderHandoff(paneId: string, provider: ChatProvider): ChatItem[] | undefined {
