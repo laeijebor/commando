@@ -2260,6 +2260,13 @@ async function main(): Promise<void> {
     paneExists,
   })
   const agentStatusHooks = new AgentStatusHookApi({
+    onUserPromptLinks: (paneId, links) => {
+      const pane = paneForId(paneId)
+      if (!pane) return
+      const status = agentStatuses.get(paneId)
+      try { boardLinkHarvest.prompt(pane.targetId, links.join('\n'), status?.agentSessionId ? { provider: status.provider, id: status.agentSessionId } : undefined) }
+      catch (error) { boardOptions.onError(error) }
+    },
     token: agentHookToken,
     registry: agentStatuses,
     paneExists,

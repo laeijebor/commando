@@ -2957,3 +2957,41 @@ describe('Muse inherited aside marker', () => {
     expect(result).toEqual({ code: 0, out: '' })
   })
 })
+
+describe('portable work prompt capture', () => {
+  it.each([true, false])('includes work URLs only when present in full Claude and Codex prompts (has links: %s)', async (hasLinks) => {
+    const home = await temporaryHome(), paths = await new AgentHookInstaller({ home }).install()
+    const mock = join(home, 'board-fetch.mjs'), recorded = join(home, 'board-request.json')
+    await writeFile(mock, `import { writeFile } from 'node:fs/promises'; globalThis.fetch = async (_url, init) => { await writeFile(${JSON.stringify(recorded)}, init.body); return { ok: true, json: async () => ({}) } }`)
+    const prompt = 'x'.repeat(500) + '\nhttps://example.com' + (hasLinks ? ' https://linear.app/team/issue/KEY-123/fix-profiles' : '')
+    for (const provider of ['claude', 'codex'] as const) {
+      const payload = provider === 'claude' ? { hook_event_name: 'UserPromptSubmit', session_id: 'session-one', prompt } : { type: 'agent-turn-complete', 'thread-id': 'session-one', 'input-messages': [prompt] }
+      const args = ['--import', mock, provider === 'claude' ? paths.claudeBridgePath : paths.codexBridgePath, ...(provider === 'codex' ? [JSON.stringify(payload)] : [])]
+      const result = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, args, { env: { ...process.env, TMUX_PANE: '%42', COMMANDO_PORT: '4429' }, stdio: ['pipe', 'ignore', 'pipe'] })
+        let stderr = ''; child.stderr.on('data', (chunk) => { stderr += chunk }); child.on('error', reject); child.on('close', (code) => resolve({ code, stderr }))
+        child.stdin.end(provider === 'claude' ? JSON.stringify(payload) : '')
+      })
+      expect(result, provider).toEqual({ code: 0, stderr: '' })
+      const body = JSON.parse(await readFile(recorded, 'utf8'))
+      const event = provider === 'codex' ? body.event : body
+      if (hasLinks) expect(event.boardPromptLinks).toEqual(['https://linear.app/team/issue/KEY-123/fix-profiles'])
+      else expect(event).not.toHaveProperty('boardPromptLinks')
+    }
+  })
+})
+
+it.each([true, false])('omits empty work URLs from standalone OpenCode prompt payloads (has links: %s)', async (hasLinks) => {
+  const home = await temporaryHome(), paths = await new AgentHookInstaller({ home }).install()
+  const events: OpenCodeEvent[] = []
+  vi.stubEnv('TMUX_PANE', '%42')
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    events.push(JSON.parse(String(init.body)).event)
+    return new Response(null, { status: 200 })
+  }))
+  const plugin = await loadOpenCodePlugin(paths.openCodePluginPath)
+  await plugin['chat.message']({ sessionID: 'main' }, { parts: [{ type: 'text', text: 'https://example.com' + (hasLinks ? ' https://figma.com/design/key/Profile' : '') }] })
+  expect(events).toHaveLength(1)
+  if (hasLinks) expect(events[0].properties.boardPromptLinks).toEqual(['https://figma.com/design/key/Profile'])
+  else expect(events[0].properties).not.toHaveProperty('boardPromptLinks')
+})

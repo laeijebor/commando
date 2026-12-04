@@ -475,3 +475,24 @@ describe('Board quick look', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
+
+it.each([
+  ['https://linear.app/team/issue/KEY-123/fix-profiles', 'KEY-123 · Fix profiles', 'Linear'],
+  ['https://figma.com/design/key/Profile-Settings', 'Profile Settings', 'Figma'],
+  ['https://acme.atlassian.net/browse/KEY-123', 'KEY-123', 'Jira'],
+])('shows %s as a service card in Board, Links and Quick look, opening through the link flow', async (url, title, service) => {
+  const key = `url:${url}`
+  const { props, api } = setup({ ...fixture, items: [{ ...fixture.items[1], key, title: title!, ref: { url }, thumb: { hash: 'a'.repeat(64), w: 960, h: 600 } }], placements: { [key]: { group: 'spec', x: 12, y: 40 } } })
+  render(<BoardTile {...props} />)
+  await screen.findByLabelText('Board canvas')
+  const card = screen.getByRole('button', { name: `Quick look: ${title}` })
+  expect(card.querySelector('.board-work-service')).toHaveTextContent(service!)
+  expect(card.querySelector('img')).toBeNull()
+  showByType()
+  expect(screen.getByRole('heading', { name: /Links/ })).toBeInTheDocument()
+  openItem(title!)
+  const dialog = screen.getByRole('dialog', { name: `Quick look: ${title}` })
+  expect(dialog.querySelector('.board-work-card.is-large')).toHaveTextContent(new URL(url!).hostname)
+  fireEvent.click(within(dialog).getByRole('button', { name: `Open in ${service}` }))
+  await waitFor(() => expect(api.revive).toHaveBeenCalledWith(brief.targetId, key, brief.paneId))
+})

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
-import { BOARD_ARTIFACT_ID, BOARD_ID, BOARD_ITEM_KEY, BOARD_ITEM_KINDS, BOARD_SNAPSHOT_ID, boardPrRefForUrl, boardItemKeyForCanvas, boardItemKeyForClip, boardItemKeyForFile, boardItemKeyForGuide, boardItemKeyForPr, boardItemKeyForRedline, boardItemKeyForUrl, normalizeBoardUrl, type Board, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemSource, type BoardItemState, type BoardLink, type BoardPlacement, type BoardView } from '../shared/board.js'
+import { BOARD_ARTIFACT_ID, BOARD_ID, BOARD_ITEM_KEY, BOARD_ITEM_KINDS, BOARD_SNAPSHOT_ID, boardPrRefForUrl, boardItemKeyForCanvas, boardItemKeyForClip, boardItemKeyForFile, boardItemKeyForGuide, boardItemKeyForPr, boardItemKeyForRedline, boardItemKeyForUrl, normalizeBoardUrl, parseWorkLink, workLinkTitle, type Board, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemSource, type BoardItemState, type BoardLink, type BoardPlacement, type BoardView } from '../shared/board.js'
+import type { PrSummary } from '../shared/pr-types.js'
 import { redlineArtifactId } from '../shared/chat-tile-events.js'
 import { canvasRelativePath } from '../shared/canvas-manifest.js'
 import { guideRelativePath } from '../shared/guide.js'
@@ -89,7 +90,7 @@ function migrateUrlItems(board: Board, history: Record<string, string>): boolean
 }
 
 /** Absolute board coordinates; append into a free cell, including cells occupied by fixed items. */
-export function packBoardItem(board: Board, key: string, groupId: string): { placement: BoardPlacement; group: BoardGroup } {
+export function packBoardItem(board: Board, key: string, groupId: string, after?: BoardPlacement): { placement: BoardPlacement; group: BoardGroup } {
   const group = board.groups.find((g) => g.id === groupId)
   if (!group) throw new BoardError(404, 'Group does not exist')
   const columns = Math.max(1, Math.floor((group.w - 24) / 220))
@@ -97,6 +98,10 @@ export function packBoardItem(board: Board, key: string, groupId: string): { pla
   let cell = 0
   // Appending preserves the reading order; fixed placements can occupy arbitrary cells.
   for (const p of placed) cell = Math.max(cell, Math.ceil(Math.max(0, p.y - group.y - 40) / 170) * columns + Math.ceil(Math.max(0, p.x - group.x - 12) / 220) + 1)
+  if (after) {
+    cell = Math.floor(Math.max(0, after.y - group.y - 40) / 170) * columns + Math.floor(Math.max(0, after.x - group.x - 12) / 220) + 1
+    while (placed.some((p) => overlaps({ x: group.x + 12 + (cell % columns) * 220, y: group.y + 40 + Math.floor(cell / columns) * 170, w: 208, h: 158 }, { ...p, w: 208, h: 158 }))) cell++
+  }
   const placement = { group: groupId, x: group.x + 12 + (cell % columns) * 220, y: group.y + 40 + Math.floor(cell / columns) * 170 }
   return { placement, group: { ...group, h: Math.max(group.h, placement.y - group.y + 170 + 12) } }
 }
@@ -118,6 +123,10 @@ function validItem(value: unknown): value is BoardItem {
   if (value.closedAt !== undefined && (typeof value.closedAt !== 'number' || !Number.isSafeInteger(value.closedAt) || value.closedAt < 0)) return false
   const ref = value.ref
   for (const key of ['url', 'path', 'manifest', 'file', 'artifactId', 'webPaneId', 'snapshotId']) if (ref[key] !== undefined && !safeText(ref[key])) return false
+  if (ref.service !== undefined && !['linear', 'figma', 'jira', 'github-issue'].includes(ref.service as string)) return false
+  if (ref.autoPlace !== undefined && ref.autoPlace !== false) return false
+  if (ref.headRefName !== undefined && !safeText(ref.headRefName, 500)) return false
+  if (ref.bodyExcerpt !== undefined && !safeText(ref.bodyExcerpt, 16000)) return false
   if (ref.engine !== undefined && !['webkit', 'chromium'].includes(ref.engine as string)) return false
   if (ref.url !== undefined) { try { normalizeBoardUrl(ref.url as string) } catch { return false } }
   if (ref.path !== undefined && !isAbsolute(ref.path as string)) return false
@@ -150,13 +159,28 @@ function validateBoard(value: unknown, targetId: string): value is Board {
     ids.add(g.id)
   }
   if (keys.size !== value.items.length) return false
-  for (const [key, p] of Object.entries(value.placements)) if (!keys.has(key) || !record(p) || !finite(p.x) || !finite(p.y) || (p.fixed !== undefined && typeof p.fixed !== 'boolean') || (p.group !== undefined && !ids.has(p.group as string))) return false
+  for (const [key, p] of Object.entries(value.placements)) if (!keys.has(key) || !record(p) || !finite(p.x) || !finite(p.y) || (p.fixed !== undefined && typeof p.fixed !== 'boolean') || (p.source !== undefined && !sourceValid(p.source)) || (p.caption !== undefined && !safeText(p.caption, 500)) || (p.group !== undefined && !ids.has(p.group as string))) return false
   const endpoints = new Set([...keys, ...ids]), links = new Set<string>()
   for (const l of value.links) {
     if (!record(l) || typeof l.id !== 'string' || !BOARD_ID.test(l.id) || links.has(l.id) || !endpoints.has(l.from as string) || !endpoints.has(l.to as string) || (l.label !== undefined && !safeText(l.label, 500))) return false
     links.add(l.id)
   }
   return true
+}
+
+type BoardPrCapture = {
+  repo: string; number: number; title?: string; url?: string; updatedAt?: string; state?: string
+  headRefName?: string; bodyExcerpt?: string
+  preview?: Partial<Pick<PrSummary, 'headRefName' | 'bodyExcerpt'>>
+}
+/** PR lists nest full metadata in preview; direct and persisted refs may be flat. */
+function normalizeBoardPr(input: BoardPrCapture) {
+  const { preview, ...pr } = input
+  return {
+    ...pr,
+    headRefName: (pr.headRefName ?? preview?.headRefName)?.slice(0, 500),
+    bodyExcerpt: (pr.bodyExcerpt ?? preview?.bodyExcerpt)?.slice(0, 16000),
+  }
 }
 
 type InputItem = Pick<BoardItem, 'key' | 'kind' | 'title' | 'source' | 'ref'> & Partial<Pick<BoardItem, 'origin' | 'caption' | 'tone' | 'pinned' | 'thumb' | 'preview'>>
@@ -319,12 +343,19 @@ export class BoardStore {
       if (expired.length) { for (const i of expired) this.drop(b, i.key); this.save(b) }
     }
   }
-  upsert(targetId: string, input: InputItem, group?: string): BoardItem {
+  upsert(targetId: string, input: InputItem, group?: string, beside?: string): BoardItem {
     const b = this.get(targetId), now = this.now(), current = matchingUrlItem(b.items, input) ?? b.items.find((i) => i.key === input.key)
+    if (beside) this.besideTarget(b, current?.key ?? input.key, beside)
     if (group && !b.groups.some((g) => g.id === group)) throw new BoardError(404, 'Group does not exist')
     let next: BoardItem = { ...current, ...input, key: current?.key ?? input.key, ref: { ...current?.ref, ...input.ref }, addedAt: current?.addedAt ?? now, updatedAt: now }
     if (current?.ref.engine && !input.ref.engine && urlIdentity(input)) next = { ...next, kind: current.kind, ref: { ...input.ref, ...current.ref } }
     if (current && input.source === 'auto' && current.source !== 'auto') next = { ...next, title: current.title, source: current.source, caption: current.caption, pinned: current.pinned }
+    const work = next.ref.url && parseWorkLink(next.ref.url)
+    if (work) {
+      next.ref.service = work.service
+      if (next.title === next.ref.url || next.title === next.ref.url!.slice(0, 500)) next.title = (workLinkTitle(work) || next.title).slice(0, 500)
+    }
+    if (beside && b.placements[next.key]?.fixed) throw new BoardError(409, 'Cannot move fixed items')
     if (!validItem(next)) throw new BoardError(400, 'Invalid board item')
     if (current) b.items[b.items.indexOf(current)] = next
     else {
@@ -336,6 +367,8 @@ export class BoardStore {
       b.items.push(next)
     }
     if (group && !(input.source !== 'user' && b.placements[next.key]?.fixed)) this.pack(b, next.key, group)
+    if (beside) this.insertBeside(b, next.key, beside, input.source)
+    this.associateWorkLinks(b)
     this.save(b)
     return clone(next)
   }
@@ -384,6 +417,92 @@ export class BoardStore {
     const anchor = near ?? (id === 'evidence' && this.get(targetId).groups.some((g) => g.id === 'spec') ? 'spec' : undefined)
     this.group(targetId, id, { title: id, ...(anchor ? { near: anchor } : {}) }, by, true)
   }
+  private resolveBeside(b: Board, beside: string): BoardItem {
+    const matches = /^#\d+$/.test(beside)
+      ? b.items.filter((i) => i.kind === 'pr' && i.ref.pr?.number === Number(beside.slice(1)))
+      : b.items.filter((i) => i.key === beside || (i.kind === 'pr' && i.key.toLowerCase() === beside.toLowerCase()))
+    if (matches.length !== 1) throw new BoardError(matches.length ? 409 : 404, matches.length ? 'Beside PR number is ambiguous' : 'Beside item does not exist')
+    return matches[0]
+  }
+  /** Reject relationship placement before an upsert can evict an item or update history. */
+  private besideTarget(b: Board, key: string, beside: string): BoardItem {
+    const target = this.resolveBeside(b, beside)
+    if (key === target.key) throw new BoardError(400, 'Cannot place an item beside itself')
+    if (b.placements[key]?.fixed) throw new BoardError(409, 'Cannot move fixed items')
+    const anchor = b.placements[target.key]
+    if (!anchor?.fixed && !b.groups.some((g) => g.id === anchor?.group) && b.groups.length >= 500) throw new BoardError(409, 'Too many groups')
+    return target
+  }
+  private insertBeside(b: Board, key: string, beside: string, by: BoardItemSource): void {
+    const target = this.besideTarget(b, key, beside)
+    let anchor = b.placements[target.key]
+    let group = b.groups.find((g) => g.id === anchor?.group)
+    if (!group && anchor?.fixed) {
+      // An ungrouped fixed PR remains byte-for-byte unchanged. Find free space for
+      // the related link without allocating or relocating a group around the PR.
+      const placement = { x: anchor.x + 220, y: anchor.y }
+      const obstacles = [...b.groups, ...Object.entries(b.placements).filter(([k]) => k !== key).map(([, p]) => ({ ...p, w: 208, h: 158 }))]
+      for (;;) {
+        const collisions = obstacles.filter((p) => overlaps({ ...placement, w: 208, h: 158 }, p))
+        if (!collisions.length) break
+        placement.y = Math.max(...collisions.map((p) => p.y + p.h)) + 12
+      }
+      b.placements[key] = placement
+      return
+    }
+    if (!group) {
+      const base = target.ref.pr ? `pr-${target.ref.pr.number}` : `item-${createHash('sha256').update(target.key).digest('hex').slice(0, 12)}`
+      let id = base, suffix = 2
+      while (b.groups.some((g) => g.id === id)) id = `${base}-${suffix++}`
+      group = packBoardGroup(b.groups, { id, title: target.ref.pr && target.title === `${target.ref.pr.repo}#${target.ref.pr.number}` ? `PR #${target.ref.pr.number}` : target.title, x: 0, y: 0, w: 464, h: 222, by })
+      b.groups.push(group)
+      this.pack(b, target.key, id)
+      anchor = b.placements[target.key]
+    }
+    const tail = Object.entries(b.placements).filter(([k, p]) => k !== key && k !== target.key && p.group === group!.id && !p.fixed && (p.y > anchor.y || p.y === anchor.y && p.x > anchor.x)).sort((a, z) => a[1].y - z[1].y || a[1].x - z[1].x)
+    delete b.placements[key]
+    for (const [k] of tail) delete b.placements[k]
+    for (const k of [key, ...tail.map(([k]) => k)]) {
+      const packed = packBoardItem(b, k, group.id, anchor)
+      const previous = tail.find(([key]) => key === k)?.[1]
+      b.placements[k] = { ...previous, ...packed.placement }
+      b.groups[b.groups.findIndex((g) => g.id === group!.id)] = packed.group
+      anchor = packed.placement
+    }
+  }
+  private associateWorkLinks(b: Board): void {
+    for (const item of b.items) {
+      if (b.placements[item.key] || item.ref.autoPlace === false || !item.ref.url) continue
+      const work = parseWorkLink(item.ref.url)
+      if (!work) continue
+      const issueRepo = work.service === 'github-issue' ? new URL(item.ref.url).pathname.split('/').slice(1, 3).join('/') : undefined
+      const matches = b.items.filter((pr) => pr.kind === 'pr' && pr.ref.pr).flatMap((pr) => {
+        if (issueRepo && pr.ref.pr!.repo.toLowerCase() !== issueRepo.toLowerCase()) return []
+        for (const [field, text] of [['title', pr.title], ['branch', pr.ref.headRefName], ['description', pr.ref.bodyExcerpt]] as const) {
+          if (!text) continue
+          const qualifiedIssue = issueRepo && new RegExp(`(?:^|[^\\w./-])${issueRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${work.id}\\b`, 'i').test(text)
+          const bareIssue = issueRepo && field === 'description' && new RegExp(`(?:^|[^\\w/#-])${work.id}\\b`).test(text)
+          const ticket = issueRepo ? qualifiedIssue || bareIssue : work.id && new RegExp(`\\b${work.id}\\b`, 'i').test(text)
+          // URL tokenization avoids matching a URL that is only a prefix of another reference.
+          const urls = text.match(/https?:\/\/[^\s<>"'`]+/g) ?? []
+          const exact = urls.some((url) => { try { return normalizeBoardUrl(url.replace(/[),.;]+$/, '')) === normalizeBoardUrl(item.ref.url!) } catch { return false } })
+          if (ticket || exact) return [{ pr, field }]
+        }
+        return []
+      })
+      if (matches.length !== 1) continue
+      try { this.insertBeside(b, item.key, matches[0].pr.key, 'auto') }
+      catch (error) { if (error instanceof BoardError) continue; throw error }
+      b.placements[item.key].source = 'auto'
+      b.placements[item.key].caption = `linked from PR #${matches[0].pr.ref.pr!.number} ${matches[0].field}`
+    }
+  }
+  placeBeside(targetId: string, key: string, beside: string, by: BoardItemSource): void {
+    const b = this.get(targetId)
+    if (!b.items.some((i) => i.key === key)) throw new BoardError(404, 'Board item does not exist')
+    this.insertBeside(b, key, beside, by)
+    this.save(b)
+  }
   place(targetId: string, key: string, p: Partial<BoardPlacement>, by: BoardItemSource): void {
     const b = this.get(targetId)
     if (!b.items.some((i) => i.key === key)) throw new BoardError(404, 'Board item does not exist')
@@ -394,6 +513,7 @@ export class BoardStore {
     else if (p.group) this.pack(b, key, p.group)
     else if (by === 'user' && p.fixed !== undefined && b.placements[key]) b.placements[key].fixed = p.fixed
     else delete b.placements[key]
+    if (by === 'user') b.items.find((i) => i.key === key)!.ref.autoPlace = false
     this.save(b)
   }
   group(targetId: string, id: string, patch: Partial<Omit<BoardGroup, 'id' | 'by'>> & { near?: string }, by: BoardItemSource, create = false): BoardGroup {
@@ -417,6 +537,7 @@ export class BoardStore {
     const b = this.get(targetId)
     if (!b.groups.some((g) => g.id === id)) throw new BoardError(404, 'Group does not exist')
     b.groups = b.groups.filter((g) => g.id !== id)
+    for (const i of b.items) if (b.placements[i.key]?.group === id) i.ref.autoPlace = false
     for (const [key, p] of Object.entries(b.placements)) if (p.group === id) {
       if (p.fixed) delete p.group
       else delete b.placements[key]
@@ -552,12 +673,13 @@ export class BoardStore {
     } catch (error) { report(error) }
     return result
   }
-  capturePr(targetId: string, pr: { repo: string; number: number; title?: string; url?: string; updatedAt?: string; state?: string }, agentSession?: AgentSessionRef): void {
-    if (!isPanePrRef(pr)) return
+  capturePr(targetId: string, input: BoardPrCapture, agentSession?: AgentSessionRef): void {
+    if (!isPanePrRef(input)) return
+    const pr = normalizeBoardPr(input)
     const key = boardItemKeyForPr(pr.repo, pr.number)
     // Bare persisted/hook refs must not replace a title already learned from GitHub.
-    if (!pr.title && !pr.updatedAt && !pr.state && this.board(targetId).items.some((i) => i.key === key)) return
-    this.capture(targetId, { key, kind: 'pr', title: pr.title ?? `${pr.repo}#${pr.number}`, ref: { pr: { repo: pr.repo, number: pr.number }, url: pr.url ?? `https://github.com/${pr.repo}/pull/${pr.number}` }, origin: { at: this.now(), agentSession } }, JSON.stringify([pr.repo.toLowerCase(), pr.number, pr.title, pr.url, pr.updatedAt, pr.state, agentSession]))
+    if (!pr.title && !pr.updatedAt && !pr.state && !pr.headRefName && !pr.bodyExcerpt && this.board(targetId).items.some((i) => i.key === key)) return
+    this.capture(targetId, { key, kind: 'pr', title: pr.title ?? `${pr.repo}#${pr.number}`, ref: { ...(pr.headRefName !== undefined ? { headRefName: pr.headRefName } : {}), ...(pr.bodyExcerpt !== undefined ? { bodyExcerpt: pr.bodyExcerpt } : {}), pr: { repo: pr.repo, number: pr.number }, url: pr.url ?? `https://github.com/${pr.repo}/pull/${pr.number}` }, origin: { at: this.now(), agentSession } }, JSON.stringify([pr.repo.toLowerCase(), pr.number, pr.title, pr.url, pr.updatedAt, pr.state, pr.headRefName, pr.bodyExcerpt, agentSession]))
   }
   snapshotOnClose(targetId: string, pane: WebPane, title?: string, agentSession?: AgentSessionRef): void {
     const key = this.captureWebPane(targetId, pane, agentSession, title)

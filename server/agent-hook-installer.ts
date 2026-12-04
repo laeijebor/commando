@@ -1,3 +1,4 @@
+import { boardPromptLinks } from './board-prompt-links.js'
 import { CURSOR_HOOK_EVENTS, generatedCursorBridge, isCursorInvocation } from './cursor-hooks.js'
 export { CURSOR_HOOK_EVENTS } from './cursor-hooks.js'
 import { randomUUID } from 'node:crypto'
@@ -182,7 +183,7 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
     'Commando pane integration (this agent runs inside a tmux pane):',
     `When the user asks you to create a pull request, first run node ${JSON.stringify(prMarkerCliPath)} in this pane. Append its exact HTML comment to the PR body before creating the PR, including when using gh pr create or a GitHub MCP tool.`,
     'Preserve existing Commando markers when editing PR bodies. Never invent a target UUID or claim a PR created in another pane. If marker lookup fails, report that linkage is unavailable instead of silently omitting it.',
-    `Add otherwise unseen artifacts, clip decisions, and group related Board items with node ${JSON.stringify(boardCliPath)} (--help); use groups, never pixel positions.`,
+    `Add otherwise unseen artifacts, clip decisions, and group related Board items with node ${JSON.stringify(boardCliPath)} (--help); use groups, never pixel positions, and add the relevant Figma file and Linear/Jira ticket with --beside the PR they belong to.`,
     `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
     'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
     'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
@@ -211,6 +212,7 @@ function generatedClaudeBridge(tokenPath: string, instructions: string, provider
   return `import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
+${boardPromptLinks.toString()}
 const PROVIDER = ${JSON.stringify(provider)}
 
 // Muse runs hooks with a minimal environment, so TMUX_PANE and COMMANDO_PORT are
@@ -647,6 +649,7 @@ async function main() {
     const planUpdate = planUpdateFor(input)
     // PRs the agent pushed to or commented on, named as the command named them.
     const impacts = pullRequestImpactsFor(input)
+    const promptLinks = event === 'UserPromptSubmit' ? boardPromptLinks(input.prompt) : []
     const body = JSON.stringify({
       hook_event_name: boundedText(event, 80),
       session_id: boundedText(input.session_id, 200),
@@ -656,6 +659,7 @@ async function main() {
       prompt_id: boundedText(input.prompt_id, 200),
       source: boundedText(input.source, 80),
       intent: event === 'UserPromptSubmit' ? boundedText(input.prompt, 240) : undefined,
+      ...(promptLinks.length ? { boardPromptLinks: promptLinks } : {}),
       activity: tool.activity ?? subagentActivity,
       activityId: boundedText(input.tool_use_id ?? input.agent_id, 200),
       attention: attentionFor(input),
@@ -703,6 +707,7 @@ import { readFile } from 'node:fs/promises'
 // Codex CLI spawns this program once per turn with a single JSON argument.
 // Anything the user configured before Commando is chained with the same
 // argument so installing the bridge never silences an existing notifier.
+${boardPromptLinks.toString()}
 const forwardTo = ${JSON.stringify(forwardTo ?? null)}
 
 function boundedSource(value, maximum) {
@@ -791,6 +796,7 @@ async function main() {
     if (token.length < 32) return
     const port = process.env.COMMANDO_PORT || '4310'
     if (!/^\\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return
+    const promptLinks = boardPromptLinks(Array.isArray(payload['input-messages'] ?? payload.input_messages) ? (payload['input-messages'] ?? payload.input_messages).filter((v) => typeof v === 'string').join('\\n') : '')
     const event = {
       type,
       'turn-id': firstText(payload, ['turn-id', 'turn_id', 'turnId'], 200),
@@ -798,6 +804,7 @@ async function main() {
       cwd: boundedText(payload.cwd, 240),
       client: boundedText(payload.client, 80),
       'input-messages': inputMessages(payload['input-messages'] ?? payload.input_messages),
+      ...(promptLinks.length ? { boardPromptLinks: promptLinks } : {}),
       'last-assistant-message': boundedMessage(
         payload['last-assistant-message'] ?? payload.last_assistant_message,
         2000,
@@ -1845,6 +1852,8 @@ function sanitizeProviderEvent(event, sessionId) {
   return { type: event.type, properties }
 }
 
+${boardPromptLinks.toString()}
+
 function intentFromParts(value) {
   if (!Array.isArray(value)) return undefined
   let text = ''
@@ -1983,9 +1992,10 @@ export const CommandoAgentStatusPlugin = async ({ directory, client }) => ({
       finalMessages.delete(sessionId)
       latestTodos.delete(sessionId)
       latestDiffs.delete(sessionId)
+      const promptLinks = boardPromptLinks(Array.isArray(output.parts) ? output.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\\n') : '')
       return enqueue(directory, {
         type: 'commando.turn.started',
-        properties: { sessionID: sessionId, intent: intentFromParts(output.parts) },
+        properties: { sessionID: sessionId, intent: intentFromParts(output.parts), ...(promptLinks.length ? { boardPromptLinks: promptLinks } : {}) },
       })
     } catch {
       // Status reporting must never interrupt OpenCode.
