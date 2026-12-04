@@ -244,7 +244,7 @@ import {
   hostTakesTurnFlow,
   providerTuiLabel,
 } from '../shared/agent-chat'
-import type { ChatCardEvent } from '../shared/chat-tile-events'
+import { chatCardEvents, type ChatCardEvent } from '../shared/chat-tile-events'
 import type { ChatStashEntry } from '../shared/chat-stash'
 import { createSimsApi, type SimsApiClient } from './simsApi'
 import { PaneScreenshotLightbox, type PaneScreenshotLightboxRequest } from './PaneScreenshotLightbox'
@@ -1277,6 +1277,17 @@ function HostApp() {
   const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
   // Pane consumers only see main chats. Aside states remain available to their chat column.
   const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
+  // A resumed chat lands in a new tmux pane, so its earlier cards are found by conversation too.
+  const chatSessionKey = Object.entries(paneChats).flatMap(([paneId, chat]) => chat.session.sessionId ? [`${paneId} ${chat.session.sessionId}`] : []).join('\n')
+  const chatTileEvents = useMemo(() => {
+    const out: Record<string, readonly ChatCardEvent[]> = { ...tileEvents }
+    for (const entry of chatSessionKey ? chatSessionKey.split('\n') : []) {
+      const [paneId = '', sessionId] = entry.split(' ')
+      const events = chatCardEvents(tileEvents, paneId, sessionId)
+      if (events.length) out[paneId] = events
+    }
+    return out
+  }, [tileEvents, chatSessionKey])
   /** Conversations running in Claude Code that started as a chat. */
   const [chatHandoffs, setChatHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [chatHandoffEntries, setChatHandoffEntries] = useState<ChatHandoffInfo[]>([])
@@ -3397,7 +3408,7 @@ function HostApp() {
     const view = chat
       // Not given registerFocusable: the agent's own pane keeps that.
       ? <ChatPane key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
-          onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={tileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
+          onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={chatTileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
           {...(turnRecords[row.targetId] ? { turnRecords: turnRecords[row.targetId] } : {})}
           focused={false} onFocus={() => {}}
           onSend={(text, images, options) => sendChat(row.paneId, text, images, options)}
@@ -5178,7 +5189,7 @@ function HostApp() {
                             onRetryResume={() => retryAgentResume(pane.targetId)}
                             chat={chats[pane.id]}
                             externalRuns={externalRuns[pane.id]}
-                            {...(tileEvents[pane.id] ? { tileEvents: tileEvents[pane.id] } : {})}
+                            {...(chatTileEvents[pane.id] ? { tileEvents: chatTileEvents[pane.id] } : {})}
                             {...(turnRecords[pane.targetId] ? { turnRecords: turnRecords[pane.targetId] } : {})}
                             onOpenTile={revealWebPaneTab}
                             chatView={chatViews[pane.id] ?? 'chat'}

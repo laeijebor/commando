@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ChatItem } from './agent-chat.js'
-import { isRedlineArtifactUrl, redlineArtifactId, parseTileEventIds, tileEventMarker, tileEventSummary, tileEventTitle, tileSource, withTileEvents, type ChatTileEvent } from './chat-tile-events.js'
+import { chatCardEvents, isRedlineArtifactUrl, parseAutofixPrompt, withoutTileEventMarker, redlineArtifactId, parseTileEventIds, tileEventMarker, tileEventSummary, tileEventTitle, tileSource, withTileEvents, type ChatTileEvent } from './chat-tile-events.js'
 
 const base = { status: 'completed' as const, updatedAt: 0 }
 const user = (id: string, text: string, createdAt: number): ChatItem => ({ ...base, id, kind: 'user_message', text, turnId: `turn-${id}`, createdAt })
@@ -67,5 +67,30 @@ describe('labels', () => {
     expect(redlineArtifactId('http://localhost:4310/redline/artifacts/abc')).toBe('abc')
     expect(redlineArtifactId('http://example.com/redline/artifacts/abc/plan.html')).toBeUndefined()
     expect(redlineArtifactId('not a url')).toBeUndefined()
+  })
+})
+
+describe('chatCardEvents', () => {
+  it('adds the conversation’s cards recorded under the pane it ran in before a resume', () => {
+    const own = [{ ...event('te-1', 100), sessionId: 's1' }]
+    const byPane = { '%2': own, '%26': [{ ...event('te-old', 50), paneId: '%26', sessionId: 's1' }, { ...event('te-x', 60), paneId: '%26', sessionId: 's2' }] }
+    expect(chatCardEvents(byPane, '%2', 's1').map((item) => item.id)).toEqual(['te-1', 'te-old'])
+    // Nothing elsewhere, or no conversation yet: the pane's own list as is.
+    expect(chatCardEvents(byPane, '%2', 's3')).toBe(own)
+    expect(chatCardEvents(byPane, '%2')).toBe(own)
+    expect(chatCardEvents(byPane, '%9', 's2').map((item) => item.id)).toEqual(['te-x'])
+  })
+})
+
+describe('pushed prompt text', () => {
+  const prompt = 'Auto-fix CI & address comments for Save-All/Save-All#33130: https://github.com/Save-All/Save-All/pull/33130\nNew comments…\nDo not merge or archive the PR. This is fix round 2/5.'
+  it('drops the marker line only when there is one', () => {
+    expect(withoutTileEventMarker(`${prompt}\n${tileEventMarker(['te-a5cc3875-f2e'])}`)).toBe(prompt)
+    expect(withoutTileEventMarker('plain text')).toBe('plain text')
+  })
+  it('reads the PR and round from an auto-fix prompt', () => {
+    expect(parseAutofixPrompt(prompt)).toEqual({ repo: 'Save-All/Save-All', number: 33130, round: 2, maxRounds: 5 })
+    expect(parseAutofixPrompt('Auto-fix CI & address comments for acme/app#7: url')).toEqual({ repo: 'acme/app', number: 7 })
+    expect(parseAutofixPrompt('Redline feedback on Plan')).toBeUndefined()
   })
 })
