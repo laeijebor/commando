@@ -854,6 +854,41 @@ describe('AgentHostHub switch to Claude Code', () => {
     expect(texts()).toEqual(['New chat'])
   })
 
+  // A Claude → Cursor handoff whose Cursor conversation has learned its id (`cursor-1`).
+  async function handedOffWithId() {
+    const run = setup()
+    const claudeSocket = run.connect()
+    claudeSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'claude', hostPid: 10 }), items: [item('u1', 'First reply')] })
+    await settle()
+    run.hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    claudeSocket.close()
+    const cursorSocket = run.connect()
+    cursorSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20 }), items: [] })
+    cursorSocket.host({ type: 'session_update', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-1' }) })
+    cursorSocket.host({ type: 'items', paneId: '%1', items: [item('c1', 'Cursor reply')] })
+    await settle()
+    expect(run.hub.items('%1')).toHaveLength(3)
+    return { ...run, cursorSocket }
+  }
+
+  it('keeps the carried timeline out of a fresh host starting a new conversation', async () => {
+    const { hub, connect, cursorSocket } = await handedOffWithId()
+    cursorSocket.close()
+    // A new conversation has no id until its first turn.
+    const fresh = connect()
+    fresh.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 21 }), items: [] })
+    await settle()
+    expect(hub.items('%1')).toEqual([])
+  })
+
+  it('takes the carried items out of a live chat whose conversation id changes', async () => {
+    const { hub, broadcasts, cursorSocket } = await handedOffWithId()
+    cursorSocket.host({ type: 'session_update', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-2' }) })
+    await settle()
+    expect(hub.items('%1').map((entry) => entry.id)).toEqual(['c1'])
+    expect(broadcasts.filter((message) => message.type === 'chat_items').at(-1)).toMatchObject({ paneId: '%1', replace: true, items: [{ id: 'c1' }] })
+  })
+
   it('forgets the carried timeline once the incoming conversation is cleared', async () => {
     const { hub, connect } = setup()
     const claudeSocket = connect()
