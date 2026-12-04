@@ -10,6 +10,13 @@ format, themes, writing guidance and `slides check` workflow. This skill adds
 Commando delivery and review; it does not replace the portable authoring skill.
 A deck is a folder with deck.html, slides.css, deck.js, themes/ and local assets.
 
+## Where decks live
+
+Build decks in `~/.commando/decks/<short-name>`, not `/tmp`. macOS empties
+`/tmp` when the Mac restarts. If you open a deck from a temporary folder anyway,
+Commando keeps a backup that its tab shows after a restart; keep editing the
+deck where it is.
+
 ## Open once
 
 From the owning tmux pane:

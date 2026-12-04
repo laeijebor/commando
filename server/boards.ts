@@ -494,7 +494,8 @@ export class BoardStore {
     if (revived) return revived.key
     const kind = closedWebPaneKind(pane), content = pane.content
     const artifactId = content && content.kind !== 'simulator' ? content.artifactId : redlineArtifactId(pane.url)
-    const path = artifactId ? this.options.artifacts?.directory(artifactId) ?? undefined : undefined
+    // The folder the tab was opened from, not the backup it may be showing after a restart.
+    const path = artifactId ? this.options.artifacts?.registeredDirectory(artifactId) ?? undefined : undefined
     const manifest = content?.kind === 'canvas' ? content.manifest : undefined
     let file = content?.kind === 'guide' ? content.file : undefined
     if (!file && kind === 'redline') {
@@ -712,7 +713,7 @@ export function boardInput(input: { url?: string; path?: string; text?: string; 
   if (input.url !== undefined) {
     let url: string
     try { url = normalizeBoardUrl(input.url) } catch { throw new BoardError(400, 'Invalid http(s) URL') }
-    const artifactId = redlineArtifactId(url), path = artifactId && artifacts?.directory(artifactId)
+    const artifactId = redlineArtifactId(url), path = artifactId && artifacts?.registeredDirectory(artifactId)
     kind = artifactId ? 'redline' : boardPrRefForUrl(url) ? 'pr' : 'link'
     key = artifactId ? boardItemKeyForRedline(url) : boardItemKeyForUrl(url)
     const file = artifactId ? decodeURIComponent(new URL(url).pathname.split(`/artifacts/${artifactId}/`)[1] || 'index.html') : undefined

@@ -3,7 +3,7 @@ import type { WebPane } from '../shared/protocol.js'
 import type { RedlineArtifactRegistry } from './redline-artifacts.js'
 import { CANVAS_WRITE_TEMP_PREFIX } from './canvas-write.js'
 
-type WatchedCanvas = { watcher: FSWatcher; changed: Set<string>; timer?: ReturnType<typeof setTimeout> }
+type WatchedCanvas = { watcher: FSWatcher; dir: string; changed: Set<string>; timer?: ReturnType<typeof setTimeout> }
 
 export class CanvasWatch {
   private readonly watched = new Map<string, WatchedCanvas>()
@@ -17,7 +17,8 @@ export class CanvasWatch {
   sync(panes: readonly WebPane[]): void {
     const ids = new Set(panes.flatMap((pane) => pane.content?.kind === 'canvas' || pane.content?.kind === 'guide' ? [pane.content.artifactId] : []))
     for (const [id, entry] of this.watched) {
-      if (!ids.has(id) || !this.artifacts.directory(id)) this.stop(id, entry)
+      // A folder that moved (to its backup after a restart, or back once rebuilt) is watched where it is now.
+      if (!ids.has(id) || this.artifacts.directory(id) !== entry.dir) this.stop(id, entry)
     }
     for (const id of ids) if (!this.watched.has(id)) this.start(id)
   }
@@ -51,7 +52,7 @@ export class CanvasWatch {
           this.notify({ artifactId: id, changed })
         }, 150)
       })
-      const entry: WatchedCanvas = { watcher, changed: new Set() }
+      const entry: WatchedCanvas = { watcher, dir, changed: new Set() }
       this.watched.set(id, entry)
       watcher.on('error', (error) => {
         console.warn('[commando] canvas watcher failed', error)

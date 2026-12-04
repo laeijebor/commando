@@ -681,11 +681,19 @@ describe('resource actions', () => {
       await mkdir(join(home, '.commando', 'deck'), { recursive: true })
       await writeFile(join(home, '.commando', 'deck', 'deck.html'), page)
       expect((await request({ path: join(home, '.commando', 'deck'), action: 'slides' })).status).toBe(403)
+      // ~/.commando/decks, where agents keep decks out of /tmp, is the exception, but not the folder itself or hidden decks.
+      await mkdir(join(home, '.commando', 'decks', 'q4', '.git'), { recursive: true })
+      await writeFile(join(home, '.commando', 'decks', 'deck.html'), page)
+      await writeFile(join(home, '.commando', 'decks', 'q4', 'deck.html'), page)
+      await writeFile(join(home, '.commando', 'decks', 'q4', '.git', 'deck.html'), page)
+      expect((await request({ path: join(home, '.commando', 'decks'), action: 'slides' })).status).toBe(403)
+      expect((await request({ path: join(home, '.commando', 'decks', 'q4', '.git'), action: 'slides' })).status).toBe(403)
+      expect((await request({ path: join(home, '.commando', 'decks', 'q4'), action: 'slides' })).status).toBe(200)
       // Outside the allowed roots.
       await mkdir(join(dir, 'elsewhere'))
       await writeFile(join(dir, 'elsewhere', 'deck.html'), page)
       expect((await request({ path: join(dir, 'elsewhere'), action: 'slides' })).status).toBe(403)
-      expect(register).toHaveBeenCalledTimes(calls)
+      expect(register).toHaveBeenCalledTimes(calls + 1)
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
 
