@@ -80,6 +80,21 @@ describe('SchedulesSection', () => {
     expect(screen.getByRole('button', { name: /Done.*#2/s })).toHaveAttribute('aria-current', 'true')
   })
 
+  it('does not mark a run read when a narrow screen shows only the list', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width: 600 } as DOMRect))
+    try {
+      const client = api()
+      const unread: ScheduleRun = { ...runs[1], archivedAt: undefined, endedAt: 3 }
+      render(<SchedulesSection api={client} data={{ ...data, runs: [unread] }} runPane={() => undefined} onOpenChat={vi.fn()}
+        loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
+      expect(screen.getByRole('region', { name: 'Runs' })).toBeInTheDocument()
+      expect(client.markSeen).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: /Flagged.*#1/s }))
+      expect(client.markSeen).toHaveBeenCalledWith(unread.id)
+    } finally { vi.unstubAllGlobals(); vi.restoreAllMocks() }
+  })
+
   it('stacks the list and the chat when narrow, and folds the rail into a switcher', () => {
     const width = { value: 600 }
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })

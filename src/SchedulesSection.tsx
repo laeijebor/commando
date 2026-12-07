@@ -50,8 +50,9 @@ const firstRun = (runs: ScheduleRun[]) => runs.find((run) => run.status === 'nee
 /** Rail, runs and chat side by side when wide; the rail folds into a switcher, then list and chat stack. */
 type Size = 'wide' | 'medium' | 'narrow'
 const sizeFor = (width: number): Size => width >= 1040 ? 'wide' : width >= 700 ? 'medium' : 'narrow'
-function useSize(ref: RefObject<HTMLElement | null>): Size {
-  const [size, setSize] = useState<Size>('wide')
+/** Undefined until measured; without ResizeObserver (tests) it is wide. */
+function useSize(ref: RefObject<HTMLElement | null>): Size | undefined {
+  const [size, setSize] = useState<Size | undefined>(() => typeof ResizeObserver === 'undefined' ? 'wide' : undefined)
   useLayoutEffect(() => {
     const element = ref.current
     if (!element || typeof ResizeObserver === 'undefined') return
@@ -84,7 +85,8 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer) }, [])
   const root = useRef<HTMLElement>(null)
-  const size = useSize(root)
+  const measured = useSize(root)
+  const size = measured ?? 'wide'
   const selected = data.schedules.find((schedule) => schedule.id === selectedId) ?? data.schedules[0]
   const runsBySchedule = useMemo(() => {
     const map = new Map<string, ScheduleRun[]>()
@@ -131,7 +133,7 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
         })}</div>
       </nav> : null}
       {selected ? <ScheduleView key={selected.id} schedule={selected} schedules={size === 'wide' ? undefined : data.schedules}
-        runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy} size={size} newButton={size === 'wide' ? undefined : newButton}
+        runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy} size={size} measured={measured !== undefined} newButton={size === 'wide' ? undefined : newButton}
         runPane={runPane} renderChat={renderChat} onOpenChat={onOpenChat} onSeen={markSeen} onSelect={onSelect}
         onRestore={async (run) => { await act(() => api.restoreRun(run.id)) }}
         onRun={() => act(() => api.run(selected.id))}
@@ -148,11 +150,13 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
   </section>
 }
 
-function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, runPane, renderChat, onOpenChat, onSeen, onSelect, onRestore, onRun, onToggle, onEdit, onDelete }: {
+function ScheduleView({ schedule, schedules, runs, now, busy, size, measured, newButton, runPane, renderChat, onOpenChat, onSeen, onSelect, onRestore, onRun, onToggle, onEdit, onDelete }: {
   schedule: Schedule
   /** Every schedule, for the header switcher when the rail is folded away. */
   schedules?: Schedule[]
-  runs: ScheduleRun[]; now: number; busy: boolean; size: Size; newButton?: ReactNode
+  runs: ScheduleRun[]; now: number; busy: boolean; size: Size
+  /** Whether size is the measured one; until then nothing is marked read, as the chat may not be showing. */
+  measured: boolean; newButton?: ReactNode
   runPane: (run: ScheduleRun) => string | undefined; renderChat?: (paneId: string, targetId: string) => ReactNode
   onOpenChat: (paneId: string) => void; onSeen: (run: ScheduleRun) => void; onSelect: (id: string) => void
   onRestore: (run: ScheduleRun) => Promise<void>
@@ -169,7 +173,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
   const live = runs.some(isLiveRun)
   const runNow = () => { void onRun().then((started) => { if (started) { setRunId(started.id); setView('run'); setOpened(true) } }) }
   const paneOpen = size !== 'narrow' || opened
-  const showing = view === 'run' && paneOpen ? run : undefined
+  const showing = measured && view === 'run' && paneOpen ? run : undefined
   useEffect(() => { if (showing && isUnreadRun(showing)) onSeen(showing) }, [showing, onSeen])
 
   const days: { label: string; runs: ScheduleRun[] }[] = []
