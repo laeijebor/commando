@@ -30,6 +30,7 @@ import {
   type ChatSessionPermissionMode,
   type ChatSettingsChange,
   providerTuiLabel,
+  takesReadOnlyAsides,
 } from '../../shared/agent-chat'
 import { prepareImage, type PreparedImage } from './attachImages'
 import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
@@ -293,7 +294,7 @@ function menuGroups(
   if (trigger.kind === 'slash') {
     const query = trigger.query.toLowerCase()
     const natives = [
-      ...(asides ? [{ name: 'aside', description: "Ask in a side thread with this chat’s context" }, ...(!newAside ? [{ name: 'btw', description: 'Quick answer, no tools, nothing saved' }] : [])] : []),
+      ...(asides ? [{ name: 'aside', description: "Ask in a side thread with this chat’s context" }, ...(!newAside && takesReadOnlyAsides(session) ? [{ name: 'btw', description: 'Quick answer, no tools, nothing saved' }] : [])] : []),
       ...(!newAside && modelMenuAvailable(session) ? [{ name: 'model', description: 'Choose the model and effort' }] : []),
       ...(!newAside && fastModeAvailable(session) ? [{ name: 'fast', description: fastModeOn(session) ? 'Turn fast mode off' : 'Turn fast mode on' }] : []),
       // Muse has no plan mode.

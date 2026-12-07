@@ -66,6 +66,10 @@ export const CHAT_ASIDES_HOST_VERSION = 10
 export function hostTakesAsides(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_ASIDES_HOST_VERSION
 }
+/** Cursor cloud accepts only Full access and Plan, so a cloud chat has no read-only asides (quick answers, Make read-only). */
+export function takesReadOnlyAsides(session: { cloud?: unknown }): boolean {
+  return !session.cloud
+}
 /**
  * Hosts from this version take their plan limits from the daemon (`plan_usage`),
  * which reads them once per Claude login, instead of asking Claude themselves.
