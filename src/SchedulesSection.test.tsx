@@ -22,26 +22,71 @@ const runs: ScheduleRun[] = [
 ]
 
 function api(): SchedulesApi & { [K in keyof SchedulesApi]: ReturnType<typeof vi.fn> } {
-  return { list: vi.fn(), create: vi.fn(async () => schedule), update: vi.fn(async () => schedule), remove: vi.fn(), run: vi.fn() } as never
+  return { list: vi.fn(), create: vi.fn(async () => schedule), update: vi.fn(async () => schedule), remove: vi.fn(), run: vi.fn(),
+    markSeen: vi.fn(async () => runs[1]), restoreRun: vi.fn(async () => runs[1]) } as never
 }
 
 afterEach(() => { cleanup() })
 
 describe('SchedulesSection', () => {
-  it('shows the schedule, its runs and opens a live run chat', () => {
+  const data = { schedules: [schedule], runs, error: '', loaded: true, refresh: vi.fn(async () => {}) }
+  const runPane = (run: ScheduleRun) => run.chat?.targetId === 'live' ? '%5' : undefined
+
+  it('lists runs beside the chat of the one that needs you, with details a tab away', () => {
     const onOpenChat = vi.fn()
-    render(<SchedulesSection api={api()} data={{ schedules: [schedule], runs, error: '', loaded: true, refresh: vi.fn(async () => {}) }}
-      runPane={(run) => run.chat?.targetId === 'live' ? '%5' : undefined} onOpenChat={onOpenChat}
+    const client = api()
+    render(<SchedulesSection api={client} data={data} runPane={runPane} onOpenChat={onOpenChat}
+      renderChat={(paneId, targetId) => <p>Chat {paneId} {targetId}</p>}
       loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
-    expect(screen.getByRole('button', { name: /Release health.*needs you/s })).toBeInTheDocument()
-    const detail = screen.getByRole('article', { name: 'Release health' })
-    expect(within(detail).getByText(/Weekdays at 09:00/)).toBeInTheDocument()
-    expect(within(detail).getByText(/Agent \(claude · Schedules\)/)).toBeInTheDocument()
-    expect(within(detail).getByText(/Checkout errors tripled/)).toBeInTheDocument()
-    expect(within(detail).getByText('Archived')).toBeInTheDocument()
-    expect(within(detail).getByRole('button', { name: 'Run now' })).toBeDisabled()
-    fireEvent.click(within(detail).getByRole('button', { name: 'Open chat' }))
+    expect(screen.getByRole('button', { name: /Release health.*1 new.*needs you/s })).toBeInTheDocument()
+    const view = screen.getByRole('article', { name: 'Release health' })
+    expect(within(view).getByText(/Weekdays at 09:00/)).toBeInTheDocument()
+    expect(within(view).getByRole('button', { name: 'Run now' })).toBeDisabled()
+    // The run that needs you opens first, in its live chat.
+    expect(within(view).getByText('Chat %5 live')).toBeInTheDocument()
+    expect(within(view).getByRole('button', { name: /Needs you.*#2/s })).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(within(view).getByRole('button', { name: 'Open in tab' }))
     expect(onOpenChat).toHaveBeenCalledWith('%5')
+    expect(client.markSeen).not.toHaveBeenCalled()
+
+    fireEvent.click(within(view).getByRole('tab', { name: 'Details' }))
+    expect(within(view).getByText(/Agent \(claude · Schedules\)/)).toBeInTheDocument()
+    expect(within(view).getByText('Check my merged PRs.')).toBeInTheDocument()
+  })
+
+  it('marks an unread run read when opened and restores its archived chat', async () => {
+    const client = api()
+    render(<SchedulesSection api={client} data={data} runPane={runPane} onOpenChat={vi.fn()} renderChat={() => <p>chat</p>}
+      loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
+    const row = screen.getByRole('button', { name: /Flagged.*Unread.*#1.*Checkout errors tripled/s })
+    fireEvent.click(row)
+    expect(client.markSeen).toHaveBeenCalledWith('run-000000000001')
+    const pane = screen.getByRole('region', { name: 'Run 1' })
+    expect(within(pane).getByText(/archived 7 days after they finish/)).toBeInTheDocument()
+    fireEvent.click(within(pane).getByRole('button', { name: 'Restore chat' }))
+    await waitFor(() => expect(client.restoreRun).toHaveBeenCalledWith('run-000000000001'))
+    expect(data.refresh).toHaveBeenCalled()
+  })
+
+  it('stacks the list and the chat when narrow, and folds the rail into a switcher', () => {
+    const width = { value: 600 }
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width: width.value } as DOMRect))
+    try {
+      const onSelect = vi.fn()
+      const other = { ...schedule, id: 'sch-ba9876543210', name: 'Daily brief' }
+      render(<SchedulesSection api={api()} data={{ ...data, schedules: [schedule, other] }} runPane={runPane} onOpenChat={vi.fn()}
+        renderChat={() => <p>the chat</p>} loadClaudeProfiles={async () => []} selectedId={null} onSelect={onSelect} />)
+      expect(screen.queryByRole('navigation', { name: 'Schedules list' })).not.toBeInTheDocument()
+      fireEvent.change(screen.getByRole('combobox', { name: 'Schedule' }), { target: { value: other.id } })
+      expect(onSelect).toHaveBeenCalledWith(other.id)
+      expect(screen.queryByText('the chat')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /Needs you.*#2/s }))
+      expect(screen.getByText('the chat')).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Runs' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Back to runs' }))
+      expect(screen.getByRole('region', { name: 'Runs' })).toBeInTheDocument()
+    } finally { vi.unstubAllGlobals(); vi.restoreAllMocks() }
   })
 
   it('creates a schedule from the dialog', async () => {

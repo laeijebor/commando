@@ -129,3 +129,4 @@
 .primary-nav .nav-attn em { padding: 1px 5px; border-radius: 999px; color: var(--accent-ink); font: 700 8px/1.4 var(--mono); font-style: normal; }
 .primary-nav .nav-attn .is-needs { background: var(--amber); }
 .primary-nav .nav-attn .is-ask { background: #b59bea; }
+.primary-nav .nav-attn .is-unread { background: var(--accent); }
