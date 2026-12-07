@@ -11,6 +11,7 @@ import type {
   AgentTask,
   AgentTaskPriority,
   AgentTaskStatus,
+  DismissedAsk,
   EarlierAgentSession,
   SessionBrief,
   SessionBriefUpdate,
@@ -20,7 +21,7 @@ import type {
   SessionReference,
 } from '../shared/protocol.js'
 import { isCommandoTargetId } from '../shared/pane-target.js'
-import { MAX_ASKS, parseSessionAsk } from '../shared/session-asks.js'
+import { MAX_ASKS, MAX_DISMISSED_ASKS, parseDismissedAsk, parseSessionAsk } from '../shared/session-asks.js'
 
 type StateFile = {
   version: 4
@@ -97,6 +98,12 @@ function parseAsk(value: unknown): SessionAsk | null {
 
 function uniqueAsks(asks: SessionAsk[]): boolean {
   return new Set(asks.map((ask) => ask.key)).size === asks.length
+}
+
+/** Dismissals are supplementary: a malformed one is dropped, never a reason to reject the worklog. */
+function parseDismissedAsks(value: unknown): DismissedAsk[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(-MAX_DISMISSED_ASKS).map(parseDismissedAsk).filter((ask) => ask !== null)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -339,6 +346,10 @@ function cloneAsk(ask: SessionAsk): SessionAsk {
   return { ...ask, options: [...ask.options] }
 }
 
+function dismissedAsksField(asks: readonly DismissedAsk[] | undefined): Pick<SessionBrief, 'dismissedAsks'> {
+  return asks?.length ? { dismissedAsks: asks.map((ask) => ({ ...ask })) } : {}
+}
+
 function sameAgentSession(left: AgentSessionRef, right: AgentSessionRef): boolean {
   return left.provider === right.provider && left.id === right.id
 }
@@ -388,7 +399,7 @@ function startAgentSession(current: SessionBrief, next: AgentSessionRef | null, 
   }
   const {
     title: _title, titleSource: _titleSource, recapMarkdown: _recap, recapSource: _recapSource, tasks: _tasks, screenshots: _screenshots,
-    references: _references, asks: _asks, next: _next, earlierSessions: _earlier, agentSession: _session,
+    references: _references, asks: _asks, dismissedAsks: _dismissed, next: _next, earlierSessions: _earlier, agentSession: _session,
     agentSessionEnded: _ended, ...pane
   } = current
   return {
@@ -462,6 +473,7 @@ function parseSessionBriefContent(value: unknown): LegacySessionBrief | null {
     ...(validScreenshots.length ? { screenshots: validScreenshots } : {}),
     ...(validReferences.length ? { references: validReferences } : {}),
     ...(asks.length ? { asks } : {}),
+    ...dismissedAsksField(parseDismissedAsks(value.dismissedAsks)),
     updates: validUpdates,
     ...(next ? { next } : {}),
     ...parseSessionHistory(value),
@@ -542,6 +554,7 @@ function cloneBrief(brief: SessionBrief): SessionBrief {
     ...(brief.screenshots ? { screenshots: brief.screenshots.map((folder) => ({ ...folder, preview: folder.preview.map((file) => ({ ...file })) })) } : {}),
     ...(brief.references ? { references: brief.references.map((reference) => ({ ...reference })) } : {}),
     ...(brief.asks ? { asks: brief.asks.map(cloneAsk) } : {}),
+    ...dismissedAsksField(brief.dismissedAsks),
     updates: brief.updates.map((update) => ({ ...update })),
     ...(brief.agentSession ? { agentSession: { ...brief.agentSession } } : {}),
     ...(brief.earlierSessions ? { earlierSessions: brief.earlierSessions.map(cloneEarlierSession) } : {}),
@@ -902,6 +915,7 @@ export class SessionBriefStore {
         ...(current?.screenshots?.length ? { screenshots: current.screenshots.map((folder) => ({ ...folder, preview: folder.preview.map((file) => ({ ...file })) })) } : {}),
         ...(current?.references?.length ? { references: current.references.map((reference) => ({ ...reference })) } : {}),
         ...(current?.asks?.length ? { asks: current.asks.map(cloneAsk) } : {}),
+        ...dismissedAsksField(current?.dismissedAsks),
         updates,
         ...(current?.next ? { next: current.next } : {}),
         ...(current?.agentSession && agentSession && !sameAgentSession(current.agentSession, agentSession)
@@ -993,7 +1007,12 @@ export class SessionBriefStore {
     if (references.length > MAX_REFERENCES) throw new SessionReferenceLimitError('Too many session references (maximum 20)')
     // Raising a key again updates that ask in place; it keeps its place and its asked time.
     const asks = (current?.asks ?? []).filter((ask) => ask.key !== patch.resolveAsk).map(cloneAsk)
-    if (patch.ask) {
+    let dismissedAsks = current?.dismissedAsks ?? []
+    // The same question under a dismissed key stays dismissed, so an agent that keeps raising it
+    // doesn't keep pinning it; a reworded one is a new question and pins again.
+    const dismissed = patch.ask && dismissedAsks.find((ask) => ask.key === patch.ask!.key)
+    if (dismissed && dismissed.question !== patch.ask!.question) dismissedAsks = dismissedAsks.filter((ask) => ask !== dismissed)
+    if (patch.ask && !(dismissed && dismissed.question === patch.ask.question)) {
       const raised = { ...patch.ask, options: [...patch.ask.options] }
       const index = asks.findIndex((ask) => ask.key === raised.key)
       if (index >= 0) asks[index] = { ...raised, askedAt: asks[index]!.askedAt }
@@ -1029,6 +1048,7 @@ export class SessionBriefStore {
       ...(current?.tasks?.length ? { tasks: current.tasks.map((task) => ({ ...task })) } : {}),
       ...(references.length ? { references } : {}),
       ...(asks.length ? { asks } : {}),
+      ...dismissedAsksField(dismissedAsks),
       ...(published
         ? { screenshots: [published, ...(current?.screenshots ?? []).filter((folder) => folder.id !== published.id)].slice(0, 5) }
         : current?.screenshots?.length
@@ -1066,6 +1086,38 @@ export class SessionBriefStore {
     this.briefs.set(paneId, next)
     await this.persist()
     return cloneBrief(next)
+  }
+
+  /**
+   * The user dismissed an ask without answering: it closes and is remembered with its question,
+   * for the agent's next turn. `question` names a block ask, which the brief doesn't store.
+   * Null when there is nothing to dismiss.
+   */
+  async dismissAsk(paneId: string, key: string, question?: string, now = Date.now()): Promise<SessionBrief | null> {
+    const brief = this.briefs.get(paneId)
+    const open = brief?.asks?.find((ask) => ask.key === key)
+    const dismissal = parseDismissedAsk({ key, question: (open?.question ?? question)?.trim().slice(0, 240), dismissedAt: now })
+    if (!brief || !dismissal) return null
+    const asks = (brief.asks ?? []).filter((ask) => ask !== open)
+    const dismissedAsks = [...(brief.dismissedAsks ?? []).filter((ask) => ask.key !== key), dismissal].slice(-MAX_DISMISSED_ASKS)
+    const { asks: _asks, dismissedAsks: _dismissed, ...rest } = brief
+    const next: SessionBrief = { ...rest, ...(asks.length ? { asks } : {}), dismissedAsks }
+    this.briefs.set(paneId, next)
+    await this.persist()
+    return cloneBrief(next)
+  }
+
+  /** Dismissals the agent hasn't been told about yet, marked as told now. */
+  async reportDismissedAsks(paneId: string, now = Date.now()): Promise<DismissedAsk[]> {
+    const brief = this.briefs.get(paneId)
+    const pending = brief?.dismissedAsks?.filter((ask) => ask.reportedAt === undefined) ?? []
+    if (!brief || !pending.length) return []
+    this.briefs.set(paneId, { ...brief, dismissedAsks: brief.dismissedAsks!.map((ask) => ask.reportedAt === undefined ? { ...ask, reportedAt: now } : ask) })
+    // Answer without waiting behind other writes: the prompt hook gives up after a second, and a
+    // dismissal marked told that never reached the agent is lost. If this write fails instead, the
+    // agent only hears it twice.
+    void this.persist().catch(() => undefined)
+    return pending.map((ask) => ({ ...ask }))
   }
 
   /** The pane's agent process exited while tmux lived; its conversation is over unless resumed. */

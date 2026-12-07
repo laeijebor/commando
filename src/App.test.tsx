@@ -3650,3 +3650,160 @@ it('settles when a direct daemon update lands behind a waiting transition with a
     error.mockRestore()
   }
 })
+
+describe('popped-out tiles window', () => {
+  const nativeMessages: Array<{ type: string }> = []
+  let channel: BroadcastChannel
+  const received: unknown[] = []
+
+  beforeEach(async () => {
+    nativeMessages.length = 0
+    received.length = 0
+    const { resetNativeWindowBridge } = await import('./nativeWindowBridge')
+    resetNativeWindowBridge()
+    ;(window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { commandoNativeWindow: { postMessage: (message: { type: string }) => nativeMessages.push(message) } },
+    }
+    channel = new BroadcastChannel('commando:tiles-window')
+    channel.onmessage = (event) => received.push(event.data)
+  })
+
+  afterEach(async () => {
+    channel.close()
+    delete (window as unknown as { webkit?: unknown }).webkit
+    delete window.__commandoTilesDetached
+    localStorage.removeItem('commando.active-host')
+    window.history.replaceState({}, '', '/')
+    const { resetNativeWindowBridge } = await import('./nativeWindowBridge')
+    resetNativeWindowBridge()
+  })
+
+  it('offers no pop out when the native app cannot open a tiles window', async () => {
+    await renderAppWithSnapshot()
+    expect(screen.queryByRole('button', { name: 'Pop out tiles' })).not.toBeInTheDocument()
+  })
+
+  it('pops out from the panel, then leaves the workspace only its panes and sends reveals to the tiles window', async () => {
+    await renderAppWithSnapshot()
+    act(() => { window.dispatchEvent(new CustomEvent('commando:desktop-tiles-detached', { detail: false })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Pop out tiles' }))
+    expect(nativeMessages.map((message) => message.type)).toContain('tiles.open')
+
+    act(() => {
+      window.__commandoTilesDetached = true
+      window.dispatchEvent(new CustomEvent('commando:desktop-tiles-detached', { detail: true }))
+    })
+    expect(document.querySelector('.side-panel')).toHaveAttribute('hidden')
+    expect(screen.getByRole('group', { name: 'Tiles window' })).toBeInTheDocument()
+    // The highlighted chat is announced as soon as the tiles are out.
+    await waitFor(() => expect(received).toContainEqual(expect.objectContaining({ type: 'follow', follow: expect.objectContaining({ paneId: pane.id, targetId: pane.targetId, sessionId: '$3' }) })))
+
+    const chip = await within(document.querySelector(`[data-pane-id="${adjacentPane.id}"]`) as HTMLElement).findByRole('button', { name: /Git changes/ })
+    fireEvent.click(chip)
+    await waitFor(() => expect(received).toContainEqual(expect.objectContaining({
+      type: 'reveal',
+      follow: expect.objectContaining({ paneId: adjacentPane.id, targetId: adjacentPane.targetId }),
+      reveal: { kind: 'builtin', paneId: adjacentPane.id, key: 'changes' },
+    })))
+    expect(nativeMessages.map((message) => message.type)).toContain('tiles.show')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
+    expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
+  })
+
+  it('shows only the followed chat tabs, without pane streams or pane shortcuts, and holds a pin', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    await waitFor(() => expect(received).toContainEqual({ type: 'hello' }))
+    expect(await screen.findByText('Tiles follow the highlighted chat')).toBeInTheDocument()
+
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    expect(document.querySelector('.window-panel-layout')).toHaveClass('is-standalone')
+    expect(screen.queryByTestId(`renderer-${pane.id}`)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Collapse side panel' })).not.toBeInTheDocument()
+    await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'subscribe', statusPaneIds: expect.arrayContaining([pane.id, adjacentPane.id]) })))
+    for (const [message] of appMocks.send.mock.calls) {
+      if (message.type === 'subscribe') expect(message.paneIds).toEqual([])
+      expect(message.type).not.toBe('mark_panes_seen')
+      // No HUD answers requests here, so hooks must not wait on this window.
+      expect(message.type).not.toBe('watch_interactions')
+    }
+
+    // ⌘W belongs to the window (docking the tiles), never to a pane.
+    fireEvent.keyDown(window, { key: 'w', metaKey: true })
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/kill'), expect.anything())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    expect(screen.getByRole('button', { name: 'Pinned to this chat' })).toHaveAttribute('aria-pressed', 'true')
+    // Highlighting another chat leaves a pinned window where it is.
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
+
+    // Opening a tab for another chat in the main window unpins, to show it.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 3 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'changes' } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api'))
+    expect(screen.getByRole('button', { name: 'Pin to this chat' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Unpinning goes back to the highlighted chat.
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 4 } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api')
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned to this chat' }))
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
+    expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
+  })
+
+  it('selects a tab newly opened beside the chat it is pinned to', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 200 }))
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    // The workspace now highlights another chat, so only this window selects the new tab.
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
+
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [] }))
+    const opened = { ...openWebPane, anchorPaneId: adjacentPane.id, windowId: adjacentPane.windowId, dock: 'panel' as const }
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [opened] }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/web-panes/${opened.id}/active-tab`, expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('brings forward a tab for a chat on another host once it has switched to that host', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    await waitFor(() => expect(received).toContainEqual({ type: 'hello' }))
+
+    channel.postMessage({ type: 'reveal', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 }, reveal: { kind: 'builtin', paneId: adjacentPane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await waitFor(() => expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/Terminal/))
+
+    // A tab still waiting for its host is dropped once another chat is highlighted, so it cannot pull the window back.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('local'))
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    // The remounted window says hello; the workspace answers with the chat it highlights.
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(localStorage.getItem('commando.active-host')).toBe('hub')
+  })
+})

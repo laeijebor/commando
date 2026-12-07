@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, relative, isAbsolute, join, sep } from 'node:path'
 import { REDLINE_ARTIFACT_TTL_MS, type RedlineArtifactRegistry } from './redline-artifacts.js'
@@ -17,6 +17,7 @@ import type { PaneMark, WebPaneEngine } from '../shared/protocol.js'
 import { isDeckPath, parseDeck } from '../shared/deck.js'
 import { canvasRelativePath } from '../shared/canvas-manifest.js'
 import { broadDirectoryRealpaths, containsPath, daemonStateDirectory, servableArtifactFolder } from './artifact-folders.js'
+import { replaceWithCopy } from './durable-decks.js'
 
 const API_ROOT = '/api/pane-management'
 const MAX_REQUEST_BYTES = 16 * 1024
@@ -293,10 +294,13 @@ export class PaneManagementApi {
       ...(this.dependencies.resourceTempRoots ?? [])].map((entry) => entry ? realpath(entry).catch(() => undefined) : undefined))
     const statePath = join(this.dependencies.resourceHome ?? homedir(), '.commando')
     const state = await realpath(statePath).catch(() => home ? join(home, '.commando') : statePath)
+    // Decks agents keep under ~/.commando/decks are the one part of the daemon's state folder a deck may live in.
+    const decks = join(state, 'decks')
+    const durable = folder !== decks && containsPath(decks, folder)
     // Agent worktrees (`<repo>/.claude/worktrees/…`, `~/.codex/worktrees/…`) are ordinary checkouts, judged like any other.
-    const segments = folder.split(sep)
+    const segments = (durable ? relative(decks, folder) : folder).split(sep)
     const hidden = segments.some((segment, index) => segment.startsWith('.') && !SERVABLE_DOT_FOLDERS.has(segment) && segments[index + 1] !== 'worktrees')
-    if (broad.includes(folder) || containsPath(state, folder) || containsPath(folder, state) || hidden) throw new HttpError(403, 'This folder cannot be presented')
+    if (broad.includes(folder) || (containsPath(state, folder) && !durable) || containsPath(folder, state) || hidden) throw new HttpError(403, 'This folder cannot be presented')
     if (!this.dependencies.artifacts || !this.dependencies.openResourceTile) throw new HttpError(503, 'Slides tiles are unavailable')
     const root = this.dependencies.resourceTileRoot ?? join(this.dependencies.resourceHome ?? homedir(), '.commando', 'resource-tiles')
     await this.pruneResourceSnapshots(root)
@@ -315,43 +319,10 @@ export class PaneManagementApi {
     }
   }
 
-  /**
-   * Copies a deck, without hidden entries, `node_modules` or symlinks, into a private per-deck folder under the
-   * snapshot root, replacing an earlier copy. Undefined when the deck is too large to copy.
-   */
+  /** Copies a deck into a private per-deck folder under the snapshot root, replacing an earlier copy. */
   private async snapshotDeck(folder: string, root: string): Promise<string | undefined> {
-    const limits = this.dependencies.deckSnapshotLimits ?? DECK_SNAPSHOT_LIMITS
     const key = createHash('sha256').update(`deck:${folder}`).digest('hex').slice(0, 16)
-    await mkdir(root, { recursive: true, mode: 0o700 })
-    const realRoot = await realpath(root)
-    const target = join(realRoot, key)
-    const temporary = join(realRoot, `.${key}.${randomBytes(8).toString('hex')}.tmp`)
-    let files = 0, bytes = 0
-    const copy = async (from: string, to: string): Promise<boolean> => {
-      await mkdir(to, { mode: 0o700 })
-      for (const entry of await readdir(from, { withFileTypes: true })) {
-        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
-        const source = join(from, entry.name)
-        if (entry.isDirectory()) {
-          if (!(await copy(source, join(to, entry.name)))) return false
-        } else if (entry.isFile()) {
-          bytes += (await lstat(source)).size
-          if (++files > limits.files || bytes > limits.bytes) return false
-          await copyFile(source, join(to, entry.name))
-        }
-      }
-      return true
-    }
-    try {
-      if (!(await copy(folder, temporary))) return undefined
-      const previous = `${temporary}.old`
-      await rename(target, previous).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-      await rename(temporary, target)
-      await rm(previous, { recursive: true, force: true })
-      return target
-    } finally {
-      await rm(temporary, { recursive: true, force: true })
-    }
+    return (await replaceWithCopy(folder, root, key, this.dependencies.deckSnapshotLimits ?? DECK_SNAPSHOT_LIMITS))?.dir
   }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {

@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
-  asideKey, parseChatAsideRecords,
+  asideKey, parseChatAsideRecords, takesReadOnlyAsides,
   type ChatAsideAction, type ChatAsideInfo, type ChatAsideRecord, type ChatAsideResult, type ChatForkPoint, type ChatItem,
 } from '../../shared/agent-chat.js'
 import { asideBrief, asideEnv } from './aside-brief.js'
@@ -314,6 +314,9 @@ export class ChatAsides {
         await this.loadConversation()
         if (ready && !ready()) return { ok: true }
         if (this.loadError && !isCorrupt(this.loadError)) throw new Error(`Saved asides couldn't be read: ${this.loadError.message}`)
+        // Checked before any aside ends: a mode change restarts the aside, which would fail and close it.
+        const readOnly = action.action === 'open' ? action.ephemeral || action.mode === 'read-only' : action.action === 'mode' && action.mode === 'read-only'
+        if (readOnly && !takesReadOnlyAsides(this.main.snapshot().session)) throw new Error("Cursor cloud chats can't run read-only asides")
         if (action.action === 'open') {
           if (this.loadError && this.mainId) {
             await this.store.quarantine(this.mainId)

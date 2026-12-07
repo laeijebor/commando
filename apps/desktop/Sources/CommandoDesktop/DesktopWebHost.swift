@@ -101,9 +101,10 @@ final class DesktopWebHost: NSObject, WKNavigationDelegate {
     /// the UI - only being genuinely covered or minimised should.
     private(set) var windowPresenting = true
     private var detachedWebPaneIds: [String] = []
+    private var tilesDetached = false
 
     func sendPaneShortcut(_ key: String) {
-        guard !cleanedUp, role.webPaneId == nil, key == "w" || key == "t" || key == "T" else { return }
+        guard !cleanedUp, role == .workspace, key == "w" || key == "t" || key == "T" else { return }
         bridge.sendHostShortcut(key)
     }
 
@@ -128,7 +129,7 @@ final class DesktopWebHost: NSObject, WKNavigationDelegate {
         windowBridge = NativeWindowBridge(commandHandler: windowCommandHandler, pasteboard: pasteboard)
         rootView = NSView(frame: NSRect(x: 0, y: 0, width: 1_180, height: 760))
         let webConfiguration = WKWebViewConfiguration()
-        webView = WKWebView(frame: rootView.bounds, configuration: webConfiguration)
+        webView = DesktopWebView(frame: rootView.bounds, configuration: webConfiguration)
         overlay = TerminalOverlayView(frame: rootView.bounds)
         connectionStatusView = ConnectionStatusView(frame: rootView.bounds)
         bridge = NativeTerminalBridge(
@@ -223,6 +224,12 @@ final class DesktopWebHost: NSObject, WKNavigationDelegate {
 
     func setDetachedWebPaneIds(_ webPaneIds: [String]) {
         detachedWebPaneIds = webPaneIds.sorted()
+        publishDetachedWebPaneIds()
+    }
+
+    func setTilesDetached(_ detached: Bool) {
+        guard detached != tilesDetached else { return }
+        tilesDetached = detached
         publishDetachedWebPaneIds()
     }
 
@@ -419,19 +426,27 @@ final class DesktopWebHost: NSObject, WKNavigationDelegate {
             windowRole = ["kind": "workspace"]
         case let .webPane(id):
             windowRole = ["kind": "web-pane", "webPaneId": id]
+        case .tiles:
+            windowRole = ["kind": "tiles"]
         }
         webView.callAsyncJavaScript(
             """
             window.__commandoDesktopWindowRole = role;
             window.__commandoDetachedWebPaneIds = webPaneIds;
+            window.__commandoTilesDetached = tilesDetached;
             window.dispatchEvent(new CustomEvent(
               "commando:desktop-detached-web-panes",
               { detail: webPaneIds }
+            ));
+            window.dispatchEvent(new CustomEvent(
+              "commando:desktop-tiles-detached",
+              { detail: tilesDetached }
             ));
             """,
             arguments: [
                 "role": windowRole,
                 "webPaneIds": detachedWebPaneIds,
+                "tilesDetached": tilesDetached,
             ],
             in: nil,
             in: .page

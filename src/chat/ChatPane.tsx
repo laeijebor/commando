@@ -30,6 +30,7 @@ import {
   type ChatTaskAction,
   providerName,
   providerTuiLabel,
+  takesReadOnlyAsides,
 } from '../../shared/agent-chat'
 import type { AgentStatus, SessionAsk, TmuxPane } from '../../shared/protocol'
 import { chatParent, parentLabel, stripTaskPreamble, type LineageSnapshot } from '../chatLineage'
@@ -199,7 +200,10 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     if (quickId && !activeQuickId) { setQuickId(undefined); setQuickOpen(false) }
   }, [quickId, activeQuickId])
   const quickChat = activeQuickId && asides?.chats[asideKey(props.chat.paneId, activeQuickId)]
+  // Quick answers run read-only, which Cursor cloud chats can't. `/btw` still lands here, so it isn't sent to Main.
+  const quick = available && takesReadOnlyAsides(props.chat.session)
   const askQuick = async (text?: string, images?: ChatImageRef[]) => {
+    if (!quick) { setError("Quick answers aren't available in Cursor cloud chats"); return false }
     if (activeQuickId) { setQuickOpen(true); return !text }
     setQuickOpen(true)
     return text || images?.length ? request({ action: 'open', text: text ?? '', ephemeral: true, ...(images?.length ? { images } : {}) }) : true
@@ -209,7 +213,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     setQuickOpen(false); setQuickId(undefined)
     setFocusMain(true)
   }
-  const quickPopover = available && !selected && (quickOpen || quickRecord) ? <QuickAside record={quickRecord} chat={quickChat || undefined} disabled={busy || !props.connected || !props.chat.hostConnected}
+  const quickPopover = quick && !selected && (quickOpen || quickRecord) ? <QuickAside record={quickRecord} chat={quickChat || undefined} disabled={busy || !props.connected || !props.chat.hostConnected}
     title={quickRecord ? asideTitle(quickRecord, quickChat || undefined, props.chat.session.title) : undefined}
     onAsk={askQuick} onKeep={() => { if (activeQuickId) void request({ action: 'keep', asideId: activeQuickId }).then((ok) => { if (ok) { setQuickOpen(false); setQuickId(undefined) } }) }}
     onCopy={(text) => { reporting.appendDraft(text); setFocusMain(true) }} onDismiss={() => { void dismissQuick() }} /> : undefined
@@ -266,7 +270,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
       asides?.select(undefined)
     }}>
       {showStrip ? <AsideTabs main={props.chat} chats={asides.chats} selected={selected} onSelect={(id) => { if (id === 'new') setAnchor(undefined); asides.select(id) }} onAction={(action) => { void request(action) }} pending={pending} disabled={busy || !props.connected || !props.chat.hostConnected} /> : null}
-      {record ? <AsideBanner aside={record} disabled={busy || !props.connected || !props.chat.hostConnected} onAction={(action) => { void request(action) }} onReport={() => reporting.start(record)} reportDisabled={!selectedChat?.hostConnected || selectedChat?.session.status !== 'idle' || Boolean(report)} /> : null}
+      {record ? <AsideBanner aside={record} readOnlyAllowed={takesReadOnlyAsides(props.chat.session)} disabled={busy || !props.connected || !props.chat.hostConnected} onAction={(action) => { void request(action) }} onReport={() => reporting.start(record)} reportDisabled={!selectedChat?.hostConnected || selectedChat?.session.status !== 'idle' || Boolean(report)} /> : null}
       {reportSource && !selected ? <div className="chat-aside-banner" role="region" aria-label="Report source">
         <span>From aside “{reportSource.title}” · closed or unavailable</span>
         <Button size="xs" disabled={busy || !props.connected || !props.chat.hostConnected} onClick={() => { void request({ action: 'reopen', asideId: reportSource.asideId }).then((ok) => { if (ok) setReportSource(undefined) }) }}>Reopen</Button>
@@ -330,6 +334,7 @@ function ChatColumn({
   onDismissActionError,
   flow,
   asks = NO_ASKS,
+  onDismissAsk,
   focusMessage,
   onFocusMessageHandled,
   onOpenAside,
@@ -409,6 +414,8 @@ function ChatColumn({
   flow?: ChatFlowServices
   /** Questions the agent is waiting on the user to answer. */
   asks?: readonly SessionAsk[]
+  /** Closes an ask without answering it. */
+  onDismissAsk?: (ask: SessionAsk) => void
   focusMessage?: ChatFocusMessageRequest
   onFocusMessageHandled?: (seq: number) => void
 }) {
@@ -734,7 +741,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} />
+      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}

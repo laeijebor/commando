@@ -261,6 +261,9 @@
 .commando-chat .chat-ask-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-deep); }
 .commando-chat .chat-ask-item.sent { opacity: .6; }
 .commando-chat .chat-ask-item h4 { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: var(--text); }
+.commando-chat .chat-ask-item-head { display: flex; align-items: flex-start; gap: 8px; }
+.commando-chat .chat-ask-item-head h4 { flex: 1; min-width: 0; }
+.commando-chat .chat-ask-dismiss { flex-shrink: 0; margin: -3px -4px 0 0; }
 .commando-chat .chat-ask-context { margin: 0 0 7px; }
 .commando-chat .chat-ask-why { margin: 0 0 8px; padding: 2px 0 2px 8px; border-left: 2px solid color-mix(in srgb, #a78bfa 40%, var(--border)); color: var(--muted); }
 .commando-chat .chat-ask-options { display: flex; flex-wrap: wrap; gap: 6px; }

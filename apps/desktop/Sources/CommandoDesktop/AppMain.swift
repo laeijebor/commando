@@ -12,13 +12,24 @@ final class DesktopWindow: NSWindow {
     var zoomShortcutWasPressed: ((String) -> Void)?
     var commandCopyWasPressed: (() -> Void)?
     var paneShortcutWasPressed: ((String) -> Void)?
+    /// A window without panes (the tiles window) treats ⌘W as Close Window.
+    var commandWClosesWindow = false
 
     @objc func newPane(_ sender: Any?) { paneShortcutWasPressed?("t") }
-    @objc func closePane(_ sender: Any?) { paneShortcutWasPressed?("w") }
+    @objc func closePane(_ sender: Any?) {
+        if let paneShortcutWasPressed {
+            paneShortcutWasPressed("w")
+        } else if commandWClosesWindow {
+            performClose(sender)
+        }
+    }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(newPane(_:)) || menuItem.action == #selector(closePane(_:)) {
+        if menuItem.action == #selector(newPane(_:)) {
             return paneShortcutWasPressed != nil && attachedSheet == nil
+        }
+        if menuItem.action == #selector(closePane(_:)) {
+            return (paneShortcutWasPressed != nil || commandWClosesWindow) && attachedSheet == nil
         }
         return super.validateMenuItem(menuItem)
     }
@@ -286,6 +297,7 @@ protocol DesktopWebHosting: AnyObject {
     func sendPaneShortcut(_ key: String)
     func setWindowCommandHandler(_ handler: (any DesktopWindowCommandHandling)?)
     func setDetachedWebPaneIds(_ webPaneIds: [String])
+    func setTilesDetached(_ detached: Bool)
     func cleanUp()
 }
 
@@ -296,6 +308,8 @@ protocol DesktopWindowControlling: AnyObject {
     var window: NSWindow { get }
     var role: DesktopWindowRole { get }
     func show()
+    /// Brings the window forward without taking key focus from the window you are typing in.
+    func reveal()
     func close()
     func reload()
     func applyZoomPercent(_ percent: Int)
@@ -304,6 +318,9 @@ protocol DesktopWindowControlling: AnyObject {
     func setWindowPresenting(_ presenting: Bool)
     func setWindowCommandHandler(_ handler: (any DesktopWindowCommandHandling)?)
     func setDetachedWebPaneIds(_ webPaneIds: [String])
+    func setTilesDetached(_ detached: Bool)
+    var isFullScreen: Bool { get }
+    func enterFullScreen()
     func cleanUp()
 }
 
@@ -323,19 +340,31 @@ final class DesktopWindowSession: DesktopWindowControlling {
         self.role = role
         let webHost = webHost ?? DesktopWebHost(role: role)
         self.webHost = webHost
-        let defaultSize = role.webPaneId == nil
-            ? NSSize(width: 1_180, height: 760)
-            : NSSize(width: 960, height: 680)
+        let defaultSize: NSSize
+        let title: String
+        let minimumSize: NSSize
+        switch role {
+        case .workspace:
+            defaultSize = NSSize(width: 1_180, height: 760)
+            title = "Commando"
+            minimumSize = WindowRestorationCodec.minimumWindowSize
+        case .webPane:
+            defaultSize = NSSize(width: 960, height: 680)
+            title = "Commando Web Pane"
+            minimumSize = NSSize(width: 480, height: 320)
+        case .tiles:
+            defaultSize = NSSize(width: 960, height: 760)
+            title = "Commando Tiles"
+            minimumSize = WindowRestorationCodec.minimumTilesWindowSize
+        }
         let window = DesktopWindow(
             contentRect: NSRect(origin: .zero, size: defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = role.webPaneId == nil ? "Commando" : "Commando Web Pane"
-        window.minSize = role.webPaneId == nil
-            ? WindowRestorationCodec.minimumWindowSize
-            : NSSize(width: 480, height: 320)
+        window.title = title
+        window.minSize = minimumSize
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.contentView = webHost.rootView
@@ -350,11 +379,12 @@ final class DesktopWindowSession: DesktopWindowControlling {
         window.commandCopyWasPressed = { [weak webHost] in
             webHost?.authorizeClipboardWrite()
         }
-        if role.webPaneId == nil {
+        if role == .workspace {
             window.paneShortcutWasPressed = { [weak webHost] key in
                 webHost?.sendPaneShortcut(key)
             }
         }
+        window.commandWClosesWindow = role == .tiles
         if let restoredFrame {
             window.setFrame(restoredFrame, display: false)
         } else {
@@ -367,6 +397,22 @@ final class DesktopWindowSession: DesktopWindowControlling {
             window.deminiaturize(nil)
         }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func reveal() {
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.orderFront(nil)
+    }
+
+    var isFullScreen: Bool {
+        window.styleMask.contains(.fullScreen)
+    }
+
+    func enterFullScreen() {
+        guard !isFullScreen else { return }
+        window.toggleFullScreen(nil)
     }
 
     func close() {
@@ -400,6 +446,10 @@ final class DesktopWindowSession: DesktopWindowControlling {
 
     func setDetachedWebPaneIds(_ webPaneIds: [String]) {
         webHost.setDetachedWebPaneIds(webPaneIds)
+    }
+
+    func setTilesDetached(_ detached: Bool) {
+        webHost.setTilesDetached(detached)
     }
 
     func cleanUp() {
@@ -455,6 +505,10 @@ final class DesktopWindowRegistry {
         all.first { $0.role.webPaneId == webPaneId }
     }
 
+    var tiles: (any DesktopWindowControlling)? {
+        all.first { $0.role == .tiles }
+    }
+
     @discardableResult
     func remove(window: NSWindow) -> (any DesktopWindowControlling)? {
         let identifier = ObjectIdentifier(window)
@@ -475,10 +529,12 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     DesktopWindowCommandHandling {
     typealias SessionFactory = @MainActor (NSRect?) -> any DesktopWindowControlling
     typealias DetachedSessionFactory = @MainActor (String) -> any DesktopWindowControlling
+    typealias TilesSessionFactory = @MainActor (NSRect?) -> any DesktopWindowControlling
 
     let registry = DesktopWindowRegistry()
     private let sessionFactory: SessionFactory
     private let detachedSessionFactory: DetachedSessionFactory
+    private let tilesSessionFactory: TilesSessionFactory
     private let restorationStore: any WindowRestorationStoring
     private let zoomStore: any ZoomPreferenceStoring
     private let keyWindowProvider: @MainActor () -> NSWindow?
@@ -490,6 +546,9 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         detachedSessionFactory: @escaping DetachedSessionFactory = {
             DesktopWindowSession(role: .webPane(id: $0))
         },
+        tilesSessionFactory: @escaping TilesSessionFactory = {
+            DesktopWindowSession(restoredFrame: $0, role: .tiles)
+        },
         restorationStore: any WindowRestorationStoring = UserDefaultsWindowRestorationStore(),
         zoomStore: any ZoomPreferenceStoring = UserDefaultsZoomPreferenceStore(),
         keyWindowProvider: @escaping @MainActor () -> NSWindow? = { NSApp.keyWindow },
@@ -499,6 +558,7 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     ) {
         self.sessionFactory = sessionFactory
         self.detachedSessionFactory = detachedSessionFactory
+        self.tilesSessionFactory = tilesSessionFactory
         self.restorationStore = restorationStore
         self.zoomStore = zoomStore
         self.keyWindowProvider = keyWindowProvider
@@ -611,23 +671,61 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         registry.controller(forWebPaneId: webPaneId)?.close()
     }
 
-    private func prepare(_ controller: any DesktopWindowControlling) {
+    /// The tiles window is a singleton: opening it again only brings it forward.
+    func openTilesWindow() {
+        openTilesWindow(takingFocus: true)
+    }
+
+    /// Restoring at launch leaves focus with the workspace, so typing goes to the chat.
+    private func openTilesWindow(takingFocus: Bool) {
+        if let existing = registry.tiles {
+            existing.show()
+            return
+        }
+        let restored = restorationStore.loadTilesWindow(visibleFrames: visibleFramesProvider())
+        let controller = tilesSessionFactory(restored?.frame)
+        prepare(controller, takingFocus: takingFocus)
+        persistTilesWindow()
+    }
+
+    func showTilesWindow() {
+        registry.tiles?.reveal()
+    }
+
+    func reattachTilesWindow() {
+        registry.tiles?.close()
+    }
+
+    private func prepare(_ controller: any DesktopWindowControlling, takingFocus: Bool = true) {
         controller.setWindowCommandHandler(self)
         controller.applyZoomPercent(zoomPercent)
         controller.window.delegate = self
         registry.register(controller)
         publishDetachedWebPaneIds()
-        controller.show()
+        if takingFocus {
+            controller.show()
+        } else {
+            controller.reveal()
+        }
     }
 
     func restoreWindows() {
         let frames = restorationStore.loadFrames(visibleFrames: visibleFramesProvider())
         if frames.isEmpty {
             _ = openWindow()
+        } else {
+            for frame in frames {
+                _ = openWindow(restoredFrame: frame)
+            }
+        }
+        guard let tiles = restorationStore.loadTilesWindow(visibleFrames: visibleFramesProvider()),
+              tiles.open
+        else {
             return
         }
-        for frame in frames {
-            _ = openWindow(restoredFrame: frame)
+        openTilesWindow(takingFocus: false)
+        if tiles.fullScreen {
+            registry.tiles?.enterFullScreen()
         }
     }
 
@@ -650,6 +748,9 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         controller.setWindowActive(false)
         controller.cleanUp()
         publishDetachedWebPaneIds()
+        if controller.role == .tiles {
+            persistTilesWindow(of: controller, open: false)
+        }
         persistWindowState()
     }
 
@@ -683,6 +784,14 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         persistWindowState()
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        persistWindowState()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        persistWindowState()
+    }
+
     private var activeController: (any DesktopWindowControlling)? {
         registry.controller(for: keyWindowProvider())
     }
@@ -695,12 +804,32 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         restorationStore.saveFrames(
             registry.all.filter { $0.role == .workspace }.map { $0.window.frame }
         )
+        persistTilesWindow()
+    }
+
+    private func persistTilesWindow() {
+        guard let tiles = registry.tiles else { return }
+        persistTilesWindow(of: tiles, open: true)
+    }
+
+    /// A fullscreen frame is the whole screen, so the last windowed frame is kept instead.
+    private func persistTilesWindow(of controller: any DesktopWindowControlling, open: Bool) {
+        let previous = restorationStore.loadTilesWindow(visibleFrames: visibleFramesProvider())
+        let fullScreen = controller.isFullScreen
+        let frame = fullScreen ? previous?.frame ?? controller.window.frame : controller.window.frame
+        restorationStore.saveTilesWindow(TilesWindowRestoration(
+            frame: frame,
+            open: open,
+            fullScreen: fullScreen
+        ))
     }
 
     private func publishDetachedWebPaneIds() {
         let ids = registry.detachedWebPaneIds
+        let tilesDetached = registry.tiles != nil
         for controller in registry.all {
             controller.setDetachedWebPaneIds(ids)
+            controller.setTilesDetached(tilesDetached)
         }
     }
 }

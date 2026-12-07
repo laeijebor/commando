@@ -320,6 +320,8 @@ final class WebViewTileBridgeTests: XCTestCase {
         )
         let webView = try XCTUnwrap(hostView.subviews.compactMap { $0 as? WKWebView }.first)
         let tile = try XCTUnwrap(webView.navigationDelegate as? WebViewTile)
+        // A tile ignoring Escape must not take the window out of fullscreen either.
+        XCTAssertTrue(webView is DesktopWebView)
         XCTAssertEqual(webView.pageZoom, 1.25, accuracy: 0.001)
 
         bridge.receive(body: envelope(

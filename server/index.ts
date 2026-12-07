@@ -24,6 +24,7 @@ import { CanvasSnapshotsStore, defaultCanvasSnapshotsPath } from './canvas-snaps
 import { CanvasSpotlightStore } from './canvas-spotlight.js'
 import { CanvasThreadsStore, defaultCanvasThreadsPath } from './canvas-threads.js'
 import { CanvasWatch } from './canvas-watch.js'
+import { FolderBackups } from './durable-decks.js'
 import { Commander } from './commander.js'
 import { DiffFiltersStore } from './diff-filters.js'
 import { releaseUpdatesFromEnv } from './release-updates.js'
@@ -66,6 +67,7 @@ import type {
 } from '../shared/protocol.js'
 import { isRedlineArtifactUrl, redlineArtifactId, tileEventMarker, tileFileName, tileSource } from '../shared/chat-tile-events.js'
 import { layoutSpecPaneIds } from '../shared/window-layout.js'
+import { BLOCK_ASK_KEY } from '../shared/session-asks.js'
 import { inferAgentProcessStatus, inferAgentStatus } from './agent-status.js'
 import {
   MAX_CLIENT_MESSAGE_BYTES,
@@ -1210,6 +1212,7 @@ async function main(): Promise<void> {
   }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    dismissedAsks: (paneId) => sessionBriefs.get(paneId)?.dismissedAsks ?? [],
     // Block asks are derived, never stored: only the client's copy of the brief changes.
     onBlockAsks: (paneId) => {
       const pane = paneForId(paneId)
@@ -2834,7 +2837,11 @@ async function main(): Promise<void> {
   })
   const canvasSnapshots = new CanvasSnapshotsStore(redlineArtifacts, defaultCanvasSnapshotsPath(port))
   canvasSnapshots.prune()
+  const deckBackups = new FolderBackups(redlineArtifacts)
+  void deckBackups.prune().catch((error: unknown) => console.warn('[commando] deck backup prune failed', error))
   const canvasWatch = new CanvasWatch(redlineArtifacts, (change) => {
+    // `['*']` is the daemon's own reload signal (a registration, a replaced copy), not an edit.
+    if (change.changed.some((path) => path !== '*')) deckBackups.changed(change.artifactId)
     broadcast({ type: 'canvas_changed', ...change })
     boardThumbWorker.changed(change.artifactId)
     captureOpenBoardTabs()
@@ -2846,6 +2853,11 @@ async function main(): Promise<void> {
     agentToken: agentHookToken,
     ownerAuthorized: (request, url) => requestIsAuthorized(request, url),
     artifacts: redlineArtifacts,
+    backups: deckBackups,
+    onRegistered: (artifactId) => {
+      canvasWatch.replaced(artifactId)
+      canvasWatch.sync(webPanes.list())
+    },
     snapshots: canvasSnapshots,
     screenshot: (url, width, height) => chromiumEngine.screenshot(url, width, height),
     baseUrl: `http://127.0.0.1:${port}`,
@@ -3301,6 +3313,17 @@ async function main(): Promise<void> {
         // Unbounded for this client from now on: it asked for the whole conversation.
         client.fullChatPanes.add(message.paneId)
         send(client, { type: 'chat_state', chat })
+        return
+      }
+      case 'dismiss_ask': {
+        // Nothing reaches the agent now: the brief remembers the dismissal for its next turn.
+        const { paneId, key } = message
+        void (async () => {
+          const block = BLOCK_ASK_KEY.test(key) ? agentHosts.dismissBlockAsk(paneId, key) : undefined
+          const brief = await sessionBriefs.dismissAsk(paneId, key, block?.question)
+          if (brief) await publishSessionBrief(brief)
+          else if (!block) sendError(client, 'ask_unavailable', 'That question is no longer open', message.requestId)
+        })().catch((error: unknown) => sendError(client, 'ask_unavailable', error instanceof Error ? error.message : 'Dismiss failed', message.requestId))
         return
       }
       case 'chat_return': {
@@ -3900,6 +3923,7 @@ async function main(): Promise<void> {
     simLive.close()
     simLogs.close()
     canvasWatch.close()
+    deckBackups.close()
     webTileRelay.close()
     chromiumEngine.dispose()
     void codeNav.dispose().catch((error: unknown) => console.error('[commando] Code navigation cleanup failed', error))

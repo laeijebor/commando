@@ -141,6 +141,8 @@ type HubDependencies = {
   onPullRequestsImpacted?: (paneId: string, reports: PrImpactReport[]) => void
   /** A main chat's open block asks changed (see chat-block-asks.ts); `[]` once it has none or is gone. */
   onBlockAsks?: (paneId: string, asks: readonly SessionAsk[]) => void
+  /** Asks the user dismissed, as saved on the pane's brief: a dismissed block stays closed across a daemon restart. */
+  dismissedAsks?: (paneId: string) => readonly { key: string; dismissedAt: number }[]
 }
 
 /** A chat's unsent draft, sent with its switch to Claude Code. */
@@ -174,6 +176,24 @@ type ChatEntry = {
   /** What `onBlockAsks` last heard, and the pending report of newly opened ones. */
   reportedBlockAsks: readonly SessionAsk[]
   blockAskTimer?: ReturnType<typeof setTimeout>
+  /**
+   * The timeline a cross-provider handoff carried in, kept for the incoming conversation:
+   * its host only holds its own provider's items, so a reconnect's snapshot is merged onto it again.
+   */
+  carriedPrefix?: CarriedPrefix
+}
+
+type CarriedPrefix = { provider: ChatProvider; sessionId?: string; items: readonly ChatItem[] }
+
+/**
+ * The carried prefix still belongs to a session from the same provider and conversation. Once the
+ * conversation's id is known, a host on it always reports it (a resume starts with it), so a
+ * session without that id is another conversation.
+ */
+function carriedPrefixFor(prefix: CarriedPrefix | undefined, session: ChatSessionInfo): CarriedPrefix | undefined {
+  if (!prefix || prefix.provider !== session.provider) return undefined
+  if (prefix.sessionId) return prefix.sessionId === session.sessionId ? prefix : undefined
+  return session.sessionId ? { ...prefix, sessionId: session.sessionId } : prefix
 }
 
 /**
@@ -391,6 +411,9 @@ export class AgentHostHub {
         const items = await this.withReplyResources(await this.withReplyImages(await this.withReplyDiagrams(message.items, message.session.cwd, { socket, paneId: message.session.paneId }), message.session.cwd), message.session.cwd)
         if (socket.readyState !== socket.OPEN) return
         const pendingHandoff = this.takeProviderHandoff(paneId, message.session.provider)
+        const carriedPrefix = pendingHandoff
+          ? { provider: message.session.provider, ...(message.session.sessionId ? { sessionId: message.session.sessionId } : {}), items: pendingHandoff }
+          : carriedPrefixFor(previous?.carriedPrefix, message.session)
         const sameProvider = previous?.state.session.provider === message.session.provider
         const state: ChatState = {
           paneId,
@@ -398,7 +421,7 @@ export class AgentHostHub {
           ...(previous?.state.asides ? { asides: previous.state.asides } : {}),
           ...(previous?.state.asidesError ? { asidesError: previous.state.asidesError } : {}),
           session: message.session,
-          items: mergeChatItems(pendingHandoff ?? [], items),
+          items: mergeChatItems(carriedPrefix?.items ?? [], items),
           hostConnected: true,
           ...(updateAvailable ? { updateAvailable } : {}),
           // The host resends its list straight after; keep the menu meanwhile for the same provider.
@@ -421,6 +444,7 @@ export class AgentHostHub {
           blockAsks: previous?.blockAsks ?? [],
           answeredBlocks: previous?.answeredBlocks ?? new Set(),
           reportedBlockAsks: previous?.reportedBlockAsks ?? [],
+          ...(carriedPrefix ? { carriedPrefix } : {}),
         }
         if (previous?.blockAskTimer) clearTimeout(previous.blockAskTimer)
         this.chats.set(paneId, entry)
@@ -447,6 +471,12 @@ export class AgentHostHub {
           if (this.dependencies.handoffs?.discard(message.session.sessionId)) this.dependencies.onHandoffsChange?.()
         }
         entry.state = { ...entry.state, session: message.session }
+        // The incoming conversation learns its id after the handoff; a reconnect matches on it.
+        if (entry.carriedPrefix) {
+          const carried = carriedPrefixFor(entry.carriedPrefix, message.session)
+          if (carried) entry.carriedPrefix = carried
+          else this.dropCarriedPrefix(message.session.paneId, entry)
+        }
         if (!parseAsideKey(message.session.paneId)) this.dependencies.onSessionInfo?.(message.session)
         if (entry.visible) {
           this.dependencies.broadcast({ type: 'chat_session', paneId: message.session.paneId, session: message.session, hostConnected: true })
@@ -464,7 +494,8 @@ export class AgentHostHub {
         if (!entry) return
         entry.state = { ...entry.state, items: mergeChatItems(message.replace ? [] : entry.state.items, items) }
         if (message.replace) {
-          // A cleared conversation (/clear) asks nothing any more.
+          // A cleared conversation (/clear) asks nothing any more, and no longer continues a handed-off one.
+          entry.carriedPrefix = undefined
           entry.answeredBlocks.clear()
           entry.processedPrItems.clear()
           seedSeenPullRequestItems(items, entry.processedPrItems)
@@ -628,6 +659,13 @@ export class AgentHostHub {
     this.refreshBlockAsks(paneId, entry)
   }
 
+  /** The user dismissed a block ask: it closes like one answered in free text. Returns the ask it closed. */
+  dismissBlockAsk(paneId: string, key: string): SessionAsk | undefined {
+    const ask = this.chats.get(paneId)?.blockAsks.find((candidate) => candidate.key === key)
+    if (ask) this.answerBlockAsks(paneId, [key], '')
+    return ask
+  }
+
   /**
    * Captures the pane's current items and a handoff divider notice so the new
    * provider's `session_snapshot` continues visually in one timeline.
@@ -670,6 +708,16 @@ export class AgentHostHub {
   /** Discards a prepared handoff carry-over when respawning the pane fails. */
   cancelProviderHandoff(paneId: string): void {
     this.providerHandoffs.delete(paneId)
+  }
+
+  /** The carried history belongs to another conversation now: take it out of the timeline. */
+  private dropCarriedPrefix(paneId: string, entry: ChatEntry): void {
+    const carried = new Set(entry.carriedPrefix?.items.map((item) => item.id))
+    entry.carriedPrefix = undefined
+    const items = entry.state.items.filter((item) => !carried.has(item.id))
+    if (items.length === entry.state.items.length) return
+    entry.state = { ...entry.state, items }
+    if (entry.visible) this.dependencies.broadcast({ type: 'chat_items', paneId, items, replace: true })
   }
 
   private takeProviderHandoff(paneId: string, provider: ChatProvider): ChatItem[] | undefined {
@@ -999,7 +1047,11 @@ export class AgentHostHub {
   private refreshBlockAsks(paneId: string, entry: ChatEntry): void {
     if (parseAsideKey(paneId)) return
     const queued = entry.state.session.queue?.map((message) => message.text) ?? []
+    // answeredBlocks lives in memory; a dismissal is also saved, so a restarted daemon doesn't reopen it.
+    // Only blocks asked before the dismissal: the same block in a later reply is a new question.
+    const dismissed = this.dependencies.dismissedAsks?.(paneId) ?? []
     entry.blockAsks = chatBlockAsks(entry.state.items, queued, entry.answeredBlocks)
+      .filter((ask) => !dismissed.some((record) => record.key === ask.key && ask.askedAt <= record.dismissedAt))
     if (!entry.visible) return
     const reported = new Set(entry.reportedBlockAsks.map((ask) => ask.key))
     if (entry.blockAsks.every((ask) => reported.has(ask.key))) this.reportBlockAsks(paneId, entry)

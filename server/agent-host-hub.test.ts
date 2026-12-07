@@ -820,6 +820,93 @@ describe('AgentHostHub switch to Claude Code', () => {
     expect(timeline[2]?.id).toBe('u1')
   })
 
+  it('keeps the carried timeline when the incoming host reconnects, until its conversation changes', async () => {
+    const { hub, connect } = setup()
+    const claudeSocket = connect()
+    claudeSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'claude', hostPid: 10 }), items: [item('u1', 'First reply')] })
+    await settle()
+    hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    claudeSocket.close()
+    const cursorSocket = connect()
+    cursorSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20 }), items: [item('c1', 'Cursor reply')] })
+    await settle()
+    const texts = () => hub.items('%1').map((entry) => entry.kind === 'notice' || entry.kind === 'assistant_message' ? entry.text : entry.kind)
+
+    // The Cursor host reconnects (same conversation, now with its session id): the carried prefix stays.
+    cursorSocket.close()
+    const reconnected = connect()
+    reconnected.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-1' }), items: [item('c1', 'Cursor reply'), item('c2', 'Later')] })
+    await settle()
+    expect(texts()).toEqual(['First reply', 'Handed off from Claude to Cursor', 'Cursor reply', 'Later'])
+
+    // A restarted host on the same conversation keeps it too.
+    reconnected.close()
+    const restarted = connect()
+    restarted.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 21, sessionId: 'cursor-1' }), items: [item('c1', 'Cursor reply')] })
+    await settle()
+    expect(texts()).toEqual(['First reply', 'Handed off from Claude to Cursor', 'Cursor reply'])
+
+    // Another conversation in the pane starts clean.
+    restarted.close()
+    const other = connect()
+    other.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 22, sessionId: 'cursor-2' }), items: [item('d1', 'New chat')] })
+    await settle()
+    expect(texts()).toEqual(['New chat'])
+  })
+
+  // A Claude → Cursor handoff whose Cursor conversation has learned its id (`cursor-1`).
+  async function handedOffWithId() {
+    const run = setup()
+    const claudeSocket = run.connect()
+    claudeSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'claude', hostPid: 10 }), items: [item('u1', 'First reply')] })
+    await settle()
+    run.hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    claudeSocket.close()
+    const cursorSocket = run.connect()
+    cursorSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20 }), items: [] })
+    cursorSocket.host({ type: 'session_update', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-1' }) })
+    cursorSocket.host({ type: 'items', paneId: '%1', items: [item('c1', 'Cursor reply')] })
+    await settle()
+    expect(run.hub.items('%1')).toHaveLength(3)
+    return { ...run, cursorSocket }
+  }
+
+  it('keeps the carried timeline out of a fresh host starting a new conversation', async () => {
+    const { hub, connect, cursorSocket } = await handedOffWithId()
+    cursorSocket.close()
+    // A new conversation has no id until its first turn.
+    const fresh = connect()
+    fresh.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 21 }), items: [] })
+    await settle()
+    expect(hub.items('%1')).toEqual([])
+  })
+
+  it('takes the carried items out of a live chat whose conversation id changes', async () => {
+    const { hub, broadcasts, cursorSocket } = await handedOffWithId()
+    cursorSocket.host({ type: 'session_update', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-2' }) })
+    await settle()
+    expect(hub.items('%1').map((entry) => entry.id)).toEqual(['c1'])
+    expect(broadcasts.filter((message) => message.type === 'chat_items').at(-1)).toMatchObject({ paneId: '%1', replace: true, items: [{ id: 'c1' }] })
+  })
+
+  it('forgets the carried timeline once the incoming conversation is cleared', async () => {
+    const { hub, connect } = setup()
+    const claudeSocket = connect()
+    claudeSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'claude', hostPid: 10 }), items: [item('u1', 'First reply')] })
+    await settle()
+    hub.prepareProviderHandoff('%1', 'claude', 'cursor')
+    claudeSocket.close()
+    const cursorSocket = connect()
+    cursorSocket.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-1' }), items: [item('c1', 'Cursor reply')] })
+    cursorSocket.host({ type: 'items', paneId: '%1', replace: true, items: [] })
+    await settle()
+    cursorSocket.close()
+    const reconnected = connect()
+    reconnected.host({ type: 'session_snapshot', session: session('%1', { provider: 'cursor', hostPid: 20, sessionId: 'cursor-1' }), items: [item('c3', 'After clear')] })
+    await settle()
+    expect(hub.items('%1').map((entry) => entry.id)).toEqual(['c3'])
+  })
+
   it('discards prepared provider handoff carry-over when cancelled', async () => {
     const { hub, connect } = setup()
     const socket = connect()
@@ -1075,6 +1162,30 @@ describe('AgentHostHub block asks', () => {
     await settle()
     expect(hub.blockAsks('%1')).toEqual([])
     expect(reported.map((entry) => entry.keys)).toEqual([['ui:storage'], [], ['ui:storage'], []])
+  })
+
+  it('closes a dismissed block ask without a send and returns it for its question', async () => {
+    const { hub, socket } = blockSetup()
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice)] })
+    await opened()
+    expect(hub.dismissBlockAsk('%1', 'ui:other')).toBeUndefined()
+    expect(hub.dismissBlockAsk('%1', 'ui:storage')?.question).toBe('Archive storage')
+    expect(hub.blockAsks('%1')).toEqual([])
+    expect(socket.sent.filter((message) => (message as { type?: string }).type === 'send')).toEqual([])
+  })
+
+  it('keeps a dismissed block ask closed when a restarted daemon rebuilds the chat', async () => {
+    // A new hub has no memory of the dismissal; only the brief's saved record does.
+    const hub = new AgentHostHub({ paneExists: () => true, targetIdFor: () => undefined, broadcast: () => undefined, dismissedAsks: () => [{ key: 'ui:storage', dismissedAt: 10 }] })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice, { createdAt: 5 })] })
+    await opened()
+    expect(hub.blockAsks('%1')).toEqual([])
+    // The same block in a later reply is a new question.
+    socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('a', choice, { createdAt: 5 }), item('u', 'Next', { kind: 'user_message', createdAt: 15 }), item('b', choice, { createdAt: 20 })] })
+    await opened()
+    expect(hub.blockAsks('%1').map((ask) => ask.key)).toEqual(['ui:storage'])
   })
 
   it('leaves a block answered in its own format to the queue, so it reopens when the queued answer is removed or edited', async () => {
