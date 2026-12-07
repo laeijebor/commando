@@ -592,7 +592,8 @@ kbd {
 .cockpit-body.area-ide,
 .cockpit-body.area-cloud,
 .cockpit-body.area-today,
-.cockpit-body.area-notes {
+.cockpit-body.area-notes,
+.cockpit-body.area-schedules {
   grid-template-columns: min(var(--left-panel-width, 230px), calc(100vw - 320px)) minmax(0, 1fr);
 }
 
@@ -607,7 +608,8 @@ kbd {
 .workspace-main.area-ide,
 .workspace-main.area-cloud,
 .workspace-main.area-today,
-.workspace-main.area-notes {
+.workspace-main.area-notes,
+.workspace-main.area-schedules {
   grid-template-rows: minmax(0, 1fr);
   background: #0a0a0a;
 }
@@ -3971,7 +3973,8 @@ body.is-resizing-hud-pinned-note {
   .cockpit-body.area-linear.left-panel-hidden,
   .cockpit-body.area-cloud.left-panel-hidden,
   .cockpit-body.area-today.left-panel-hidden,
-  .cockpit-body.area-notes.left-panel-hidden {
+  .cockpit-body.area-notes.left-panel-hidden,
+  .cockpit-body.area-schedules.left-panel-hidden {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -4682,7 +4685,8 @@ body.is-resizing-hud-pinned-note {
   .cockpit-body.area-linear,
   .cockpit-body.area-cloud,
   .cockpit-body.area-today,
-  .cockpit-body.area-notes {
+  .cockpit-body.area-notes,
+  .cockpit-body.area-schedules {
     grid-template-columns: minmax(0, 1fr);
   }
 

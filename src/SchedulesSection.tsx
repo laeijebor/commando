@@ -49,7 +49,7 @@ const firstRun = (runs: ScheduleRun[]) => runs.find((run) => run.status === 'nee
 
 /** Rail, runs and chat side by side when wide; the rail folds into a switcher, then list and chat stack. */
 type Size = 'wide' | 'medium' | 'narrow'
-const sizeFor = (width: number): Size => width >= 1180 ? 'wide' : width >= 760 ? 'medium' : 'narrow'
+const sizeFor = (width: number): Size => width >= 1040 ? 'wide' : width >= 700 ? 'medium' : 'narrow'
 function useSize(ref: RefObject<HTMLElement | null>): Size {
   const [size, setSize] = useState<Size>('wide')
   useLayoutEffect(() => {
@@ -100,9 +100,9 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
     api.markSeen(run.id).catch((cause: unknown) => { marked.current.delete(key); console.warn('[commando] Could not mark a schedule run read', cause) })
   }
 
-  const act = async (action: () => Promise<unknown>) => {
+  const act = async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
     setBusy(true); setError('')
-    try { await action(); await data.refresh() } catch (cause) { setError(cause instanceof Error ? cause.message : 'Something went wrong') } finally { setBusy(false) }
+    try { const result = await action(); await data.refresh(); return result } catch (cause) { setError(cause instanceof Error ? cause.message : 'Something went wrong'); return undefined } finally { setBusy(false) }
   }
   const newButton = <button type="button" className="cloud-primary" onClick={() => setEditing('new')}>+ New schedule</button>
 
@@ -132,8 +132,8 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
       {selected ? <ScheduleView key={selected.id} schedule={selected} schedules={size === 'wide' ? undefined : data.schedules}
         runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy} size={size} newButton={size === 'wide' ? undefined : newButton}
         runPane={runPane} renderChat={renderChat} onOpenChat={onOpenChat} onSeen={markSeen} onSelect={onSelect}
-        onRestore={(run) => act(() => api.restoreRun(run.id))}
-        onRun={() => void act(() => api.run(selected.id))}
+        onRestore={async (run) => { await act(() => api.restoreRun(run.id)) }}
+        onRun={() => act(() => api.run(selected.id))}
         onToggle={() => void act(() => api.update(selected.id, { enabled: !selected.enabled }))}
         onEdit={() => setEditing(selected)}
         onDelete={() => { if (window.confirm(`Delete “${selected.name}”? Its run chats stay open.`)) void act(async () => { await api.remove(selected.id); onSelect(null) }) }} /> : null}
@@ -155,14 +155,18 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
   runPane: (run: ScheduleRun) => string | undefined; renderChat?: (paneId: string, targetId: string) => ReactNode
   onOpenChat: (paneId: string) => void; onSeen: (run: ScheduleRun) => void; onSelect: (id: string) => void
   onRestore: (run: ScheduleRun) => Promise<void>
-  onRun: () => void; onToggle: () => void; onEdit: () => void; onDelete: () => void
+  /** Starts a run now; resolves to it, which is then shown. */
+  onRun: () => Promise<ScheduleRun | undefined>; onToggle: () => void; onEdit: () => void; onDelete: () => void
 }) {
   const [runId, setRunId] = useState<string>()
   const [view, setView] = useState<'run' | 'details'>(runs.length ? 'run' : 'details')
   // Narrow: the list, or one run's chat with a way back.
   const [opened, setOpened] = useState(false)
   const run = runs.find((candidate) => candidate.id === runId) ?? firstRun(runs)
+  // Pin the opening choice, so reading it doesn't move the selection on to the next unread run.
+  useEffect(() => { if (!runId && run) setRunId(run.id) }, [runId, run])
   const live = runs.some(isLiveRun)
+  const runNow = () => { void onRun().then((started) => { if (started) { setRunId(started.id); setView('run'); setOpened(true) } }) }
   const paneOpen = size !== 'narrow' || opened
   const showing = view === 'run' && paneOpen ? run : undefined
   useEffect(() => { if (showing && isUnreadRun(showing)) onSeen(showing) }, [showing, onSeen])
@@ -173,7 +177,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
     if (days.at(-1)?.label === label) days.at(-1)!.runs.push(entry)
     else days.push({ label, runs: [entry] })
   }
-  const meta = <span className="schedule-head-meta">{describeSchedule(schedule)}{schedule.trigger.kind === 'cron' ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}
+  const meta = <span className="schedule-head-meta"><ScheduleWhen schedule={schedule} />
     {' · '}{schedule.nextRunAt ? `next ${relativeTime(schedule.nextRunAt, now)}` : schedule.enabled ? 'no next run' : 'paused'}</span>
 
   const list = <section className="schedule-runlist" aria-label="Runs">
@@ -209,7 +213,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
     </header>
     {view === 'details' || !run ? <ScheduleDetails schedule={schedule} now={now} />
       : <RunBody key={run.id} run={run} paneId={paneId} renderChat={renderChat} busy={busy || live}
-        onOpenChat={onOpenChat} onRestore={onRestore} onRun={onRun} />}
+        onOpenChat={onOpenChat} onRestore={onRestore} onRun={runNow} />}
   </section>
 
   return <article className="schedule-view" aria-label={schedule.name}>
@@ -219,7 +223,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
       </select> : <h2>{schedule.name}</h2>}
       {meta}
       <div className="cloud-actions schedule-head-actions">
-        <button type="button" className="cloud-primary" disabled={busy || live} title={live ? 'A run is still going' : undefined} onClick={onRun}>Run now</button>
+        <button type="button" className="cloud-primary" disabled={busy || live} title={live ? 'A run is still going' : undefined} onClick={runNow}>Run now</button>
         <button type="button" disabled={busy} onClick={onToggle}>{schedule.enabled ? 'Pause' : 'Resume'}</button>
         <button type="button" disabled={busy} onClick={onEdit}>Edit</button>
         <button type="button" disabled={busy} onClick={onDelete}>Delete</button>
@@ -233,10 +237,16 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
   </article>
 }
 
+/** The schedule in words, plus its cron expression when the words don't already show it. */
+function ScheduleWhen({ schedule }: { schedule: Schedule }) {
+  const described = describeSchedule(schedule)
+  return <>{described}{schedule.trigger.kind === 'cron' && !described.startsWith(schedule.trigger.expression) ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}</>
+}
+
 function ScheduleDetails({ schedule, now }: { schedule: Schedule; now: number }) {
   return <div className="schedule-details">
     <dl className="cloud-data">
-      <dt>When</dt><dd>{describeSchedule(schedule)}{schedule.trigger.kind === 'cron' ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}</dd>
+      <dt>When</dt><dd><ScheduleWhen schedule={schedule} /></dd>
       <dt>Next run</dt><dd>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} (${relativeTime(schedule.nextRunAt, now)})` : schedule.enabled ? '—' : 'Paused'}</dd>
       <dt>Agent</dt><dd>{providerLabel(schedule.agent.provider)}{schedule.agent.configDir ? ` · ${schedule.agent.configDir.replace(/^\/Users\/[^/]+/u, '~')}` : ''}{schedule.agent.model ? ` · ${schedule.agent.model}` : ''} · {modeLabel(schedule.agent.permissionMode)}</dd>
       <dt>Runs in</dt><dd>{schedule.cwd ?? 'Its own output folder'}{schedule.worktree ? ' · fresh worktree each run' : ''}</dd>
