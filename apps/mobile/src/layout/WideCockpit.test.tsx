@@ -237,7 +237,18 @@ describe('the unfolded iPhone Duo', () => {
     })
   })
 
-  it('opens the answer screen for a row waiting on the owner, and focuses any other row', async () => {
+  it('focuses a native chat waiting on the owner, which asks in its own timeline', async () => {
+    useChatStore.setState({
+      byHost: { 'host-1': { '%14': chatState({ paneId: '%14', session: session({ paneId: '%14', status: 'waiting' }) }) } },
+    })
+    await renderCockpit('split')
+    fireEvent.press(screen.getByLabelText(`commando: ${NEEDS_INPUT_STATUS.details?.requests?.[0]?.questions?.[0]?.question}`))
+    await act(async () => undefined)
+    expect(useFocusStore.getState().byHost['host-1']).toBe('%14')
+    expect(mockRouter.push).not.toHaveBeenCalled()
+  })
+
+  it('opens the answer screen for a terminal pane waiting on the owner, and focuses any other row', async () => {
     await renderCockpit('split')
     const request = NEEDS_INPUT_STATUS.details?.requests?.[0]
     fireEvent.press(screen.getByLabelText(`commando: ${request?.questions?.[0]?.question}`))

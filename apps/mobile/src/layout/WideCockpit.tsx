@@ -6,6 +6,7 @@ import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
 
 import { buildAgentRows, pendingRequest, type AgentRow } from '../agents/selectors'
+import { useChatStore } from '../chat/store'
 import type { HostDaemonState } from '../daemon/state'
 import { useDaemonConnection } from '../daemon/useDaemonConnection'
 import { useHostsStore } from '../hosts/store'
@@ -52,8 +53,9 @@ export type WideCockpitProps = {
  * the focused pane instead of navigating, so nothing is ever covered up.
  *
  * `split` (the unfolded iPhone Duo) has no HUD column, so it behaves like the
- * phone wherever the HUD would have been: a row waiting on an answer opens the
- * answer screen, and the pane's Info button opens the Info screen.
+ * phone wherever the HUD would have been: a terminal pane waiting on an answer
+ * opens the answer screen (a native chat asks in its own timeline), and the
+ * pane's Info button opens the Info screen.
  */
 export function WideCockpit({
   hostId,
@@ -107,7 +109,10 @@ export function WideCockpit({
   }
 
   const selectRow = (row: AgentRow): void => {
-    const request = showsHud ? undefined : pendingRequest(row.status)
+    // A native chat asks its question in its own timeline, so focusing it is
+    // enough; a terminal pane has nowhere to answer once the HUD is gone.
+    const answersInline = showsHud || Boolean(useChatStore.getState().byHost[hostId]?.[row.paneId])
+    const request = answersInline ? undefined : pendingRequest(row.status)
     if (!request) {
       focusPane(row.paneId)
       return
