@@ -280,7 +280,10 @@ export class ScheduleService {
     const run = runs.find((candidate) => candidate.id === runId)
     if (!run) throw new ScheduleNotFoundError('Run does not exist')
     if (!run.chat || !run.archivedAt) throw new ScheduleConflictError('This run has no archived chat')
-    if (!await this.dependencies.restore(run.chat.targetId)) throw new ScheduleNotFoundError('This run\'s chat archive is gone')
+    let restored: boolean
+    // Say why it failed (its name is taken, its folder is gone) rather than a generic error.
+    try { restored = await this.dependencies.restore(run.chat.targetId) } catch (error) { throw new ScheduleConflictError(`Could not restore the chat: ${error instanceof Error ? error.message : String(error)}`) }
+    if (!restored) throw new ScheduleNotFoundError('This run\'s chat archive is gone')
     return await this.patchRun(runId, () => ({ archivedAt: undefined, activeAt: this.now() })) ?? run
   }
 

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isUnreadRun, SCHEDULE_RUN_HISTORY, type Schedule } from '../shared/schedules.js'
+import { isUnreadRun, SCHEDULE_RUN_HISTORY, type Schedule, type ScheduleRun } from '../shared/schedules.js'
 import { ScheduleStore, ScheduleStoreError } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
 import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunBranch, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
@@ -359,6 +359,17 @@ describe('ScheduleService', () => {
     await expect(reopened.read()).rejects.toBeInstanceOf(ScheduleStoreError)
     await expect(reopened.transact(() => undefined)).rejects.toThrow(/Unreadable schedules file/)
     expect(await readFile(join(directory, 'schedules.json'), 'utf8')).toBe('not json')
+  })
+
+  it('counts runs from before read tracking as read, but not runs that finish after it', async () => {
+    const schedule = await daily()
+    const old: ScheduleRun = { id: 'run-000000000001', scheduleId: schedule.id, number: 1, reason: 'schedule', dueAt: now, status: 'done', endedAt: now }
+    const file = JSON.parse(await readFile(join(directory, 'schedules.json'), 'utf8'))
+    await writeFile(join(directory, 'schedules.json'), JSON.stringify({ version: 1, schedules: file.schedules, runs: [old] }))
+    const reopened = new ScheduleStore(directory)
+    expect((await reopened.read()).runs.map(isUnreadRun)).toEqual([false])
+    await reopened.transact((draft) => { draft.runs.push({ ...old, id: 'run-000000000002', number: 2, seenAt: undefined }) })
+    expect((await new ScheduleStore(directory).read()).runs.map((run) => [run.number, isUnreadRun(run)])).toEqual([[2, true], [1, false]])
   })
 
   it('never trims a live run from history', async () => {

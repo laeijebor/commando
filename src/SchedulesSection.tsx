@@ -97,7 +97,8 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
     const key = `${run.id}:${run.endedAt ?? ''}`
     if (marked.current.has(key)) return
     marked.current.add(key)
-    api.markSeen(run.id).catch((cause: unknown) => { marked.current.delete(key); console.warn('[commando] Could not mark a schedule run read', cause) })
+    // Not retried on failure, which would repeat on every render; it is tried again after a reload.
+    api.markSeen(run.id).catch((cause: unknown) => { console.warn('[commando] Could not mark a schedule run read', cause) })
   }
 
   const act = async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
@@ -182,6 +183,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, r
 
   const list = <section className="schedule-runlist" aria-label="Runs">
     <div className="schedule-next"><span>◷ Next run</span><span>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} · ${relativeTime(schedule.nextRunAt, now)}` : schedule.enabled ? '—' : 'Paused'}</span></div>
+    {size === 'narrow' ? <button type="button" className="schedule-narrow-details" onClick={() => { setView('details'); setOpened(true) }}>Prompt and settings</button> : null}
     {runs.length ? days.map((day) => <div key={day.label} className="schedule-day">
       <h3>{day.label}</h3>
       {day.runs.map((entry) => {

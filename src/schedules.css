@@ -36,6 +36,7 @@
 .schedules[data-size="narrow"] .schedule-runlist { width: auto; flex: 1; border-right: 0; }
 .schedule-next { display: flex; justify-content: space-between; gap: 8px; margin: 2px 2px 4px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 7px; color: var(--muted); font-size: 10px; }
 .schedule-next span:last-child { font-family: var(--mono); font-size: 9px; text-align: right; }
+.schedules .schedule-narrow-details { width: calc(100% - 4px); margin: 0 2px 4px; }
 .schedule-day h3 { margin: 10px 8px 3px; color: var(--text-dim, var(--muted)); font: 600 9px var(--mono); text-transform: uppercase; letter-spacing: .05em; }
 .schedules .schedule-run { width: 100%; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 2px 7px; padding: 6px 8px; border: 1px solid transparent; border-radius: 7px; background: none; text-align: left; color: var(--text-soft); }
 .schedules .schedule-run:hover:not(:disabled) { background: var(--surface); border-color: transparent; }
