@@ -98,6 +98,8 @@ describe('SchedulesSection', () => {
       expect(screen.queryByRole('region', { name: 'Runs' })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Back to runs' }))
       expect(screen.getByRole('region', { name: 'Runs' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Prompt and settings' }))
+      expect(screen.getByText('Check my merged PRs.')).toBeInTheDocument()
     } finally { vi.unstubAllGlobals(); vi.restoreAllMocks() }
   })
 

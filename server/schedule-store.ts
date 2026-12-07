@@ -13,7 +13,8 @@ export function defaultSchedulesDirectory(): string {
 export const newScheduleId = (): string => `sch-${randomBytes(6).toString('hex')}`
 export const newScheduleRunId = (): string => `run-${randomBytes(6).toString('hex')}`
 
-type StoreFile = { version: 1 } & SchedulesResponse
+/** `readTracking`: runs carry `seenAt`. Files from before it have none, so their finished runs count as read. */
+type StoreFile = { version: 1; readTracking?: true } & SchedulesResponse
 
 export class ScheduleStoreError extends Error {}
 
@@ -42,7 +43,7 @@ export class ScheduleStore {
     try { text = await readFile(this.path, 'utf8') }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      this.cache = { version: 1, schedules: [], runs: [] }
+      this.cache = { version: 1, readTracking: true, schedules: [], runs: [] }
       return this.cache
     }
     let value: Partial<StoreFile>
@@ -60,7 +61,8 @@ export class ScheduleStore {
       await copyFile(this.path, copy)
       console.warn(`[commando] dropped ${dropped} malformed schedule entries; the original file is at ${copy}`)
     }
-    this.cache = { version: 1, schedules, runs }
+    if (!value.readTracking) for (const run of runs) if (run.endedAt && run.seenAt === undefined) run.seenAt = run.endedAt
+    this.cache = { version: 1, readTracking: true, schedules, runs }
     return this.cache
   }
 
@@ -109,7 +111,7 @@ export class ScheduleStore {
         perSchedule.set(run.scheduleId, count + 1)
         kept.push(run)
       }
-      await this.save({ version: 1, schedules: draft.schedules, runs: kept })
+      await this.save({ version: 1, readTracking: true, schedules: draft.schedules, runs: kept })
       return result
     })
   }

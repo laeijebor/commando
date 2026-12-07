@@ -347,10 +347,6 @@ export class SessionManagementApi {
     }
   }
 
-  /**
-   * Archives (or pauses) a live session: its layout and agent chats are kept for restore, and an archive
-   * commits uncommitted work and removes the worktree, which restore checks out again.
-   */
   /** Restores an archived or paused session, refusing when its name is taken. Returns the new session id. */
   async restoreArchive(archive: Pick<ArchiveSummary, 'id' | 'name'>): Promise<string> {
     if (this.dependencies.currentSessions().some((session) => session.name === archive.name)) {
@@ -370,6 +366,10 @@ export class SessionManagementApi {
     return true
   }
 
+  /**
+   * Archives (or pauses) a live session: its layout and agent chats are kept for restore, and an archive
+   * commits uncommitted work and removes the worktree, which restore checks out again.
+   */
   async archiveSession(sessionId: string, options: { paused?: boolean; toStop?: ProcessSelection } = {}) {
     const paused = options.paused === true
     const session = this.dependencies.currentSessions().find((entry) => entry.id === sessionId)
