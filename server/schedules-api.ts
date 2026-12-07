@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { TmuxPane } from '../shared/protocol.js'
-import { isScheduleId, SCHEDULE_ROUTES, ScheduleInputError, type ScheduleAgent, type ScheduleInput } from '../shared/schedules.js'
+import { isScheduleId, isScheduleRunId, SCHEDULE_ROUTES, ScheduleInputError, type ScheduleAgent, type ScheduleInput } from '../shared/schedules.js'
 import { ScheduleStoreError } from './schedule-store.js'
 import { ScheduleConflictError, ScheduleNotFoundError, type ScheduleService } from './schedules.js'
 
@@ -129,6 +129,14 @@ export class SchedulesApi {
       if (url.pathname === root && request.method === 'POST') {
         const schedule = await this.dependencies.service.create(scheduleInput(await body(request)), { kind: 'user' })
         json(response, 201, { ok: true, schedule })
+        return true
+      }
+      const runRoute = /^\/runs\/([^/]+)\/(seen|restore)$/u.exec(url.pathname.slice(root.length))
+      if (runRoute) {
+        if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
+        if (!isScheduleRunId(runRoute[1])) throw new HttpError(404, 'Not found')
+        const { service } = this.dependencies
+        json(response, 200, { ok: true, run: runRoute[2] === 'seen' ? await service.markSeen(runRoute[1]) : await service.restoreRun(runRoute[1]) })
         return true
       }
       return await this.shared(request, response, url, root, false)
