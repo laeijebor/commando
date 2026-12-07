@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import {
-  defaultSchedulePermissionMode, isLiveRun, schedulePermissionModes,
+  defaultSchedulePermissionMode, isLiveRun, isUnreadRun, SCHEDULE_RETENTION_DAYS, schedulePermissionModes,
   type Schedule, type ScheduleInput, type ScheduleRun,
 } from '../shared/schedules'
 import { PERMISSION_MODES } from '../shared/chat-composer'
@@ -33,64 +33,110 @@ function cardState(schedule: Schedule, runs: ScheduleRun[]): { state: string; la
 }
 
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+function dayLabel(at: number, now: number): string {
+  const day = new Date(at).setHours(0, 0, 0, 0), today = new Date(now).setHours(0, 0, 0, 0)
+  if (day === today) return 'Today'
+  if (day === today - 86_400_000) return 'Yesterday'
+  return new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+}
+const runTime = (run: ScheduleRun) => run.startedAt ?? run.dueAt
+const runStatus = (run: ScheduleRun) => run.verdict === 'flagged' ? { glyph: '⚑', label: 'Flagged' } : STATUS[run.status]
+const runText = (run: ScheduleRun) => [run.summary, run.detail].filter(Boolean).join(' · ')
+  || (run.status === 'running' ? 'Working…' : run.status === 'needs_you' ? 'Waiting for you in the chat' : run.status === 'starting' ? 'Starting…' : '')
+/** The run to show first: one that wants you, then one you haven't read, then the newest. */
+const firstRun = (runs: ScheduleRun[]) => runs.find((run) => run.status === 'needs_you') ?? runs.find(isUnreadRun) ?? runs[0]
+
+/** Rail, runs and chat side by side when wide; the rail folds into a switcher, then list and chat stack. */
+type Size = 'wide' | 'medium' | 'narrow'
+const sizeFor = (width: number): Size => width >= 1180 ? 'wide' : width >= 760 ? 'medium' : 'narrow'
+function useSize(ref: RefObject<HTMLElement | null>): Size {
+  const [size, setSize] = useState<Size>('wide')
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const update = () => setSize(sizeFor(element.getBoundingClientRect().width))
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref])
+  return size
+}
 
 type Props = {
   api: SchedulesApi
   data: ScheduleData
   /** The pane currently showing a run's chat, if it is still open. */
   runPane: (run: ScheduleRun) => string | undefined
+  /** The run's chat, for the right-hand pane; undefined when the pane isn't a Commando chat. */
+  renderChat?: (paneId: string, targetId: string) => ReactNode
   onOpenChat: (paneId: string) => void
   loadClaudeProfiles: () => Promise<ClaudeProfile[]>
   selectedId: string | null
   onSelect: (id: string | null) => void
 }
 
-export function SchedulesSection({ api, data, runPane, onOpenChat, loadClaudeProfiles, selectedId, onSelect }: Props) {
+export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, loadClaudeProfiles, selectedId, onSelect }: Props) {
   const [editing, setEditing] = useState<Schedule | 'new' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer) }, [])
+  const root = useRef<HTMLElement>(null)
+  const size = useSize(root)
   const selected = data.schedules.find((schedule) => schedule.id === selectedId) ?? data.schedules[0]
   const runsBySchedule = useMemo(() => {
     const map = new Map<string, ScheduleRun[]>()
     for (const run of data.runs) map.set(run.scheduleId, [...map.get(run.scheduleId) ?? [], run])
     return map
   }, [data.runs])
+  // One request per finished run; the daemon's schedules_changed refreshes the list.
+  const marked = useRef(new Set<string>())
+  const markSeen = (run: ScheduleRun) => {
+    const key = `${run.id}:${run.endedAt ?? ''}`
+    if (marked.current.has(key)) return
+    marked.current.add(key)
+    api.markSeen(run.id).catch((cause: unknown) => { marked.current.delete(key); console.warn('[commando] Could not mark a schedule run read', cause) })
+  }
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true); setError('')
     try { await action(); await data.refresh() } catch (cause) { setError(cause instanceof Error ? cause.message : 'Something went wrong') } finally { setBusy(false) }
   }
+  const newButton = <button type="button" className="cloud-primary" onClick={() => setEditing('new')}>+ New schedule</button>
 
-  return <section className="cloud-tasks cloud-section schedules" aria-label="Schedules">
-    <header className="cloud-toolbar"><h1>Schedules</h1>
-      <button type="button" className="cloud-primary" onClick={() => setEditing('new')}>+ New schedule</button>
-      <button type="button" onClick={() => void data.refresh()}>Refresh</button>
-    </header>
+  return <section ref={root} className="cloud-tasks cloud-section schedules" data-size={size} aria-label="Schedules">
     {data.error && <p className="cloud-notice" role="alert">{data.error}</p>}
     {error && <p className="cloud-notice" role="alert">{error}</p>}
     {data.loaded && !data.schedules.length ? <div className="schedules-empty">
       <h2>No schedules yet</h2>
       <p>A schedule opens a new chat on a profile at set times, with your prompt. Create one here, or ask an agent: <code>/cron every weekday at 9, check my merged PRs are healthy in production</code>.</p>
-    </div> : <div className="cloud-content">
-      <nav className="cloud-list" aria-label="Schedules list">
-        {data.schedules.map((schedule) => {
-          const { state, label } = cardState(schedule, runsBySchedule.get(schedule.id) ?? [])
+      {newButton}
+    </div> : <div className="schedules-layout">
+      {size === 'wide' ? <nav className="schedules-rail" aria-label="Schedules list">
+        <header><h1>Schedules</h1>{newButton}</header>
+        <div className="schedules-rail-list">{data.schedules.map((schedule) => {
+          const runs = runsBySchedule.get(schedule.id) ?? []
+          const { state, label } = cardState(schedule, runs)
+          const unread = runs.filter(isUnreadRun).length
           return <button type="button" key={schedule.id} className="schedule-card" aria-current={schedule.id === selected?.id} onClick={() => onSelect(schedule.id)}>
             <span className="schedule-card-title"><strong>{schedule.name}</strong>
+              {unread ? <span className="schedule-unread-count" title={`${unread} unread`}>{unread} new</span> : null}
               <em data-state={state}>{label}</em></span>
             <small>{describeSchedule(schedule)} · {providerLabel(schedule.agent.provider)}</small>
             {schedule.nextRunAt ? <small>Next {relativeTime(schedule.nextRunAt, now)}</small> : null}
           </button>
-        })}
-      </nav>
-      {selected ? <ScheduleDetail key={selected.id} schedule={selected} runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy}
-        runPane={runPane} onOpenChat={onOpenChat}
+        })}</div>
+      </nav> : null}
+      {selected ? <ScheduleView key={selected.id} schedule={selected} schedules={size === 'wide' ? undefined : data.schedules}
+        runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy} size={size} newButton={size === 'wide' ? undefined : newButton}
+        runPane={runPane} renderChat={renderChat} onOpenChat={onOpenChat} onSeen={markSeen} onSelect={onSelect}
+        onRestore={(run) => act(() => api.restoreRun(run.id))}
         onRun={() => void act(() => api.run(selected.id))}
         onToggle={() => void act(() => api.update(selected.id, { enabled: !selected.enabled }))}
         onEdit={() => setEditing(selected)}
-        onDelete={() => { if (window.confirm(`Delete “${selected.name}”? Its run chats stay open.`)) void act(async () => { await api.remove(selected.id); onSelect(null) }) }} /> : <div className="cloud-detail" />}
+        onDelete={() => { if (window.confirm(`Delete “${selected.name}”? Its run chats stay open.`)) void act(async () => { await api.remove(selected.id); onSelect(null) }) }} /> : null}
     </div>}
     {editing ? <ScheduleDialog schedule={editing === 'new' ? undefined : editing} loadClaudeProfiles={loadClaudeProfiles}
       onCancel={() => setEditing(null)}
@@ -101,20 +147,94 @@ export function SchedulesSection({ api, data, runPane, onOpenChat, loadClaudePro
   </section>
 }
 
-function ScheduleDetail({ schedule, runs, now, busy, runPane, onOpenChat, onRun, onToggle, onEdit, onDelete }: {
-  schedule: Schedule; runs: ScheduleRun[]; now: number; busy: boolean
-  runPane: (run: ScheduleRun) => string | undefined; onOpenChat: (paneId: string) => void
+function ScheduleView({ schedule, schedules, runs, now, busy, size, newButton, runPane, renderChat, onOpenChat, onSeen, onSelect, onRestore, onRun, onToggle, onEdit, onDelete }: {
+  schedule: Schedule
+  /** Every schedule, for the header switcher when the rail is folded away. */
+  schedules?: Schedule[]
+  runs: ScheduleRun[]; now: number; busy: boolean; size: Size; newButton?: ReactNode
+  runPane: (run: ScheduleRun) => string | undefined; renderChat?: (paneId: string, targetId: string) => ReactNode
+  onOpenChat: (paneId: string) => void; onSeen: (run: ScheduleRun) => void; onSelect: (id: string) => void
+  onRestore: (run: ScheduleRun) => Promise<void>
   onRun: () => void; onToggle: () => void; onEdit: () => void; onDelete: () => void
 }) {
+  const [runId, setRunId] = useState<string>()
+  const [view, setView] = useState<'run' | 'details'>(runs.length ? 'run' : 'details')
+  // Narrow: the list, or one run's chat with a way back.
+  const [opened, setOpened] = useState(false)
+  const run = runs.find((candidate) => candidate.id === runId) ?? firstRun(runs)
   const live = runs.some(isLiveRun)
-  return <article className="cloud-detail schedule-detail" aria-label={schedule.name}>
-    <h2>{schedule.name}</h2>
-    <div className="cloud-actions">
-      <button type="button" className="cloud-primary" disabled={busy || live} title={live ? 'A run is still going' : undefined} onClick={onRun}>Run now</button>
-      <button type="button" disabled={busy} onClick={onToggle}>{schedule.enabled ? 'Pause' : 'Resume'}</button>
-      <button type="button" disabled={busy} onClick={onEdit}>Edit</button>
-      <button type="button" disabled={busy} onClick={onDelete}>Delete</button>
+  const paneOpen = size !== 'narrow' || opened
+  const showing = view === 'run' && paneOpen ? run : undefined
+  useEffect(() => { if (showing && isUnreadRun(showing)) onSeen(showing) }, [showing, onSeen])
+
+  const days: { label: string; runs: ScheduleRun[] }[] = []
+  for (const entry of runs) {
+    const label = dayLabel(runTime(entry), now)
+    if (days.at(-1)?.label === label) days.at(-1)!.runs.push(entry)
+    else days.push({ label, runs: [entry] })
+  }
+  const meta = <span className="schedule-head-meta">{describeSchedule(schedule)}{schedule.trigger.kind === 'cron' ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}
+    {' · '}{schedule.nextRunAt ? `next ${relativeTime(schedule.nextRunAt, now)}` : schedule.enabled ? 'no next run' : 'paused'}</span>
+
+  const list = <section className="schedule-runlist" aria-label="Runs">
+    <div className="schedule-next"><span>◷ Next run</span><span>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} · ${relativeTime(schedule.nextRunAt, now)}` : schedule.enabled ? '—' : 'Paused'}</span></div>
+    {runs.length ? days.map((day) => <div key={day.label} className="schedule-day">
+      <h3>{day.label}</h3>
+      {day.runs.map((entry) => {
+        const status = runStatus(entry)
+        const unread = isUnreadRun(entry)
+        return <button type="button" key={entry.id} className="schedule-run" data-status={entry.status} data-verdict={entry.verdict} data-unread={unread || undefined}
+          aria-current={paneOpen && view === 'run' && entry.id === run?.id}
+          onClick={() => { setRunId(entry.id); setView('run'); setOpened(true) }}>
+          <span className="schedule-run-glyph" aria-hidden="true">{status.glyph}</span>
+          <span className="schedule-run-line"><strong>{status.label}{entry.missedCount ? ` ×${entry.missedCount}` : ''}</strong>
+            {unread ? <span className="schedule-unread-dot" role="img" aria-label="Unread" title="Unread" /> : null}
+            <span className="schedule-run-when">#{entry.number} · {clock(runTime(entry))}{entry.reason === 'manual' ? ' · manual' : entry.reason === 'catch_up' ? ' · catch-up' : ''}</span></span>
+          {runText(entry) ? <span className="schedule-run-text">{runText(entry)}</span> : null}
+        </button>
+      })}
+    </div>) : <p className="cloud-hint">No runs yet. Run now to try the prompt.</p>}
+  </section>
+
+  const paneId = run ? runPane(run) : undefined
+  const pane = <section className="schedule-pane" aria-label={view === 'details' ? 'Schedule details' : run ? `Run ${run.number}` : 'Run'}>
+    <header className="schedule-pane-head">
+      {size === 'narrow' ? <button type="button" className="schedule-back" aria-label="Back to runs" onClick={() => setOpened(false)}>‹</button> : null}
+      <div className="schedule-tabs" role="tablist">
+        {run ? <button type="button" role="tab" aria-selected={view === 'run'} onClick={() => setView('run')}>Run #{run.number}</button> : null}
+        <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => setView('details')}>Details</button>
+      </div>
+      {view === 'run' && run ? <span className="schedule-pane-when">{when(runTime(run))}</span> : null}
+      {view === 'run' && paneId ? <button type="button" className="schedule-open" onClick={() => onOpenChat(paneId)}>Open in tab</button> : null}
+    </header>
+    {view === 'details' || !run ? <ScheduleDetails schedule={schedule} now={now} />
+      : <RunBody key={run.id} run={run} paneId={paneId} renderChat={renderChat} busy={busy || live}
+        onOpenChat={onOpenChat} onRestore={onRestore} onRun={onRun} />}
+  </section>
+
+  return <article className="schedule-view" aria-label={schedule.name}>
+    <header className="schedule-head">
+      {schedules ? <select className="schedule-switcher" aria-label="Schedule" value={schedule.id} onChange={(event) => onSelect(event.target.value)}>
+        {schedules.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+      </select> : <h2>{schedule.name}</h2>}
+      {meta}
+      <div className="cloud-actions schedule-head-actions">
+        <button type="button" className="cloud-primary" disabled={busy || live} title={live ? 'A run is still going' : undefined} onClick={onRun}>Run now</button>
+        <button type="button" disabled={busy} onClick={onToggle}>{schedule.enabled ? 'Pause' : 'Resume'}</button>
+        <button type="button" disabled={busy} onClick={onEdit}>Edit</button>
+        <button type="button" disabled={busy} onClick={onDelete}>Delete</button>
+        {newButton}
+      </div>
+    </header>
+    <div className="schedule-split">
+      {size !== 'narrow' || !opened ? list : null}
+      {paneOpen ? pane : null}
     </div>
+  </article>
+}
+
+function ScheduleDetails({ schedule, now }: { schedule: Schedule; now: number }) {
+  return <div className="schedule-details">
     <dl className="cloud-data">
       <dt>When</dt><dd>{describeSchedule(schedule)}{schedule.trigger.kind === 'cron' ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}</dd>
       <dt>Next run</dt><dd>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} (${relativeTime(schedule.nextRunAt, now)})` : schedule.enabled ? '—' : 'Paused'}</dd>
@@ -123,23 +243,33 @@ function ScheduleDetail({ schedule, runs, now, busy, runPane, onOpenChat, onRun,
       <dt>Created by</dt><dd>{schedule.createdBy.kind === 'agent' ? `Agent (${schedule.createdBy.label})` : 'You'} · {new Date(schedule.createdAt).toLocaleDateString()}</dd>
     </dl>
     <div className="cloud-detail-block"><h3>Prompt</h3><p className="cloud-prompt schedule-prompt">{schedule.prompt}</p></div>
-    <div className="cloud-detail-block"><h3>Runs</h3>
-      {runs.length ? <ol className="schedule-runs">
-        {runs.map((run) => {
-          const paneId = runPane(run)
-          const status = STATUS[run.status]
-          const text = [run.summary, run.detail].filter(Boolean).join(' · ') || (run.status === 'running' ? 'Working…' : run.status === 'needs_you' ? 'Waiting for you in the chat' : '')
-          return <li key={run.id} data-status={run.status} data-verdict={run.verdict}>
-            <span className="schedule-run-glyph" aria-hidden="true">{run.verdict === 'flagged' ? '⚑' : status.glyph}</span>
-            <span className="schedule-run-when">#{run.number} · {when(run.startedAt ?? run.dueAt)}{run.reason === 'manual' ? ' · manual' : run.reason === 'catch_up' ? ' · catch-up' : ''}</span>
-            <span className="schedule-run-text"><span className="schedule-run-status">{run.verdict === 'flagged' ? 'Flagged' : status.label}{run.missedCount ? ` ×${run.missedCount}` : ''}</span>{text ? ` · ${text}` : ''}</span>
-            {paneId ? <button type="button" onClick={() => onOpenChat(paneId)}>Open chat</button>
-              : run.chat ? <span className="schedule-run-gone">{run.archivedAt ? 'Archived' : 'Closed'}</span> : null}
-          </li>
-        })}
-      </ol> : <p className="cloud-hint">No runs yet.</p>}
-    </div>
-  </article>
+  </div>
+}
+
+/** The selected run: its live chat, or why there is none and what can be done. */
+function RunBody({ run, paneId, renderChat, busy, onOpenChat, onRestore, onRun }: {
+  run: ScheduleRun; paneId?: string; renderChat?: (paneId: string, targetId: string) => ReactNode; busy: boolean
+  onOpenChat: (paneId: string) => void; onRestore: (run: ScheduleRun) => Promise<void>; onRun: () => void
+}) {
+  const [restoring, setRestoring] = useState(false)
+  const chat = paneId && run.chat ? renderChat?.(paneId, run.chat.targetId) : undefined
+  if (chat) return <div className="schedule-chat">{chat}</div>
+  const status = runStatus(run)
+  const report = runText(run) ? <div className="schedule-report" data-verdict={run.verdict} data-status={run.status}>
+    <strong>{status.glyph} {status.label}{run.endedAt ? ` · ${when(run.endedAt)}` : ''}</strong><span>{runText(run)}</span>
+  </div> : null
+  let note: ReactNode
+  if (paneId) note = <><p>This run's chat is open in a terminal pane.</p><button type="button" className="cloud-primary" onClick={() => onOpenChat(paneId)}>Open chat</button></>
+  else if (run.chat && run.archivedAt) note = <><p>Run chats are archived {SCHEDULE_RETENTION_DAYS} days after they finish. Restore it to read or reply.</p>
+    <button type="button" className="cloud-primary" disabled={restoring} onClick={() => { setRestoring(true); void onRestore(run).finally(() => setRestoring(false)) }}>{restoring ? 'Restoring…' : 'Restore chat'}</button></>
+  else if (run.chat) note = <p>{run.status === 'starting' ? 'The chat is starting…' : 'This run’s chat was closed.'}</p>
+  else note = <><p>{run.status === 'skipped' ? 'Skipped runs don’t open a chat.' : 'This run didn’t open a chat.'}</p>
+    <button type="button" disabled={busy} onClick={onRun}>Run now</button></>
+  return <div className="schedule-run-empty">
+    <h3>Run #{run.number}{run.status === 'skipped' ? ' was skipped' : run.archivedAt ? ' · chat archived' : ''}</h3>
+    {report}
+    {note}
+  </div>
 }
 
 function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
