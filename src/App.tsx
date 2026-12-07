@@ -184,7 +184,7 @@ import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
 import { ScheduleCreatedToast, SchedulesSection } from './SchedulesSection'
 import { createSchedulesApi, useSchedules } from './schedulesApi'
-import type { Schedule } from '../shared/schedules'
+import { isUnreadRun, type Schedule } from '../shared/schedules'
 import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
 import { PanesView } from './PanesView'
 import { TilesView } from './TilesView'
@@ -3312,6 +3312,7 @@ function HostApp() {
     return new Set((snapshot?.panes ?? []).filter((pane) => targets.has(pane.targetId)).map((pane) => pane.sessionId))
   }, [scheduleData.runs, snapshot?.panes])
   const schedulesNeedingYou = scheduleData.runs.filter((run) => run.status === 'needs_you').length
+  const schedulesUnread = scheduleData.runs.filter(isUnreadRun).length
   useEffect(() => {
     if (!createdSchedule) return
     const timer = window.setTimeout(() => setCreatedSchedule(null), 15_000)
@@ -3419,32 +3420,37 @@ function HostApp() {
         ? [{ label: 'Delete session and worktree', icon: FolderX, danger: true, onSelect: run((actions) => actions.deleteSession(sessionId, true, warning(), setPaneActionError)) }] : [],
     ]
   }
+  /** A chat outside its own pane (Commander's peek, a schedule run); undefined when the pane isn't a Commando chat. */
+  const detachedChat = (paneId: string, targetId: string): ReactNode => {
+    const chat = chats[paneId], pane = paneMap.get(paneId)
+    if (!chat) return undefined
+    // Not given registerFocusable: the agent's own pane keeps that.
+    return <ChatPane key={targetId} paneManagementApi={paneManagementApi} paneId={paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
+        onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[paneId] ?? []} tileEvents={chatTileEvents[paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[paneId], pane)} connected={connected}
+        {...(turnRecords[targetId] ? { turnRecords: turnRecords[targetId] } : {})}
+        focused={false} onFocus={() => {}}
+        onSend={(text, images, options) => sendChat(paneId, text, images, options)}
+        onInterrupt={(dropQueued) => interruptChat(paneId, dropQueued)}
+        onAnswer={(chatRequestId, answer) => answerChat(paneId, chatRequestId, answer)}
+        onConfigure={(settings) => configureChat(paneId, settings)}
+        providerModels={providerModels}
+        onHandoff={(target) => handoffChat(paneId, target)}
+        onRestart={() => restartChat(paneId)}
+        onOpenPr={(repo, number, tab) => { void revealPrTab(paneId, repo, number, tab) }}
+        onDismissPrs={(prs) => closePrTabs(paneId, prs)}
+        onDismissAsk={(ask) => dismissAsk(paneId, ask)}
+        asides={chatAsidesFor(paneId)} services={chatServicesFor(paneId)} flow={chatFlowFor(paneId)}
+        {...(chatSendErrors[paneId] ? { sendError: chatSendErrors[paneId] } : {})}
+        onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
+        {...(chatActionErrors[paneId] ? { actionError: chatActionErrors[paneId] } : {})}
+        onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[paneId]; return next })} />
+  }
   const commanderPeekView = (): CommanderPeek | undefined => {
     if (!commanderPeekEntry) return undefined
     const { row, group } = commanderPeekEntry
-    const chat = chats[row.paneId], pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
-    const view = chat
-      // Not given registerFocusable: the agent's own pane keeps that.
-      ? <ChatPane key={row.targetId} paneManagementApi={paneManagementApi} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
-          onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={chatTileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[row.paneId], pane)} connected={connected}
-          {...(turnRecords[row.targetId] ? { turnRecords: turnRecords[row.targetId] } : {})}
-          focused={false} onFocus={() => {}}
-          onSend={(text, images, options) => sendChat(row.paneId, text, images, options)}
-          onInterrupt={(dropQueued) => interruptChat(row.paneId, dropQueued)}
-          onAnswer={(chatRequestId, answer) => answerChat(row.paneId, chatRequestId, answer)}
-          onConfigure={(settings) => configureChat(row.paneId, settings)}
-          providerModels={providerModels}
-          onHandoff={(target) => handoffChat(row.paneId, target)}
-          onRestart={() => restartChat(row.paneId)}
-          onOpenPr={(repo, number, tab) => { void revealPrTab(row.paneId, repo, number, tab) }}
-          onDismissPrs={(prs) => closePrTabs(row.paneId, prs)}
-          onDismissAsk={(ask) => dismissAsk(row.paneId, ask)}
-          asides={chatAsidesFor(row.paneId)} services={chatServicesFor(row.paneId)} flow={chatFlowFor(row.paneId)}
-          {...(chatSendErrors[row.paneId] ? { sendError: chatSendErrors[row.paneId] } : {})}
-          onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })}
-          {...(chatActionErrors[row.paneId] ? { actionError: chatActionErrors[row.paneId] } : {})}
-          onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })} />
-      : <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={pane?.path ?? ''}
+    const pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
+    const view = detachedChat(row.paneId, row.targetId)
+      ?? <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={pane?.path ?? ''}
           refreshKey={`${status?.status ?? ''}:${status?.settledAt ?? ''}`} disabled={!connected}
           onRelay={(relay) => dispatchCommander({ type: 'commander_relay', relay })} />
     const sessionActions = pane ? commanderPeekSessionActions(pane.sessionId) : undefined
@@ -4823,11 +4829,13 @@ function HostApp() {
               <span>Cloud tasks</span>
             </button>
             <button type="button" className={area === 'schedules' ? 'active' : ''} aria-current={area === 'schedules' ? 'page' : undefined} onClick={() => { setArea('schedules'); setLeftPanelOpen(false) }}
-              aria-label={['Schedules', schedulesNeedingYou ? `${schedulesNeedingYou} runs need you` : ''].filter(Boolean).join(', ')}>
+              aria-label={['Schedules', schedulesNeedingYou ? `${schedulesNeedingYou} runs need you` : '', schedulesUnread ? `${schedulesUnread} unread` : ''].filter(Boolean).join(', ')}>
               <CalendarClock aria-hidden="true" />
               <span>Schedules</span>
-              {schedulesNeedingYou ? <span className="nav-attn" aria-hidden="true"><em className="is-needs">{schedulesNeedingYou}</em></span>
-                : scheduleData.schedules.length ? <span className="nav-count">{scheduleData.schedules.length}</span> : null}
+              {schedulesNeedingYou || schedulesUnread ? <span className="nav-attn" aria-hidden="true">
+                {schedulesNeedingYou ? <em className="is-needs">{schedulesNeedingYou}</em> : null}
+                {schedulesUnread ? <em className="is-unread" title={`${schedulesUnread} unread`}>{schedulesUnread}</em> : null}
+              </span> : scheduleData.schedules.length ? <span className="nav-count">{scheduleData.schedules.length}</span> : null}
             </button>
             <button type="button" className={area === 'linear' ? 'active' : ''} aria-current={area === 'linear' ? 'page' : undefined} onClick={() => { setArea('linear'); setLeftPanelOpen(false) }}>
               <CircleDotDashed aria-hidden="true" />
@@ -5468,6 +5476,7 @@ function HostApp() {
               data={scheduleData}
               runPane={(run) => run.chat ? snapshot?.panes.find((pane) => pane.targetId === run.chat?.targetId)?.id : undefined}
               onOpenChat={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }}
+              renderChat={detachedChat}
               loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
               selectedId={selectedScheduleId}
               onSelect={setSelectedScheduleId}

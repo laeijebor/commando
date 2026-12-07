@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import type { AgentStatusKind } from '../shared/protocol.js'
 import {
-  defaultSchedulePermissionMode, describeTrigger, isLiveRun, newestRunFirst, parseOnceAt, schedulePermissionModes, ScheduleInputError,
+  defaultSchedulePermissionMode, describeTrigger, isLiveRun, newestRunFirst, parseOnceAt, SCHEDULE_RETENTION_DAYS, schedulePermissionModes, ScheduleInputError,
   validScheduleName, validSchedulePrompt, validScheduleProvider, validSummary,
   type Schedule, type ScheduleAgent, type ScheduleCreator, type ScheduleInput, type ScheduleReportInput, type ScheduleRun,
   type ScheduleRunReason, type SchedulesResponse, type ScheduleTrigger,
@@ -15,7 +15,7 @@ export const SCHEDULE_TICK_MS = 30_000
 /** A due time more than this far in the past was missed (asleep, stopped), not just reached. */
 export const SCHEDULE_LATE_MS = 3 * 60_000
 /** Finished run chats are archived after this long; the latest run of each schedule stays. */
-export const SCHEDULE_RETENTION_MS = 7 * 24 * 60 * 60_000
+export const SCHEDULE_RETENTION_MS = SCHEDULE_RETENTION_DAYS * 24 * 60 * 60_000
 /** A run still `starting` this long after it was recorded was interrupted (daemon restart mid-create). */
 const STARTING_TIMEOUT_MS = 5 * 60_000
 /** A `done` this soon after start may be the chat's idle state before its first turn. */
@@ -59,6 +59,8 @@ export type ScheduleServiceDependencies = {
   push: (paneId: string, title: string, body: string, dedupeKey: string) => boolean
   /** Archives the session holding this chat, when that session holds nothing else. */
   archive: (targetId: string) => Promise<boolean>
+  /** Restores the archived session holding this chat; false when there is none. */
+  restore: (targetId: string) => Promise<boolean>
   /** Defaults for an owner-created schedule's agent. */
   defaultAgent: () => Promise<Omit<ScheduleAgent, 'permissionMode'>>
   changed?: (event: { created?: Schedule }) => void
@@ -263,6 +265,26 @@ export class ScheduleService {
       draft.runs = draft.runs.filter((run) => run.scheduleId !== id)
     })
     this.changed()
+  }
+
+  /** Records that the owner opened this run, so it no longer counts as unread. */
+  async markSeen(runId: string): Promise<ScheduleRun> {
+    const run = await this.patchRun(runId, () => ({ seenAt: this.now() }))
+    if (!run) throw new ScheduleNotFoundError('Run does not exist')
+    return run
+  }
+
+  /** Brings back an archived run's chat; retention then counts from now, as if it had just been used. */
+  async restoreRun(runId: string): Promise<ScheduleRun> {
+    const { runs } = await this.dependencies.store.read()
+    const run = runs.find((candidate) => candidate.id === runId)
+    if (!run) throw new ScheduleNotFoundError('Run does not exist')
+    if (!run.chat || !run.archivedAt) throw new ScheduleConflictError('This run has no archived chat')
+    let restored: boolean
+    // Say why it failed (its name is taken, its folder is gone) rather than a generic error.
+    try { restored = await this.dependencies.restore(run.chat.targetId) } catch (error) { throw new ScheduleConflictError(`Could not restore the chat: ${error instanceof Error ? error.message : String(error)}`) }
+    if (!restored) throw new ScheduleNotFoundError('This run\'s chat archive is gone')
+    return await this.patchRun(runId, () => ({ archivedAt: undefined, activeAt: this.now() })) ?? run
   }
 
   // ── Firing ───────────────────────────────────────────────────────────────
