@@ -68,6 +68,18 @@ describe('SchedulesSection', () => {
     expect(data.refresh).toHaveBeenCalled()
   })
 
+  it('keeps the opening run selected once it has been read', () => {
+    const client = api()
+    const done = (number: number, seenAt?: number): ScheduleRun => ({ id: `run-00000000000${number}`, scheduleId: schedule.id, number, reason: 'schedule', dueAt: number, startedAt: number,
+      endedAt: number + 1, status: 'done', ...(seenAt ? { seenAt } : {}) })
+    const props = { api: client, runPane: () => undefined, onOpenChat: vi.fn(), loadClaudeProfiles: async () => [], selectedId: null, onSelect: vi.fn() }
+    const { rerender } = render(<SchedulesSection {...props} data={{ ...data, runs: [done(2), done(1)] }} />)
+    expect(client.markSeen).toHaveBeenCalledWith('run-000000000002')
+    rerender(<SchedulesSection {...props} data={{ ...data, runs: [done(2, 10), done(1)] }} />)
+    expect(client.markSeen).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: /Done.*#2/s })).toHaveAttribute('aria-current', 'true')
+  })
+
   it('stacks the list and the chat when narrow, and folds the rail into a switcher', () => {
     const width = { value: 600 }
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
