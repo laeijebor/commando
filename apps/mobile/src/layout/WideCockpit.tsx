@@ -94,9 +94,14 @@ export function WideCockpit({
 
   // A notification or a `/pane/…` link asks for a pane by id; it wins over the
   // rules for as long as that pane exists.
+  // The request is one-shot: the sessions tab keeps its params, so without
+  // clearing it the cockpit would re-apply an old pane over the owner's pick
+  // every time it remounts (folding and unfolding the iPhone Duo does that).
   useEffect(() => {
-    if (focusRequest) focus(hostId, focusRequest)
-  }, [focus, focusRequest, hostId])
+    if (!focusRequest) return
+    focus(hostId, focusRequest)
+    router.setParams({ focus: undefined })
+  }, [focus, focusRequest, hostId, router])
 
   useEffect(() => {
     onPaneShown?.(paneId)

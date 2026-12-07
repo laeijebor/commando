@@ -18,7 +18,7 @@ import { ThemeProvider } from '../theme'
 import { useFocusStore } from './focusStore'
 import { WideCockpit } from './WideCockpit'
 
-const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => true }
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), setParams: jest.fn(), canGoBack: () => true }
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
@@ -177,6 +177,8 @@ describe('the iPad cockpit', () => {
     await act(async () => undefined)
 
     expect(useFocusStore.getState().byHost['host-1']).toBe('%40')
+    // Consumed, so a later remount cannot re-apply it over the owner's pick.
+    expect(mockRouter.setParams).toHaveBeenCalledWith({ focus: undefined })
     const row = screen.getByLabelText(
       `island: ${DONE_STATUS.details?.recap?.summary}`,
     )
