@@ -1,11 +1,11 @@
 import { useEffect, useMemo } from 'react'
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useIsFocused, useRouter } from 'expo-router'
 import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
 
-import { buildAgentRows, pendingRequest } from '../agents/selectors'
+import { buildAgentRows, pendingRequest, type AgentRow } from '../agents/selectors'
 import type { HostDaemonState } from '../daemon/state'
 import { useDaemonConnection } from '../daemon/useDaemonConnection'
 import { useHostsStore } from '../hosts/store'
@@ -20,7 +20,7 @@ import { Button, Card, Dot, EmptyState, Meta, Pill, SectionHeader } from '../ui/
 import { SessionsPanel, useSessionsView } from '../ui/SessionsPanel'
 import { chooseFocusedPane } from './focus'
 import { useFocusedPaneId, useFocusStore } from './focusStore'
-import { HUD_COLUMN_WIDTH, SESSIONS_COLUMN_WIDTH, type LayoutMode } from './useLayoutMode'
+import { hasHudColumn, HUD_COLUMN_WIDTH, SESSIONS_COLUMN_WIDTH, splitSessionsWidth, type LayoutMode } from './useLayoutMode'
 import { newSessionParams, routeParams } from './routeParams'
 
 /** The HUD column shows everything but the screenshots, which stay in the sheet. */
@@ -28,13 +28,18 @@ const HUD_SECTIONS = ['worklog', 'changes', 'pr', 'ports'] as const
 
 export type WideCockpitProps = {
   hostId: string
-  /** `wide` draws three columns; `tablet` puts the sessions list in a sheet. */
+  /**
+   * `wide` draws three columns; `tablet` puts the sessions list in a sheet;
+   * `split` draws the sessions list and the pane, with the HUD behind Info.
+   */
   mode: Exclude<LayoutMode, 'phone'>
   /** A pane a deep link asked for, focused once when it arrives. */
   focusRequest?: string | undefined
   /** Whether the sessions sheet is open (tablet only). */
   sheetOpen: boolean
   onSheetOpenChange: (open: boolean) => void
+  /** The pane the centre column is showing, so folding to the phone layout can keep it open. */
+  onPaneShown?: ((paneId: string | undefined) => void) | undefined
 }
 
 /**
@@ -45,6 +50,10 @@ export type WideCockpitProps = {
  * Every column is the component the phone already uses: `SessionsPanel`,
  * `PaneView`, `AnswerCards` and `PaneInfoSections`. Picking a row here changes
  * the focused pane instead of navigating, so nothing is ever covered up.
+ *
+ * `split` (the unfolded iPhone Duo) has no HUD column, so it behaves like the
+ * phone wherever the HUD would have been: a row waiting on an answer opens the
+ * answer screen, and the pane's Info button opens the Info screen.
  */
 export function WideCockpit({
   hostId,
@@ -52,6 +61,7 @@ export function WideCockpit({
   focusRequest,
   sheetOpen,
   onSheetOpenChange,
+  onPaneShown,
 }: WideCockpitProps): React.JSX.Element {
   const theme = useTheme()
   const router = useRouter()
@@ -59,6 +69,9 @@ export function WideCockpit({
   const host = useHostsStore((state) => state.hosts.find((candidate) => candidate.id === hostId))
   const state = useDaemonConnection(host)
   const [view, changeView] = useSessionsView()
+  const { width: screenWidth } = useWindowDimensions()
+  const showsSessions = mode === 'wide' || mode === 'split'
+  const showsHud = hasHudColumn(mode)
 
   const stored = useFocusedPaneId(hostId)
   const focus = useFocusStore((store) => store.focus)
@@ -83,10 +96,26 @@ export function WideCockpit({
     if (focusRequest) focus(hostId, focusRequest)
   }, [focus, focusRequest, hostId])
 
+  useEffect(() => {
+    onPaneShown?.(paneId)
+  }, [onPaneShown, paneId])
+
   const focusPane = (next: string): void => {
     void Haptics.selectionAsync()
     focus(hostId, next)
     onSheetOpenChange(false)
+  }
+
+  const selectRow = (row: AgentRow): void => {
+    const request = showsHud ? undefined : pendingRequest(row.status)
+    if (!request) {
+      focusPane(row.paneId)
+      return
+    }
+    router.push({
+      pathname: '/(host)/[hostId]/answer/[paneId]/[interactionId]',
+      params: routeParams({ hostId, paneId: row.paneId, interactionId: request.id }),
+    })
   }
 
   const newSession = (repoRoot?: string): void => {
@@ -95,11 +124,11 @@ export function WideCockpit({
   }
 
   const sessions = (
-    <SessionsPanel active={screenFocused && (mode === 'wide' || sheetOpen)} hostId={hostId}
+    <SessionsPanel active={screenFocused && (showsSessions || sheetOpen)} hostId={hostId}
       onChangeView={changeView}
       onNewSession={(repoRoot) => newSession(repoRoot)}
       onSelectPane={focusPane}
-      onSelectRow={(row) => focusPane(row.paneId)}
+      onSelectRow={selectRow}
       selectedPaneId={paneId}
       state={state}
       view={view}
@@ -127,9 +156,13 @@ export function WideCockpit({
       />
 
       <View style={styles.columns}>
-        {mode === 'wide' ? (
+        {showsSessions ? (
           <View
-            style={[styles.sessionsColumn, { borderRightColor: theme.border }]}
+            style={[
+              styles.sessionsColumn,
+              { borderRightColor: theme.border },
+              mode === 'split' ? { width: splitSessionsWidth(screenWidth) } : null,
+            ]}
           >
             {sessionsColumn}
           </View>
@@ -140,6 +173,10 @@ export function WideCockpit({
             <PaneView
               active={screenFocused}
               host={host}
+              onInfo={showsHud ? undefined : () => router.push({
+                pathname: '/(host)/[hostId]/pane/[paneId]/info',
+                params: routeParams({ hostId, paneId }),
+              })}
               onOpenTile={(tile) => {
                 // Same rule as the phone: a tile it can show opens itself, and
                 // anything else goes to the list that can act on it.
@@ -167,9 +204,11 @@ export function WideCockpit({
           )}
         </View>
 
-        <View style={[styles.hudColumn, { borderLeftColor: theme.border }]}>
-          <HudColumn active={screenFocused} host={host} paneId={paneId} state={state} />
-        </View>
+        {showsHud ? (
+          <View style={[styles.hudColumn, { borderLeftColor: theme.border }]}>
+            <HudColumn active={screenFocused} host={host} paneId={paneId} state={state} />
+          </View>
+        ) : null}
       </View>
 
       <Modal

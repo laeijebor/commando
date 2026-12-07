@@ -1,7 +1,7 @@
 import { useIsFocused, useRouter } from 'expo-router'
 
 import { routeParams, useRouteParams } from '../../../../src/layout/routeParams'
-import { isCockpitMode, useLayoutMode } from '../../../../src/layout/useLayoutMode'
+import { hasHudColumn, useLayoutMode } from '../../../../src/layout/useLayoutMode'
 import { PrScreen } from '../../../../src/pr/PrScreen'
 
 /**
@@ -13,7 +13,8 @@ import { PrScreen } from '../../../../src/pr/PrScreen'
 export default function PullRequestRoute(): React.JSX.Element {
   const router = useRouter()
   const focused = useIsFocused()
-  const cockpit = isCockpitMode(useLayoutMode())
+  // The split layout reaches a PR through the Info screen, as the phone does.
+  const cockpit = hasHudColumn(useLayoutMode())
   const { hostId, number, repo, paneId, from } = useRouteParams<{ hostId: string; number: string; repo?: string; paneId?: string; from?: string }>()
   const close = (): void => {
     // The host tabs navigator goes "back" to its first tab, so on a phone return to the chat or the pane's Info sheet explicitly.

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useIsFocused, useRouter } from 'expo-router'
 import { newSessionParams, routeParams, useRouteParams } from '../../../src/layout/routeParams'
 import { Pressable, StyleSheet, View } from 'react-native'
@@ -10,13 +10,13 @@ import { pendingRequest, type AgentRow } from '../../../src/agents/selectors'
 import { useDaemonConnection } from '../../../src/daemon/useDaemonConnection'
 import { useHostsStore } from '../../../src/hosts/store'
 import { WideCockpit } from '../../../src/layout/WideCockpit'
-import { useLayoutMode } from '../../../src/layout/useLayoutMode'
+import { isCockpitMode, useLayoutMode } from '../../../src/layout/useLayoutMode'
 import { useTheme } from '../../../src/theme'
 import { Pill, ScreenTitle } from '../../../src/ui/primitives'
 import { SessionsPanel, useSessionsView } from '../../../src/ui/SessionsPanel'
 
 /**
- * Screen 02 on the phone, screen 10 on an iPad: this is the route both form
+ * Screen 02 on the phone, screen 10 on an iPad and the unfolded iPhone Duo: this is the route both form
  * factors land on, so a deep link and a notification behave the same on each.
  * The optional `focus` param is how `/pane/[paneId]` and `/answer/…` hand a
  * pane over when the screen is wide enough for the cockpit.
@@ -35,12 +35,25 @@ export default function SessionsScreen(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
 
-  const openPane = (paneId: string): void => {
+  const openPane = useCallback((paneId: string): void => {
     router.push({
       pathname: '/(host)/[hostId]/pane/[paneId]',
       params: routeParams({ hostId: hostId ?? '', paneId }),
     })
-  }
+  }, [hostId, router])
+
+  // Folding the iPhone Duo (or narrowing an iPad window) mid-chat keeps that
+  // chat open on the phone layout instead of dropping back to the list.
+  // Unfolding needs nothing here: the pane route hands its pane to the cockpit.
+  const shownPane = useRef<string | undefined>(undefined)
+  const rememberShownPane = useCallback((paneId: string | undefined) => { shownPane.current = paneId }, [])
+  const previousMode = useRef(mode)
+  useEffect(() => {
+    const was = previousMode.current
+    previousMode.current = mode
+    if (!focused || mode !== 'phone' || !isCockpitMode(was) || !shownPane.current) return
+    openPane(shownPane.current)
+  }, [focused, mode, openPane])
 
   // A row with a pending question or permission opens the answer screen; every
   // other row opens the pane.
@@ -67,6 +80,7 @@ export default function SessionsScreen(): React.JSX.Element {
         focusRequest={focus}
         hostId={hostId ?? ''}
         mode={mode}
+        onPaneShown={rememberShownPane}
         onSheetOpenChange={setSheetOpen}
         sheetOpen={sheetOpen}
       />

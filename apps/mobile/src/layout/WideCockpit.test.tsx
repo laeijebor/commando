@@ -83,7 +83,7 @@ beforeEach(async () => {
   }) as unknown as typeof fetch
 })
 
-async function renderCockpit(mode: 'wide' | 'tablet' = 'wide'): Promise<void> {
+async function renderCockpit(mode: 'wide' | 'tablet' | 'split' = 'wide'): Promise<void> {
   render(
     <ThemeProvider>
       <WideCockpit
@@ -213,5 +213,43 @@ describe('the iPad cockpit', () => {
     expect(screen.getAllByText('commando').length).toBeGreaterThan(0)
     expect(screen.getByText(/ · Claude · working$/)).toBeTruthy()
     expect(screen.getByText('The card now shows the request.')).toBeTruthy()
+  })
+})
+
+describe('the unfolded iPhone Duo', () => {
+  it('draws the sessions list beside the pane, with no HUD column', async () => {
+    await renderCockpit('split')
+    expect(screen.getByText('Attention')).toBeTruthy()
+    expect(screen.getByText('+ New session')).toBeTruthy()
+    expect(screen.getByTestId('terminal-surface')).toBeTruthy()
+    expect(screen.queryByLabelText('Show sessions')).toBeNull()
+    // No HUD: no answer card and no Info sections beside the pane.
+    expect(screen.queryByText('Owner email + password')).toBeNull()
+    expect(screen.queryByText('CHANGES')).toBeNull()
+  })
+
+  it('opens the Info screen from the pane, as the phone does', async () => {
+    await renderCockpit('split')
+    fireEvent.press(screen.getByLabelText('Pane info'))
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      pathname: '/(host)/[hostId]/pane/[paneId]/info',
+      params: { hostId: 'host-1', paneId: '~14' },
+    })
+  })
+
+  it('opens the answer screen for a row waiting on the owner, and focuses any other row', async () => {
+    await renderCockpit('split')
+    const request = NEEDS_INPUT_STATUS.details?.requests?.[0]
+    fireEvent.press(screen.getByLabelText(`commando: ${request?.questions?.[0]?.question}`))
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      pathname: '/(host)/[hostId]/answer/[paneId]/[interactionId]',
+      params: { hostId: 'host-1', paneId: '~14', interactionId: request?.id },
+    })
+
+    mockRouter.push.mockClear()
+    fireEvent.press(screen.getByLabelText('lavish: Add retry to the feedback poll'))
+    await act(async () => undefined)
+    expect(useFocusStore.getState().byHost['host-1']).toBe('%20')
+    expect(mockRouter.push).not.toHaveBeenCalled()
   })
 })
