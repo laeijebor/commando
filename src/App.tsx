@@ -1343,10 +1343,14 @@ function HostApp() {
       : visible ? [...current, shellPaneId] : current.filter((id) => id !== shellPaneId))
   }, [])
   const panelTabSets = useRef(new Map<string, PanelTab[]>())
+  // The side panel reports its tabs after every commit. Set state only when the maximised tab has gone:
+  // an update on each report re-renders the app, which reports again, and that loop never settles.
   const rememberPanelTabs = useCallback((tabs: PanelTab[]) => {
-    setMaximizedBuiltinTab((current) => current && !tabs.some((tab) => tab.id === current.id) ? null : current)
+    if (maximizedBuiltinTab && !tabs.some((tab) => tab.id === maximizedBuiltinTab.id)) {
+      setMaximizedBuiltinTab((current) => current?.id === maximizedBuiltinTab.id ? null : current)
+    }
     for (const anchor of new Set(tabs.map((tab) => tab.anchorPaneId))) panelTabSets.current.set(anchor, tabs.filter((tab) => tab.anchorPaneId === anchor))
-  }, [])
+  }, [maximizedBuiltinTab])
   const knownPanelTabs = useRef<Map<string, number> | null>(null)
   const pendingTabSelection = useRef(new Map<string, string>())
   // A broadcast sent before the daemon handled our close must not reselect the closing tab.
@@ -2301,17 +2305,17 @@ function HostApp() {
     if (renamingPaneId && !snapshot?.panes.some((pane) => pane.id === renamingPaneId)) {
       setRenamingPaneId(null)
     }
-    setPaneRendererControls((current) => {
-      if (current.size === 0) return current
-      const identities = new Map(
-        snapshot?.panes.map((pane) => [pane.id, paneRendererIdentity(pane)]) ?? [],
-      )
-      const next = new Map(
-        [...current].filter(([paneId, control]) => identities.get(paneId) === control.identity),
-      )
-      return next.size === current.size ? current : next
-    })
-  }, [focusedPaneId, maximizedPaneId, paneMenu, renamingPaneId, snapshot, webPanes])
+    // Only when a control is stale: even an update that keeps the same Map re-renders the app when
+    // other work is pending, and that render runs this effect again.
+    const identities = new Map(snapshot?.panes.map((pane) => [pane.id, paneRendererIdentity(pane)]) ?? [])
+    const current = (paneId: string, control: PaneRendererControl) => identities.get(paneId) === control.identity
+    if ([...paneRendererControls].some(([paneId, control]) => !current(paneId, control))) {
+      setPaneRendererControls((controls) => {
+        const next = new Map([...controls].filter(([paneId, control]) => current(paneId, control)))
+        return next.size === controls.size ? controls : next
+      })
+    }
+  }, [focusedPaneId, maximizedPaneId, paneMenu, renamingPaneId, snapshot, webPanes, paneRendererControls])
 
   const updatePaneRendererControl = (
     paneId: string,

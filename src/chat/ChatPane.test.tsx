@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TmuxPane } from '../../shared/protocol'
 import type { ChatItem, ChatState } from '../../shared/agent-chat'
-import { ChatPane } from './ChatPane'
+import { ChatErrorBoundary, ChatPane } from './ChatPane'
 import * as commandoUi from '../../shared/commando-ui'
 import { deriveTimelineRows, patchLines, pendingRequests, shortPath, thoughtLabel, workSummary } from '../../shared/chat-timeline'
 
@@ -555,5 +555,18 @@ describe('ChatPane cross-provider handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hand off' }))
     expect(onHandoff).toHaveBeenCalledWith({ provider: 'cursor', model: 'claude-4-sonnet' })
     expect(await screen.findByRole('alert')).toHaveTextContent('Wait for the current turn to finish before handing off')
+  })
+})
+
+describe('ChatErrorBoundary', () => {
+  it('shows the error and logs the component stack that a minified build leaves out of the message', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    function Broken(): never { throw new Error('Minified React error #185') }
+    render(<ChatErrorBoundary><Broken /></ChatErrorBoundary>)
+    expect(screen.getByRole('alert')).toHaveTextContent('The chat view failed to render: Minified React error #185')
+    const logged = error.mock.calls.find(([message]) => message === '[commando] The chat view failed to render')
+    expect(logged?.[1]).toBeInstanceOf(Error)
+    expect(logged?.[2]).toContain('Broken')
+    error.mockRestore()
   })
 })
