@@ -7,7 +7,7 @@ import { chatPermissionModes, isChatLaunchProvider, type ChatLaunchProvider, typ
  */
 
 export const SCHEDULE_ROUTES = {
-  /** Owner: GET list, POST create. */
+  /** Owner: GET list, POST create; POST runs/:runId/seen and runs/:runId/restore. */
   root: '/api/schedules',
   /** Agent (hook token + X-Commando-Pane): list, create, update, delete, run, report. */
   agent: '/api/schedules/agent',
@@ -93,7 +93,12 @@ export type ScheduleRun = {
   /** Last time someone worked in the chat after the run finished; retention counts from it. */
   activeAt?: number
   archivedAt?: number
+  /** When the owner last opened this run in Schedules. */
+  seenAt?: number
 }
+
+/** Days a finished run's chat stays open before it is archived. */
+export const SCHEDULE_RETENTION_DAYS = 7
 
 export type SchedulesResponse = { schedules: Schedule[]; runs: ScheduleRun[] }
 
@@ -124,6 +129,10 @@ const ID = /^sch-[0-9a-f]{12}$/
 const RUN_ID = /^run-[0-9a-f]{12}$/
 
 export const isScheduleId = (value: unknown): value is string => typeof value === 'string' && ID.test(value)
+/** A finished run whose result the owner hasn't opened since it ended. Needs-you runs are counted on their own. */
+export const isUnreadRun = (run: ScheduleRun): boolean =>
+  (run.status === 'done' || run.status === 'failed') && (run.seenAt ?? 0) < (run.endedAt ?? 1)
+
 export const isScheduleRunId = (value: unknown): value is string => typeof value === 'string' && RUN_ID.test(value)
 
 export function validScheduleName(value: unknown): string {

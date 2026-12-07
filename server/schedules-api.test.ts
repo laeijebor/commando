@@ -25,7 +25,7 @@ describe('SchedulesApi', () => {
       now: () => Date.parse('2026-12-02T08:00:00Z'),
       // The calling pane is the run's chat, so it can report.
       createChat: async (request) => ({ targetId: 'target-7', paneId: '%7', sessionName: 's', cwd: request.cwd }),
-      chat: () => ({ paneId: '%7' }), paneTarget: () => 'target-7', push: () => true, archive: async () => true,
+      chat: () => ({ paneId: '%7' }), paneTarget: () => 'target-7', push: () => true, archive: async () => true, restore: async () => true,
       defaultAgent: async () => ({ provider: 'claude-chat', configDir: '/Users/me/.claude' }),
     })
     const api = new SchedulesApi({
@@ -111,5 +111,18 @@ describe('SchedulesApi', () => {
     expect(created.status).toBe(201)
     expect(await created.json()).toMatchObject({ schedule: { createdBy: { kind: 'user' }, agent: { configDir: '/Users/me/.claude' } } })
     expect((await fetch(`${base}/api/schedules/sch-nothere`)).status).toBe(404)
+  })
+
+  it('marks runs seen for the owner only and refuses to restore a run with no archived chat', async () => {
+    const schedule = (await service.create({ name: 'Daily', prompt: 'p', cron: '30 7 * * *', timezone: 'UTC' }, { kind: 'user' }))
+    const run = await service.runNow(schedule.id)
+    const post = (path: string) => fetch(`${base}/api/schedules/runs/${path}`, { method: 'POST' })
+    const seen = await post(`${run.id}/seen`)
+    expect(seen.status).toBe(200)
+    expect(await seen.json()).toMatchObject({ run: { id: run.id, seenAt: Date.parse('2026-12-02T08:00:00Z') } })
+    expect((await post(`${run.id}/restore`)).status).toBe(409)
+    expect((await post('run-000000000000/seen')).status).toBe(404)
+    expect((await post('nope/seen')).status).toBe(404)
+    expect((await agent(`/runs/${run.id}/seen`, { method: 'POST' })).status).toBe(404)
   })
 })

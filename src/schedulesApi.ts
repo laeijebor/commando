@@ -7,6 +7,8 @@ export type SchedulesApi = {
   update: (id: string, input: ScheduleInput) => Promise<Schedule>
   remove: (id: string) => Promise<void>
   run: (id: string) => Promise<ScheduleRun>
+  markSeen: (runId: string) => Promise<ScheduleRun>
+  restoreRun: (runId: string) => Promise<ScheduleRun>
 }
 
 export function createSchedulesApi(token: string, fetcher: typeof fetch = fetch): SchedulesApi {
@@ -37,6 +39,8 @@ export function createSchedulesApi(token: string, fetcher: typeof fetch = fetch)
     update: async (id, input) => (await request<{ schedule: Schedule }>(path(id), send('PATCH', input))).schedule,
     remove: async (id) => { await request(path(id), send('DELETE')) },
     run: async (id) => (await request<{ run: ScheduleRun }>(`${path(id)}/run`, send('POST'))).run,
+    markSeen: async (runId) => (await request<{ run: ScheduleRun }>(`/runs${path(runId)}/seen`, send('POST'))).run,
+    restoreRun: async (runId) => (await request<{ run: ScheduleRun }>(`/runs${path(runId)}/restore`, send('POST'))).run,
   }
 }
 

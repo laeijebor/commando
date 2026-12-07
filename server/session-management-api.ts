@@ -172,13 +172,7 @@ export class SessionManagementApi {
           writeJson(response, 200, { ok: true, ...result })
           return true
         }
-        if (this.dependencies.currentSessions().some((session) => session.name === archive.name)) {
-          throw new HttpError(409, `A tmux session named “${archive.name}” already exists`)
-        }
-        const sessionId = await this.archives.restore(id)
-        this.dependencies.afterSessionRestored?.(sessionId)
-        await this.dependencies.onSessionsChanged?.()
-        writeJson(response, 200, { ok: true, sessionId })
+        writeJson(response, 200, { ok: true, sessionId: await this.restoreArchive(archive) })
         return true
       }
 
@@ -357,6 +351,25 @@ export class SessionManagementApi {
    * Archives (or pauses) a live session: its layout and agent chats are kept for restore, and an archive
    * commits uncommitted work and removes the worktree, which restore checks out again.
    */
+  /** Restores an archived or paused session, refusing when its name is taken. Returns the new session id. */
+  async restoreArchive(archive: Pick<ArchiveSummary, 'id' | 'name'>): Promise<string> {
+    if (this.dependencies.currentSessions().some((session) => session.name === archive.name)) {
+      throw new HttpError(409, `A tmux session named “${archive.name}” already exists`)
+    }
+    const sessionId = await this.archives.restore(archive.id)
+    this.dependencies.afterSessionRestored?.(sessionId)
+    await this.dependencies.onSessionsChanged?.()
+    return sessionId
+  }
+
+  /** Restores the archived session that holds this pane target, if there is one. */
+  async restoreTarget(targetId: string): Promise<boolean> {
+    const archive = (await this.archives.list()).filter((item) => item.targetIds?.includes(targetId)).sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (!archive) return false
+    await this.restoreArchive(archive)
+    return true
+  }
+
   async archiveSession(sessionId: string, options: { paused?: boolean; toStop?: ProcessSelection } = {}) {
     const paused = options.paused === true
     const session = this.dependencies.currentSessions().find((entry) => entry.id === sessionId)

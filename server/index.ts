@@ -2524,6 +2524,7 @@ async function main(): Promise<void> {
       await sessionManagement.archiveSession(pane.sessionId)
       return true
     },
+    restore: (targetId) => sessionManagement.restoreTarget(targetId),
     defaultAgent: async () => {
       const profiles = await agentProfilePreferences.claudeProfiles({ includeHidden: false })
       const profile = profiles.find((candidate) => candidate.isDefault) ?? profiles[0]

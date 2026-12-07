@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SCHEDULE_RUN_HISTORY, type Schedule } from '../shared/schedules.js'
+import { isUnreadRun, SCHEDULE_RUN_HISTORY, type Schedule } from '../shared/schedules.js'
 import { ScheduleStore, ScheduleStoreError } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
 import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunBranch, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
@@ -43,6 +43,7 @@ describe('ScheduleService', () => {
   let created: ScheduleChatRequest[]
   let pushes: Array<{ title: string; body: string }>
   let archived: string[]
+  let restored: string[]
   let service: ScheduleService
   let store: ScheduleStore
 
@@ -53,6 +54,7 @@ describe('ScheduleService', () => {
     created = []
     pushes = []
     archived = []
+    restored = []
     store = new ScheduleStore(directory)
     let pane = 10
     service = new ScheduleService({
@@ -69,6 +71,7 @@ describe('ScheduleService', () => {
       paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0],
       push: (_paneId, title, body) => { pushes.push({ title, body }); return true },
       archive: async (targetId) => { archived.push(targetId); return true },
+      restore: async (targetId) => { restored.push(targetId); return targetId !== 't-gone' },
       defaultAgent: async () => ({ provider: 'claude-chat', configDir: '/Users/me/.claude' }),
     })
   })
@@ -193,6 +196,28 @@ describe('ScheduleService', () => {
     await service.tick()
     expect(archived).toEqual(['t-10'])
     expect((await service.list()).runs.find((run) => run.number === 1)?.archivedAt).toBe(now)
+
+    // Restoring brings the chat back and restarts retention from now, so it isn't archived again at once.
+    const first = (await service.list()).runs.find((run) => run.number === 1)!
+    now += MINUTE
+    expect(await service.restoreRun(first.id)).toMatchObject({ activeAt: now })
+    expect(restored).toEqual(['t-10'])
+    expect((await service.list()).runs.find((run) => run.number === 1)?.archivedAt).toBeUndefined()
+    await service.tick()
+    expect(archived).toEqual(['t-10'])
+    await expect(service.restoreRun(first.id)).rejects.toThrow(/no archived chat/)
+  })
+
+  it('counts a finished run as unread until the owner opens it', async () => {
+    const schedule = await daily()
+    const run = await service.runNow(schedule.id)
+    await service.observeStatus('%10', 'working')
+    expect(isUnreadRun((await service.list()).runs[0])).toBe(false)
+    await service.observeStatus('%10', 'done')
+    expect(isUnreadRun((await service.list()).runs[0])).toBe(true)
+    now += MINUTE
+    expect(isUnreadRun(await service.markSeen(run.id))).toBe(false)
+    await expect(service.markSeen('run-000000000000')).rejects.toThrow(/does not exist/)
   })
 
   it('disables a one-off after it fires and validates input', async () => {
@@ -254,7 +279,7 @@ describe('ScheduleService', () => {
     await service.tick()
     // A fresh service has not seen the run working; the chat's status is all it has.
     const restarted = new ScheduleService({ store, now: () => now, createChat: async () => { throw new Error('no') }, chat: (targetId) => chats.get(targetId),
-      paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0], push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+      paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0], push: () => true, archive: async () => true, restore: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
     chats.set('t-10', { paneId: '%10', status: 'done' })
     now += 3 * MINUTE
     await restarted.tick()
@@ -275,7 +300,7 @@ describe('ScheduleService', () => {
     now = at('2026-12-03T09:30:00Z')
     const restarted = new ScheduleService({ store, now: () => now, createChat: async (request) => { created.push(request); chats.set('t-20', { paneId: '%20' }); return { targetId: 't-20', paneId: '%20', sessionName: 's', cwd: request.cwd } },
       chat: (targetId) => chats.get(targetId), paneTarget: (paneId) => [...chats].find(([, chat]) => chat.paneId === paneId)?.[0],
-      push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+      push: () => true, archive: async () => true, restore: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
     await restarted.tick()
     const { runs } = await restarted.list()
     expect(runs.map((run) => [run.number, run.status, run.reason])).toEqual([[2, 'running', 'catch_up'], [1, 'done', 'schedule']])
@@ -297,7 +322,7 @@ describe('ScheduleService', () => {
   it('leaves runs alone while the tmux view is not ready', async () => {
     let ready = false
     const waiting = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => undefined,
-      paneTarget: () => undefined, ready: () => ready, push: () => true, archive: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
+      paneTarget: () => undefined, ready: () => ready, push: () => true, archive: async () => true, restore: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }) })
     const schedule = await waiting.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC' }, { kind: 'user' })
     await waiting.runNow(schedule.id)
     now = at('2026-12-02T09:30:00Z')
@@ -376,7 +401,7 @@ describe('ScheduleService', () => {
   it('retries a failed archive before giving up', async () => {
     let attempts = 0
     const flaky = new ScheduleService({ store, now: () => now, createChat: async () => ({ targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' }), chat: () => ({ paneId: '%1' }),
-      paneTarget: () => 't-1', push: () => true, archive: async () => { attempts++; throw new Error('tmux busy') }, defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn() })
+      paneTarget: () => 't-1', push: () => true, archive: async () => { attempts++; throw new Error('tmux busy') }, restore: async () => true, defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn() })
     const schedule = await flaky.create({ name: 'n', prompt: 'p', cron: '0 9 * * *', timezone: 'UTC', enabled: false }, { kind: 'user' })
     await store.transact((draft) => {
       for (const number of [1, 2]) draft.runs.push({ id: `run-00000000000${number}`, scheduleId: schedule.id, number, reason: 'manual', dueAt: now, status: 'done', endedAt: now, chat: { targetId: 't-1', paneId: '%1', sessionName: 's', cwd: '/' } })
@@ -391,7 +416,7 @@ describe('ScheduleService', () => {
 
   it('records a failed run when the chat cannot open', async () => {
     const failing = new ScheduleService({
-      store, now: () => now, chat: () => undefined, paneTarget: () => undefined, push: () => true, archive: async () => true,
+      store, now: () => now, chat: () => undefined, paneTarget: () => undefined, push: () => true, archive: async () => true, restore: async () => true,
       defaultAgent: async () => ({ provider: 'claude-chat' }), log: vi.fn(),
       createChat: async () => { throw new Error('tmux is not running') },
     })
