@@ -101,6 +101,74 @@ describe('session asks in the brief store', () => {
   })
 })
 
+describe('dismissing asks', () => {
+  it('closes a dismissed ask but keeps its question, through hooks and a reload', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: decline }, 110)
+    expect(await briefs.dismissAsk('%1', 'missing', undefined, 115)).toBeNull()
+    const dismissed = await briefs.dismissAsk('%1', 'push-31226', undefined, 120)
+    expect(dismissed?.asks?.map((ask) => ask.key)).toEqual(['decline-31225'])
+    expect(dismissed?.dismissedAsks).toEqual([{ key: 'push-31226', question: push.question, dismissedAt: 120 }])
+    await briefs.syncFromStatuses('$1', 'work', [claude('aaaaaaaa-1111', 130)], 130)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { headline: 'Still going' }, 140)
+    const replay = new SessionBriefStore(briefs.statePath)
+    await replay.load()
+    expect(replay.get('%1')?.dismissedAsks).toEqual([{ key: 'push-31226', question: push.question, dismissedAt: 120 }])
+  })
+
+  it('records a block ask by the question the chat gives', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { headline: 'Working' }, 100)
+    expect(await briefs.dismissAsk('%1', 'ui:storage', undefined, 110)).toBeNull()
+    expect((await briefs.dismissAsk('%1', 'ui:storage', 'Archive storage', 110))?.dismissedAsks)
+      .toEqual([{ key: 'ui:storage', question: 'Archive storage', dismissedAt: 110 }])
+  })
+
+  it('tells the agent about each dismissal once', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: decline }, 101)
+    await briefs.dismissAsk('%1', 'push-31226', undefined, 110)
+    expect(await briefs.reportDismissedAsks('%1', 120)).toEqual([{ key: 'push-31226', question: push.question, dismissedAt: 110 }])
+    expect(await briefs.reportDismissedAsks('%1', 130)).toEqual([])
+    await briefs.dismissAsk('%1', 'decline-31225', undefined, 140)
+    expect((await briefs.reportDismissedAsks('%1', 150)).map((ask) => ask.key)).toEqual(['decline-31225'])
+    expect(briefs.get('%1')?.dismissedAsks?.map((ask) => ask.reportedAt)).toEqual([120, 150])
+  })
+
+  it('tells the agent without waiting for the state file to be written', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.dismissAsk('%1', 'push-31226', undefined, 110)
+    // A write stuck behind others must not hold the answer past the prompt hook's one-second limit.
+    vi.spyOn(briefs as unknown as { writeState: () => Promise<void> }, 'writeState').mockReturnValue(new Promise(() => {}))
+    const told = await Promise.race([briefs.reportDismissedAsks('%1', 120), new Promise((resolve) => setTimeout(() => resolve('stuck'), 500))])
+    expect(told).toEqual([{ key: 'push-31226', question: push.question, dismissedAt: 110 }])
+  })
+
+  it('keeps the same question dismissed when it is raised again, and pins a reworded one', async () => {
+    const briefs = await store()
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 100)
+    await briefs.dismissAsk('%1', 'push-31226', undefined, 110)
+    const again = await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 120)
+    expect(again).not.toHaveProperty('asks')
+    expect(again.dismissedAsks?.map((ask) => ask.key)).toEqual(['push-31226'])
+    const reworded = await briefs.applyAgentPatch('$1', 'work', '%1', { ask: { ...push, question: 'Push only the first nit?' } }, 130)
+    expect(reworded.asks?.map((ask) => ask.question)).toEqual(['Push only the first nit?'])
+    expect(reworded).not.toHaveProperty('dismissedAsks')
+  })
+
+  it('forgets dismissals when a new conversation starts', async () => {
+    const briefs = await store()
+    await briefs.syncFromStatuses('$1', 'work', [claude('aaaaaaaa-1111-4111-8111-111111111111', 10)], 10)
+    await briefs.applyAgentPatch('$1', 'work', '%1', { ask: push }, 11)
+    await briefs.dismissAsk('%1', 'push-31226', undefined, 12)
+    await briefs.syncFromStatuses('$1', 'work', [claude('bbbbbbbb-2222-4222-8222-222222222222', 20)], 20)
+    expect(briefs.get('%1')).not.toHaveProperty('dismissedAsks')
+  })
+})
+
 describe('parsing asks', () => {
   it('accepts a complete ask and rejects invalid fields', () => {
     expect(parseSessionAsk({ ...push, why: 'Costs one review loop.', link: 'https://github.com/o/r/pull/1' }, 5))
@@ -178,5 +246,46 @@ describe('session update CLI asks', () => {
 
   it('resolves an ask by key', async () => {
     expect(await run(['--resolve-ask', 'push-31226'])).toEqual({ resolveAsk: 'push-31226' })
+  })
+})
+
+describe('session update CLI dismissals', () => {
+  async function cli(args: string[], result: Record<string, unknown>) {
+    const tokenPath = join(await temporaryDirectory(), 'token')
+    await writeFile(tokenPath, 'fake-token')
+    vi.stubEnv('TMUX_PANE', '%42')
+    vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, json: async () => result }))
+    vi.stubGlobal('fetch', request)
+    const out: string[] = []
+    const err: string[] = []
+    const log = vi.spyOn(console, 'log').mockImplementation((line: string) => { out.push(line) })
+    const error = vi.spyOn(console, 'error').mockImplementation((line: string) => { err.push(line) })
+    try {
+      const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+      await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      return { url: request.mock.calls[0]?.[0], out, err }
+    } finally { log.mockRestore(); error.mockRestore() }
+  }
+
+  it('prints the notices the daemon returns beside the brief', async () => {
+    const notice = 'The user dismissed your question "Push now?" (key push) without answering.'
+    const { out, err } = await cli(['--headline', 'Working'], { brief: { headline: 'Working' }, notices: [notice] })
+    expect(out).toEqual([JSON.stringify({ headline: 'Working' })])
+    expect(err).toEqual([notice])
+  })
+
+  it('lists open and dismissed asks with --asks', async () => {
+    const { url, out } = await cli(['--asks'], {
+      asks: [{ key: 'decline-31225', question: decline.question }],
+      dismissed: [{ key: 'push-31226', question: push.question, dismissedAt: 1 }],
+    })
+    expect(url).toBe('http://127.0.0.1:4410/api/session-brief/asks')
+    expect(out.join('\n')).toBe([
+      'Waiting on the user:',
+      `  decline-31225: ${decline.question}`,
+      'Dismissed by the user without an answer (do not ask again unless it becomes necessary):',
+      `  push-31226: ${push.question}`,
+    ].join('\n'))
   })
 })

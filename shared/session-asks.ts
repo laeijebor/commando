@@ -1,8 +1,10 @@
 import { formatApproveAnswer, type CommandoUiBlock } from './commando-ui.js'
-import type { SessionAsk } from './protocol.js'
+import type { DismissedAsk, SessionAsk } from './protocol.js'
 
 export const MAX_ASKS = 10
 export const MAX_ASK_OPTIONS = 6
+/** Dismissed asks a brief remembers; the oldest go first. */
+export const MAX_DISMISSED_ASKS = 20
 export const ASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /**
  * Keys of asks derived from commando-ui blocks: `ui:<id>`, or `ui:#<hash>` when the block has no
@@ -117,4 +119,23 @@ export function joinAskOptions(ask: Pick<SessionAsk, 'options'>, picked: readonl
 /** One message answering several asks at once, a line per ask. */
 export function askAnswersText(answers: readonly { ask: AnswerableAsk; answer: string }[]): string {
   return answers.map(({ ask, answer }) => askAnswerText(ask, answer)).join('\n')
+}
+
+/** A stored dismissal; null when any field is invalid. */
+export function parseDismissedAsk(value: unknown): DismissedAsk | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const question = text(record.question, LIMITS.question)
+  const stamp = (at: unknown) => typeof at === 'number' && Number.isSafeInteger(at) && at >= 0
+  if (!isAnswerableAskKey(record.key) || !question || !stamp(record.dismissedAt)
+    || (record.reportedAt !== undefined && !stamp(record.reportedAt))) return null
+  return {
+    key: record.key, question, dismissedAt: record.dismissedAt as number,
+    ...(record.reportedAt !== undefined ? { reportedAt: record.reportedAt as number } : {}),
+  }
+}
+
+/** What the agent is told about a question the user dismissed. */
+export function dismissedAskNote(ask: Pick<DismissedAsk, 'key' | 'question'>): string {
+  return `The user dismissed your question "${ask.question}" (key ${ask.key}) without answering; don't ask it again unless it becomes necessary.`
 }

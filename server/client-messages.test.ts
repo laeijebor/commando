@@ -64,6 +64,15 @@ describe('client message validation', () => {
     ).toBe(false)
   })
 
+  it('accepts an ask dismissal for an agent or block key only', () => {
+    expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd1' }))
+      .toEqual({ ok: true, message: { type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd1' } })
+    expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'ui:storage', requestId: 'd2' }).ok).toBe(true)
+    for (const invalid of [{ key: 'bad key' }, { key: '' }, { paneId: 'nope' }, { requestId: undefined }]) {
+      expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd3', ...invalid }).ok).toBe(false)
+    }
+  })
+
   it('accepts one bounded paste message and rejects empty, null, and oversized data', () => {
     const data = 'é'.repeat(MAX_PASTE_BYTES / 2)
     expect(

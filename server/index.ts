@@ -67,6 +67,7 @@ import type {
 } from '../shared/protocol.js'
 import { isRedlineArtifactUrl, redlineArtifactId, tileEventMarker, tileFileName, tileSource } from '../shared/chat-tile-events.js'
 import { layoutSpecPaneIds } from '../shared/window-layout.js'
+import { BLOCK_ASK_KEY } from '../shared/session-asks.js'
 import { inferAgentProcessStatus, inferAgentStatus } from './agent-status.js'
 import {
   MAX_CLIENT_MESSAGE_BYTES,
@@ -1211,6 +1212,7 @@ async function main(): Promise<void> {
   }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    dismissedAsks: (paneId) => sessionBriefs.get(paneId)?.dismissedAsks ?? [],
     // Block asks are derived, never stored: only the client's copy of the brief changes.
     onBlockAsks: (paneId) => {
       const pane = paneForId(paneId)
@@ -3311,6 +3313,17 @@ async function main(): Promise<void> {
         // Unbounded for this client from now on: it asked for the whole conversation.
         client.fullChatPanes.add(message.paneId)
         send(client, { type: 'chat_state', chat })
+        return
+      }
+      case 'dismiss_ask': {
+        // Nothing reaches the agent now: the brief remembers the dismissal for its next turn.
+        const { paneId, key } = message
+        void (async () => {
+          const block = BLOCK_ASK_KEY.test(key) ? agentHosts.dismissBlockAsk(paneId, key) : undefined
+          const brief = await sessionBriefs.dismissAsk(paneId, key, block?.question)
+          if (brief) await publishSessionBrief(brief)
+          else if (!block) sendError(client, 'ask_unavailable', 'That question is no longer open', message.requestId)
+        })().catch((error: unknown) => sendError(client, 'ask_unavailable', error instanceof Error ? error.message : 'Dismiss failed', message.requestId))
         return
       }
       case 'chat_return': {
