@@ -1,5 +1,13 @@
 .web-pane > .canvas-pane { grid-row: 1 / -1; }
 .canvas-pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; font-size: 11px; }
+.canvas-pane:focus { outline: none; }
+.canvas-pane:fullscreen { width: 100vw; height: 100vh; background: var(--bg); }
+/* Full screen without the Fullscreen API (e.g. the desktop app's WKWebView): cover the window instead. */
+.canvas-pane.is-full-screen:not(:fullscreen) { position: fixed; inset: 0; z-index: 10000; background: var(--bg); }
+/* In the narrow tabs drawer, its transform makes it the box fixed children measure from, and its z-index and the
+   layout's isolation trap the cover under the app header. Lift all three while the canvas covers the window. */
+.window-panel-layout:has(.canvas-pane.is-full-screen:not(:fullscreen)) { isolation: auto; }
+.side-panel:has(.canvas-pane.is-full-screen:not(:fullscreen)) { transform: none; transition: none; z-index: auto; }
 .canvas-toolbar { flex: none; display: flex; align-items: center; gap: 2px; padding: 3px 5px; white-space: nowrap; border-bottom: 1px solid var(--surface-hover); }
 .canvas-toolbar button { flex: none; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; height: 20px; min-width: 20px; padding: 0 3px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-dim); font: inherit; cursor: pointer; }
 .canvas-toolbar button:hover { color: var(--text); background: var(--surface-hover); }

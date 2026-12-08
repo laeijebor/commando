@@ -29,6 +29,7 @@ import { CanvasSectionStatus } from './CanvasSectionStatus'
 import { CanvasQuestionControls } from './CanvasQuestionControls'
 import { canvasQuestion, canvasQuestionsPage } from './canvasQuestions'
 import { pendingForQuestion, sentForQuestion, TileReviewLayer } from './TileReviewLayer'
+import { Maximize, Minimize } from 'lucide-react'
 
 const EMPTY = parseCanvasManifest({ title: '', frames: [] })
 const KIND_LABELS = { development: 'Development', important: 'Important', design: 'Design', question: 'Question' }
@@ -54,6 +55,8 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const [revisions, setRevisions] = useState<Record<string, number>>({})
   const [sizes, setSizes] = useState<Record<string, { w: number; h: number }>>({})
   const [commentMode, setCommentMode] = useState(false)
+  // Full screen uses the Fullscreen API where it exists, else covers the window (the desktop app's WKWebView).
+  const [fullScreen, setFullScreen] = useState(false)
   const hitSequence = useRef(0)
   const [panning, setPanning] = useState(false)
   const [overviewOverride, setOverviewOverride] = useState<boolean | null>(null)
@@ -123,7 +126,8 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const noteDrag = useCanvasFrameDrag(layout.preview, layout.moveNote, cancelFlight)
   const { reports, hotspots, register, hitTest, forwardPending, syncInteraction } = useCanvasFrameBridge(frames, baseUrl, revisions, readOnly ? undefined : comments.relay, {
     live, onInput: (frameId, input) => {
-      if (input.type === 'escape') { interaction.act({ type: 'escape' }); cancelFlight() }
+      // Focus comes back from the frame, so the next Esc reaches the pane and can leave the window cover.
+      if (input.type === 'escape') { interaction.act({ type: 'escape' }); cancelFlight(); pane.current?.focus() }
       else if (input.type === 'goto') interaction.act({ type: 'goto', id: input.target })
       else {
         const frame = manifestRef.current.frames.find((f) => f.id === frameId)
@@ -135,6 +139,33 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     },
   })
   useEffect(() => { forwardPending(readOnly ? { notes: [], knownUpTo: 0, dropped: 0 } : comments.snapshot) }, [readOnly, comments.snapshot, forwardPending, revisions, frames])
+  useEffect(() => {
+    const changed = () => setFullScreen(document.fullscreenElement === pane.current)  // the window-cover fallback never fires this
+    document.addEventListener('fullscreenchange', changed)
+    return () => document.removeEventListener('fullscreenchange', changed)
+  }, [])
+  const toggleFullScreen = () => {
+    const node = pane.current
+    if (!node) return
+    if (fullScreen) { if (document.fullscreenElement === node) void document.exitFullscreen(); else setFullScreen(false); return }
+    // WebKit does not focus a clicked button, so focus the pane for Esc to reach it.
+    const cover = () => { setFullScreen(true); node.focus() }
+    if (!node.requestFullscreen) { cover(); return }
+    node.requestFullscreen().catch(cover)
+  }
+  // The browser leaves real full screen on Esc itself; the window cover goes once nothing else is open.
+  // It listens in the capture phase and claims every Esc inside the cover, so the narrow tabs drawer never closes
+  // underneath it. Menus, the comment tool and comments still close on their own handlers, which ignore the claim.
+  const leaveCover = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || !fullScreen || document.fullscreenElement) return
+    if (!(event.target instanceof Node) || !pane.current?.contains(event.target)) return
+    event.preventDefault()
+    if (!commentMode && !comments.active && !pane.current.querySelector('[role="menu"]')) setFullScreen(false)
+  })
+  useEffect(() => {
+    window.addEventListener('keydown', leaveCover, true)
+    return () => window.removeEventListener('keydown', leaveCover, true)
+  }, [])
   const escape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== 'Escape' || !(event.target instanceof Node) || !pane.current?.contains(event.target)) return
     ++hitSequence.current; setCommentMode(false); comments.close(); interaction.act({ type: 'escape' }); cancelFlight()
@@ -356,7 +387,9 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     setLoaded(false); setSnapshot(next)
   }
 
-  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}`} ref={pane}>
+  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}${fullScreen ? ' is-full-screen' : ''}`} ref={pane} tabIndex={-1}
+    // Native terminal and web views draw over the web page; this tells them to cut out the window cover.
+    data-native-terminal-occluder={fullScreen ? '' : undefined}>
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas controls">
       <button type="button" aria-label="Toggle overview" aria-pressed={overviewVisible} onClick={() => { setExportMenu(null); setOverviewOverride(!overviewVisible); setHovered(null) }}>☰</button>
       {pages.length > 1 && !overviewVisible && <CanvasPageMenu pages={pageRows} active={page} onSelect={pickPage} overlay={exportOverlay.current} />}
@@ -371,6 +404,7 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
       <button type="button" aria-label="Comment tool" title="Comment tool" aria-pressed={commentMode} disabled={readOnly || !webPaneId || feedbackBusy} onClick={() => { ++hitSequence.current; setCommentMode(!commentMode) }}>💬</button>
       {!savedCopy && <CanvasHistory apiUrl={`${apiUrl}/snapshots`} token={token} selected={snapshot} disabled={savedCopy || feedbackBusy} onSelect={selectSnapshot} />}
       <span className="canvas-toolbar-title" title={title}>{title || 'Canvas'}</span>
+      <button type="button" aria-label={fullScreen ? 'Exit full screen' : 'Full screen'} title={fullScreen ? 'Exit full screen (Esc)' : 'Full screen'} onClick={toggleFullScreen}>{fullScreen ? <Minimize size={12} aria-hidden="true" /> : <Maximize size={12} aria-hidden="true" />}</button>
       {onClose && <button type="button" aria-label="Close canvas tab" onClick={onClose}>×</button>}
     </div>
     {savedCopy && <SnapshotCopyBanner webPaneId={webPaneId} savedAt={snapshotSavedAt} token={token} />}
