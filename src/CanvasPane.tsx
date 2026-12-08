@@ -55,6 +55,8 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const [revisions, setRevisions] = useState<Record<string, number>>({})
   const [sizes, setSizes] = useState<Record<string, { w: number; h: number }>>({})
   const [commentMode, setCommentMode] = useState(false)
+  // Full screen uses the Fullscreen API where it exists, else covers the window (the desktop app's WKWebView).
+  const [fullScreen, setFullScreen] = useState(false)
   const hitSequence = useRef(0)
   const [panning, setPanning] = useState(false)
   const [overviewOverride, setOverviewOverride] = useState<boolean | null>(null)
@@ -124,7 +126,8 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const noteDrag = useCanvasFrameDrag(layout.preview, layout.moveNote, cancelFlight)
   const { reports, hotspots, register, hitTest, forwardPending, syncInteraction } = useCanvasFrameBridge(frames, baseUrl, revisions, readOnly ? undefined : comments.relay, {
     live, onInput: (frameId, input) => {
-      if (input.type === 'escape') { interaction.act({ type: 'escape' }); cancelFlight() }
+      // Focus comes back from the frame, so the next Esc reaches the pane and can leave the window cover.
+      if (input.type === 'escape') { interaction.act({ type: 'escape' }); cancelFlight(); pane.current?.focus() }
       else if (input.type === 'goto') interaction.act({ type: 'goto', id: input.target })
       else {
         const frame = manifestRef.current.frames.find((f) => f.id === frameId)
@@ -136,8 +139,6 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     },
   })
   useEffect(() => { forwardPending(readOnly ? { notes: [], knownUpTo: 0, dropped: 0 } : comments.snapshot) }, [readOnly, comments.snapshot, forwardPending, revisions, frames])
-  // Full screen uses the Fullscreen API where it exists, else covers the window (the desktop app's WKWebView).
-  const [fullScreen, setFullScreen] = useState(false)
   useEffect(() => {
     const changed = () => setFullScreen(document.fullscreenElement === pane.current)  // the window-cover fallback never fires this
     document.addEventListener('fullscreenchange', changed)
@@ -147,7 +148,8 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     const node = pane.current
     if (!node) return
     if (fullScreen) { if (document.fullscreenElement === node) void document.exitFullscreen(); else setFullScreen(false); return }
-    const cover = () => setFullScreen(true)
+    // WebKit does not focus a clicked button, so focus the pane for Esc to reach it.
+    const cover = () => { setFullScreen(true); node.focus() }
     if (!node.requestFullscreen) { cover(); return }
     node.requestFullscreen().catch(cover)
   }
@@ -374,7 +376,7 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     setLoaded(false); setSnapshot(next)
   }
 
-  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}${fullScreen ? ' is-full-screen' : ''}`} ref={pane}>
+  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}${fullScreen ? ' is-full-screen' : ''}`} ref={pane} tabIndex={-1}>
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas controls">
       <button type="button" aria-label="Toggle overview" aria-pressed={overviewVisible} onClick={() => { setExportMenu(null); setOverviewOverride(!overviewVisible); setHovered(null) }}>☰</button>
       {pages.length > 1 && !overviewVisible && <CanvasPageMenu pages={pageRows} active={page} onSelect={pickPage} overlay={exportOverlay.current} />}
