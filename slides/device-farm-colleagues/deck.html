@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Device farm for colleagues</title>
+<meta name="deck:title" content="Device farm · what colleagues see and do">
+<meta name="deck:size" content="16:9">
+<link rel="stylesheet" href="slides.css">
+<link rel="stylesheet" href="themes/ink.css" id="theme">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body><main class="deck">
+
+<section class="slide" id="title" data-layout="title" data-title="A colleague should get a phone like a CI runner">
+  <p class="kicker">Device farm · UI/UX design · 8 Dec 2026</p>
+  <h1 data-canvas-label="Headline">A colleague should get a farm phone the way they get a CI runner</h1>
+  <p class="lede">Their agent asks for it and waits. The farm pings the person only when they have to act. When the work is done, the result is shared with its context.</p>
+  <div class="meta-row"><span class="pill"><span class="dot accent"></span>v0 merged (device-farm#1)</span><span class="pill">Commando client: #216 open</span><span class="pill">This deck: the colleague's side</span></div>
+  <aside class="notes">Where we are: v0 of the farm (lease queue, Argent and adb gateways, Slack, results, dashboard) is merged in laeijebor/device-farm. The Commando-as-client work is in device-farm#2 and commando#216, both open and ready for you to merge. What we never designed is the experience for the other ~7 engineers, who don't run Commando. This deck proposes that, using a real capture of today's dashboard and labelled mockups for everything new.</aside>
+  <aside class="ask" data-key="scope" data-options='["All of it, in the order on the last slide (recommended)","Only the colleague view and Slack DMs for now","Redesign first, then decide"]'>How much of this should I build next?</aside>
+</section>
+
+<section class="slide" id="people" data-title="Three people, three surfaces">
+  <p class="kicker">Who touches the farm</p>
+  <h2>Each person mostly uses one surface, so each surface has one job</h2>
+  <div class="body cols c3">
+    <div class="card"><span class="tag">The colleague's agent</span><h3>Terminal: <code>farm</code> CLI + Argent MCP</h3>
+      <ul><li>Asks for a phone, waits and claims it</li><li>Drives and profiles the phone through Argent</li><li>Shares results when done</li></ul></div>
+    <div class="card"><span class="tag">The colleague</span><h3>Slack DMs + the dashboard</h3>
+      <ul><li>Is pinged only when they have to act</li><li>Sees their own leases and place in the queue</li><li>Reads the team's results</li></ul></div>
+    <div class="card"><span class="tag">You, the host admin</span><h3>Admin view + Commando</h3>
+      <ul><li>Invites people</li><li>Fixes unhealthy phones</li><li>Uses the farm from Commando alongside your own devices</li></ul></div>
+  </div>
+  <aside class="notes">Colleagues don't run Commando, so for them the farm is the CLI their agent calls, Slack, and a web page. You run Commando, which becomes a farm client after #216.</aside>
+</section>
+
+<section class="slide" id="today" data-title="Today's dashboard is written for the admin">
+  <p class="kicker">Real capture · v0 dashboard, signed in as a colleague (demo data)</p>
+  <h2>Today's dashboard shows everyone's devices, but not "mine"</h2>
+  <div class="body cols split" style="grid-template-columns: 680px 1fr; gap: 40px">
+    <div style="position:relative; width:680px; height:400px; border-radius:14px; overflow:hidden; box-shadow:0 0 0 1px var(--line)" data-canvas-label="v0 dashboard">
+      <img src="img/dashboard-v0-priya.png" alt="v0 device farm dashboard signed in as Priya" style="width:680px; height:400px; object-fit:cover; object-position:50% 8%; display:block">
+      <span class="callout s" style="left:20px; top:76px">1</span>
+      <span class="callout s" style="left:404px; top:106px">2</span>
+      <span class="callout s" style="left:16px; top:266px">3</span>
+    </div>
+    <div class="find">
+      <div><span class="callout">1</span><span><b>Priya's own lease looks like everyone else's.</b> There's no Release or Extend button for her.</span></div>
+      <div><span class="callout">2</span><span><b>The queue shows order but no wait time.</b> Jonas can't tell whether to wait or do something else.</span></div>
+      <div><span class="callout">3</span><span><b>Results have no context:</b> no build, OS, battery or run count. Sign-in means pasting a token.</span></div>
+    </div>
+  </div>
+  <aside class="notes">Captured from the real v0 web/index.html, served by a demo farm on 127.0.0.1:4590 with made-up devices and colleagues (Priya, Sam, Jonas, Mei) and a stubbed health probe, so no real phone was touched. The original capture is in evidence/dashboard-v0-priya.png. The admin capture (evidence/dashboard-v0-admin.png) is identical apart from Release/Pause/Remove buttons.</aside>
+</section>
+
+<section class="slide" id="journey" data-title="The colleague journey">
+  <p class="kicker">The journey</p>
+  <h2>Five steps, and the person only has to act in the first one</h2>
+  <div class="body" style="display:flex; flex-direction:column; justify-content:center">
+    <div class="flow">
+      <div class="node"><div class="n">01</div><h3>Join</h3><p>Open one invite link and run one command.</p><span class="surf">Person · once</span></div>
+      <div class="node"><div class="n">02</div><h3>Ask</h3><p>Runs <code>farm lock</code> with a task and an estimate.</p><span class="surf">Agent</span></div>
+      <div class="node"><div class="n">03</div><h3>Wait</h3><p>Shows the queue position and an expected wait. The agent claims the phone itself.</p><span class="surf">Agent</span></div>
+      <div class="node"><div class="n">04</div><h3>Use</h3><p>Argent tools and adb reach only the leased phone.</p><span class="surf">Agent</span></div>
+      <div class="node hot" style="border-color:var(--accent); box-shadow:0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent)"><div class="n">05</div><h3>Hand back</h3><p>Release, then share a result with its context.</p><span class="surf">Agent · person reads</span></div>
+    </div>
+    <p class="cap" style="text-align:center; margin-top:34px">Person steps in only for: joining, and Slack pings when their agent can't act alone (missed turn, idle lease, unhealthy phone).</p>
+  </div>
+  <aside class="notes">This keeps the v0 lease model: offers, a five-minute claim window, three skips and you leave the queue, 20 minutes idle, 4 hours maximum. What changes is who hears about what. The agent handles the normal path; the person is pinged only on exceptions.</aside>
+</section>
+
+<section class="slide" id="join" data-title="Joining takes one link">
+  <p class="kicker">01 Join · mockups</p>
+  <h2>Joining takes one invite link instead of pasting a token</h2>
+  <div class="body cols c2" style="gap:32px; align-items:start">
+    <div class="ui slack" data-canvas-label="Invite DM"><span class="rep">Mockup</span>
+      <div class="chan">Direct message · Device farm</div>
+      <div class="msg"><div class="av">DF</div><div><div class="who">Device farm <span>APP · 10:02</span></div>
+        <div class="txt">Leo added you to the farm (Pixel 7, moto e13, iPhone 15 Pro, iPhone 12). On your laptop, run:</div>
+        <div class="txt" style="margin-top:6px"><code>npx device-farm join https://farm-mini/j/7Hq2</code></div>
+        <div class="acts"><span class="p">Open dashboard</span><span>How it works</span></div>
+        <div class="txt" style="font-size:16px; color:#616061; margin-top:8px">The link works once and expires in 24h.</div></div></div>
+    </div>
+    <div class="term" data-canvas-label="Join command"><span class="rep">Mockup</span><span class="p">$</span> npx device-farm join https://farm-mini/j/7Hq2
+<span class="g">✓</span> Tailscale: farm-mini reachable
+<span class="g">✓</span> Signed in as <span class="b">Priya</span> (token in Keychain)
+<span class="g">✓</span> Claude Code: farm-devices MCP added
+<span class="g">✓</span> Codex: farm-devices MCP added
+<span class="g">✓</span> Skill installed: device-farm
+<span class="d">Try it: ask your agent to</span>
+<span class="d">"lock any-android and take a screenshot"</span></div>
+  </div>
+  <aside class="notes">Today: the admin runs farm host add-engineer, copies a token, sends it, and the colleague runs farm login and farm mcp-setup. Proposed: Invite on the admin view creates a one-time link (24h). join checks Tailscale, exchanges the link for a token stored in the Keychain, adds the MCP server to whichever agents are installed, and adds a skill telling agents how to lock, claim, release and share (like commando-devices today). Needs: a public npm package or a git URL for npx; Slack app or webhook for DMs (today it is one channel webhook).</aside>
+  <aside class="ask" data-key="join" data-options='["One-time invite link + npx join (recommended)","Keep admin-issued tokens, add a setup script"]'>How should colleagues join?</aside>
+</section>
+
+<section class="slide" id="wait" data-title="The agent waits; the person is pinged only to act">
+  <p class="kicker">02–03 Ask and wait · mockups</p>
+  <h2>The agent waits for its turn, and Slack pings only when a person must act</h2>
+  <div class="body cols c2" style="gap:32px; align-items:start">
+    <div class="term" style="font-size:15.5px" data-canvas-label="Lock output"><span class="rep">Mockup</span><span class="p">$</span> farm lock any-ios --task "Chat scroll" --estimate 20m
+<span class="y">Queued</span> #2 for iPhone 15 Pro · <span class="b">about 35 min</span>
+  1. Sam · Quiz start-up (28m of est. 40m)
+  2. Jonas · Keyboard lag in chat (est. 15m)
+<span class="d">iPhone 12 is free but on Wi-Fi; Argent needs a cable.</span>
+<span class="d">I'll claim it when it's offered. Exit code 3 =</span>
+<span class="d">queued; `farm wait` blocks until your turn.</span>
+
+<span class="p">$</span> farm wait
+<span class="g">✓ Holding iPhone 15 Pro</span> (claimed at 14:02)</div>
+    <div class="ui slack" data-canvas-label="Slack pings"><span class="rep">Mockup</span>
+      <div class="msg"><div class="av">DF</div><div><div class="who">Device farm <span>14:02</span></div>
+        <div class="txt">Your agent took <b>iPhone 15 Pro</b> for “Chat scroll”.</div>
+        <div class="txt" style="font-size:16px; color:#616061">No action needed. FYI only, can be muted.</div></div></div>
+      <div class="msg"><div class="av" style="background:#b42828">!</div><div><div class="who">Device farm <span>14:31</span></div>
+        <div class="txt">It was your turn on <b>moto e13</b>, but your agent didn't claim it within 5 min. Is your laptop asleep?</div>
+        <div class="acts"><span class="p">Keep my place</span><span>Leave queue</span></div></div></div>
+    </div>
+  </div>
+  <aside class="notes">ETA = remaining estimate of the holder (estimate minus elapsed, never below 5 min) plus the estimates of everyone ahead. Shown as "about", rounded to 5 min. "Keep my place" spends one of the three skips; it does not jump the queue. The FYI ping is optional per person.</aside>
+  <aside class="ask" data-key="eta" data-options='["Show an estimate-based ETA, rounded (recommended)","Show position only"]'>Should the queue show an expected wait?</aside>
+  <aside class="ask" data-key="slack" data-options='["DMs for my own events; one channel for shared results (recommended)","Everything in one channel","DMs only"]'>Where should Slack messages go?</aside>
+</section>
+
+<section class="slide" id="mine" data-title="The dashboard opens on what's yours">
+  <p class="kicker">Dashboard · mockup</p>
+  <h2>The dashboard opens on what's yours, with the actions you can take</h2>
+  <div class="body" style="display:flex; justify-content:center; align-items:flex-start">
+    <div class="ui" style="width:1000px" data-canvas-label="Colleague dashboard"><span class="rep">Mockup</span>
+      <div class="bar"><b>Device farm</b><span class="m">farm-mini</span><span class="r">Priya · DMs on</span></div>
+      <div class="pad">
+        <div class="h">Yours</div>
+        <div class="c mine"><div class="row"><b>Pixel 7</b><span class="chip ok">healthy · 82%</span><span class="m grow">Shop jank: Rive vs Lottie · 18m of est. 25m · active 1m ago</span><span class="btn">+15m</span><span class="btn">Release</span></div><div class="prog"><i style="width:72%"></i></div></div>
+        <div class="c"><div class="row"><b>iPhone 15 Pro</b><span class="chip plain acc">#2 · about 35 min</span><span class="m grow">Chat scroll · behind Sam and Jonas</span><span class="btn">Leave queue</span></div></div>
+        <div class="h">All devices</div>
+        <div class="mini">
+          <div class="c"><b>moto e13</b><div class="m"><span class="ok">●</span> Free</div></div>
+          <div class="c"><b>iPhone 12</b><div class="m"><span class="warn">●</span> Free, on Wi-Fi</div></div>
+          <div class="c"><b>Galaxy A14</b><div class="m"><span class="down">●</span> Charging, back ~15:10</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">Same data as today's /api/state; the page groups it by "me". Extend adds to the estimate; it doesn't bypass the 4h cap. Release from the browser ends the lease exactly as farm release does (the agent's next device call is refused and it is told why). Unhealthy devices say when they'll be back, not just "needs attention".</aside>
+  <aside class="ask" data-key="peek" data-options='["Holder only, on demand (recommended)","Everyone can see every screen","No screen previews"]'>Should the dashboard show a live screenshot of a held phone?</aside>
+</section>
+
+<section class="slide" id="rules" data-title="House rules are shown before you hit them">
+  <p class="kicker">Fair use · enforced by the farm today, shown more clearly</p>
+  <h2>The rules are visible before they're enforced, so nobody loses a phone by surprise</h2>
+  <div class="body cols split" style="grid-template-columns:1fr 470px; gap:40px">
+    <ul class="checks">
+      <li><span class="ic">⏱</span><span><b>20 min idle ends a lease.</b> At 15 min, the holder gets a DM: “Still using Pixel 7?”</span></li>
+      <li><span class="ic">⌛</span><span><b>4 h maximum.</b> Extending moves the estimate, never the cap.</span></li>
+      <li><span class="ic">↻</span><span><b>Three missed turns and you leave the queue.</b> Each miss is one DM.</span></li>
+      <li><span class="ic">⚙</span><span><b>Builds wait for <code>heavy</code></b>, so profiling never runs alongside a build.</span></li>
+    </ul>
+    <div class="ui slack" data-canvas-label="Idle nudge"><span class="rep">Mockup</span>
+      <div class="msg"><div class="av">DF</div><div><div class="who">Device farm <span>14:47</span></div>
+        <div class="txt">Your agent hasn't touched <b>Pixel 7</b> for 15 min. Jonas is waiting. The lease ends in 5 min.</div>
+        <div class="acts"><span class="p">Release now</span><span>I'm still on it</span></div></div></div>
+    </div>
+  </div>
+  <aside class="notes">All four rules exist in v0 (registry timing: activity TTL 20 min, max 4 h, skips 3; heavy busy-process gating). Only the warnings before enforcement are new. "I'm still on it" counts as activity once; it can't be pressed repeatedly to hold a phone idle.</aside>
+</section>
+
+<section class="slide" id="results" data-title="A shared result carries its own context">
+  <p class="kicker">05 Share · mockup</p>
+  <h2>A shared result carries its context, so nobody has to ask which build or phone</h2>
+  <div class="body cols c2" style="gap:32px; align-items:start">
+    <div class="ui" data-canvas-label="Result card"><span class="rep">Mockup</span>
+      <div class="pad">
+        <div class="c"><div class="row"><b class="grow">Shop jank: Rive vs Lottie</b><span class="m">Priya · 14:52</span></div>
+          <div class="row" style="margin-top:10px"><span class="chip plain">Pixel 7 · Android 15</span><span class="chip plain">5 runs, interleaved</span><span class="chip plain">battery 78–82%</span><span class="chip plain">thermal 0</span><span class="chip plain">a2.apk · 3f9c…</span></div>
+          <div style="margin-top:12px">Rive <b>3.1%</b> janky frames <span class="m">(IQR 2.6–3.4)</span><br>Lottie <b>7.8%</b> <span class="m">(IQR 7.1–8.6)</span></div>
+          <div class="row" style="margin-top:12px"><span class="btn">results.jsonl</span><span class="btn">traces (2)</span><span class="btn">Same setup, my build</span></div></div>
+      </div>
+    </div>
+    <div class="ui slack" data-canvas-label="Results post"><span class="rep">Mockup</span>
+      <div class="chan"># perf-results</div>
+      <div class="msg"><div class="av">DF</div><div><div class="who">Device farm <span>14:52</span></div>
+        <div class="txt"><b>Priya</b> shared <b>Shop jank: Rive vs Lottie</b>. Rive had 3.1% janky frames and Lottie 7.8%.</div>
+        <div class="fields"><span>Pixel 7</span><span>5 runs</span><span>thermal 0</span></div>
+        <div class="acts"><span>Open</span></div></div></div>
+    </div>
+  </div>
+  <aside class="notes">The farm fills in the context itself from the lease: device, OS, battery and thermal at the start and end, the hash of the uploaded artifact, and the run count when it comes from a job. The agent only sends the title, summary and metrics. "Same setup, my build" pre-fills a v1 job with the same device and plan.</aside>
+</section>
+
+<section class="slide" id="commando" data-title="Commando users see farm phones beside their own">
+  <p class="kicker">Your view in Commando · mockup</p>
+  <h2>In Commando, the shared phones sit beside your own in the Devices view</h2>
+  <div class="body" style="display:flex; justify-content:center; align-items:flex-start">
+    <div class="ui" style="width:960px" data-canvas-label="Commando Devices view"><span class="rep">Mockup</span>
+      <div class="bar"><b>Devices</b><span class="m">This Mac + farm-mini</span><span class="r">Settings › Device farm</span></div>
+      <div class="pad">
+        <div class="h">This Mac</div>
+        <div class="mini">
+          <div class="c"><b>iPad (10th gen)</b><div class="m"><span class="ok">●</span> Free</div></div>
+          <div class="c"><b>Mac builds</b><div class="m">IPAD-AB · xcodebuild</div></div>
+          <div class="c"><b>Android emulator</b><div class="m"><span class="ok">●</span> Free</div></div>
+        </div>
+        <div class="h">farm-mini · shared with 7 people</div>
+        <div class="mini">
+          <div class="c mine"><b>Pixel 7</b><div class="m">STDQUIZ (your pane) · 12m</div></div>
+          <div class="c"><b>iPhone 15 Pro</b><div class="m">Sam · queue: you #2</div></div>
+          <div class="c"><b>moto e13</b><div class="m"><span class="ok">●</span> Free</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes">This is what #216 already does in data terms: a remote farm adds its devices alongside the local farm, and your panes appear by name. The mockup adds the grouping by host and "your pane" highlighting. Agents in Commando keep using commando-device.mjs; Commando forwards locks to whichever farm owns the device.</aside>
+</section>
+
+<section class="slide" id="admin" data-title="Admin problems arrive as a to-do list">
+  <p class="kicker">Admin view · mockup</p>
+  <h2>For you as admin, problems arrive as a to-do list with the fix</h2>
+  <div class="body cols split" style="grid-template-columns:600px 1fr; gap:40px">
+    <div class="ui" data-canvas-label="Admin to-do"><span class="rep">Mockup</span>
+      <div class="bar"><b>Needs you (2)</b><span class="r"><span class="btn p">Invite engineer</span></span></div>
+      <div class="pad">
+        <div class="c"><div class="row"><span class="chip down">Galaxy A14</span><span class="grow">Battery 9%. Paused.</span></div><div class="m" style="margin-top:6px">Check the charging cable. Resumes by itself at 40%.</div></div>
+        <div class="c"><div class="row"><span class="chip warn">iPhone 12</span><span class="grow">On Wi-Fi. Argent can't use it.</span></div><div class="m" style="margin-top:6px">Cable it to farm-mini. 2 requests are waiting for any-ios.</div></div>
+      </div>
+    </div>
+    <ul class="checks">
+      <li><span class="ic">✓</span><span>Each problem says <b>what to do</b> and <b>who's waiting</b></span></li>
+      <li><span class="ic">✓</span><span>Slack sends the same item to you once, not every 30 s</span></li>
+      <li><span class="ic">✓</span><span>Release, Pause and Remove stay on device cards, as in v0</span></li>
+    </ul>
+  </div>
+  <aside class="notes">Health reasons already exist in v0 (health.ts: not connected, lock screen, battery, thermal, Wi-Fi iPhone). Auto-resume on recovery is new: today a paused device stays paused until an admin resumes it.</aside>
+</section>
+
+<section class="slide" id="order" data-title="Suggested build order">
+  <p class="kicker">Next</p>
+  <h2>Build the colleague view and Slack DMs first; they fix what people hit on day one</h2>
+  <div class="body" style="display:flex; flex-direction:column; justify-content:center">
+    <div class="flow" style="grid-template-columns:repeat(4,1fr)">
+      <div class="node hot" style="border-color:var(--accent); box-shadow:0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent)"><div class="n">1</div><h3>"Yours" + ETA</h3><p>Dashboard grouped by me, release and leave buttons, wait estimate in CLI.</p></div>
+      <div class="node"><div class="n">2</div><h3>Slack DMs</h3><p>Missed turn, idle warning, admin to-do. Results stay in a channel.</p></div>
+      <div class="node"><div class="n">3</div><h3>Invite + join</h3><p>One-time link, <code>npx device-farm join</code>, agent skill.</p></div>
+      <div class="node"><div class="n">4</div><h3>Result context</h3><p>Device, OS, battery, thermal and build attached automatically.</p></div>
+    </div>
+    <p class="cap" style="text-align:center; margin-top:34px">Before any of this: merge device-farm#2 and commando#216, and set up the Mac mini.</p>
+  </div>
+  <aside class="notes">Rough size: 1 and 4 are mostly the dashboard plus small API additions (a day each). 2 needs a Slack app with a bot token for DMs instead of the channel webhook (a day, plus workspace approval). 3 needs the package published somewhere npx can reach (private npm or a git URL) and a token-exchange endpoint (a day). Live screen previews and "Same setup, my build" wait for v1 jobs.</aside>
+  <aside class="ask" data-key="slack-app" data-options='["Yes, I can get a Slack app approved (recommended)","No, keep the channel webhook for now"]'>DMs need a Slack app with a bot token. Can you get one approved in the workspace?</aside>
+</section>
+
+</main><script src="deck.js"></script></body>
+</html>
