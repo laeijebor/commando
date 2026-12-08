@@ -107,6 +107,55 @@ describe('CanvasPane', () => {
     expect(screen.getByRole('tab', { name: 'Threads' })).toBeInTheDocument()
   })
 
+  it('goes full screen through the Fullscreen API and back out', async () => {
+    const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
+    await screen.findByTitle('Settings')
+    const pane = container.querySelector('.canvas-pane') as HTMLElement
+    const setFullscreenElement = (value: Element | null) => act(() => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value })
+      document.dispatchEvent(new Event('fullscreenchange'))
+    })
+    const request = vi.fn(async () => setFullscreenElement(pane))
+    const exit = vi.fn(async () => setFullscreenElement(null))
+    Object.defineProperty(pane, 'requestFullscreen', { configurable: true, value: request })
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      await waitFor(() => expect(pane).toHaveClass('is-full-screen'))
+      fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
+      await waitFor(() => expect(pane).not.toHaveClass('is-full-screen'))
+      expect(request).toHaveBeenCalledOnce(); expect(exit).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null })
+      Reflect.deleteProperty(document, 'exitFullscreen')
+    }
+  })
+  it('covers the window when the Fullscreen API is missing; Esc leaves the comment tool first, then full screen', async () => {
+    const original = HTMLElement.prototype.requestFullscreen
+    // WKWebView without element fullscreen has no requestFullscreen at all.
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: undefined })
+    try {
+      const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-12345678" />)
+      await screen.findByTitle('Settings')
+      const pane = container.querySelector('.canvas-pane') as HTMLElement
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      expect(pane).toHaveClass('is-full-screen')
+      fireEvent.click(screen.getByRole('button', { name: 'Comment tool' }))
+      fireEvent.keyDown(pane, { key: 'Escape' })
+      expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'false')
+      expect(pane).toHaveClass('is-full-screen')
+      fireEvent.keyDown(pane, { key: 'Escape' })
+      expect(pane).not.toHaveClass('is-full-screen')
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
+      expect(pane).not.toHaveClass('is-full-screen')
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: original })
+    }
+  })
+  it('keeps the window-cover fallback above the app', () => {
+    expect(canvasPaneCss).toMatch(/\.canvas-pane\.is-full-screen:not\(:fullscreen\)\s*\{[^}]*position: fixed; inset: 0;/)
+  })
   it('enters only interactive frames, leaves on background/Esc, routes live wheel and suspends live input for comments', async () => {
     const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-m4" />)
     const settings = await screen.findByTitle('Settings'), accounts = screen.getByTitle('Accounts')
