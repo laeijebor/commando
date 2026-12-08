@@ -139,20 +139,20 @@ describe('CanvasPane', () => {
       await screen.findByTitle('Settings')
       const pane = container.querySelector('.canvas-pane') as HTMLElement
       expect(pane).not.toHaveAttribute('data-native-terminal-occluder')
+      expect(fireEvent.keyDown(pane, { key: 'Escape' })).toBe(true)  // unclaimed in the tab, so the drawer still closes on Esc
       fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
       expect(pane).toHaveClass('is-full-screen')
       expect(pane).toHaveAttribute('data-native-terminal-occluder', '')
       expect(document.activeElement).toBe(pane)
-      // An open menu takes the first Esc for itself.
+      // An open menu takes the first Esc. Every Esc inside the cover is claimed, so the narrow tabs drawer stays open.
       fireEvent.click(screen.getByRole('button', { name: 'Export Settings' }))
-      expect(fireEvent.keyDown(screen.getByRole('menu', { name: 'Export Settings' }), { key: 'Escape' })).toBe(true)
+      expect(fireEvent.keyDown(screen.getByRole('menu', { name: 'Export Settings' }), { key: 'Escape' })).toBe(false)
       expect(screen.queryByRole('menu')).toBeNull()
       expect(pane).toHaveClass('is-full-screen')
       fireEvent.click(screen.getByRole('button', { name: 'Comment tool' }))
-      fireEvent.keyDown(pane, { key: 'Escape' })
+      expect(fireEvent.keyDown(pane, { key: 'Escape' })).toBe(false)
       expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'false')
       expect(pane).toHaveClass('is-full-screen')
-      // Claimed, so the narrow tabs drawer's own Esc handler leaves the drawer open.
       expect(fireEvent.keyDown(pane, { key: 'Escape' })).toBe(false)
       expect(pane).not.toHaveClass('is-full-screen')
       expect(pane).not.toHaveAttribute('data-native-terminal-occluder')

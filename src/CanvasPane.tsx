@@ -154,12 +154,13 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     node.requestFullscreen().catch(cover)
   }
   // The browser leaves real full screen on Esc itself; the window cover goes once nothing else is open.
-  // It listens in the capture phase and claims the key, so the narrow tabs drawer does not close as well.
+  // It listens in the capture phase and claims every Esc inside the cover, so the narrow tabs drawer never closes
+  // underneath it. Menus, the comment tool and comments still close on their own handlers, which ignore the claim.
   const leaveCover = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || !fullScreen || document.fullscreenElement || commentMode || comments.active) return
+    if (event.key !== 'Escape' || !fullScreen || document.fullscreenElement) return
     if (!(event.target instanceof Node) || !pane.current?.contains(event.target)) return
-    if (pane.current.querySelector('[role="menu"]')) return  // an open menu closes first, on its own Esc handler
-    event.preventDefault(); setFullScreen(false)
+    event.preventDefault()
+    if (!commentMode && !comments.active && !pane.current.querySelector('[role="menu"]')) setFullScreen(false)
   })
   useEffect(() => {
     window.addEventListener('keydown', leaveCover, true)
