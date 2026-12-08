@@ -17,7 +17,7 @@
   <p class="lede">Their agent asks for it and waits. The farm pings the person only when they have to act. When the work is done, the result is shared with its context.</p>
   <div class="meta-row"><span class="pill"><span class="dot accent"></span>v0 merged (device-farm#1)</span><span class="pill">Commando client: #216 open</span><span class="pill">This deck: the colleague's side</span></div>
   <aside class="notes">Where we are: v0 of the farm (lease queue, Argent and adb gateways, Slack, results, dashboard) is merged in laeijebor/device-farm. The Commando-as-client work is in device-farm#2 and commando#216, both open and ready for you to merge. What we never designed is the experience for the other ~7 engineers, who don't run Commando. This deck proposes that, using a real capture of today's dashboard and labelled mockups for everything new.</aside>
-  <aside class="ask" data-key="scope" data-options='["All of it, in the order on the last slide (recommended)","Only the colleague view and Slack DMs for now","Redesign first, then decide"]'>How much of this should I build next?</aside>
+  <aside class="ask" data-key="scope" data-answer="All of it, in the order on the last slide (recommended)" data-options='["All of it, in the order on the last slide (recommended)","Only the colleague view and Slack DMs for now","Redesign first, then decide"]'>How much of this should I build next?</aside>
 </section>
 
 <section class="slide" id="people" data-title="Three people, three surfaces">
@@ -91,7 +91,7 @@
 <span class="d">"lock any-android and take a screenshot"</span></div>
   </div>
   <aside class="notes">Today: the admin runs farm host add-engineer, copies a token, sends it, and the colleague runs farm login and farm mcp-setup. Proposed: Invite on the admin view creates a one-time link (24h). join checks Tailscale, exchanges the link for a token stored in the Keychain, adds the MCP server to whichever agents are installed, and adds a skill telling agents how to lock, claim, release and share (like commando-devices today). Needs: a public npm package or a git URL for npx; Slack app or webhook for DMs (today it is one channel webhook).</aside>
-  <aside class="ask" data-key="join" data-options='["One-time invite link + npx join (recommended)","Keep admin-issued tokens, add a setup script"]'>How should colleagues join?</aside>
+  <aside class="ask" data-key="join" data-answer="One-time invite link + npx join (recommended)" data-options='["One-time invite link + npx join (recommended)","Keep admin-issued tokens, add a setup script"]'>How should colleagues join?</aside>
 </section>
 
 <section class="slide" id="wait" data-title="The agent waits; the person is pinged only to act">
@@ -118,8 +118,8 @@
     </div>
   </div>
   <aside class="notes">ETA = remaining estimate of the holder (estimate minus elapsed, never below 5 min) plus the estimates of everyone ahead. Shown as "about", rounded to 5 min. "Keep my place" spends one of the three skips; it does not jump the queue. The FYI ping is optional per person.</aside>
-  <aside class="ask" data-key="eta" data-options='["Show an estimate-based ETA, rounded (recommended)","Show position only"]'>Should the queue show an expected wait?</aside>
-  <aside class="ask" data-key="slack" data-options='["DMs for my own events; one channel for shared results (recommended)","Everything in one channel","DMs only"]'>Where should Slack messages go?</aside>
+  <aside class="ask" data-key="eta" data-answer="Show an estimate-based ETA, rounded (recommended)" data-options='["Show an estimate-based ETA, rounded (recommended)","Show position only"]'>Should the queue show an expected wait?</aside>
+  <aside class="ask" data-key="slack" data-answer="DMs for my own events; one channel for shared results (recommended)" data-options='["DMs for my own events; one channel for shared results (recommended)","Everything in one channel","DMs only"]'>Where should Slack messages go?</aside>
 </section>
 
 <section class="slide" id="mine" data-title="The dashboard opens on what's yours">
@@ -142,7 +142,7 @@
     </div>
   </div>
   <aside class="notes">Same data as today's /api/state; the page groups it by "me". Extend adds to the estimate; it doesn't bypass the 4h cap. Release from the browser ends the lease exactly as farm release does (the agent's next device call is refused and it is told why). Unhealthy devices say when they'll be back, not just "needs attention".</aside>
-  <aside class="ask" data-key="peek" data-options='["Holder only, on demand (recommended)","Everyone can see every screen","No screen previews"]'>Should the dashboard show a live screenshot of a held phone?</aside>
+  <aside class="ask" data-key="peek" data-answer="Everyone can see every screen" data-options='["Holder only, on demand (recommended)","Everyone can see every screen","No screen previews"]'>Should the dashboard show a live screenshot of a held phone?</aside>
 </section>
 
 <section class="slide" id="rules" data-title="House rules are shown before you hit them">
@@ -245,7 +245,7 @@
     <p class="cap" style="text-align:center; margin-top:34px">Before any of this: merge device-farm#2 and commando#216, and set up the Mac mini.</p>
   </div>
   <aside class="notes">Rough size: 1 and 4 are mostly the dashboard plus small API additions (a day each). 2 needs a Slack app with a bot token for DMs instead of the channel webhook (a day, plus workspace approval). 3 needs the package published somewhere npx can reach (private npm or a git URL) and a token-exchange endpoint (a day). Live screen previews and "Same setup, my build" wait for v1 jobs.</aside>
-  <aside class="ask" data-key="slack-app" data-options='["Yes, I can get a Slack app approved (recommended)","No, keep the channel webhook for now"]'>DMs need a Slack app with a bot token. Can you get one approved in the workspace?</aside>
+  <aside class="ask" data-key="slack-app" data-answer="No, keep the channel webhook for now (note: Slack app as a follow-up)" data-options='["Yes, I can get a Slack app approved (recommended)","No, keep the channel webhook for now"]'>DMs need a Slack app with a bot token. Can you get one approved in the workspace?</aside>
 </section>
 
 </main><script src="deck.js"></script></body>
