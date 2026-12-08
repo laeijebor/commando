@@ -1,6 +1,6 @@
 import { useHost } from '../HostContext'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleMinus, ExternalLink, GitMerge, GitPullRequest, GitPullRequestArrow, Undo2, X, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleMinus, ExternalLink, GitMerge, GitPullRequest, GitPullRequestArrow, Undo2, WandSparkles, X, XCircle } from 'lucide-react'
 import type { PrAutofixStatus } from '../../shared/pr-types'
 import { prHasMergeConflicts, prMergeDisabledReason } from '../../shared/pr-merge'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
@@ -72,9 +72,30 @@ export function fixConflictsPrompt(pr: { repo: string; number: number; url: stri
   ].join('\n')
 }
 
-type SendToAgent = (text: string) => string | void
+/** What the Fix & merge button asks the pane's agent to do: the user's go-ahead to land a reviewed PR. */
+export function fixAndMergePrompt(pr: { repo: string; number: number; url: string; baseRefName?: string }): string {
+  const base = pr.baseRefName ? ` \`${pr.baseRefName}\`` : ''
+  return [
+    `Fix and merge ${pr.repo}#${pr.number}: ${pr.url}`,
+    'I have reviewed this PR and approve it. This is my explicit go-ahead to merge it once it is ready.',
+    `- Merge conflicts: merge the base branch${base} into the PR branch, resolve each conflict keeping the intent of both sides, run the checks, and push. Do not rebase or force-push.`,
+    '- Review threads: resolve threads that are already addressed or answered. Address any that are not (fix, or reply with your reasoning) within the PR\'s original scope, then resolve them.',
+    '- CI: fix failing checks and wait for the required checks to pass.',
+    'Then merge with `gh pr merge --match-head-commit <head sha>`, using a merge method the repository allows (merge commit, else squash, else rebase). Do not bypass branch protection or use `--admin`.',
+    'Do not mark a draft ready for review or submit reviews on my behalf.',
+    'Stop and ask me instead of merging if a conflict or comment needs a decision from me, a fix would change the PR\'s approach or scope, or checks keep failing.',
+  ].join('\n')
+}
 
-function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendError }: { pr: PanePrSummary; paneId: string; api: StripApi; connected: boolean; onSend?: SendToAgent | undefined; agentConnected: boolean; sendError?: ChatSendError | undefined }) {
+type SendToAgent = (text: string) => string | void
+type FixRequest = { kind: 'conflicts' | 'merge'; head: string; requestId: string | null }
+
+// Outlives the popover, so minimising or dismissing the strip mid-run can't offer a second send.
+const fixRequests = new Map<string, FixRequest>()
+/** For tests: forget every request sent this page load. */
+export function resetFixRequests(): void { fixRequests.clear() }
+
+function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConnected, sendError }: { pr: PanePrSummary; paneId: string; requestScope: string; api: StripApi; connected: boolean; onSend?: SendToAgent | undefined; agentConnected: boolean; sendError?: ChatSendError | undefined }) {
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<PrAutofixStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -119,18 +140,29 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
   const mergeTarget = full ? { ...full, ...pr } : undefined
   const mergeBlocked = !connected ? 'Disconnected' : mergeTarget ? prMergeDisabledReason(mergeTarget) : 'Checking merge readiness'
   const conflicts = prHasMergeConflicts(mergeTarget ?? pr)
-  // Sent once per head commit: a push by the agent makes a fresh request possible.
-  const [fixRequest, setFixRequest] = useState<{ head: string; requestId: string | null } | null>(null)
+  // Fix conflicts is sent once per head commit: a push by the agent makes a fresh request possible.
+  // Fix & merge stays requested across the agent's own pushes, for this page load, so it isn't sent twice.
+  // Scoped to the host and the pane's stable target: tmux pane ids repeat across hosts and reused panes.
+  const requestKey = `${requestScope}:${pr.repo}#${pr.number}`
+  const [fixRequest, setFixRequestState] = useState<FixRequest | null>(() => fixRequests.get(requestKey) ?? null)
+  const setFixRequest = (next: FixRequest | null) => {
+    if (next) fixRequests.set(requestKey, next)
+    else fixRequests.delete(requestKey)
+    setFixRequestState(next)
+  }
   const head = mergeTarget?.headRefOid ?? ''
-  const fixRequested = fixRequest?.head === head
+  const mergeRequested = fixRequest?.kind === 'merge'
+  const fixRequested = mergeRequested || fixRequest?.head === head
   // A send the daemon refused never reached the agent, so it can be tried again.
   useEffect(() => {
     if (fixRequest?.requestId && sendError?.refused.some((refusal) => refusal.requestId === fixRequest.requestId)) setFixRequest(null)
   }, [sendError, fixRequest])
-  const fixConflicts = () => {
-    if (!onSend || fixRequested) return
-    const requestId = onSend(fixConflictsPrompt({ repo: pr.repo, number: pr.number, url: pr.url, ...(mergeTarget?.baseRefName ? { baseRefName: mergeTarget.baseRefName } : {}) }))
-    setFixRequest({ head, requestId: requestId ?? null })
+  const draft = (mergeTarget ?? pr).isDraft
+  const request = (kind: 'conflicts' | 'merge') => {
+    if (!onSend || (kind === 'merge' ? mergeRequested || draft : fixRequested)) return
+    const prompt = kind === 'merge' ? fixAndMergePrompt : fixConflictsPrompt
+    const requestId = onSend(prompt({ repo: pr.repo, number: pr.number, url: pr.url, ...(mergeTarget?.baseRefName ? { baseRefName: mergeTarget.baseRefName } : {}) }))
+    setFixRequest({ kind, head, requestId: requestId ?? null })
   }
   const merge = async () => {
     if (!mergeTarget || mergeInFlight.current || mergeBlocked) return
@@ -183,9 +215,15 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
         <div className="border-t mt-3 pt-3">
           <Button size="sm" className="w-full" disabled={merging || Boolean(mergeBlocked)} title={mergeBlocked ?? 'Merge this pull request on GitHub'}
             onClick={() => { void merge() }}><GitMerge className="size-4" />{merging ? 'Merging…' : 'Merge PR'}</Button>
+          {onSend ? (
+            <Button size="sm" variant="outline" className="w-full mt-2" disabled={!connected || !agentConnected || mergeRequested || draft}
+              title={draft ? 'Draft pull requests cannot be merged' : "Ask this chat's agent to resolve conflicts, settle answered threads and failing CI, then merge"} onClick={() => request('merge')}>
+              <WandSparkles className="size-4" />{mergeRequested ? 'Fix & merge requested' : 'Fix & merge'}
+            </Button>
+          ) : null}
           {conflicts && onSend ? (
             <Button size="sm" variant="outline" className="w-full mt-2" disabled={!connected || !agentConnected || fixRequested}
-              title="Ask this chat's agent to resolve the conflicts and push" onClick={fixConflicts}>
+              title="Ask this chat's agent to resolve the conflicts and push" onClick={() => request('conflicts')}>
               <GitPullRequestArrow className="size-4" />{fixRequested ? 'Fix requested' : 'Fix conflicts'}
             </Button>
           ) : null}
@@ -283,7 +321,8 @@ export function PrStrip({ paneId, api, connected, onOpenPr, onDismissPrs, onSend
                 {/* The same shared PR status the HUD shows, updated as any view refreshes it. */}
                 <span className="chat-pr-badges">
                   <PrBadges pr={pr} number={pr.number} {...(onOpenPr ? { links: { url: pr.url, onClick: (tab, event) => openInPanel(event, pr, tab) } } : {})} />
-                  <CiPopover pr={pr} paneId={paneId} api={api} connected={connected} onSend={onSend} agentConnected={agentConnected} sendError={sendError} />
+                  {/* Keyed by scope so a pane whose stable target changes reads its own request state. */}
+                  <CiPopover key={`${activeHost}:${list.targetId}`} pr={pr} paneId={paneId} requestScope={`${activeHost}:${list.targetId}`} api={api} connected={connected} onSend={onSend} agentConnected={agentConnected} sendError={sendError} />
                 </span>
               </> : <>
                 <span className="chat-pr-diff"><span className="text-success">+{pr.additions.toLocaleString('en-US')}</span> <span className="text-destructive">−{pr.deletions.toLocaleString('en-US')}</span></span>

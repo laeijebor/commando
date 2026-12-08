@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import type { PrAutofixStatus, PrSummary } from '../../shared/pr-types'
-import { DISMISSED_PRS_STORAGE_KEY, fixConflictsPrompt, MINIMISED_PR_STRIPS_STORAGE_KEY, PrStrip } from './PrStrip'
+import { refreshPanePrs } from '../prStore'
+import { DISMISSED_PRS_STORAGE_KEY, fixAndMergePrompt, fixConflictsPrompt, MINIMISED_PR_STRIPS_STORAGE_KEY, PrStrip, resetFixRequests } from './PrStrip'
 
 const targetId = '123e4567-e89b-42d3-a456-426614174000'
 function pr(number: number, state: PanePrSummary['state'] = 'open'): PanePrSummary {
@@ -33,7 +34,7 @@ function setup(prs = [pr(12)], current: PrAutofixStatus | null = null, onOpenPr?
   const view = render(<PrStrip paneId="%1" api={api} connected {...(onOpenPr ? { onOpenPr } : {})} {...agent} />)
   return Object.assign(api, { view })
 }
-afterEach(() => { cleanup(); window.localStorage.clear() })
+afterEach(() => { cleanup(); window.localStorage.clear(); resetFixRequests() })
 async function openCi() {
   fireEvent.click(await screen.findByRole('button', { name: 'CI monitoring for PR #12' }))
   await screen.findByText('CI monitoring')
@@ -340,6 +341,94 @@ describe('chat PR strip', () => {
       'Merge the base branch `main` into the PR branch, resolve each conflict keeping the intent of both sides, run the checks, and push.',
       'Do not rebase or force-push, and do not merge the PR.',
     ].join('\n'))
+  })
+
+  it('asks the chat\'s agent to fix and merge a blocked PR, and keeps it requested across the agent\'s pushes', async () => {
+    const onSend = vi.fn()
+    const blocked = mergeable(12, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })
+    const api = setup([blocked], null, undefined, { onSend })
+    const dialog = await openCi()
+    const merge = within(dialog).getByRole('button', { name: 'Merge PR' })
+    const fixAndMerge = within(dialog).getByRole('button', { name: 'Fix & merge' })
+    // Directly below Merge PR, above Fix conflicts.
+    expect(merge.compareDocumentPosition(fixAndMerge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(fixAndMerge.compareDocumentPosition(within(dialog).getByRole('button', { name: 'Fix conflicts' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(fixAndMerge)
+    expect(onSend).toHaveBeenCalledWith(fixAndMergePrompt({ repo: 'acme/widgets', number: 12, url: 'https://github.com/acme/widgets/pull/12', baseRefName: 'main' }))
+    // Fixing the conflicts is part of the request, so Fix conflicts isn't offered on top of it.
+    expect(within(dialog).getByRole('button', { name: 'Fix & merge requested' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Fix requested' })).toBeDisabled()
+    // The agent's own push changes the head without making the request sendable again.
+    const pushed = mergeable(12, { mergeStateStatus: 'BLOCKED', headRefOid: 'b'.repeat(40) })
+    api.pane.mockResolvedValue({ targetId, totalCount: 1, pullRequests: [pushed], truncated: false, fetchedAt: Date.now() })
+    await act(() => refreshPanePrs(api, '%1'))
+    expect(within(dialog).getByText('GitHub reports unmet merge requirements')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge requested' }))
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers Fix & merge on a mergeable PR, retries after a refused send, and needs a connected agent', async () => {
+    const onSend = vi.fn(() => 'chat-send-9')
+    const api = setup([mergeable(12)], null, undefined, { onSend })
+    await openCi()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge' }))
+    expect(screen.getByRole('button', { name: 'Fix & merge requested' })).toBeDisabled()
+    api.view.rerender(<PrStrip paneId="%1" api={api} connected onSend={onSend} sendError={{ message: 'Not connected', refused: [{ requestId: 'chat-send-9' }] }} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Fix & merge' })).toBeEnabled())
+    api.view.rerender(<PrStrip paneId="%1" api={api} connected onSend={onSend} agentConnected={false} />)
+    expect(screen.getByRole('button', { name: 'Fix & merge' })).toBeDisabled()
+  })
+
+  it('still offers Fix & merge after Fix conflicts, and remembers it when the popover remounts', async () => {
+    const onSend = vi.fn()
+    const api = setup([mergeable(12, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })], null, undefined, { onSend })
+    await openCi()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix conflicts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge' }))
+    expect(onSend).toHaveBeenCalledTimes(2)
+    expect(onSend).toHaveBeenLastCalledWith(expect.stringMatching(/^Fix and merge acme\/widgets#12/))
+    // Minimising or dismissing the strip unmounts the popover; the request must not be offered again.
+    api.view.unmount()
+    render(<PrStrip paneId="%1" api={api} connected onSend={onSend} />)
+    await openCi()
+    expect(screen.getByRole('button', { name: 'Fix & merge requested' })).toBeDisabled()
+  })
+
+  it('does not carry a Fix & merge request over to another pane that reuses the pane id', async () => {
+    const onSend = vi.fn()
+    const api = setup([mergeable(12)], null, undefined, { onSend })
+    await openCi()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge' }))
+    api.view.unmount()
+    api.pane.mockResolvedValue({ targetId: '123e4567-e89b-42d3-a456-426614174999', totalCount: 1, pullRequests: [mergeable(12)], truncated: false, fetchedAt: Date.now() })
+    // The cached list still names the old target until the refresh lands.
+    render(<PrStrip paneId="%1" api={api} connected onSend={onSend} />)
+    await act(() => refreshPanePrs(api, '%1'))
+    await openCi()
+    expect(screen.getByRole('button', { name: 'Fix & merge' })).toBeEnabled()
+  })
+
+  it('does not offer Fix & merge on a draft', async () => {
+    const onSend = vi.fn()
+    setup([{ ...mergeable(12, { isDraft: true }), isDraft: true }], null, undefined, { onSend })
+    await openCi()
+    const button = screen.getByRole('button', { name: 'Fix & merge' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Draft pull requests cannot be merged')
+  })
+
+  it('hides Fix & merge outside a chat', async () => {
+    setup([mergeable(12)])
+    await openCi()
+    expect(screen.queryByRole('button', { name: 'Fix & merge' })).not.toBeInTheDocument()
+  })
+
+  it('gives the go-ahead to merge, settles answered threads and conflicts, and says when to stop instead', () => {
+    const prompt = fixAndMergePrompt({ repo: 'acme/widgets', number: 12, url: 'https://github.com/acme/widgets/pull/12', baseRefName: 'main' })
+    expect(prompt.split('\n')[0]).toBe('Fix and merge acme/widgets#12: https://github.com/acme/widgets/pull/12')
+    for (const part of ['explicit go-ahead to merge', 'merge the base branch `main` into the PR branch', 'Do not rebase or force-push',
+      'resolve threads that are already addressed or answered', 'wait for the required checks to pass', '--match-head-commit',
+      'Do not bypass branch protection', 'submit reviews on my behalf', 'Stop and ask me instead of merging']) expect(prompt).toContain(part)
   })
 
   it('shows merge failures in the CI menu', async () => {
