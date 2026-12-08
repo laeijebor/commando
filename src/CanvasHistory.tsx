@@ -21,6 +21,12 @@ export function CanvasHistory({ apiUrl, token, selected, disabled, onSelect }: {
     } catch (reason) { if (epoch === generation.current) setError((reason as Error).message) }
     finally { if (epoch === generation.current) setBusy(false) }
   }
+  useEffect(() => {
+    if (!open) return
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [open])
   const choose = (snapshot: CanvasSnapshot | null) => { onSelect(snapshot); setOpen(false) }
   return <details className="canvas-menu canvas-history" open={open}>
     <summary aria-label="History" title="History" onClick={(event) => { event.preventDefault(); setOpen(!open); if (!open) void load() }}>🕘</summary>

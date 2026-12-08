@@ -19,6 +19,14 @@ describe('canvas history menu', () => {
     expect(item.getAttribute('title')).toContain('Old board')
     fireEvent.click(item); expect(select).toHaveBeenCalledWith(snapshot); expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
+  it('closes on Escape', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ snapshots: [] }) })))
+    render(<CanvasHistory {...props} />)
+    fireEvent.click(screen.getByLabelText('History'))
+    expect(await screen.findByText('No snapshots yet')).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
   it('reports failed history loads, reloads on reopening, and disables switching while edits are busy', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: false, status: 401 }).mockResolvedValueOnce({ ok: true, json: async () => ({ snapshots: [] }) })
     vi.stubGlobal('fetch', fetcher)
