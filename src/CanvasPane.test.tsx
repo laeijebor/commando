@@ -130,7 +130,7 @@ describe('CanvasPane', () => {
       Reflect.deleteProperty(document, 'exitFullscreen')
     }
   })
-  it('covers the window when the Fullscreen API is missing; Esc leaves the comment tool first, then full screen', async () => {
+  it('covers the window when the Fullscreen API is missing; Esc closes menus and the comment tool first, then full screen', async () => {
     const original = HTMLElement.prototype.requestFullscreen
     // WKWebView without element fullscreen has no requestFullscreen at all.
     Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: undefined })
@@ -138,15 +138,24 @@ describe('CanvasPane', () => {
       const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-12345678" />)
       await screen.findByTitle('Settings')
       const pane = container.querySelector('.canvas-pane') as HTMLElement
+      expect(pane).not.toHaveAttribute('data-native-terminal-occluder')
       fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
       expect(pane).toHaveClass('is-full-screen')
+      expect(pane).toHaveAttribute('data-native-terminal-occluder', '')
       expect(document.activeElement).toBe(pane)
+      // An open menu takes the first Esc for itself.
+      fireEvent.click(screen.getByRole('button', { name: 'Export Settings' }))
+      expect(fireEvent.keyDown(screen.getByRole('menu', { name: 'Export Settings' }), { key: 'Escape' })).toBe(true)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(pane).toHaveClass('is-full-screen')
       fireEvent.click(screen.getByRole('button', { name: 'Comment tool' }))
       fireEvent.keyDown(pane, { key: 'Escape' })
       expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'false')
       expect(pane).toHaveClass('is-full-screen')
-      fireEvent.keyDown(pane, { key: 'Escape' })
+      // Claimed, so the narrow tabs drawer's own Esc handler leaves the drawer open.
+      expect(fireEvent.keyDown(pane, { key: 'Escape' })).toBe(false)
       expect(pane).not.toHaveClass('is-full-screen')
+      expect(pane).not.toHaveAttribute('data-native-terminal-occluder')
       fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
       fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
       expect(pane).not.toHaveClass('is-full-screen')
@@ -156,6 +165,8 @@ describe('CanvasPane', () => {
   })
   it('keeps the window-cover fallback above the app', () => {
     expect(canvasPaneCss).toMatch(/\.canvas-pane\.is-full-screen:not\(:fullscreen\)\s*\{[^}]*position: fixed; inset: 0;/)
+    // The narrow drawer's transform and z-index would otherwise confine the cover to the drawer, under the header.
+    expect(canvasPaneCss).toMatch(/\.side-panel:has\(\.canvas-pane\.is-full-screen:not\(:fullscreen\)\)\s*\{[^}]*transform: none;[^}]*z-index: auto;/)
   })
   it('enters only interactive frames, leaves on background/Esc, routes live wheel and suspends live input for comments', async () => {
     const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-m4" />)
@@ -633,7 +644,9 @@ it('registers Escape once through manifest refreshes and ignores outside targets
   fireEvent.keyDown(document.body, { key: 'Escape' })
   expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'true')
   push(['canvas.json']); await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => (String(url).endsWith('canvas.json') && !String(url).includes('/pending'))).length).toBe(2))
-  expect(add.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1)
+  // One Escape listener, plus the capture-phase one that leaves the full screen window cover.
+  expect(add.mock.calls.filter(([type, , capture]) => type === 'keydown' && !capture)).toHaveLength(1)
+  expect(add.mock.calls.filter(([type, , capture]) => type === 'keydown' && capture === true)).toHaveLength(1)
   expect(remove.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(0)
   fireEvent.keyDown(view.container.querySelector('.canvas-pane')!, { key: 'Escape' })
   expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'false')
