@@ -95,7 +95,7 @@ const fixRequests = new Map<string, FixRequest>()
 /** For tests: forget every request sent this page load. */
 export function resetFixRequests(): void { fixRequests.clear() }
 
-function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendError }: { pr: PanePrSummary; paneId: string; api: StripApi; connected: boolean; onSend?: SendToAgent | undefined; agentConnected: boolean; sendError?: ChatSendError | undefined }) {
+function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConnected, sendError }: { pr: PanePrSummary; paneId: string; requestScope: string; api: StripApi; connected: boolean; onSend?: SendToAgent | undefined; agentConnected: boolean; sendError?: ChatSendError | undefined }) {
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<PrAutofixStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -142,7 +142,8 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
   const conflicts = prHasMergeConflicts(mergeTarget ?? pr)
   // Fix conflicts is sent once per head commit: a push by the agent makes a fresh request possible.
   // Fix & merge stays requested across the agent's own pushes, for this page load, so it isn't sent twice.
-  const requestKey = `${paneId}:${pr.repo}#${pr.number}`
+  // Scoped to the host and the pane's stable target: tmux pane ids repeat across hosts and reused panes.
+  const requestKey = `${requestScope}:${pr.repo}#${pr.number}`
   const [fixRequest, setFixRequestState] = useState<FixRequest | null>(() => fixRequests.get(requestKey) ?? null)
   const setFixRequest = (next: FixRequest | null) => {
     if (next) fixRequests.set(requestKey, next)
@@ -320,7 +321,8 @@ export function PrStrip({ paneId, api, connected, onOpenPr, onDismissPrs, onSend
                 {/* The same shared PR status the HUD shows, updated as any view refreshes it. */}
                 <span className="chat-pr-badges">
                   <PrBadges pr={pr} number={pr.number} {...(onOpenPr ? { links: { url: pr.url, onClick: (tab, event) => openInPanel(event, pr, tab) } } : {})} />
-                  <CiPopover pr={pr} paneId={paneId} api={api} connected={connected} onSend={onSend} agentConnected={agentConnected} sendError={sendError} />
+                  {/* Keyed by scope so a pane whose stable target changes reads its own request state. */}
+                  <CiPopover key={`${activeHost}:${list.targetId}`} pr={pr} paneId={paneId} requestScope={`${activeHost}:${list.targetId}`} api={api} connected={connected} onSend={onSend} agentConnected={agentConnected} sendError={sendError} />
                 </span>
               </> : <>
                 <span className="chat-pr-diff"><span className="text-success">+{pr.additions.toLocaleString('en-US')}</span> <span className="text-destructive">−{pr.deletions.toLocaleString('en-US')}</span></span>

@@ -394,6 +394,20 @@ describe('chat PR strip', () => {
     expect(screen.getByRole('button', { name: 'Fix & merge requested' })).toBeDisabled()
   })
 
+  it('does not carry a Fix & merge request over to another pane that reuses the pane id', async () => {
+    const onSend = vi.fn()
+    const api = setup([mergeable(12)], null, undefined, { onSend })
+    await openCi()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge' }))
+    api.view.unmount()
+    api.pane.mockResolvedValue({ targetId: '123e4567-e89b-42d3-a456-426614174999', totalCount: 1, pullRequests: [mergeable(12)], truncated: false, fetchedAt: Date.now() })
+    // The cached list still names the old target until the refresh lands.
+    render(<PrStrip paneId="%1" api={api} connected onSend={onSend} />)
+    await act(() => refreshPanePrs(api, '%1'))
+    await openCi()
+    expect(screen.getByRole('button', { name: 'Fix & merge' })).toBeEnabled()
+  })
+
   it('does not offer Fix & merge on a draft', async () => {
     const onSend = vi.fn()
     setup([{ ...mergeable(12, { isDraft: true }), isDraft: true }], null, undefined, { onSend })
