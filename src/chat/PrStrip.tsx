@@ -82,11 +82,18 @@ export function fixAndMergePrompt(pr: { repo: string; number: number; url: strin
     '- Review threads: resolve threads that are already addressed or answered. Address any that are not (fix, or reply with your reasoning) within the PR\'s original scope, then resolve them.',
     '- CI: fix failing checks and wait for the required checks to pass.',
     'Then merge with `gh pr merge --match-head-commit <head sha>`, using a merge method the repository allows (merge commit, else squash, else rebase). Do not bypass branch protection or use `--admin`.',
+    'Do not mark a draft ready for review or submit reviews on my behalf.',
     'Stop and ask me instead of merging if a conflict or comment needs a decision from me, a fix would change the PR\'s approach or scope, or checks keep failing.',
   ].join('\n')
 }
 
 type SendToAgent = (text: string) => string | void
+type FixRequest = { kind: 'conflicts' | 'merge'; head: string; requestId: string | null }
+
+// Outlives the popover, so minimising or dismissing the strip mid-run can't offer a second send.
+const fixRequests = new Map<string, FixRequest>()
+/** For tests: forget every request sent this page load. */
+export function resetFixRequests(): void { fixRequests.clear() }
 
 function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendError }: { pr: PanePrSummary; paneId: string; api: StripApi; connected: boolean; onSend?: SendToAgent | undefined; agentConnected: boolean; sendError?: ChatSendError | undefined }) {
   const [open, setOpen] = useState(false)
@@ -134,8 +141,14 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
   const mergeBlocked = !connected ? 'Disconnected' : mergeTarget ? prMergeDisabledReason(mergeTarget) : 'Checking merge readiness'
   const conflicts = prHasMergeConflicts(mergeTarget ?? pr)
   // Fix conflicts is sent once per head commit: a push by the agent makes a fresh request possible.
-  // Fix & merge stays requested across the agent's own pushes until the PR merges, so it isn't sent twice.
-  const [fixRequest, setFixRequest] = useState<{ kind: 'conflicts' | 'merge'; head: string; requestId: string | null } | null>(null)
+  // Fix & merge stays requested across the agent's own pushes, for this page load, so it isn't sent twice.
+  const requestKey = `${paneId}:${pr.repo}#${pr.number}`
+  const [fixRequest, setFixRequestState] = useState<FixRequest | null>(() => fixRequests.get(requestKey) ?? null)
+  const setFixRequest = (next: FixRequest | null) => {
+    if (next) fixRequests.set(requestKey, next)
+    else fixRequests.delete(requestKey)
+    setFixRequestState(next)
+  }
   const head = mergeTarget?.headRefOid ?? ''
   const mergeRequested = fixRequest?.kind === 'merge'
   const fixRequested = mergeRequested || fixRequest?.head === head
@@ -143,8 +156,9 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
   useEffect(() => {
     if (fixRequest?.requestId && sendError?.refused.some((refusal) => refusal.requestId === fixRequest.requestId)) setFixRequest(null)
   }, [sendError, fixRequest])
+  const draft = (mergeTarget ?? pr).isDraft
   const request = (kind: 'conflicts' | 'merge') => {
-    if (!onSend || (kind === 'merge' ? mergeRequested : fixRequested)) return
+    if (!onSend || (kind === 'merge' ? mergeRequested || draft : fixRequested)) return
     const prompt = kind === 'merge' ? fixAndMergePrompt : fixConflictsPrompt
     const requestId = onSend(prompt({ repo: pr.repo, number: pr.number, url: pr.url, ...(mergeTarget?.baseRefName ? { baseRefName: mergeTarget.baseRefName } : {}) }))
     setFixRequest({ kind, head, requestId: requestId ?? null })
@@ -201,8 +215,8 @@ function CiPopover({ pr, paneId, api, connected, onSend, agentConnected, sendErr
           <Button size="sm" className="w-full" disabled={merging || Boolean(mergeBlocked)} title={mergeBlocked ?? 'Merge this pull request on GitHub'}
             onClick={() => { void merge() }}><GitMerge className="size-4" />{merging ? 'Merging…' : 'Merge PR'}</Button>
           {onSend ? (
-            <Button size="sm" variant="outline" className="w-full mt-2" disabled={!connected || !agentConnected || mergeRequested}
-              title="Ask this chat's agent to resolve conflicts, settle answered threads and failing CI, then merge" onClick={() => request('merge')}>
+            <Button size="sm" variant="outline" className="w-full mt-2" disabled={!connected || !agentConnected || mergeRequested || draft}
+              title={draft ? 'Draft pull requests cannot be merged' : "Ask this chat's agent to resolve conflicts, settle answered threads and failing CI, then merge"} onClick={() => request('merge')}>
               <WandSparkles className="size-4" />{mergeRequested ? 'Fix & merge requested' : 'Fix & merge'}
             </Button>
           ) : null}

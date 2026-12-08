@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import type { PrAutofixStatus, PrSummary } from '../../shared/pr-types'
 import { refreshPanePrs } from '../prStore'
-import { DISMISSED_PRS_STORAGE_KEY, fixAndMergePrompt, fixConflictsPrompt, MINIMISED_PR_STRIPS_STORAGE_KEY, PrStrip } from './PrStrip'
+import { DISMISSED_PRS_STORAGE_KEY, fixAndMergePrompt, fixConflictsPrompt, MINIMISED_PR_STRIPS_STORAGE_KEY, PrStrip, resetFixRequests } from './PrStrip'
 
 const targetId = '123e4567-e89b-42d3-a456-426614174000'
 function pr(number: number, state: PanePrSummary['state'] = 'open'): PanePrSummary {
@@ -34,7 +34,7 @@ function setup(prs = [pr(12)], current: PrAutofixStatus | null = null, onOpenPr?
   const view = render(<PrStrip paneId="%1" api={api} connected {...(onOpenPr ? { onOpenPr } : {})} {...agent} />)
   return Object.assign(api, { view })
 }
-afterEach(() => { cleanup(); window.localStorage.clear() })
+afterEach(() => { cleanup(); window.localStorage.clear(); resetFixRequests() })
 async function openCi() {
   fireEvent.click(await screen.findByRole('button', { name: 'CI monitoring for PR #12' }))
   await screen.findByText('CI monitoring')
@@ -379,6 +379,30 @@ describe('chat PR strip', () => {
     expect(screen.getByRole('button', { name: 'Fix & merge' })).toBeDisabled()
   })
 
+  it('still offers Fix & merge after Fix conflicts, and remembers it when the popover remounts', async () => {
+    const onSend = vi.fn()
+    const api = setup([mergeable(12, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })], null, undefined, { onSend })
+    await openCi()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix conflicts' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fix & merge' }))
+    expect(onSend).toHaveBeenCalledTimes(2)
+    expect(onSend).toHaveBeenLastCalledWith(expect.stringMatching(/^Fix and merge acme\/widgets#12/))
+    // Minimising or dismissing the strip unmounts the popover; the request must not be offered again.
+    api.view.unmount()
+    render(<PrStrip paneId="%1" api={api} connected onSend={onSend} />)
+    await openCi()
+    expect(screen.getByRole('button', { name: 'Fix & merge requested' })).toBeDisabled()
+  })
+
+  it('does not offer Fix & merge on a draft', async () => {
+    const onSend = vi.fn()
+    setup([{ ...mergeable(12, { isDraft: true }), isDraft: true }], null, undefined, { onSend })
+    await openCi()
+    const button = screen.getByRole('button', { name: 'Fix & merge' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Draft pull requests cannot be merged')
+  })
+
   it('hides Fix & merge outside a chat', async () => {
     setup([mergeable(12)])
     await openCi()
@@ -390,7 +414,7 @@ describe('chat PR strip', () => {
     expect(prompt.split('\n')[0]).toBe('Fix and merge acme/widgets#12: https://github.com/acme/widgets/pull/12')
     for (const part of ['explicit go-ahead to merge', 'merge the base branch `main` into the PR branch', 'Do not rebase or force-push',
       'resolve threads that are already addressed or answered', 'wait for the required checks to pass', '--match-head-commit',
-      'Do not bypass branch protection', 'Stop and ask me instead of merging']) expect(prompt).toContain(part)
+      'Do not bypass branch protection', 'submit reviews on my behalf', 'Stop and ask me instead of merging']) expect(prompt).toContain(part)
   })
 
   it('shows merge failures in the CI menu', async () => {
