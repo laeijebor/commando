@@ -140,6 +140,7 @@ describe('CanvasPane', () => {
       const pane = container.querySelector('.canvas-pane') as HTMLElement
       fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
       expect(pane).toHaveClass('is-full-screen')
+      expect(document.activeElement).toBe(pane)
       fireEvent.click(screen.getByRole('button', { name: 'Comment tool' }))
       fireEvent.keyDown(pane, { key: 'Escape' })
       expect(screen.getByRole('button', { name: 'Comment tool' })).toHaveAttribute('aria-pressed', 'false')
@@ -199,6 +200,7 @@ describe('CanvasPane', () => {
     expect(settings.closest('.canvas-frame')).toHaveClass('is-live')
     act(() => window.dispatchEvent(new MessageEvent('message', { source: settings.contentWindow, data: { source: 'commando-canvas-frame', type: 'escape', frameId: 'settings' } })))
     expect(play).toHaveAttribute('aria-pressed', 'false'); expect(settings.closest('.canvas-frame')).not.toHaveClass('is-live')
+    expect(document.activeElement).toHaveClass('canvas-pane')  // the next Esc reaches the pane, not the frame
     fireEvent.doubleClick(settings.closest('.canvas-frame')!); go('accounts')
     expect(settings.closest('.canvas-frame')).not.toHaveClass('is-live')
     expect(play).toHaveAttribute('aria-pressed', 'false')
