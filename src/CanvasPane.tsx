@@ -153,10 +153,20 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     if (!node.requestFullscreen) { cover(); return }
     node.requestFullscreen().catch(cover)
   }
+  // The browser leaves real full screen on Esc itself; the window cover goes once nothing else is open.
+  // It listens in the capture phase and claims the key, so the narrow tabs drawer does not close as well.
+  const leaveCover = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || !fullScreen || document.fullscreenElement || commentMode || comments.active) return
+    if (!(event.target instanceof Node) || !pane.current?.contains(event.target)) return
+    if (pane.current.querySelector('[role="menu"]')) return  // an open menu closes first, on its own Esc handler
+    event.preventDefault(); setFullScreen(false)
+  })
+  useEffect(() => {
+    window.addEventListener('keydown', leaveCover, true)
+    return () => window.removeEventListener('keydown', leaveCover, true)
+  }, [])
   const escape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== 'Escape' || !(event.target instanceof Node) || !pane.current?.contains(event.target)) return
-    // The browser leaves real full screen on Esc itself; the window cover goes once nothing else is open.
-    if (fullScreen && !document.fullscreenElement && !commentMode && !comments.active) setFullScreen(false)
     ++hitSequence.current; setCommentMode(false); comments.close(); interaction.act({ type: 'escape' }); cancelFlight()
   })
   useEffect(() => {
@@ -376,7 +386,9 @@ export function CanvasPane({ artifactId, manifest: manifestPath, artifactUrl, on
     setLoaded(false); setSnapshot(next)
   }
 
-  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}${fullScreen ? ' is-full-screen' : ''}`} ref={pane} tabIndex={-1}>
+  return <div className={`canvas-pane${readOnly ? ' is-snapshot' : ''}${fullScreen ? ' is-full-screen' : ''}`} ref={pane} tabIndex={-1}
+    // Native terminal and web views draw over the web page; this tells them to cut out the window cover.
+    data-native-terminal-occluder={fullScreen ? '' : undefined}>
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas controls">
       <button type="button" aria-label="Toggle overview" aria-pressed={overviewVisible} onClick={() => { setExportMenu(null); setOverviewOverride(!overviewVisible); setHovered(null) }}>☰</button>
       {pages.length > 1 && !overviewVisible && <CanvasPageMenu pages={pageRows} active={page} onSelect={pickPage} overlay={exportOverlay.current} />}
