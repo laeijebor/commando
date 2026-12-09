@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Device farm over Cloudflare WARP</title>
+<meta name="deck:title" content="Device farm · Cloudflare tunnel + WARP setup">
+<meta name="deck:size" content="16:9">
+<link rel="stylesheet" href="slides.css">
+<link rel="stylesheet" href="themes/ink.css" id="theme">
+<link rel="stylesheet" href="ui.css">
+<style>
+  .term.sm { font-size: 18px; line-height: 1.5; }
+  .path { font: 600 19px/1.5 var(--font-body); color: var(--ink); margin: 0 0 10px !important; }
+  .path b { color: var(--accent); font-weight: 700; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: s; }
+  .steps li { counter-increment: s; display: grid; grid-template-columns: 34px 1fr; gap: 12px; font-size: 20px; color: var(--ink-soft); line-height: 1.4; }
+  .steps li::before { content: counter(s); width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font: 800 17px/30px var(--font-body); text-align: center; }
+  .steps b { color: var(--ink); }
+  .src { font-size: 18px; color: var(--muted); margin-top: 14px; }
+  .card code { font-size: 17px; }
+</style>
+</head>
+<body><main class="deck">
+
+<section class="slide" id="title" data-layout="title" data-title="Colleagues reach the farm Mac through WARP">
+  <p class="kicker">Device farm · setup guide · 9 Dec 2026</p>
+  <h1>Colleagues reach the farm Mac through WARP, and nothing on it is public</h1>
+  <p class="lede">A cloudflared tunnel on the Mac mini, one private route, and the farm set to trust only tokens.</p>
+  <div class="meta-row"><span class="pill"><span class="dot accent"></span>Needs a Zero Trust admin</span><span class="pill">~30 minutes</span><span class="pill">device-farm#5 merged first</span></div>
+  <aside class="notes">This replaces Tailscale for colleagues who don't have it. The farm side (token-authenticated adb tunnel, farm adb-proxy, trustLoopback) is in laeijebor/device-farm#5. Cloudflare steps follow developers.cloudflare.com as read on 9 Dec 2026; their UI moved recently (WARP is now called "Cloudflare One Client", Networks became Networking), so if a menu differs, follow the docs links on each slide.</aside>
+</section>
+
+<section class="slide" id="shape" data-title="Only outbound connections from the Mac">
+  <p class="kicker">How it fits together</p>
+  <h2>The Mac only makes outbound connections; WARP laptops reach it by its private IP</h2>
+  <div class="body" style="display:flex;flex-direction:column;justify-content:center">
+    <div class="flow">
+      <div class="node"><div class="n">LAPTOP</div><h3>WARP client</h3><p>Enrolled in the team's Zero Trust org.</p></div>
+      <div class="node"><div class="n">CLOUDFLARE</div><h3>Gateway</h3><p>Checks the policy: is this person allowed to the farm IP?</p></div>
+      <div class="node"><div class="n">TUNNEL</div><h3>cloudflared</h3><p>On the Mac mini, connected out to Cloudflare.</p></div>
+      <div class="node hot" style="border-color:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent)"><div class="n">FARM</div><h3>10.77.0.50:4500</h3><p>API, dashboard, Argent and the adb tunnel.</p></div>
+      <div class="node"><div class="n">USB</div><h3>Phones</h3><p>Only through a lease.</p></div>
+    </div>
+    <p class="cap" style="text-align:center;margin-top:34px">No port forwarding on the office router. Everything a colleague does is still checked against their farm token.</p>
+  </div>
+  <aside class="notes">10.77.0.50 is an example address used throughout; slide 3 explains why it shouldn't be a 192.168.1.x address. Raw adb no longer needs its own ports: farm env starts a local proxy that tunnels adb through port 4500 with the engineer's token (device-farm#5).</aside>
+</section>
+
+<section class="slide" id="ip" data-title="Give the Mac an address no home network uses">
+  <p class="kicker">Before you start</p>
+  <h2>Give the Mac mini a fixed address that no colleague's home network uses</h2>
+  <div class="body cols split" style="grid-template-columns:1fr 470px;gap:40px">
+    <ul class="checks">
+      <li><span class="ic bad">✕</span><span><b>192.168.1.50</b> breaks at home: most home routers use 192.168.1.x, so the laptop looks for the Mac on its own Wi-Fi.</span></li>
+      <li><span class="ic good">✓</span><span><b>A fixed address in an unusual range</b>, e.g. 10.77.0.50, set as a DHCP reservation on the office router.</span></li>
+      <li><span class="ic good">✓</span><span><b>Never sleeps:</b> plugged in, with sleep turned off.</span></li>
+    </ul>
+    <div class="term sm"><span class="p"># on the Mac mini</span>
+<span class="p">$</span> ipconfig getifaddr en0
+10.77.0.50
+<span class="p">$</span> sudo pmset -a sleep 0 disksleep 0
+<span class="p">$</span> curl -s localhost:4500/healthz
+{"ok":true}</div>
+  </div>
+  <aside class="notes">Cloudflare's private-network guide warns that a client on a local network using the same range "will be unable to connect". If the office LAN must stay on 192.168.1.x, ask IT for a separate VLAN/subnet for the farm Mac, or pick another 192.168.x.y subnet that's rare at home (not .0.x or .1.x). en0 may be en1 depending on the Mac's network port. pmset keeps the Mac awake so cloudflared and the farm stay reachable.</aside>
+</section>
+
+<section class="slide" id="tunnel" data-title="Create the tunnel and install the connector">
+  <p class="kicker">Step 1 · Zero Trust dashboard + Mac mini</p>
+  <h2>Create a tunnel in the dashboard and install its connector on the Mac mini</h2>
+  <div class="body cols c2" style="gap:32px">
+    <ol class="steps">
+      <li><span>Zero Trust → <b>Networking → Tunnels</b> → <b>Create a tunnel</b>, type <b>Cloudflared</b>.</span></li>
+      <li><span>Name it <b>device-farm-mini</b>, then <b>Create Tunnel</b>.</span></li>
+      <li><span>Choose <b>macOS</b> and run the install command it shows on the Mac mini. It installs a service that starts at boot.</span></li>
+      <li><span>Wait for the tunnel to show <b>Healthy</b>.</span></li>
+    </ol>
+    <div class="term sm"><span class="p"># on the Mac mini</span>
+<span class="p">$</span> brew install cloudflared
+<span class="p">$</span> <span class="b">&lt;paste the dashboard's install command&gt;</span>
+<span class="p">#</span> <span class="d">it contains the tunnel token: keep it</span>
+<span class="p">#</span> <span class="d">out of chat and docs</span>
+<span class="p">$</span> cloudflared --version</div>
+  </div>
+  <p class="src">Docs: developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/</p>
+  <aside class="notes">Use the exact command the dashboard shows for macOS rather than one typed from memory: it embeds the tunnel's token. Cloudflare's guide also suggests checking the Mac can reach Cloudflare on port 7844 (outbound) before going on. Skip any "public hostname" step: the farm must not get a public URL.</aside>
+</section>
+
+<section class="slide" id="route" data-title="Route only the farm Mac's address">
+  <p class="kicker">Step 2 · Zero Trust dashboard</p>
+  <h2>Route only the farm Mac's address through the tunnel, not the whole office network</h2>
+  <div class="body cols split" style="grid-template-columns:1fr 480px;gap:40px">
+    <ol class="steps">
+      <li><span><b>Networking → Routes</b> → <b>Create route</b> → <b>Tunnel CIDR</b>.</span></li>
+      <li><span>Tunnel: <b>device-farm-mini</b>.</span></li>
+      <li><span>Network: <b>10.77.0.50/32</b>, a single address.</span></li>
+      <li><span><b>Create route</b>.</span></li>
+    </ol>
+    <div class="card"><span class="tag">Why /32</span><h3>Nothing else in the office is exposed</h3><p>A /24 would make every printer, NAS and laptop on that subnet reachable over WARP too.</p></div>
+  </div>
+  <p class="src">Docs: …/cloudflare-tunnel/private-net/cloudflared/connect-cidr/</p>
+</section>
+
+<section class="slide" id="warp" data-title="Let WARP carry that address">
+  <p class="kicker">Step 3 · Zero Trust dashboard</p>
+  <h2>WARP leaves private addresses out by default, so add the farm's address back in</h2>
+  <div class="body cols c2" style="gap:32px">
+    <div class="card"><span class="tag">Split tunnels</span><h3>Take the farm IP out of the excluded ranges</h3>
+      <p class="path">Team &amp; Resources → Devices → Device profiles → <b>Configure</b> → Split Tunnels → <b>Manage</b></p>
+      <p>Default mode excludes <code>10.0.0.0/8</code>. Replace it with ranges that leave out <code>10.77.0.50/32</code> (the page has a calculator).</p></div>
+    <div class="card"><span class="tag">Gateway proxy</span><h3>Turn on proxying of TCP</h3>
+      <p class="path">Traffic controls → Traffic settings → Proxy and inspection</p>
+      <p>Enable <b>Allow Secure Web Gateway to proxy traffic</b>, then tick <b>TCP</b> (and UDP).</p></div>
+  </div>
+  <p class="src">Changes can take up to 10 minutes to reach laptops. Docs: …/cloudflare-one-client/configure/route-traffic/split-tunnels/</p>
+  <aside class="notes">Cloudflare's default split-tunnel list excludes RFC 1918 space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Remove the range that covers the farm IP and re-add the rest minus the /32, so other private traffic keeps bypassing WARP. The alternative, Include mode, sends only listed ranges through WARP and bypasses Gateway for everything else; that's a bigger change for the company, so check with IT. The Gateway proxy setting is required for private-network traffic.</aside>
+</section>
+
+<section class="slide" id="policy" data-title="Only the team can reach it">
+  <p class="kicker">Step 4 · Zero Trust dashboard</p>
+  <h2>Only enrolled teammates can reach the farm; everyone else is blocked at Cloudflare</h2>
+  <div class="body cols c2" style="gap:32px">
+    <div class="card"><span class="tag">Who can enrol</span><h3>Device enrollment permissions</h3>
+      <p class="path">Team &amp; Resources → Devices → Device profiles → Management → Device enrollment → <b>Manage</b></p>
+      <p>Allow your company's email domain, with your usual sign-in method.</p></div>
+    <div class="card"><span class="tag">Who can connect</span><h3>Two Gateway network policies</h3>
+      <ul><li><b>Allow</b>: destination 10.77.0.50, port 4500, for the engineers' group</li><li><b>Block</b>: destination 10.77.0.50 for everyone else (lower priority)</li></ul></div>
+  </div>
+  <p class="src">Docs: …/traffic-controls/network-policies/common-policies/#restrict-access-to-private-networks</p>
+  <aside class="notes">Cloudflare recommends a catch-all block for private IP space with higher-priority allow rules above it. Exact selector names (Destination IP, Destination Port, User Group / Email) weren't verified against the current policy builder: follow the "Restrict access to private networks" example. The farm still requires each engineer's own token on top of this.</aside>
+</section>
+
+<section class="slide" id="farm" data-title="Make the farm trust tokens, not addresses">
+  <p class="kicker">Step 5 · on the Mac mini · ~/.device-farm/config.json</p>
+  <h2>Tell the farm it sits behind a proxy, so it trusts tokens rather than addresses</h2>
+  <div class="body cols split" style="grid-template-columns:560px 1fr;gap:40px">
+    <div class="term sm">{
+  "publicUrl": "http://10.77.0.50:4500",
+  "listen": { "host": "0.0.0.0", "port": 4500 },
+  "tailscale": { "require": false },
+  "trustLoopback": false,
+  "adb": { "bindHost": "127.0.0.1" }
+}</div>
+    <ul class="checks">
+      <li><span class="ic">→</span><span><b>publicUrl</b> is what invites and <code>farm env</code> hand out.</span></li>
+      <li><span class="ic">→</span><span><b>trustLoopback: false</b>: connections that look local don't count as the lease owner.</span></li>
+      <li><span class="ic">→</span><span><b>adb ports stay local</b>; remote adb goes through the token tunnel.</span></li>
+    </ul>
+  </div>
+  <p class="src">Then restart the farm: <code>farm host install-service</code> (or <code>farm host start</code>). From device-farm#5 README.</p>
+  <aside class="notes">Merge these fields into the existing config rather than replacing it (engineers and devices live there too). For a fresh setup, farm host init --public-url http://10.77.0.50:4500 --no-trust-loopback, then set adb.bindHost. Without trustLoopback false, a farm behind cloudflared could treat proxied callers as local.</aside>
+</section>
+
+<section class="slide" id="verify" data-title="Check it from a laptop">
+  <p class="kicker">Step 6 · on a colleague's laptop</p>
+  <h2>Check it from one laptop on WARP before inviting anyone</h2>
+  <div class="body cols c2" style="gap:32px">
+    <div class="term sm"><span class="p"># WARP connected to the team org</span>
+<span class="p">$</span> curl -s http://10.77.0.50:4500/healthz
+{"ok":true}
+<span class="p">$</span> npx -y github:laeijebor/device-farm \
+    join http://10.77.0.50:4500/j/&lt;code&gt;
+<span class="p">$</span> farm lock pixel --task "WARP test"
+<span class="p">$</span> eval "$(farm env)" &amp;&amp; adb devices
+<span class="g">&lt;pixel serial&gt;  device</span>
+<span class="p">$</span> farm release pixel</div>
+    <ul class="checks">
+      <li><span class="ic good">✓</span><span><b>help.teams.cloudflare.com</b> says the network is protected, with WARP and Gateway Proxy on.</span></li>
+      <li><span class="ic good">✓</span><span><b>healthz</b> answers: the route, split tunnel and policy all work.</span></li>
+      <li><span class="ic good">✓</span><span><b>adb devices</b> lists only the leased phone.</span></li>
+    </ul>
+  </div>
+  <aside class="notes">Run this from home as well as the office, to catch a subnet clash. Use a phone you've locked; don't touch others. The join link comes from the dashboard's Invite engineer form (admin). If the colleague can't see the private repo, npx can't fetch the CLI: give them access or publish the package first.</aside>
+</section>
+
+<section class="slide" id="trouble" data-title="When something doesn't connect">
+  <p class="kicker">Troubleshooting</p>
+  <h2>Where it stops tells you which step to look at</h2>
+  <div class="body cols c3">
+    <div class="card"><span class="tag">curl hangs</span><h3>Route or split tunnel</h3><p>Is the tunnel Healthy, the /32 route there, the IP out of the exclude list? Only fails at home: subnet clash (slide 3).</p></div>
+    <div class="card"><span class="tag">Blocked</span><h3>Gateway policy</h3><p>Is the person enrolled and in the allowed group? The allow policy must sit above the block.</p></div>
+    <div class="card"><span class="tag">healthz ok, adb fails</span><h3>Farm side</h3><p>Is the lease held? <code>farm env</code> warns if the proxy can't start. Is the config restarted?</p></div>
+  </div>
+  <aside class="notes">Logs: the farm writes to &lt;dataDir&gt;/farm.log under launchd; the laptop proxy logs under ~/.config/device-farm. cloudflared's status shows on the tunnel's page in the dashboard.</aside>
+</section>
+
+<section class="slide" id="next" data-title="Who does what">
+  <p class="kicker">Next</p>
+  <h2>One admin session sets it up; after that, colleagues only need WARP and an invite</h2>
+  <div class="body cols c2" style="align-items:start">
+    <ul class="checks">
+      <li><span class="ic">1</span><span><b>You:</b> merge device-farm#5, give the Mac mini its fixed IP.</span></li>
+      <li><span class="ic">2</span><span><b>Zero Trust admin:</b> steps 1–4, about 20 minutes.</span></li>
+      <li><span class="ic">3</span><span><b>You:</b> farm config (step 5), then the laptop check (step 6).</span></li>
+      <li><span class="ic">4</span><span><b>Colleagues:</b> WARP on, then run their invite command.</span></li>
+    </ul>
+    <div class="card"><span class="tag warn">Before inviting</span><h3>Make the CLI reachable</h3><p>The invite runs <code>npx github:laeijebor/device-farm</code>, which needs repo access. Give colleagues access or publish the package.</p></div>
+  </div>
+</section>
+
+</main><script src="deck.js"></script></body>
+</html>

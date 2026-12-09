@@ -1,0 +1,56 @@
+/* Product mockups, derived from device-farm web/index.html (light scheme), Slack and a terminal.
+   Scoped to .ui so the deck's theme tokens stay untouched. */
+.ui { --u-bg: #f6f7f9; --u-card: #fff; --u-line: #e3e6eb; --u-text: #1b1f24; --u-muted: #5f6b7a; --u-ok: #1f7a45; --u-warn: #8a5a12; --u-down: #b42828; --u-accent: #4f46e5;
+  font: 18px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--u-text); background: var(--u-bg); border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0,0,0,.45); position: relative; }
+.ui .bar { border-radius: 14px 14px 0 0; display: flex; align-items: center; gap: 12px; padding: 12px 18px; background: var(--u-card); border-bottom: 1px solid var(--u-line); }
+.ui .bar b { font-size: 18px; }
+.ui .bar .r { margin-left: auto; color: var(--u-muted); font-size: 16px; }
+.ui .pad { padding: 16px 18px; display: grid; gap: 12px; }
+.ui .h { font: 700 15px/1 system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: var(--u-muted); margin: 2px 0 -2px; }
+.ui .c { background: var(--u-card); border: 1px solid var(--u-line); border-radius: 10px; padding: 12px 14px; }
+.ui .c.mine { border-color: var(--u-accent); box-shadow: 0 0 0 3px rgba(79,70,229,.14); }
+.ui .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ui .m { color: var(--u-muted); font-size: 16px; }
+.ui .ok { color: var(--u-ok); } .ui .warn { color: var(--u-warn); } .ui .down { color: var(--u-down); } .ui .acc { color: var(--u-accent); }
+.ui .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--u-line); white-space: nowrap; }
+.ui .chip::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.ui .chip.plain::before { display: none; }
+.ui .btn { font-size: 16px; padding: 4px 12px; border-radius: 7px; border: 1px solid var(--u-line); background: var(--u-card); white-space: nowrap; }
+.ui .btn.p { background: var(--u-accent); border-color: var(--u-accent); color: #fff; }
+.ui .grow { flex: 1; min-width: 0; }
+.ui .prog { height: 8px; border-radius: 99px; background: var(--u-line); overflow: hidden; margin-top: 8px; }
+.ui .prog i { display: block; height: 100%; background: var(--u-accent); }
+.ui .mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.ui .mini .c { padding: 10px 12px; }
+.ui .mini b { font-size: 17px; }
+
+/* Slack */
+.slack { background: #fff; color: #1d1c1d; padding: 16px 18px; display: grid; gap: 16px; }
+.slack .msg { display: grid; grid-template-columns: 40px 1fr; gap: 12px; }
+.slack .av { width: 40px; height: 40px; border-radius: 8px; background: #4f46e5; color: #fff; display: grid; place-items: center; font: 800 18px/1 system-ui; }
+.slack .who { font-weight: 800; font-size: 18px; } .slack .who span { font-weight: 400; color: #616061; font-size: 15px; margin-left: 6px; }
+.slack .txt { font-size: 18px; line-height: 1.4; }
+.slack .acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.slack .acts span { border: 1px solid #c9c9c9; border-radius: 6px; padding: 3px 12px; font-size: 16px; font-weight: 700; }
+.slack .acts span.p { background: #007a5a; border-color: #007a5a; color: #fff; }
+.slack .chan { font: 700 16px/1 system-ui; color: #616061; border-bottom: 1px solid #e8e8e8; padding-bottom: 10px; }
+.slack code { background: #f4f4f4; border: 1px solid #e0e0e0; color: #c01343; font-size: 16px; }
+.slack .fields { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.slack .fields span { font-size: 15px; background: #f4f4f4; border-radius: 6px; padding: 2px 8px; color: #454245; }
+
+/* Terminal */
+.term { background: #0f1115; color: #d7dae0; font: 17px/1.5 "JetBrains Mono", SFMono-Regular, Menlo, monospace; padding: 16px 18px; white-space: pre; border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0,0,0,.45); position: relative; }
+.term .p { color: #8b93a3; } .term .g { color: #7ee2a8; } .term .y { color: #f3c66b; } .term .b { color: #9fb4ff; } .term .d { color: #8b93a3; }
+
+.rep { position: absolute; top: -13px; right: 16px; font: 700 15px/1 system-ui; letter-spacing: .06em; text-transform: uppercase; padding: 5px 9px; border-radius: 99px;
+  background: rgba(0,0,0,.55); color: #fff; z-index: 2; }
+.rep { box-shadow: 0 0 0 2px var(--bg); background: #2b2440 !important; color: var(--ink) !important; }
+.cap { font-size: 18px; color: var(--ink-soft); margin-top: 12px; }
+.callout.s { position: absolute; z-index: 3; }
+.find { display: grid; gap: 18px; }
+.find div { display: grid; grid-template-columns: 34px 1fr; gap: 12px; font-size: 21px; color: var(--ink-soft); line-height: 1.35; }
+.find b { color: var(--ink); }
+.find .callout { position: static; }
+.surf { display: block; margin-top: 12px; font: 700 15px/1.2 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--accent-2); }
