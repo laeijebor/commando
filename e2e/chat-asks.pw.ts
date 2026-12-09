@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import type { ChatState } from '../shared/agent-chat'
 import type { CommandoSnapshot, SessionBrief, TmuxPane } from '../shared/protocol'
@@ -16,23 +16,57 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await vite?.close() })
 
+const pane: TmuxPane = {
+  id: '%12', targetId: '550e8400-e29b-41d4-a716-446655440014',
+  index: 0, windowId: '@2', sessionId: '$3', title: 'asks-fixture', command: 'node', path: '/tmp/chat-asks-fixture',
+  active: true, dead: false, width: 80, height: 24, cursorX: 0, cursorY: 0,
+  alternateSavedX: 0, alternateSavedY: 0, alternateOn: false, cursorVisible: true,
+  cursorShape: 'block', cursorBlinking: false, scrollRegionUpper: 0, scrollRegionLower: 23,
+  wrapFlag: true, originFlag: false, insertFlag: false, keypadFlag: false,
+  keypadCursorFlag: false, mouseAnyFlag: false, mouseSgrFlag: false, paneTabs: [],
+}
+const snapshot: CommandoSnapshot = {
+  revision: 1, capturedAt: Date.now(), ports: [], panes: [pane],
+  sessions: [{ id: '$3', name: 'asks-fixture', attached: true, activeWindowId: '@2', windowIds: ['@2'] }],
+  windows: [{ id: '@2', index: 0, sessionId: '$3', name: 'asks-fixture', active: true, layout: 'dbde,80x24,0,0,12', paneIds: ['%12'] }],
+}
+
+/** Serves the cockpit one pane with `chat` and `brief`; returns the chat sends it receives. */
+async function mount(page: Page, chat: ChatState, brief: SessionBrief): Promise<Array<Record<string, unknown>>> {
+  const sent: Array<Record<string, unknown>> = []
+  let open = brief.asks ?? []
+  await page.routeWebSocket((url) => url.pathname === '/ws', (socket) => {
+    socket.send(JSON.stringify({ type: 'snapshot', snapshot }))
+    socket.send(JSON.stringify({ type: 'chat_snapshot', chats: [chat] }))
+    socket.send(JSON.stringify({ type: 'session_brief_snapshot', briefs: [brief] }))
+    socket.onMessage((data) => {
+      const message = JSON.parse(String(data)) as Record<string, unknown>
+      if (message.type !== 'chat_send') return
+      sent.push(message)
+      // The daemon closes the ask once the host takes the answer.
+      const answered = new Set([message.answersAsk].flat())
+      open = open.filter((ask) => !answered.has(ask.key))
+      socket.send(JSON.stringify({ type: 'session_brief', brief: { ...brief, asks: open } }))
+    })
+  })
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    let json: unknown
+    if (path === '/api/auth/bootstrap') json = { enabled: false, needsOwner: false, ownerEmail: null }
+    else if (path === '/api/snapshot') json = snapshot
+    else if (path === '/api/session-management/preferences') json = { preferences: { version: 1, groups: [], ungroupedSessionIds: ['$3'] } }
+    else if (path === '/api/session-management/archives') json = { archives: [] }
+    else if (path === '/api/git/summary') json = { isRepo: false }
+    else { await route.abort(); return }
+    await route.fulfill({ json })
+  })
+  await page.goto(`${baseUrl}/#token=chat-asks-fixture`)
+  return sent
+}
+
 test('pins open asks above the composer, marks the sidebar, and answers them all in one message', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
-  const pane: TmuxPane = {
-    id: '%12', targetId: '550e8400-e29b-41d4-a716-446655440014',
-    index: 0, windowId: '@2', sessionId: '$3', title: 'asks-fixture', command: 'node', path: '/tmp/chat-asks-fixture',
-    active: true, dead: false, width: 80, height: 24, cursorX: 0, cursorY: 0,
-    alternateSavedX: 0, alternateSavedY: 0, alternateOn: false, cursorVisible: true,
-    cursorShape: 'block', cursorBlinking: false, scrollRegionUpper: 0, scrollRegionLower: 23,
-    wrapFlag: true, originFlag: false, insertFlag: false, keypadFlag: false,
-    keypadCursorFlag: false, mouseAnyFlag: false, mouseSgrFlag: false, paneTabs: [],
-  }
-  const snapshot: CommandoSnapshot = {
-    revision: 1, capturedAt: Date.now(), ports: [], panes: [pane],
-    sessions: [{ id: '$3', name: 'asks-fixture', attached: true, activeWindowId: '@2', windowIds: ['@2'] }],
-    windows: [{ id: '@2', index: 0, sessionId: '$3', name: 'asks-fixture', active: true, layout: 'dbde,80x24,0,0,12', paneIds: ['%12'] }],
-  }
   const now = Date.now()
   const at = (minutesAgo: number) => now - minutesAgo * 60_000
   const filler = Array.from({ length: 8 }, (_, index) => ({
@@ -61,34 +95,7 @@ test('pins open asks above the composer, marks the sidebar, and answers them all
         options: ['Decline', 'Add the tests'], recommend: 0, link: 'https://github.com/acme/widgets/pull/31225', askedAt: at(15) },
     ],
   }
-  const sent: Array<Record<string, unknown>> = []
-  let open = brief.asks!
-  await page.routeWebSocket((url) => url.pathname === '/ws', (socket) => {
-    socket.send(JSON.stringify({ type: 'snapshot', snapshot }))
-    socket.send(JSON.stringify({ type: 'chat_snapshot', chats: [chat] }))
-    socket.send(JSON.stringify({ type: 'session_brief_snapshot', briefs: [brief] }))
-    socket.onMessage((data) => {
-      const message = JSON.parse(String(data)) as Record<string, unknown>
-      if (message.type !== 'chat_send') return
-      sent.push(message)
-      // The daemon closes the ask once the host takes the answer.
-      const answered = new Set([message.answersAsk].flat())
-      open = open.filter((ask) => !answered.has(ask.key))
-      socket.send(JSON.stringify({ type: 'session_brief', brief: { ...brief, asks: open } }))
-    })
-  })
-  await page.route('**/api/**', async (route) => {
-    const path = new URL(route.request().url()).pathname
-    let json: unknown
-    if (path === '/api/auth/bootstrap') json = { enabled: false, needsOwner: false, ownerEmail: null }
-    else if (path === '/api/snapshot') json = snapshot
-    else if (path === '/api/session-management/preferences') json = { preferences: { version: 1, groups: [], ungroupedSessionIds: ['$3'] } }
-    else if (path === '/api/session-management/archives') json = { archives: [] }
-    else if (path === '/api/git/summary') json = { isRepo: false }
-    else { await route.abort(); return }
-    await route.fulfill({ json })
-  })
-  await page.goto(`${baseUrl}/#token=chat-asks-fixture`)
+  const sent = await mount(page, chat, brief)
 
   const tray = page.getByTestId('ask-tray')
   const head = tray.getByRole('button', { name: /^Waiting on you/ })
@@ -136,5 +143,52 @@ test('pins open asks above the composer, marks the sidebar, and answers them all
   await expect(page.getByRole('button', { name: /^Asked you/ })).toHaveCount(0)
   await expect(indicator).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('5-all-answered.png') })
+  expect(errors).toEqual([])
+})
+
+test('lets the user pick several options of an agent ask that takes them, and sends them as one answer', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
+  const now = Date.now()
+  const chat: ChatState = {
+    paneId: pane.id, targetId: pane.targetId, hostConnected: true,
+    session: { paneId: pane.id, provider: 'claude', cwd: pane.path, status: 'idle', hostPid: 1, hostVersion: 1 },
+    items: [
+      { id: 'u1', kind: 'user_message', turnId: 't1', status: 'completed', text: 'Read the tournament next steps note', createdAt: now - 120_000, updatedAt: now - 120_000 },
+      { id: 'a1', kind: 'assistant_message', turnId: 't1', status: 'completed', text: 'The note has six commitments. Which should I start on?', createdAt: now - 60_000, updatedAt: now - 60_000 },
+    ],
+  }
+  const question = 'Which tournament next steps should I start on?'
+  const brief: SessionBrief = {
+    paneId: pane.id, targetId: pane.targetId, sessionId: '$3', sessionName: 'asks-fixture', state: 'done',
+    headline: 'Read the note', headlineSource: 'agent', updates: [], updatedAt: now,
+    asks: [{
+      key: 'next-steps', question, context: 'Tournament next steps note (9 Dec meeting): six commitments.',
+      options: ['Padlock leaderboard unlock', 'Lobby fallback: ship current curve', 'Solo stats restart on cohort 3', 'Scheduled school tournament prototype'],
+      recommend: 0, multiple: true, askedAt: now - 60_000,
+    }],
+  }
+  const sent = await mount(page, chat, brief)
+  const tray = page.getByTestId('ask-tray')
+  await expect(tray.getByText('Pick any')).toBeVisible()
+  await tray.getByRole('button', { name: 'Padlock leaderboard unlock (recommended)' }).click()
+  await tray.getByRole('button', { name: 'Solo stats restart on cohort 3' }).click()
+  await tray.getByRole('button', { name: 'Lobby fallback: ship current curve' }).click()
+  for (const name of ['Padlock leaderboard unlock (recommended)', 'Solo stats restart on cohort 3', 'Lobby fallback: ship current curve']) {
+    await expect(tray.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true')
+  }
+  await expect(tray.getByText('3 picked')).toBeVisible()
+  expect(sent).toHaveLength(0)
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(400)
+  await tray.screenshot({ path: testInfo.outputPath('multi-picked.png') })
+  await tray.getByRole('button', { name: 'Send answer' }).click()
+  await expect.poll(() => sent.length).toBe(1)
+  // In option order, whatever order they were picked in.
+  expect(sent[0]).toMatchObject({
+    text: `Re: ${question} → Padlock leaderboard unlock, Lobby fallback: ship current curve, Solo stats restart on cohort 3`,
+    answersAsk: 'next-steps',
+  })
+  await expect(tray).toHaveCount(0)
   expect(errors).toEqual([])
 })

@@ -178,7 +178,8 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
             {waiting.length ? (
               <div className="chat-ask-actions">
                 <span className="text-muted-foreground">
-                  {waiting.length > 1 ? `${choices.length} of ${waiting.length} picked` : choices.length ? '1 picked' : 'Pick an answer'}
+                  {/* Several questions count answered questions; one counts its picked options. */}
+                  {waiting.length > 1 ? `${choices.length} of ${waiting.length} picked` : choices.length ? `${picked.get(waiting[0]!.key)?.length ?? 1} picked` : 'Pick an answer'}
                   {choices.length && choices.length < waiting.length ? ' · the rest stay open' : ''}
                 </span>
                 <Button size="xs" disabled={disabled || !choices.length} onClick={send}>{sendLabel}</Button>
