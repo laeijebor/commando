@@ -80,6 +80,9 @@ export function parseSessionAsk(value: unknown, askedAt?: number): SessionAsk | 
   const options = optionValues.map((option) => text(option, LIMITS.option))
   const at = askedAt ?? record.askedAt
   const recommend = record.recommend
+  // Picking several needs at least two options to pick from.
+  const multiple = record.multiple
+  if (multiple !== undefined && (typeof multiple !== 'boolean' || (multiple && options.length < 2))) return null
   if (!key || !question || context === null || why === null || url === null || options.includes(null)
     || new Set(options).size !== options.length
     || (recommend !== undefined && (!Number.isSafeInteger(recommend) || (recommend as number) < 0 || (recommend as number) >= options.length))
@@ -90,6 +93,7 @@ export function parseSessionAsk(value: unknown, askedAt?: number): SessionAsk | 
     ...(why ? { why } : {}),
     options: options as string[],
     ...(recommend !== undefined ? { recommend: recommend as number } : {}),
+    ...(multiple ? { multiple: true } : {}),
     ...(url ? { link: url } : {}),
     askedAt: at,
   }

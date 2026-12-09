@@ -180,7 +180,15 @@ describe('parsing asks', () => {
       { ...push, options: ['Same', 'Same'] },
       { ...push, options: Array.from({ length: 7 }, (_, index) => `Option ${index}`) },
       { ...push, link: 'javascript:alert(1)' },
+      { ...push, multiple: 'yes' },
+      { ...push, options: ['Only one'], recommend: undefined, multiple: true },
     ]) expect(parseSessionAsk(invalid, 5)).toBeNull()
+  })
+
+  it('keeps an ask that takes several options, and drops a false flag', () => {
+    expect(parseSessionAsk({ ...push, multiple: true }, 5)).toEqual({ ...push, multiple: true, askedAt: 5 })
+    expect(parseSessionAsk({ ...push, multiple: false }, 5)).toEqual({ ...push, askedAt: 5 })
+    expect(parseSessionBriefPatch({ ask: { ...push, multiple: true } })).toEqual({ ask: { ...push, multiple: true } })
   })
 
   it('parses ask and resolveAsk patches from the hook API', () => {
@@ -241,6 +249,12 @@ describe('session update CLI asks', () => {
     expect(await run(['--ask', push.question, '--key', push.key, '--context', push.context, '--option', 'Push as round 4',
       '--option', 'Leave them', '--recommend', '0', '--why', 'One more loop.', '--link', 'https://github.com/o/r/pull/1'])).toEqual({
       ask: { ...push, why: 'One more loop.', link: 'https://github.com/o/r/pull/1' },
+    })
+  })
+
+  it('sends an ask that takes several options', async () => {
+    expect(await run(['--ask', push.question, '--key', push.key, '--option', 'Push as round 4', '--option', 'Leave them', '--multiple'])).toEqual({
+      ask: { key: push.key, question: push.question, options: ['Push as round 4', 'Leave them'], multiple: true },
     })
   })
 
