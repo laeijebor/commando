@@ -20,6 +20,11 @@ import { parseProcessKeys } from './tracked-processes-api.js'
 
 const API_ROOT = '/api/session-management'
 const MAX_REQUEST_BYTES = 64 * 1024
+/**
+ * A sidebar save carries the whole tree, and closed sessions keep their place as `name:` placeholders,
+ * so it outgrows the general limit; a rejected save silently undoes every regrouping on the next reload.
+ */
+const MAX_PREFERENCES_REQUEST_BYTES = 2 * 1024 * 1024
 
 type SessionManagementDependencies = {
   preferences?: SessionPreferenceStore
@@ -62,13 +67,13 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
   response.end(body)
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+async function readJson(request: IncomingMessage, maxBytes = MAX_REQUEST_BYTES): Promise<unknown> {
   const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') {
     throw new HttpError(415, 'Content-Type must be application/json')
   }
   const declaredLength = Number(request.headers['content-length'] ?? 0)
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     throw new HttpError(413, 'Request body is too large')
   }
 
@@ -77,7 +82,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     byteLength += buffer.length
-    if (byteLength > MAX_REQUEST_BYTES) throw new HttpError(413, 'Request body is too large')
+    if (byteLength > maxBytes) throw new HttpError(413, 'Request body is too large')
     chunks.push(buffer)
   }
   if (byteLength === 0) throw new HttpError(400, 'Request body is required')
@@ -515,7 +520,7 @@ export class SessionManagementApi {
     }
     if (request.method !== 'PUT') throw new HttpError(405, 'Method not allowed')
 
-    const body = record(await readJson(request))
+    const body = record(await readJson(request, MAX_PREFERENCES_REQUEST_BYTES))
     const parsed = parseSessionTreePreferences(body.preferences)
     if (!parsed) throw new HttpError(400, 'Invalid session tree preferences')
     await this.preferences.ensureIdentities([], currentSessions, serverId)

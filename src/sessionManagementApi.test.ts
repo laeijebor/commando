@@ -2,6 +2,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSessionManagementApi } from './sessionManagementApi'
 
 describe('session management API client', () => {
+  it('saves the grouping without the identities the server keeps itself', async () => {
+    const preferences = { version: 1 as const, groups: [], ungroupedSessionIds: ['$1'], sessionIdentities: { Chat: { glyph: '💬', color: '#fff', codename: 'Swift Beaver', glyphSource: 'auto' as const } } }
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ preferences }))
+    const api = createSessionManagementApi('token', fetcher)
+
+    await api.savePreferences(preferences)
+
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string)).toEqual({ preferences: { version: 1, groups: [], ungroupedSessionIds: ['$1'] } })
+  })
+
   it('requests linked worktree deletion with the exact session confirmation', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true, sessionId: '$1' }))
     const api = createSessionManagementApi('token', fetcher)
