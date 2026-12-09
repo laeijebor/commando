@@ -64,7 +64,9 @@ async function expectDistributed(source: string, destination: string) {
   }
 }
 
-describe('Commando skill distribution (isolated HOME and profiles)', () => {
+// Each install may take up to its 10 s child timeout and some tests run two, so
+// the default 5 s test timeout flakes when the whole suite loads the machine.
+describe('Commando skill distribution (isolated HOME and profiles)', { timeout: 30_000 }, () => {
   it('distributes every complete skill, including Redline playbooks and hidden resources, to Cursor and existing roots', async () => {
     const f = await fixture()
     await writeFile(join(f.checkout, 'skills/redline/.resource'), 'hidden supporting resource')
