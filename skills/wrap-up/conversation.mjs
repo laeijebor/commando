@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Prints a conversation's spoken turns (user and agent text, no tool traffic)
-// from a Claude Code or Codex JSONL transcript, so a wrap-up can read what was
-// said before context compaction dropped it.
+// Prints a conversation's spoken turns (user and agent text, slash commands
+// and background-agent results, no tool traffic) from a Claude Code or Codex
+// JSONL transcript, so a wrap-up can read what was said before context
+// compaction dropped it.
 //
 //   node conversation.mjs [session-id | transcript.jsonl] [--agent-chars N]
 //
@@ -54,8 +55,21 @@ if (!file) {
 }
 
 // Harness-injected context is not something anyone said.
-const injected = /^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<command-(name|message|args)>|<local-command-stdout>|Base directory for this skill:|Caveat: The messages below)/
+const injected = /^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<local-command-(stdout|stderr|caveat)>|<bash-(input|stdout|stderr)>|Base directory for this skill:|Caveat: The messages below)/
 const clean = (text) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
+const tag = (text, name) => text.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1].trim() ?? ''
+
+// Returns the speaker label and text to print, or null for harness noise.
+function classify(role, text) {
+  if (role === 'assistant') return { who: 'AGENT', text, cut: true }
+  // "/skill some request" is stored only in the command tags.
+  const command = tag(text, 'command-name')
+  if (command) return { who: 'USER', text: [command.startsWith('/') ? command : `/${command}`, tag(text, 'command-args')].filter(Boolean).join(' ') }
+  // Background agents and shells report back in user-role messages.
+  if (text.startsWith('<task-notification>')) return { who: 'BACKGROUND RESULT', text: tag(text, 'result') || tag(text, 'summary'), cut: true }
+  if (injected.test(text)) return null
+  return { who: 'USER', text }
+}
 
 function turn(entry) {
   // Claude Code: { type: 'user'|'assistant', message: { content } }
@@ -80,11 +94,11 @@ for (const line of readFileSync(file, 'utf8').split('\n')) {
   try { entry = JSON.parse(line) } catch { continue }
   const found = turn(entry)
   if (!found || found.summary) continue
-  const text = clean(found.text)
-  if (!text || injected.test(text)) continue
-  const shown = found.role === 'assistant' && text.length > agentChars ? `${text.slice(0, agentChars)} […]` : text
+  const shown = classify(found.role, clean(found.text))
+  if (!shown?.text) continue
+  const body = shown.cut && shown.text.length > agentChars ? `${shown.text.slice(0, agentChars)} […]` : shown.text
   const when = found.at ? ` ${String(found.at).slice(0, 16).replace('T', ' ')}` : ''
-  console.log(`--- ${found.role === 'user' ? 'USER' : 'AGENT'}${when}\n${shown}\n`)
+  console.log(`--- ${shown.who}${when}\n${body}\n`)
   printed++
 }
 console.error(`${printed} turns from ${file}`)

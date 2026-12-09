@@ -29,8 +29,10 @@ node "$SKILL/conversation.mjs" > /tmp/wrap-up-transcript.md   # this session
 node "$SKILL/conversation.mjs" <session-id | file.jsonl>         # another one
 ```
 
-It prints every user and agent message, without tool traffic. Agent
-messages are cut at 1200 characters (`--agent-chars N` changes that). Read
+It prints every user message (slash commands as `/name args`), every agent
+message and each background agent's result, without tool traffic. Agent text
+and background results are cut at 1200 characters (`--agent-chars N` changes
+that). A `BACKGROUND RESULT` is agent output, never a user request. Read
 the file in full. If no transcript is available, say so on the slide's
 kicker ("from context only") and work from what you have.
 
@@ -68,22 +70,25 @@ Rules:
 
 ```bash
 DECK=~/.commando/decks/wrap-up-<topic-slug>-<yyyy-mm-dd>
-node "$SLIDES" new "$DECK" --title "Wrap-up · <topic>"
+node "$SLIDES" new "$DECK"
 cp "$SKILL"/template/deck.html "$SKILL"/template/wrap-up.css "$DECK"/
 ```
 
 Edit `$DECK/deck.html`. The template is a filled example; replace every
 item. Keep its structure:
 
+- **Title:** set `<title>` and `<meta name="deck:title">` to
+  `Wrap-up · <topic>`; the footer shows it.
 - **Kicker:** `Wrap-up · <topic> · <date>`.
 - **Headline:** one sentence giving the state, e.g. "The fix is in review;
   the retry cap and the docs are still open". Never "Session summary".
-- **Lanes:** at most 5 items each. Item text is at most 8 words, with one
+- **Lanes:** at most 4 items each. Item text is at most 8 words, with one
   `.ev` (evidence, monospace) or `.why` (reason) sub-line. Keep all four
   lanes; an empty one gets `<p class="empty">Nothing</p>` and count 0.
-- **Overflow:** if a lane has more than 5 items, show the 4 that matter most
+- **Overflow:** if a lane has more than 4 items, show the 3 that matter most
   and a final `<li class="more">+N more in notes</li>`. Put the full list in
-  `aside.notes`. Never shrink the type to fit.
+  `aside.notes`. If a lane still clips, shorten its items. Never shrink the
+  type to fit.
 - **Strip:** one unanswered question (or "Nothing") and one next step.
 - Update every `.count` to match its lane.
 
@@ -103,9 +108,15 @@ the headline is true. Fix and re-render until it reads right.
 2. Under it, give the Not yet actioned and Waiting on you items as a short
    Markdown list, so they can be copied. Do not repeat the other lanes.
 3. In Commando:
-   - Raise each Waiting on you item with `commando-session-update.mjs --ask`.
-   - Publish the slide as the handoff with
-     `commando-session-update.mjs --update "<headline>" --screenshots "$DECK/png"`.
+   - Raise each Waiting on you item as an ask (`--ask … --key …`; see the
+     `session-updates` skill).
+   - Publish the slide as the handoff:
+
+     ```bash
+     node "$HOME/.commando/hooks/commando-session-update.mjs" --headline "<headline>" \
+       --update note "Wrap-up: <headline>" --screenshots "$DECK/png"
+     ```
+
    - If the user wants to comment on it, open the deck with the
      `commando-slides` skill (and `redline`, when available).
 4. Offer, but do not start without a yes:
