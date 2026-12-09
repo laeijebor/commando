@@ -200,8 +200,10 @@ export class SimLiveService {
     input.stdout.resume()
     let tail = ''
     input.stderr.on('data', (chunk: Buffer) => {
-      tail = `${tail}${chunk}`.slice(-1024)
-      if (session.input !== input || session.shadowed || !SHADOWED.test(tail)) return
+      // Test before trimming so a long chunk cannot push the warning out; the tail only carries a split line.
+      const text = `${tail}${chunk}`
+      tail = text.slice(-64)
+      if (session.input !== input || session.shadowed || !SHADOWED.test(text)) return
       this.log(`input ${udid}: Device Hub is shadowing simulator input`)
       this.setShadowed(session, true)
     })
