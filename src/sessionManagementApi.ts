@@ -108,9 +108,11 @@ export function createSessionManagementApi(
       return result.preferences
     },
     async savePreferences(preferences) {
+      // The server keeps its own identities (they change through dedicated calls), so leave the bulk out.
+      const { sessionIdentities: _identities, ...grouping } = preferences
       const result = await request<{ preferences: SessionTreePreferences }>('/preferences', {
         method: 'PUT',
-        body: JSON.stringify({ preferences }),
+        body: JSON.stringify({ preferences: grouping }),
       })
       return result.preferences
     },
