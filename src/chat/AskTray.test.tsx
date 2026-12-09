@@ -239,6 +239,22 @@ describe('asks in a chat', () => {
   })
 })
 
+describe('agent asks that take several options', () => {
+  const steps: SessionAsk = { key: 'next-steps', question: 'Which next steps should I start on?', options: ['Padlock unlock', 'Lobby fallback', 'Solo stats'], recommend: 0, multiple: true, askedAt: 50 }
+
+  it('marks the ask "Pick any", keeps the free reply, and sends the picks in option order', () => {
+    const { onAnswer } = renderTray({ asks: [steps] })
+    const group = screen.getByRole('group', { name: steps.question })
+    expect(group).toHaveTextContent('Pick any')
+    expect(within(group).getByRole('button', { name: 'Reply…' })).toBeInTheDocument()
+    fireEvent.click(within(group).getByRole('button', { name: 'Solo stats' }))
+    fireEvent.click(within(group).getByRole('button', { name: /^Padlock unlock/ }))
+    expect(screen.getByText('2 picked')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: steps, answer: 'Padlock unlock, Solo stats' }])
+  })
+})
+
 describe('asks from commando-ui blocks', () => {
   const targets: SessionAsk = { key: 'ui:targets', question: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true, askedAt: 60, block: { itemId: 'a1', component: 'choice' } }
   const storage: SessionAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 60, block: { itemId: 'a1', component: 'choice' } }
