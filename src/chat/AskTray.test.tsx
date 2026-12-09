@@ -249,7 +249,7 @@ describe('agent asks that take several options', () => {
     expect(within(group).getByRole('button', { name: 'Reply…' })).toBeInTheDocument()
     fireEvent.click(within(group).getByRole('button', { name: 'Solo stats' }))
     fireEvent.click(within(group).getByRole('button', { name: /^Padlock unlock/ }))
-    expect(screen.getByText('1 picked')).toBeInTheDocument()
+    expect(screen.getByText('2 picked')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
     expect(onAnswer).toHaveBeenCalledWith([{ ask: steps, answer: 'Padlock unlock, Solo stats' }])
   })
