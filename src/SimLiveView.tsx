@@ -52,6 +52,8 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
   const [focused, setFocused] = useState(false)
   const [ready, setReady] = useState(false)
   const [painted, setPainted] = useState(false)
+  // Xcode 27's Device Hub can hold the input surface; taps then report ok on the server but never land.
+  const [shadowed, setShadowed] = useState(false)
   const toolbar = useRef<HTMLDivElement>(null)
   const moreButton = useRef<HTMLButtonElement>(null)
   const urlButton = useRef<HTMLButtonElement>(null)
@@ -79,6 +81,7 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
     const result = await api.action(udid, body)
     if (result.warning) setReason(result.warning)
   })
+  const confirmRepair = () => window.confirm("This restarts the simulator's home screen")
   const rotate = (direction: 1 | -1) => {
     if (!connected || preview) return
     const next = rotateOrientation(orientation, direction)
@@ -163,6 +166,7 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
   useEffect(() => {
     setReady(false)
     setPainted(false)
+    setShadowed(false)
     dimensions.current = { width: 0, height: 0 }
     if (!visible) return
     if (!active || !connected || typeof VideoDecoder === 'undefined') {
@@ -219,8 +223,9 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
       if (disposed || failed) return
       try {
         if (typeof event.data === 'string') {
-          const meta = JSON.parse(event.data) as { type: string; width: number; height: number }
-          if (meta.type === 'meta' && Number.isFinite(meta.width) && Number.isFinite(meta.height) && meta.width > 0 && meta.height > 0) {
+          const meta = JSON.parse(event.data) as { type: string; width: number; height: number; shadowed?: boolean }
+          if (meta.type === 'input') setShadowed(meta.shadowed === true)
+          else if (meta.type === 'meta' && Number.isFinite(meta.width) && Number.isFinite(meta.height) && meta.width > 0 && meta.height > 0) {
             dimensions.current = { width: meta.width, height: meta.height }
             setNativeSize(dimensions.current)
             window.clearTimeout(watchdog)
@@ -534,7 +539,7 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
           ...SIM_NETWORK_PROFILES.map((profile): [string, SimAction] => [`Network: ${profile}`, { action: 'network', profile }]),
           ['Repair input', { action: 'heal' }],
         ] satisfies Array<[string, SimAction]>).map(([label, body]) => <button key={label} type="button" role="menuitem" disabled={!connected || busy.has(body.action)} onClick={() => {
-          if (body.action === 'heal' && !window.confirm("This restarts the simulator's home screen")) return
+          if (body.action === 'heal' && !confirmRepair()) return
           closePopover(); void deviceAction(body)
         }}>{label}</button>)}
         {(['logs', 'permissions'] as const).map((value) => <button key={value} type="button" role="menuitem" disabled={!active || !connected} onClick={() => {
@@ -562,6 +567,10 @@ export function SimLiveView({ udid, token, active = true, visible = true, connec
     {panel === 'logs' && visible && active && connected && !preview ? <SimLogsPanel key={udid} api={api} udid={udid} token={token} onClose={() => setPanel(null)} /> : null}
     {panel === 'permissions' && visible && active && connected && !preview ? <SimPermissionsPanel key={udid} api={api} udid={udid} onClose={() => setPanel(null)} /> : null}
     </div>
+    {shadowed && !snapshot ? <p className="sim-live-warning" role="alert">
+      <span>Xcode's Device Hub is attached to this simulator, so taps and buttons may be dropped. Repairing restarts the home screen.</span>
+      <button type="button" disabled={!connected || busy.has('heal')} onClick={() => { if (confirmRepair()) void deviceAction({ action: 'heal' }) }}>{busy.has('heal') ? 'Repairing…' : 'Repair input'}</button>
+    </p> : null}
     {inputEnabled ? <p className="sim-live-hint">⌥ drag to pinch or rotate · ⌥⇧ drag for a two-finger pan · ⌘V pastes</p> : null}
     {reason ? <p className="sims-error" role="status">{reason}{snapshot && active && connected ? <> <button type="button" onClick={() => { setReason(''); setRevision((value) => value + 1) }}>Retry live</button></> : null}</p> : null}
     {inspector.enabled && inspector.error ? <p className="sims-error" role="status">{inspector.error}</p> : null}

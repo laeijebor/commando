@@ -117,6 +117,8 @@ export class SimWallApi {
     runner?: SimWallRunner
     now?: () => number
     cacheDirectory?: string
+    /** Called after a successful `heal`, so a live session can reclaim input with a fresh process. */
+    onHealed?: (udid: string) => void
   }) {
     this.runner = dependencies.runner ?? run
     this.now = dependencies.now ?? Date.now
@@ -400,7 +402,8 @@ export class SimWallApi {
         await baguette(['interface', 'appearance', ...device, value])
         return { ok: true, value }
       }
-      case 'shake': case 'heal': await baguette([body.action, ...device]); break
+      case 'shake': await baguette(['shake', ...device]); break
+      case 'heal': await baguette(['heal', ...device]); this.dependencies.onHealed?.(udid); break
       case 'status-bar': await baguette(['status-bar', body.mode === 'clean' ? 'override' : 'clear', ...device,
         ...(body.mode === 'clean' ? ['--time', '9:41', '--battery-state', 'charged', '--battery-level', '100',
           '--cellular-mode', 'active', '--cellular-bars', '4', '--wifi-mode', 'active', '--wifi-bars', '3', '--data-network', 'wifi'] : [])]); break

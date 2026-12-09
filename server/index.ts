@@ -2298,7 +2298,7 @@ async function main(): Promise<void> {
   })
   const simLive = new SimLiveService({ log: (message) => console.log(`[sim-live] ${message}`) })
   const simLogs = new SimLogsService()
-  const simWallApi = new SimWallApi({ registry: simLeaseRegistry, paneExists: leasePaneExists, cacheDirectory: defaultSimSnapshotDirectory(port) })
+  const simWallApi = new SimWallApi({ registry: simLeaseRegistry, paneExists: leasePaneExists, cacheDirectory: defaultSimSnapshotDirectory(port), onHealed: (udid) => simLive.restartInput(udid) })
   const webPaneAgentLabel = (paneId: string): string | undefined => {
     const status = agentStatuses.get(paneId)
     if (!status || status.provider === 'unknown') return undefined
