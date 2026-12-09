@@ -24,7 +24,7 @@ function deferred() {
   const promise = new Promise<void>((done) => { resolve = done })
   return { promise, resolve }
 }
-function setup(override?: SimWallRunner, cacheDirectory?: string) {
+function setup(override?: SimWallRunner, cacheDirectory?: string, onHealed?: (udid: string) => void) {
   let now = 0
   const registry = new SimLeaseRegistry({ now: () => now })
   const devices = [A, B, C].map((udid) => ({ udid, name: 'Renamed sim', state: 'Booted', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro' }))
@@ -38,7 +38,7 @@ function setup(override?: SimWallRunner, cacheDirectory?: string) {
     if (args.includes('screenshot')) await writeFile(args.at(-1)!, 'jpeg bytes')
     return ''
   }))
-  const api = new SimWallApi({ registry, paneExists: (pane) => pane !== '%9', runner, now: () => now, cacheDirectory })
+  const api = new SimWallApi({ registry, paneExists: (pane) => pane !== '%9', runner, now: () => now, cacheDirectory, onHealed })
   return { api, registry, runner, devices, advance: (ms: number) => { now += ms } }
 }
 async function call(api: SimWallApi, path = '', method = 'GET', body?: unknown) {
@@ -218,6 +218,17 @@ describe('SimWallApi', () => {
     expect(result.status).toBe(200)
     expect(result.json()).toMatchObject({ ok: true })
     expect(runner).toHaveBeenLastCalledWith(command, args, { timeout: 10_000 })
+  })
+
+  it('reports a successful repair so the live session can restart its input, and not a failed one', async () => {
+    const onHealed = vi.fn()
+    const { api } = setup(undefined, undefined, onHealed)
+    expect((await call(api, `/${A}/action`, 'POST', { action: 'heal' })).status).toBe(200)
+    expect(onHealed).toHaveBeenCalledExactlyOnceWith(A)
+    const baseline = setup()
+    const failing = setup(async (command, args) => { if (command === 'baguette') throw new Error('heal failed'); return baseline.runner(command, args) }, undefined, onHealed)
+    expect((await call(failing.api, `/${A}/action`, 'POST', { action: 'heal' })).status).not.toBe(200)
+    expect(onHealed).toHaveBeenCalledOnce()
   })
 
   it.each(['light', 'dark', 'unknown'])('reads appearance before toggling from %s', async (current) => {

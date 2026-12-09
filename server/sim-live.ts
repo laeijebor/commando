@@ -9,13 +9,15 @@ const UDID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const TYPES = new Set(['touch1-down', 'touch1-move', 'touch1-up', 'touch2-down', 'touch2-move', 'touch2-up', 'key', 'type', 'paste', 'button'])
 const MAX_CHUNK = 16 * 1024 * 1024
 const SESSION_GRACE_MS = 3_000
+// Baguette warns on start when Xcode 27's Device Hub holds the simulator's input surface: taps then report ok but drop.
+const SHADOWED = /Device Hub has attached/
 export type SimLiveSpawn = (command: string, args: string[]) => ChildProcessWithoutNullStreams
 export type SimLiveSocket = Pick<WebSocket, 'send' | 'close' | 'on' | 'readyState' | 'bufferedAmount'>
 type Session = {
   viewers: Set<SimLiveSocket>; readyViewers: Set<SimLiveSocket>
   children: Set<ChildProcessWithoutNullStreams>; ready: Promise<void>
   stream?: ChildProcessWithoutNullStreams; input?: ChildProcessWithoutNullStreams
-  width: number; height: number; description?: Buffer; stopped: boolean
+  width: number; height: number; description?: Buffer; stopped: boolean; shadowed: boolean
   startedAt: number; readyAt?: number; firstFrameAt?: number; lastFrameAt?: number; frames: number; stderr?: string; idleTimer?: ReturnType<typeof setTimeout>
 }
 export type SimLiveStatus = {
@@ -85,7 +87,7 @@ export class SimLiveService {
         this.log(`reject ${udid}: two simulators already live (${[...this.sessions.keys()].join(', ')})`)
         viewer.close(1013, 'Two simulators are already live; close a live view and try again'); return
       }
-      session = { viewers: new Set(), readyViewers: new Set(), children: new Set(), width: 0, height: 0, stopped: false, ready: Promise.resolve(), startedAt: this.now(), frames: 0 }
+      session = { viewers: new Set(), readyViewers: new Set(), children: new Set(), width: 0, height: 0, stopped: false, shadowed: false, ready: Promise.resolve(), startedAt: this.now(), frames: 0 }
       this.log(`start ${udid}`)
       this.sessions.set(udid, session)
       session.ready = this.start(udid, session)
@@ -117,6 +119,7 @@ export class SimLiveService {
     void current.ready.then(() => {
       if (current.stopped || !current.viewers.has(viewer) || viewer.readyState !== WebSocket.OPEN) return
       viewer.send(JSON.stringify({ type: 'meta', width: current.width, height: current.height }))
+      if (current.shadowed) viewer.send(JSON.stringify({ type: 'input', shadowed: true }))
       current.readyViewers.add(viewer)
       this.log(`ready ${udid}: viewer ${current.readyViewers.size}/${current.viewers.size} after ${this.now() - current.startedAt} ms${current.description ? '' : ' (no video description yet)'}`)
       if (current.description) viewer.send(current.description)
@@ -161,12 +164,8 @@ export class SimLiveService {
     session.width = screen.width; session.height = screen.height
     session.readyAt = this.now()
     const stream = session.stream = this.child(udid, session, ['stream', '--udid', udid, '--format', 'avcc', '--fps', '30', '--scale', '2'])
-    const input = session.input = this.child(udid, session, ['input', '--udid', udid])
-    for (const child of [stream, input]) {
-      child.on('error', (error: NodeJS.ErrnoException) => this.stop(udid, session, error.code === 'ENOENT' ? 'Baguette is not installed; using snapshots' : 'Live simulator failed; using snapshots'))
-      child.on('close', () => this.stop(udid, session, 'Live simulator stopped; using snapshots'))
-    }
-    input.stdout.resume()
+    this.watch(udid, session, stream)
+    this.startInput(udid, session)
     let buffered = Buffer.alloc(0)
     stream.stdout.on('data', (chunk: Buffer) => {
       if (session.stopped) return
@@ -188,6 +187,44 @@ export class SimLiveService {
         }
       }
     })
+  }
+
+  private watch(udid: string, session: Session, child: ChildProcessWithoutNullStreams): void {
+    child.on('error', (error: NodeJS.ErrnoException) => this.stop(udid, session, error.code === 'ENOENT' ? 'Baguette is not installed; using snapshots' : 'Live simulator failed; using snapshots'))
+    child.on('close', () => this.stop(udid, session, 'Live simulator stopped; using snapshots'))
+  }
+
+  private startInput(udid: string, session: Session): void {
+    const input = session.input = this.child(udid, session, ['input', '--udid', udid])
+    this.watch(udid, session, input)
+    input.stdout.resume()
+    let tail = ''
+    input.stderr.on('data', (chunk: Buffer) => {
+      tail = `${tail}${chunk}`.slice(-1024)
+      if (session.input !== input || session.shadowed || !SHADOWED.test(tail)) return
+      this.log(`input ${udid}: Device Hub is shadowing simulator input`)
+      this.setShadowed(session, true)
+    })
+  }
+
+  private setShadowed(session: Session, shadowed: boolean): void {
+    session.shadowed = shadowed
+    const message = JSON.stringify({ type: 'input', shadowed })
+    for (const viewer of session.readyViewers) if (viewer.readyState === WebSocket.OPEN) viewer.send(message)
+  }
+
+  /** After `baguette heal`, a fresh input process reclaims the surface and re-checks for Device Hub. */
+  restartInput(udid: string): void {
+    const session = this.sessions.get(udid.toUpperCase())
+    const old = session?.input
+    if (!session || session.stopped || !old) return
+    this.log(`input ${udid}: restarting after repair`)
+    old.removeAllListeners('close'); old.removeAllListeners('error')
+    old.stdin.removeAllListeners('error'); old.stdin.on('error', () => {})
+    session.children.delete(old)
+    old.kill()
+    if (session.shadowed) this.setShadowed(session, false)
+    this.startInput(udid.toUpperCase(), session)
   }
 
   private stop(udid: string, session: Session, reason?: string): void {

@@ -155,6 +155,31 @@ describe('live simulator sessions', () => {
     expect(fourth.children[1].kill).toHaveBeenCalledOnce()
   })
 
+  it('tells viewers when Device Hub shadows input, including later joiners, and re-checks with a fresh input process after a repair', async () => {
+    const { children, service, connect, layout } = setup()
+    const first = connect(); await layout()
+    const input = () => [...children].reverse().find((child) => child.args[0] === 'input')!
+    const shadowed = (viewer: Viewer, value: boolean) => viewer.send.mock.calls.filter(([message]) => message === JSON.stringify({ type: 'input', shadowed: value })).length
+    const original = input()
+    original.stderr.write('[baguette] warning: Device Hub has att'); await flush()
+    expect(shadowed(first, true)).toBe(0)
+    original.stderr.write('ached to this simulator, which shadows the input surface\n'); await flush()
+    expect(shadowed(first, true)).toBe(1)
+    const second = connect(); await flush()
+    expect(second.send.mock.calls[1]).toEqual([JSON.stringify({ type: 'input', shadowed: true })])
+
+    service.restartInput(A.toLowerCase())
+    expect(original.kill).toHaveBeenCalledOnce()
+    expect(input()).not.toBe(original)
+    expect(shadowed(first, false)).toBe(1); expect(shadowed(second, false)).toBe(1)
+    // The replaced process closing must not end the session, and gestures reach the new process.
+    expect(first.close).not.toHaveBeenCalled()
+    first.gesture({ type: 'touch1-down', x: 1, y: 2 }); await flush()
+    expect(input().writes.join('')).toContain('touch1-down'); expect(original.writes.join('')).not.toContain('touch1-down')
+    input().stderr.write('[baguette] warning: Device Hub has attached to this simulator\n'); await flush()
+    expect(shadowed(first, true)).toBe(2)
+  })
+
   it('closes a slow viewer without losing frame dependencies for other viewers', async () => {
     const { connect, children, layout } = setup(); const slow = connect(); const fast = connect(); await layout()
     slow.bufferedAmount = 17 * 1024 * 1024; children[1].stdout.write(chunk(3))
