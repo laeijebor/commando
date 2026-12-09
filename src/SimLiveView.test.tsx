@@ -390,6 +390,20 @@ describe('SimLiveView', () => {
     expect(screen.queryByRole('menu')).toBeNull(); expect(more).toHaveFocus()
   })
 
+  it('warns while Device Hub shadows input and repairs from the banner', async () => {
+    render(<SimLiveView udid={U} token="" />)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    meta()
+    expect(screen.queryByRole('alert')).toBeNull()
+    Socket.instances[0].message(JSON.stringify({ type: 'input', shadowed: true }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Device Hub is attached to this simulator")
+    fireEvent.click(screen.getByRole('button', { name: 'Repair input' })); await flush()
+    expect(confirm).toHaveBeenCalledWith("This restarts the simulator's home screen")
+    expect(fetch).toHaveBeenCalledWith(`/api/sims/${U}/action`, expect.objectContaining({ body: '{"action":"heal"}' }))
+    Socket.instances[0].message(JSON.stringify({ type: 'input', shadowed: false }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('loads schemes on opening the URL popover, submits a custom deep link on Enter and returns focus', async () => {
     render(<SimLiveView udid={U} token="owner" />)
     expect(fetch).not.toHaveBeenCalled()
