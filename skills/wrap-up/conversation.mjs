@@ -8,7 +8,7 @@
 //
 // Without a target it uses this session ($CLAUDE_CODE_SESSION_ID or
 // $CODEX_THREAD_ID). A session id is looked up under every ~/.claude*/projects
-// and ~/.codex/sessions.
+// and $CODEX_HOME/sessions (default ~/.codex/sessions).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +36,7 @@ function findTranscript(id) {
       if (existsSync(file)) return file
     }
   }
-  const codex = join(home, '.codex', 'sessions')
+  const codex = join(process.env.CODEX_HOME || join(home, '.codex'), 'sessions')
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
       const path = join(dir, name)
@@ -71,28 +71,42 @@ function classify(role, text) {
   return { who: 'USER', text }
 }
 
-function turn(entry) {
+const textOf = (content) => (Array.isArray(content) ? content : []).map((part) => part?.text ?? '').join('\n')
+
+function turn(entry, codexItems) {
   // Claude Code: { type: 'user'|'assistant', message: { content } }
   if ((entry.type === 'user' || entry.type === 'assistant') && entry.message && !entry.isMeta && !entry.isSidechain) {
     const { content } = entry.message
     const parts = typeof content === 'string' ? [content] : content.filter((part) => part.type === 'text').map((part) => part.text)
     return { role: entry.type, text: parts.join('\n'), at: entry.timestamp, summary: entry.isCompactSummary === true }
   }
-  // Codex: { type: 'response_item', payload: { type: 'message', role, content } }
   const payload = entry.payload
+  // Codex records each spoken turn twice in current rollouts. The completed
+  // UserMessage/AgentMessage items leave out injected AGENTS.md text, so read
+  // those when the file has them, and response_item messages otherwise.
+  if (codexItems) {
+    const item = payload?.item
+    if (entry.type !== 'event_msg' || payload?.type !== 'item_completed') return null
+    if (item?.type === 'UserMessage') return { role: 'user', text: textOf(item.content), at: entry.timestamp }
+    if (item?.type === 'AgentMessage') return { role: 'assistant', text: textOf(item.content), at: entry.timestamp }
+    return null
+  }
   if (entry.type === 'response_item' && payload?.type === 'message' && (payload.role === 'user' || payload.role === 'assistant')) {
-    const text = payload.content.filter((part) => part.type === 'input_text' || part.type === 'output_text').map((part) => part.text).join('\n')
+    const text = textOf((Array.isArray(payload.content) ? payload.content : []).filter((part) => part?.type === 'input_text' || part?.type === 'output_text'))
     return { role: payload.role, text, at: entry.timestamp }
   }
   return null
 }
 
+const entries = readFileSync(file, 'utf8').split('\n').flatMap((line) => {
+  try { const entry = line.trim() ? JSON.parse(line) : null; return entry && typeof entry === 'object' ? [entry] : [] } catch { return [] }
+})
+const codexItems = entries.some((entry) => entry.type === 'event_msg' && entry.payload?.type === 'item_completed'
+  && ['UserMessage', 'AgentMessage'].includes(entry.payload.item?.type))
+
 let printed = 0
-for (const line of readFileSync(file, 'utf8').split('\n')) {
-  if (!line.trim()) continue
-  let entry
-  try { entry = JSON.parse(line) } catch { continue }
-  const found = turn(entry)
+for (const entry of entries) {
+  const found = turn(entry, codexItems)
   if (!found || found.summary) continue
   const shown = classify(found.role, clean(found.text))
   if (!shown?.text) continue
