@@ -82,8 +82,10 @@ item. Keep its structure:
 - **Kicker:** `Wrap-up · <topic> · <date>`.
 - **Headline:** one sentence giving the state, e.g. "The fix is in review;
   the retry cap and the docs are still open". Never "Session summary".
-- **Lanes:** at most 4 items each. Item text is at most 8 words, with one
-  `.ev` (evidence, monospace) or `.why` (reason) sub-line. Keep all four
+- **Lanes:** at most 4 items each. Item text is at most 6 words, with one
+  sub-line of at most 4 words: `.ev` for evidence (monospace, e.g.
+  `a1b2c3d · PR #156`) or `.why` for a reason. That is what fits four items
+  under a two-line headline. Keep all four
   lanes; an empty one gets `<p class="empty">Nothing</p>` and count 0.
 - **Overflow:** if a lane has more than 4 items, show the 3 that matter most
   and a final `<li class="more">+N more in notes</li>`. Put the full list in
