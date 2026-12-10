@@ -35,8 +35,14 @@ export type AgentResumeRecord = {
   attemptedServerId?: string
   /** When Commando last typed this conversation's resume; saved so the crash grace outlives a daemon restart. */
   resumedAt?: number
+  /** Started and never ran a turn, so resuming it brings nothing back (Claude Code writes no transcript). */
+  unused?: true
+  /** The conversation with turns that ran in the pane before this one, offered instead when this one was never used. */
+  previous?: PreviousConversation
   updatedAt: number
 }
+
+type PreviousConversation = Pick<AgentResumeRecord, 'provider' | 'sessionId' | 'path' | 'command'>
 
 /** A resume that failed: kept, with its reason, until Retry or the pane moves on. */
 type FailedResume = { record: AgentResumeRecord; error: string; failedAt: number }
@@ -45,6 +51,8 @@ type FailedResume = { record: AgentResumeRecord; error: string; failedAt: number
 export type ArchivedAgent = Pick<AgentResumeRecord, 'provider' | 'sessionId' | 'path' | 'command'> & {
   /** Why its resume failed: a restore offers Retry instead of typing it. */
   failed?: string
+  /** It had ended in the pane: a restore offers Resume instead of typing it. */
+  ended?: true
 }
 
 export type ResumePane = Pick<TmuxPane, 'id' | 'targetId' | 'sessionId' | 'command' | 'path' | 'processId' | 'active'>
@@ -72,6 +80,38 @@ const CRASH_MIN_EXITS = 3
  * a crash, so a crash on start, or memory pressure the resumes themselves cause, cannot loop.
  */
 const CRASH_RESUME_GRACE_MS = 10 * 60 * 1_000
+/** How much of a pane's end to read for what a resumed agent printed before it exited. */
+const EXIT_OUTPUT_MAX_CHARS = 300
+
+/**
+ * A shell that is asking something (autoenv's "Authorize this file? (y/n/d)", an update prompt's
+ * "[Y/n]") would take the typed resume as its answer.
+ */
+export function isShellQuestion(line: string): boolean {
+  const text = line.trimEnd()
+  return /\?(?:\s*(?:\([^()\n]{1,12}\)|\[[^[\]\n]{1,12}\]))?$/u.test(text)
+    || /(?:\((?:y(?:es)?\/n(?:o)?)(?:\/[a-z]+)*\)|\[(?:y\/n|yes\/no)(?:\/[a-z]+)*\])\s*:?$/iu.test(text)
+}
+
+/**
+ * What a resumed agent printed before handing the pane back to its shell: the lines after the
+ * typed command, without the prompt the shell drew last. Nothing when the command is not in view,
+ * so unrelated scrollback never ends up in the message.
+ */
+export function agentExitOutput(tail: string, command: string): string | undefined {
+  const lines = tail.split('\n').map((line) => line.trimEnd())
+  const needle = command.slice(-40)
+  let typed = -1
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (lines[index].includes(needle)) { typed = index; break }
+  }
+  if (typed < 0) return undefined
+  const output = lines.slice(typed + 1).filter((line) => line.trim())
+  output.pop()
+  const text = output.join(' ').replace(/\s+/gu, ' ').trim()
+  if (!text) return undefined
+  return text.length > EXIT_OUTPUT_MAX_CHARS ? `…${text.slice(-EXIT_OUTPUT_MAX_CHARS)}` : text
+}
 
 /** Keeps a verification daemon's state for another tmux server apart from the user's. */
 export function tmuxServerStateSuffix(): string {
@@ -108,15 +148,26 @@ export async function readPaneAgentLaunch(panePid: number, provider: ResumablePr
   return agent ? launchFromProcess(provider, agent.args, await readProcessEnvironment(agent.pid)) : undefined
 }
 
-function validRecord(value: unknown): value is AgentResumeRecord {
+function validConversation(value: unknown): value is PreviousConversation {
   if (!value || typeof value !== 'object') return false
-  const record = value as AgentResumeRecord
-  return isCommandoTargetId(record.targetId)
-    && typeof record.provider === 'string' && isResumableProvider(record.provider)
+  const record = value as PreviousConversation
+  return typeof record.provider === 'string' && isResumableProvider(record.provider)
     && typeof record.sessionId === 'string' && isValidAgentSessionId(record.sessionId)
     && typeof record.path === 'string' && record.path.startsWith('/') && !record.path.includes('\0')
     && typeof record.command === 'string' && record.command.length > 0 && record.command.length <= 2_000
     && !/[\u0000-\u001f\u007f]/u.test(record.command)
+}
+
+function conversationOf(record: PreviousConversation): PreviousConversation {
+  return { provider: record.provider, sessionId: record.sessionId, path: record.path, command: record.command }
+}
+
+function validRecord(value: unknown): value is AgentResumeRecord {
+  if (!value || typeof value !== 'object') return false
+  const record = value as AgentResumeRecord
+  return isCommandoTargetId(record.targetId) && validConversation(record)
+    && (record.unused === undefined || record.unused === true)
+    && (record.previous === undefined || validConversation(record.previous))
     && typeof record.serverId === 'string' && record.serverId.length > 0
     && (record.attemptedServerId === undefined || typeof record.attemptedServerId === 'string')
     && (record.resumedAt === undefined || Number.isFinite(record.resumedAt))
@@ -124,8 +175,8 @@ function validRecord(value: unknown): value is AgentResumeRecord {
 }
 
 export function validArchivedAgent(value: unknown): value is ArchivedAgent {
-  const failed = (value as ArchivedAgent | null)?.failed
-  return (failed === undefined || typeof failed === 'string') && validRecord({ ...(value as object), targetId: '00000000-0000-4000-8000-000000000000', serverId: ARCHIVED_SERVER_ID, updatedAt: 0 })
+  const { failed, ended } = (value as ArchivedAgent | null) ?? {}
+  return (failed === undefined || typeof failed === 'string') && (ended === undefined || ended === true) && validRecord({ ...(value as object), targetId: '00000000-0000-4000-8000-000000000000', serverId: ARCHIVED_SERVER_ID, updatedAt: 0 })
 }
 
 /** Claude Code first; when it exits, however it exits, the chat it was switched from. */
@@ -154,6 +205,8 @@ export type AgentResumeDeps = {
   sendCommand: (pane: ResumePane, command: string) => Promise<void>
   /** The pane's cursor line up to the cursor, so typed input is not overwritten. */
   readPromptLine?: (pane: ResumePane) => Promise<string>
+  /** The last lines of the pane, wrapped lines joined, for what an agent printed before it exited. */
+  readPaneTail?: (pane: ResumePane) => Promise<string>
   /** When a Commando client last sent input to the pane. */
   lastInputAt?: (paneId: string) => number | undefined
   pathExists: (path: string) => Promise<boolean>
@@ -199,6 +252,12 @@ export class AgentResumeService {
    * They are saved too, so a daemon restart keeps the Retry instead of forgetting the conversation.
    */
   private readonly failedRecords = new Map<string, FailedResume>()
+  /**
+   * The conversation each pane last ran, after its agent exited while tmux kept running. Never
+   * typed on its own: the pane's worklog offers Resume, so a crash or an accidental exit is one
+   * click from coming back in the same pane, with its board and pull requests.
+   */
+  private readonly endedRecords = new Map<string, AgentResumeRecord>()
   /** Exits within the crash window, kept until it passes. */
   private readonly recentExits = new Map<string, RecentExit>()
   private queue: Job[] = []
@@ -228,6 +287,11 @@ export class AgentResumeService {
         if (!validRecord(failed?.record) || typeof failed.error !== 'string' || !Number.isFinite(failed.failedAt)) continue
         if (failed.failedAt < cutoff || this.records.has(failed.record.targetId)) continue
         this.failedRecords.set(failed.record.targetId, { record: failed.record, error: failed.error, failedAt: failed.failedAt })
+      }
+      for (const ended of Array.isArray(state.ended) ? state.ended : []) {
+        if (!validRecord(ended) || ended.updatedAt < cutoff) continue
+        if (this.records.has(ended.targetId) || this.failedRecords.has(ended.targetId)) continue
+        this.endedRecords.set(ended.targetId, ended)
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.onError(error)
@@ -261,6 +325,12 @@ export class AgentResumeService {
     // A chat's settings, or the way back for Claude Code running a chat's conversation.
     const chatReturn = chatProvider && status.provider !== 'cursor' && !chatSettings ? this.deps.chatReturnCommand?.(status.agentSessionId) : undefined
     const chatKey = chatSettings ? JSON.stringify(chatSettings) : chatReturn ? `return:${chatReturn}` : undefined
+    // Any status past SessionStart's means a turn ran: the conversation now has something to resume.
+    const turned = status.status !== 'unknown' && status.status !== 'stale'
+    if (existing?.sessionId === status.agentSessionId && existing.unused && turned) {
+      delete existing.unused
+      this.persist()
+    }
     if (existing?.sessionId === status.agentSessionId && existing.provider === status.provider
       && existing.serverId === serverId && existing.path === pane.path
       // Unknown settings (the hub has no chat for the pane yet) keep the record as it is.
@@ -290,6 +360,15 @@ export class AgentResumeService {
         const returnCommand = chatReturn && carried.length ? `env ${carried.join(' ')} ${chatReturn}` : chatReturn
         command = withChatReturn(buildResumeCommand(status.provider, status.agentSessionId, launch), returnCommand)
       }
+      const same = existing?.sessionId === status.agentSessionId ? existing : undefined
+      // The conversation this pane ran before, or ended with, while it had turns: a new one that is
+      // never used (a `claude` typed in the shell and quit) must not hide it.
+      const before = existing ?? this.endedRecords.get(pane.targetId)
+      const previous = same ? same.previous
+        : before && before.sessionId !== status.agentSessionId ? (before.unused ? before.previous : conversationOf(before)) : undefined
+      // Launched to resume this very conversation, so it has turns even before the next one.
+      const launchedArgs = (chatHost ?? agent)?.args.split(/[\s=]+/) ?? []
+      const unused = same ? same.unused && !turned : !turned && !launchedArgs.includes(status.agentSessionId)
       const record: AgentResumeRecord | null = command ? {
         targetId: pane.targetId,
         provider: status.provider,
@@ -298,16 +377,20 @@ export class AgentResumeService {
         command,
         serverId,
         // The same conversation keeps its resume time, so the crash grace still covers it.
-        ...(existing?.sessionId === status.agentSessionId && existing.resumedAt !== undefined ? { resumedAt: existing.resumedAt } : {}),
+        ...(same?.resumedAt !== undefined ? { resumedAt: same.resumedAt } : {}),
+        ...(unused ? { unused: true as const } : {}),
+        ...(previous ? { previous } : {}),
         updatedAt: this.now(),
       } : null
       if (!record || !validRecord(record)) return
       this.records.set(pane.targetId, record)
       if (chatKey) this.chatSettingsKeys.set(pane.targetId, chatKey)
       else this.chatSettingsKeys.delete(pane.targetId)
-      // The agent is back in this pane, so an earlier failed resume no longer applies.
+      // The agent is back in this pane, so an earlier failed or ended resume no longer applies.
       this.failedRecords.delete(pane.targetId)
-      if (this.resumes.get(pane.targetId)?.state === 'failed') this.dropResume(pane.targetId)
+      this.endedRecords.delete(pane.targetId)
+      const shown = this.resumes.get(pane.targetId)?.state
+      if (shown === 'failed' || shown === 'ended') this.dropResume(pane.targetId)
       this.persist()
       recorded = true
     } finally {
@@ -338,11 +421,14 @@ export class AgentResumeService {
           paneId: pane.id,
           provider: failed.record.provider,
           command: failed.record.command,
+          sessionId: failed.record.sessionId,
           state: 'failed',
           error: failed.error,
           updatedAt: failed.failedAt,
         })
       }
+      const ended = this.endedRecords.get(pane.targetId)
+      if (ended && isShellCommand(pane.command) && !this.resumes.has(pane.targetId)) this.showEnded(pane, ended)
       const record = this.records.get(pane.targetId)
       if (!record || !isShellCommand(pane.command) || this.inFlight(pane.targetId)) continue
       if (record.serverId === serverId || record.attemptedServerId === serverId) {
@@ -354,6 +440,7 @@ export class AgentResumeService {
         if (!this.resumedRecently(record)) {
           this.recentExits.set(pane.targetId, { record, at: this.now(), active: pane.active, resumed: false })
         }
+        this.endConversation(pane, record)
         changed = true
       } else {
         queued.push({ targetId: pane.targetId, serverId, queuedAt: this.now(), notBefore: this.now() + SHELL_READY_MS, active: pane.active })
@@ -380,11 +467,37 @@ export class AgentResumeService {
       exit.resumed = true
       // A conversation captured in the pane since is the pane's now.
       if (this.records.has(targetId)) continue
+      this.endedRecords.delete(targetId)
       this.records.set(targetId, exit.record)
       // Queued from the exit: the pane has been a live shell since, and anything typed there is the user's.
       jobs.push({ targetId, serverId, queuedAt: exit.at, notBefore: this.now() + SHELL_READY_MS, active: exit.active })
     }
     return jobs
+  }
+
+  /** Keeps the conversation a pane's agent ended with, or the one before it when that was never used. */
+  private endConversation(pane: ResumePane, record: AgentResumeRecord): void {
+    const conversation = record.unused ? record.previous : record
+    if (!conversation) {
+      this.endedRecords.delete(pane.targetId)
+      return
+    }
+    const ended: AgentResumeRecord = { ...conversationOf(conversation), targetId: pane.targetId, serverId: record.serverId, updatedAt: this.now() }
+    this.endedRecords.set(pane.targetId, ended)
+    this.failedRecords.delete(pane.targetId)
+    this.showEnded(pane, ended)
+  }
+
+  private showEnded(pane: ResumePane, record: AgentResumeRecord): void {
+    this.setResume({
+      targetId: pane.targetId,
+      paneId: pane.id,
+      provider: record.provider,
+      command: record.command,
+      sessionId: record.sessionId,
+      state: 'ended',
+      updatedAt: record.updatedAt,
+    })
   }
 
   private resumedRecently(record: AgentResumeRecord): boolean {
@@ -396,10 +509,12 @@ export class AgentResumeService {
     const agents: Record<string, ArchivedAgent> = {}
     for (const targetId of targetIds) {
       const failed = this.failedRecords.get(targetId)
-      const record = this.records.get(targetId) ?? failed?.record
+      const ended = this.endedRecords.get(targetId)
+      const record = this.records.get(targetId) ?? failed?.record ?? ended
       if (record && validRecord(record)) {
-        agents[targetId] = { provider: record.provider, sessionId: record.sessionId, path: record.path, command: record.command }
+        agents[targetId] = conversationOf(record)
         if (record === failed?.record) agents[targetId].failed = failed.error
+        else if (record === ended) agents[targetId].ended = true
       }
     }
     return agents
@@ -411,7 +526,9 @@ export class AgentResumeService {
     for (const targetId of targetIds) {
       changed = this.records.delete(targetId) || changed
       changed = this.failedRecords.delete(targetId) || changed
-      if (this.resumes.get(targetId)?.state === 'failed') this.dropResume(targetId)
+      changed = this.endedRecords.delete(targetId) || changed
+      const shown = this.resumes.get(targetId)?.state
+      if (shown === 'failed' || shown === 'ended') this.dropResume(targetId)
     }
     if (changed) this.persist()
   }
@@ -423,34 +540,60 @@ export class AgentResumeService {
   restoreArchived(agents: Readonly<Record<string, ArchivedAgent>>): void {
     for (const [targetId, agent] of Object.entries(agents)) {
       if (!isCommandoTargetId(targetId) || !validArchivedAgent(agent)) continue
-      const { failed, ...kept } = agent
+      const { failed, ended, ...kept } = agent
       const record = { ...kept, targetId, serverId: ARCHIVED_SERVER_ID, updatedAt: this.now() }
-      if (failed === undefined) {
-        this.records.set(targetId, record)
-        this.failedRecords.delete(targetId)
-      } else {
-        this.records.delete(targetId)
-        this.failedRecords.set(targetId, { record, error: failed, failedAt: this.now() })
-      }
+      this.records.delete(targetId)
+      this.failedRecords.delete(targetId)
+      this.endedRecords.delete(targetId)
+      if (failed !== undefined) this.failedRecords.set(targetId, { record, error: failed, failedAt: this.now() })
+      else if (ended) this.endedRecords.set(targetId, record)
+      else this.records.set(targetId, record)
     }
     this.persist()
   }
 
-  /** Retries one failed resume, or every failed one. */
+  /**
+   * Retries one failed resume, or every failed one. A single pane's ended conversation is resumed
+   * too; Resume all never brings back agents that were exited on purpose.
+   */
   retry(targetId?: string, serverId?: string | null): number {
     const jobs: Job[] = []
+    const take = (target: string, record: AgentResumeRecord, remove: () => void) => {
+      // A pane running something again keeps its notice; its hook capture clears it if that is the agent.
+      const pane = this.deps.currentPane(target)
+      if (pane && !isShellCommand(pane.command)) return
+      remove()
+      this.records.set(target, record)
+      jobs.push({ targetId: target, serverId: serverId ?? record.attemptedServerId ?? record.serverId, queuedAt: this.now(), notBefore: this.now(), active: true })
+    }
     for (const [failedTarget, { record }] of this.failedRecords) {
       if (targetId !== undefined && failedTarget !== targetId) continue
-      // A pane running something again keeps its failure; its hook capture clears it if that is the agent.
-      const pane = this.deps.currentPane(failedTarget)
-      if (pane && !isShellCommand(pane.command)) continue
-      this.failedRecords.delete(failedTarget)
-      this.records.set(failedTarget, record)
-      jobs.push({ targetId: failedTarget, serverId: serverId ?? record.attemptedServerId ?? record.serverId, queuedAt: this.now(), notBefore: this.now(), active: true })
+      take(failedTarget, record, () => this.failedRecords.delete(failedTarget))
     }
+    const ended = targetId !== undefined && jobs.length === 0 ? this.endedRecords.get(targetId) : undefined
+    if (targetId !== undefined && ended) take(targetId, ended, () => this.endedRecords.delete(targetId))
     if (jobs.length > 0) this.persist()
     this.enqueue(jobs)
     return jobs.length
+  }
+
+  /**
+   * Types a conversation's resume into a pane sitting at its shell, the way a restored pane is
+   * resumed: after the prompt settles, never over input or into a question, and checked after.
+   * The pane keeps its target, so its worklog, board and pull requests stay with the conversation.
+   */
+  resumeInPane(targetId: string, conversation: PreviousConversation, serverId: string): void {
+    const pane = this.deps.currentPane(targetId)
+    if (!pane) throw new Error('That pane no longer exists')
+    if (!isShellCommand(pane.command)) throw new Error('The pane is running something; quit it first')
+    if (this.inFlight(targetId)) throw new Error('This pane is already resuming a conversation')
+    const record: AgentResumeRecord = { ...conversationOf(conversation), targetId, serverId, updatedAt: this.now() }
+    if (!validRecord(record)) throw new Error('That conversation cannot be resumed here')
+    this.failedRecords.delete(targetId)
+    this.endedRecords.delete(targetId)
+    this.records.set(targetId, record)
+    this.persist()
+    this.enqueue([{ targetId, serverId, queuedAt: this.now(), notBefore: this.now(), active: true }])
   }
 
   private inFlight(targetId: string): boolean {
@@ -479,6 +622,7 @@ export class AgentResumeService {
         paneId: pane.id,
         provider: record.provider,
         command: record.command,
+        sessionId: record.sessionId,
         state: 'queued',
         updatedAt: this.now(),
       })
@@ -558,6 +702,10 @@ export class AgentResumeService {
     // ready (a terminal attached outside Commando), belongs to the user.
     const typedAt = this.deps.lastInputAt?.(pane.id)
     const line = await this.promptLine(job.targetId)
+    if (line && isShellQuestion(line)) {
+      const question = line.length > 160 ? `…${line.slice(-160)}` : line
+      return this.fail(resume, `The shell is asking a question, so nothing was typed: “${question.trim()}” Answer it in the pane, then retry.`)
+    }
     if ((typedAt !== undefined && typedAt >= job.queuedAt)
       || (job.baseline !== undefined && line !== undefined && line !== job.baseline)) {
       return this.fail(resume, 'The pane has unsent input, so nothing was typed. Clear it, then retry.')
@@ -572,15 +720,20 @@ export class AgentResumeService {
       return this.fail(resume, `Could not type into the pane: ${error instanceof Error ? error.message : String(error)}`)
     }
     this.setResume({ ...resume, paneId: pane.id, state: 'resuming', error: undefined })
-    this.setTimer(() => this.verify(job.targetId), VERIFY_MS)
+    this.setTimer(() => void this.verify(job.targetId).catch(this.onError), VERIFY_MS)
   }
 
-  private verify(targetId: string): void {
+  private async verify(targetId: string): Promise<void> {
     const resume = this.resumes.get(targetId)
     if (resume?.state !== 'resuming') return
     const pane = this.deps.currentPane(targetId)
-    if (pane && !isShellCommand(pane.command)) this.setResume({ ...resume, state: 'resumed' })
-    else this.fail(resume, 'The agent did not start. Check the pane for errors.')
+    if (pane && !isShellCommand(pane.command)) return this.setResume({ ...resume, state: 'resumed' })
+    const command = this.records.get(targetId)?.command ?? resume.command
+    const tail = pane && this.deps.readPaneTail ? await this.deps.readPaneTail(pane).catch(() => undefined) : undefined
+    const output = tail ? agentExitOutput(tail, command) : undefined
+    // The pane may have moved on while its end was read.
+    if (this.resumes.get(targetId) !== resume) return
+    this.fail(resume, output ? `The agent exited straight away: “${output}”` : 'The agent did not start. Check the pane for errors.')
   }
 
   private fail(resume: AgentResume, error: string): void {
@@ -594,7 +747,8 @@ export class AgentResumeService {
   }
 
   private dropResume(targetId: string): void {
-    if (this.failedRecords.delete(targetId)) this.persist()
+    const failed = this.failedRecords.delete(targetId)
+    if (this.endedRecords.delete(targetId) || failed) this.persist()
     if (this.resumes.delete(targetId)) this.deps.onChange({ type: 'remove', targetId })
   }
 
@@ -618,7 +772,10 @@ export class AgentResumeService {
     const failed = [...this.failedRecords.values()]
       .sort((left, right) => right.failedAt - left.failedAt)
       .slice(0, MAX_RECORDS)
-    this.writes = this.writes.then(() => this.write(records, failed)).catch(this.onError)
+    const ended = [...this.endedRecords.values()]
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .slice(0, MAX_RECORDS)
+    this.writes = this.writes.then(() => this.write(records, failed, ended)).catch(this.onError)
   }
 
   /** Resolves once queued writes have reached disk. */
@@ -626,12 +783,12 @@ export class AgentResumeService {
     return this.writes
   }
 
-  private async write(records: AgentResumeRecord[], failed: FailedResume[]): Promise<void> {
+  private async write(records: AgentResumeRecord[], failed: FailedResume[], ended: AgentResumeRecord[]): Promise<void> {
     await mkdir(dirname(this.statePath), { recursive: true, mode: 0o700 })
     const temporary = `${this.statePath}.${randomUUID()}.tmp`
     const handle = await open(temporary, 'wx', 0o600)
     try {
-      await handle.writeFile(`${JSON.stringify({ version: 1, records, failed }, null, 2)}\n`)
+      await handle.writeFile(`${JSON.stringify({ version: 1, records, failed, ended }, null, 2)}\n`)
       await handle.sync()
       await handle.close()
       await rename(temporary, this.statePath)

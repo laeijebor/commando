@@ -76,6 +76,19 @@ describe('PaneWorklog', () => {
     expect(onRetryResume).toHaveBeenCalledOnce()
   })
 
+  it('offers Resume for a conversation that ended in the pane, in place of the restore hint', () => {
+    const onRetryResume = vi.fn()
+    render(<PaneWorklog brief={brief} paneLabel="Tests" hookConnected={false} onRetryResume={onRetryResume} resume={{
+      targetId: '11111111-1111-4111-8111-111111111111', paneId: '%12', provider: 'claude', sessionId: 'ba080dbd-899d-41d3-a94d-44032d806009',
+      command: 'env claude --resume ba080dbd-899d-41d3-a94d-44032d806009', state: 'ended', updatedAt: 1,
+    }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Expand worklog for Tests' }))
+    expect(screen.getByRole('status')).toHaveTextContent('The Claude conversation in this pane has ended.')
+    expect(screen.queryByText(/Saved worklog restored/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(onRetryResume).toHaveBeenCalledOnce()
+  })
+
   it('folds earlier conversations below the current one and can type their resume command', () => {
     const onTypeCommand = vi.fn()
     const onOpenScreenshot = vi.fn()
