@@ -32,7 +32,7 @@ describe('AgentResumeService', () => {
   let now: number
   let timers: Array<{ at: number; callback: () => void }>
   let panes: Map<string, ResumePane>
-  let sent: Array<{ paneId: string; command: string }>
+  let sent: Array<{ paneId: string; command: string; clearLine?: boolean }>
   let resumes: Map<string, AgentResume>
   let deps: AgentResumeDeps
   let services: AgentResumeService[]
@@ -76,7 +76,7 @@ describe('AgentResumeService', () => {
       readProcessTable: vi.fn(async () => `  700   500 ${CLAUDE}\n  701   501 ${CLAUDE}\n`),
       readProcessEnvironment: vi.fn(async () => `${CLAUDE} SECRET=x CLAUDE_CONFIG_DIR=/Users/me/.claudep\n`),
       currentPane: (targetId) => panes.get(targetId),
-      sendCommand: async (target, command) => { sent.push({ paneId: target.id, command }) },
+      sendCommand: async (target, command, options) => { sent.push({ paneId: target.id, command, ...(options?.clearLine ? { clearLine: true } : {}) }) },
       pathExists: async () => true,
       onChange: (change) => {
         if (change.type === 'upsert') resumes.set(change.resume.targetId, change.resume)
@@ -295,6 +295,17 @@ describe('AgentResumeService', () => {
       expect(resumes.get(TARGET)?.state).toBe('queued')
       await advance(30_000)
       expect(sent.map((entry) => entry.paneId).sort()).toEqual(['%1', '%2', '%3'])
+    })
+
+    it('brings back the conversation before one that never ran a turn, never the empty one', async () => {
+      const resume = await recordAll()
+      const command = resume.get(TARGET)!.command
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'unknown' }), targets[0], OLD_SERVER)
+      expect(resume.get(TARGET)?.unused).toBe(true)
+      exit(resume, ...targets)
+      expect(resume.get(TARGET)).toMatchObject({ sessionId: SESSION, command })
+      await advance(30_000)
+      expect(sent.find((entry) => entry.paneId === '%1')?.command).toBe(command)
     })
 
     it('brings back the earlier exits when a crash spreads over several discoveries', async () => {
@@ -835,7 +846,8 @@ describe('AgentResumeService', () => {
       expect(resume.retry(undefined, OLD_SERVER)).toBe(0)
       expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
       await advance(3_000)
-      expect(sent).toEqual([{ paneId: '%1', command }])
+      // The pane has been a live shell since: whatever is half-typed there is cleared, not run.
+      expect(sent).toEqual([{ paneId: '%1', command, clearLine: true }])
       expect(resumes.get(TARGET)?.state).toBe('resuming')
     })
 
@@ -894,6 +906,26 @@ describe('AgentResumeService', () => {
       expect(second.retry(TARGET, OLD_SERVER)).toBe(0)
     })
 
+    it('keeps a conversation brought back and quit again without a turn', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      // `claude -c` resumes the same conversation without naming it on the command line.
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus({ status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      expect(resume.get(TARGET)?.unused).toBeUndefined()
+      await exitOn(resume)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION })
+    })
+
+    it('never resumes it while the conversation runs in another pane', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      const other = pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 })
+      await recordOn(OLD_SERVER, resume, other)
+      expect(resumes.has(TARGET)).toBe(false)
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(0)
+    })
+
     it('archives it and restores it with its Resume, never typed', async () => {
       const resume = await recordOn(OLD_SERVER)
       await exitOn(resume)
@@ -941,7 +973,7 @@ describe('AgentResumeService', () => {
       resume.resumeInPane(TARGET, conversation, OLD_SERVER)
       expect(resumes.get(TARGET)).toMatchObject({ state: 'queued', sessionId: SESSION })
       await advance(3_000)
-      expect(sent).toEqual([{ paneId: '%1', command: conversation.command }])
+      expect(sent).toEqual([{ paneId: '%1', command: conversation.command, clearLine: true }])
     })
 
     it('refuses a pane that runs something, or is already resuming', () => {
@@ -977,6 +1009,12 @@ describe('agentExitOutput', () => {
 
   it('keeps only what came after the typed command, without the next prompt', () => {
     expect(agentExitOutput(`secret scrollback\n$ ${command}\nError: one\nError: two\n$ `, command)).toBe('Error: one Error: two')
+  })
+
+  it('drops the first line of a two-line prompt (starship, powerlevel10k)', () => {
+    const prompt = '~/repo on main [?]'
+    expect(agentExitOutput(`${prompt}\n❯ ${command}\nNo conversation found\n\n${prompt}\n❯ `, command)).toBe('No conversation found')
+    expect(agentExitOutput(`${prompt}\n❯ ${command}\n\n${prompt}\n❯ `, command)).toBeUndefined()
   })
 
   it('reads nothing when the command is not in view', () => {
