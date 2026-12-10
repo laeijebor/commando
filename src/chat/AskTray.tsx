@@ -74,7 +74,9 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
       previews.current.delete(image.previewUrl)
     }
   }
+  // The reply box to focus once it renders, and the Reply… button to focus once a box closes.
   const focusReply = useRef<string | null>(null)
+  const focusReplyButton = useRef<string | null>(null)
   const known = useRef<ReadonlySet<string>>(new Set(asks.map((ask) => ask.key)))
   useEffect(() => { if (openSignal) setOpen(true) }, [openSignal])
   useEffect(() => {
@@ -91,7 +93,9 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
     })
     setReplies((current) => {
       const kept = [...current].filter(([key]) => asks.some((ask) => ask.key === key))
-      return kept.length === current.size ? current : new Map(kept)
+      if (kept.length === current.size) return current
+      for (const [key, reply] of current) if (!asks.some((ask) => ask.key === key)) release(reply.images)
+      return new Map(kept)
     })
   }, [asks])
   if (!asks.length) return null
@@ -135,9 +139,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
     else next.delete(key)
     return next
   })
-  const closeReply = (key: string) => {
+  const closeReply = (key: string, refocus = false) => {
     release(replies.get(key)?.images ?? [])
     updateReply(key, () => null)
+    if (refocus) focusReplyButton.current = key
   }
   const openReply = (ask: SessionAsk) => {
     focusReply.current = ask.key
@@ -157,16 +162,18 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
       previews.current.add(previewUrl)
       const name = file.name || 'pasted image'
       updateReply(ask.key, (reply) => ({ ...reply, images: [...reply.images, { key, name, previewUrl }] }))
-      const settle = (change: (image: ReplyImage) => ReplyImage | null, error?: string) => updateReply(ask.key, (reply) => ({
-        ...reply,
-        images: reply.images.flatMap((image) => {
+      // A reply discarded, sent or stripped of this image meanwhile takes no late result.
+      const settle = (change: (image: ReplyImage) => ReplyImage | null, error?: string) => setReplies((current) => {
+        const reply = current.get(ask.key)
+        if (!reply?.images.some((image) => image.key === key)) return current
+        const images = reply.images.flatMap((image) => {
           if (image.key !== key) return [image]
           const changed = change(image)
           if (!changed) release([image])
           return changed ? [changed] : []
-        }),
-        ...(error ? { error } : {}),
-      }))
+        })
+        return new Map(current).set(ask.key, { ...reply, images, ...(error ? { error } : {}) })
+      })
       void (async () => {
         const prepared = await prepareImage(file)
         if (!prepared.ok) return settle(() => null, prepared.error)
@@ -204,8 +211,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
     // A send that never closed its asks gives the picks and replies back, so one Send retries them all.
     window.setTimeout(() => setSent((current) => {
       const stale = choices.filter(({ ask, answer }) => current.get(ask.key) === answer)
-      if (!stale.length) return current
       const staleKeys = stale.map(({ ask }) => ask.key)
+      // Answers that went through no longer need their previews.
+      for (const [key, reply] of typed) if (!staleKeys.includes(key)) release(reply.images)
+      if (!stale.length) return current
       setPicked((picks) => new Map([...picks, ...staleKeys.flatMap((key) => picked.get(key)?.length ? [[key, picked.get(key)!] as const] : [])]))
       setReplies((current) => new Map([...current, ...staleKeys.flatMap((key) => typed.has(key) ? [[key, typed.get(key)!] as const] : [])]))
       const next = new Map(current)
@@ -220,11 +229,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
       event.preventDefault()
       send()
     } else if (event.key === 'Escape') {
+      // Handled here, so the pane's Escape (closing an aside, leaving a subagent) leaves a reply alone.
+      event.preventDefault()
       const reply = replies.get(ask.key)
-      if (reply && !reply.text && !reply.images.length) {
-        event.preventDefault()
-        closeReply(ask.key)
-      }
+      if (reply && !reply.text && !reply.images.length) closeReply(ask.key, true)
     }
   }
   const onReplyPaste = (ask: SessionAsk, event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -293,13 +301,20 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
                           )
                         })}
                         {/* A block takes only its own options, as it does in the reply. */}
-                        {ask.block || reply ? null : <Button size="xs" variant="ghost-muted" onClick={() => openReply(ask)}>Reply…</Button>}
+                        {ask.block || reply ? null : (
+                          <Button size="xs" variant="ghost-muted" onClick={() => openReply(ask)} ref={(node) => {
+                            if (node && focusReplyButton.current === ask.key) {
+                              focusReplyButton.current = null
+                              node.focus()
+                            }
+                          }}>Reply…</Button>
+                        )}
                       </div>
                     )}
                     {reply && answered === undefined ? (
                       <div className="chat-ask-reply">
                         {reply.images.length ? (
-                          <div className="chat-ask-reply-images" aria-label="Attached images">
+                          <div className="chat-ask-reply-images" role="group" aria-label="Attached images">
                             {reply.images.map((image) => (
                               <Thumbnail key={image.key} size="sm" src={image.previewUrl} name={image.name} busy={!image.ref}
                                 onOpen={() => setViewing({ src: image.previewUrl, name: image.name })}
@@ -324,10 +339,15 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, upload
                             onChange={(event) => { const text = event.target.value; updateReply(ask.key, (current) => ({ ...current, text })) }}
                             onKeyDown={(event) => onReplyKeyDown(ask, event)}
                             onPaste={(event) => onReplyPaste(ask, event)}
+                            onDragOver={(event) => {
+                              if (!event.dataTransfer.types.includes('Files')) return
+                              event.preventDefault()
+                              event.dataTransfer.dropEffect = 'copy'
+                            }}
                             onDrop={(event) => onReplyDrop(ask, event)}
                           />
                           <Button size="xs" variant="ghost-muted" className="chat-ask-reply-close" aria-label={`Discard reply to “${ask.question}”`} title="Discard reply"
-                            onClick={() => closeReply(ask.key)}>
+                            onClick={() => closeReply(ask.key, true)}>
                             <X className="size-3" aria-hidden="true" />
                           </Button>
                         </div>
