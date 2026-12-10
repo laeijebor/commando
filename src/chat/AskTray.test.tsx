@@ -8,6 +8,18 @@ import type { SessionAsk } from '../../shared/protocol'
 import { AskTray } from './AskTray'
 import { ChatPane } from './ChatPane'
 
+// jsdom decodes no images, so a pasted one is taken as it is.
+vi.mock('./attachImages', async (actual) => ({
+  ...await actual<typeof import('./attachImages')>(),
+  prepareImage: async (file: File) => ({ ok: true, image: { blob: file, name: file.name, type: file.type } }),
+}))
+URL.createObjectURL ??= () => 'blob:preview'
+URL.revokeObjectURL ??= () => {}
+
+const pasteImages = (target: HTMLElement, ...names: string[]) => fireEvent.paste(target, {
+  clipboardData: { files: names.map((name) => new File(['png'], name, { type: 'image/png' })) },
+})
+
 const push: SessionAsk = {
   key: 'push-31226', question: 'Push the two small #31226 fixes as round 4?', context: 'Two one-line CodeRabbit nits.',
   why: 'Costs one more review loop.', options: ['Push as round 4', 'Leave them'], recommend: 0, link: 'https://github.com/o/r/pull/31226', askedAt: 40,
@@ -20,7 +32,7 @@ afterEach(() => {
 })
 
 function renderTray(props: Partial<Parameters<typeof AskTray>[0]> = {}) {
-  const handlers = { onAnswer: vi.fn(), onReply: vi.fn(), onJump: vi.fn() }
+  const handlers = { onAnswer: vi.fn(), onJump: vi.fn() }
   const view = render(<AskTray asks={[push, decline]} disabled={false} anchored={new Set([push.key])} {...handlers} {...props} />)
   return { ...handlers, view }
 }
@@ -50,9 +62,9 @@ describe('AskTray', () => {
   it('opens again when a new ask arrives after it was collapsed', () => {
     const { view } = renderTray({ asks: [push] })
     fireEvent.click(screen.getByRole('button', { name: /^Waiting on you/ }))
-    view.rerender(<AskTray asks={[push]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    view.rerender(<AskTray asks={[push]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} />)
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'false')
-    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} />)
     expect(screen.getByRole('button', { name: /^Waiting on you/ })).toHaveAttribute('aria-expanded', 'true')
   })
 
@@ -74,7 +86,7 @@ describe('AskTray', () => {
   it('offers no dismiss without a handler, nor on an ask whose answer is on its way', () => {
     const { view } = renderTray()
     expect(screen.queryByRole('button', { name: /^Dismiss/ })).toBeNull()
-    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} onDismiss={vi.fn()} />)
+    view.rerender(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} onDismiss={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getByRole('button', { name: /^Send/ }))
     expect(screen.getAllByRole('button', { name: /^Dismiss/ }).map((button) => button.getAttribute('aria-label'))).toEqual([`Dismiss “${push.question}”`])
@@ -91,7 +103,7 @@ describe('AskTray', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
     expect(screen.getByRole('button', { name: 'Push as round 4 (recommended)' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    expect(screen.getByText('2 of 2 picked')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 answered')).toBeInTheDocument()
     fireEvent.click(send())
     expect(onAnswer).toHaveBeenCalledTimes(1)
     expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'Decline' }])
@@ -110,23 +122,109 @@ describe('AskTray', () => {
     act(() => { vi.advanceTimersByTime(15_000) })
     expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Send answer' })).toBeEnabled()
-    view.rerender(<AskTray asks={[decline]} disabled={false} anchored={new Set()} onAnswer={onAnswer} onReply={vi.fn()} onJump={vi.fn()} openSignal={1} />)
+    view.rerender(<AskTray asks={[decline]} disabled={false} anchored={new Set()} onAnswer={onAnswer} onJump={vi.fn()} openSignal={1} />)
     expect(screen.queryByRole('heading', { name: push.question })).toBeNull()
   })
 
-  it('offers a free reply, the reasoning and a jump back to where it was asked', () => {
-    const { onReply, onJump } = renderTray({ openSignal: 1 })
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[0]!)
-    // Answers picked for other asks go along with the reply.
-    expect(onReply).toHaveBeenCalledWith(push, [{ ask: decline, answer: 'Decline' }], undefined)
-    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'false')
+  it('offers the reasoning and a jump back to where it was asked', () => {
+    const { onJump } = renderTray({ openSignal: 1 })
     fireEvent.click(screen.getByRole('button', { name: 'Why it matters' }))
     expect(screen.getByText(push.why!)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Jump to where I asked/ }))
     expect(onJump).toHaveBeenCalledWith(push)
     // Only asks with a place in the conversation offer the jump.
     expect(screen.getAllByRole('button', { name: /Jump to where I asked/ })).toHaveLength(1)
+  })
+
+  it('types a reply under its ask and sends it with the options picked for the others', () => {
+    const { onAnswer } = renderTray({ openSignal: 1 })
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[0]!)
+    const input = screen.getByRole('textbox', { name: `Reply to “${push.question}”` })
+    expect(input).toHaveFocus()
+    // The pick for the other ask stays where it was.
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getAllByRole('button', { name: 'Reply…' })).toHaveLength(1)
+    fireEvent.change(input, { target: { value: 'Hold until CI is green' } })
+    expect(screen.getByText(/^2 of 2 answered/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Hold until CI is green' }, { ask: decline, answer: 'Decline' }])
+    expect(screen.getByText('Sent “Hold until CI is green”')).toBeInTheDocument()
+  })
+
+  it('adds a reply to its own pick, sends on Enter and keeps Shift+Enter for new lines', () => {
+    const { onAnswer } = renderTray({ asks: [decline] })
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    const input = screen.getByRole('textbox', { name: `Reply to “${decline.question}”` })
+    fireEvent.change(input, { target: { value: 'say why in the thread' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(onAnswer).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: decline, answer: 'Decline — say why in the thread' }])
+  })
+
+  it('closes an empty reply on Escape or Discard, and a blank one answers nothing', () => {
+    renderTray({ asks: [decline] })
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    const input = screen.getByRole('textbox', { name: `Reply to “${decline.question}”` })
+    fireEvent.change(input, { target: { value: '   ' } })
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: `Discard reply to “${decline.question}”` }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: `Reply to “${decline.question}”` }), { key: 'Escape' })
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('attaches pasted images to a reply, waits for their upload, and numbers them across the message', async () => {
+    const uploads: ((ref: { id: string; name: string }) => void)[] = []
+    const uploadImage = vi.fn(() => new Promise<{ id: string; name: string }>((resolve) => { uploads.push(resolve) }))
+    const { onAnswer } = renderTray({ uploadImage })
+    const replies = screen.getAllByRole('button', { name: 'Reply…' })
+    fireEvent.click(replies[0]!)
+    fireEvent.click(replies[1]!)
+    fireEvent.change(screen.getByRole('textbox', { name: `Reply to “${push.question}”` }), { target: { value: 'like this' } })
+    pasteImages(screen.getByRole('textbox', { name: `Reply to “${push.question}”` }), 'one.png')
+    pasteImages(screen.getByRole('textbox', { name: `Reply to “${decline.question}”` }), 'two.png', 'three.png')
+    await act(async () => {})
+    expect(uploadImage).toHaveBeenCalledTimes(3)
+    // Still uploading: nothing can be sent yet.
+    expect(screen.getByRole('button', { name: 'Send 2 answers' })).toBeDisabled()
+    expect(screen.getByText(/uploading images/)).toBeInTheDocument()
+    await act(async () => { uploads.forEach((resolve, index) => resolve({ id: `img-${index}`, name: `${index}.png` })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onAnswer).toHaveBeenCalledWith(
+      [{ ask: push, answer: 'like this [image 1]' }, { ask: decline, answer: '[images 2–3]' }],
+      [{ id: 'img-0', name: '0.png' }, { id: 'img-1', name: '1.png' }, { id: 'img-2', name: '2.png' }],
+    )
+  })
+
+  it('removes a pasted image, and says so when the chat takes no images', async () => {
+    const uploadImage = vi.fn(async () => ({ id: 'img', name: 'one.png' }))
+    const { view } = renderTray({ asks: [decline], uploadImage })
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    pasteImages(screen.getByRole('textbox'), 'one.png')
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Remove one.png' }))
+    expect(screen.queryByRole('button', { name: /one\.png/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeDisabled()
+    view.rerender(<AskTray asks={[decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} />)
+    pasteImages(screen.getByRole('textbox'), 'two.png')
+    expect(screen.getByRole('alert')).toHaveTextContent('Restart this chat to attach images')
+  })
+
+  it('gives a typed reply back when its send never closed the ask', () => {
+    vi.useFakeTimers()
+    const { onAnswer } = renderTray({ asks: [decline] })
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'not this week' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: decline, answer: 'not this week' }])
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => { vi.advanceTimersByTime(15_000) })
+    expect(screen.getByRole('textbox')).toHaveValue('not this week')
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeEnabled()
   })
 
   it("can't answer while disconnected", () => {
@@ -182,60 +280,34 @@ describe('asks in a chat', () => {
     expect(screen.getByRole('button', { name: 'Leave them' })).toBeDisabled()
   })
 
-  it('starts a reply in the composer that answers the ask when sent', () => {
+  it('sends a reply typed in the tray as the answer to its ask, leaving the composer alone', () => {
     const onSend = renderChat()
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
-    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
-    expect(input.value).toBe(`Re: ${decline.question} → `)
-    fireEvent.change(input, { target: { value: `${input.value}decline, but say why` } })
+    expect((screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement).value).toBe('')
+    const input = screen.getByRole('textbox', { name: `Reply to “${decline.question}”` })
+    fireEvent.change(input, { target: { value: 'decline, but say why' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSend).toHaveBeenCalledWith(`Re: ${decline.question} → decline, but say why`, [], { answersAsk: decline.key })
+    expect(onSend).toHaveBeenCalledWith(`Re: ${decline.question} → decline, but say why`, undefined, { answersAsk: decline.key })
   })
 
-  it('answers each ask whose line is still in the draft, across several replies and edits', () => {
-    const third: SessionAsk = { key: 'third', question: 'Rename the flag?', options: ['Yes', 'No'], askedAt: 42 }
-    const onSend = vi.fn()
-    render(<ChatPane chat={state} asks={[push, decline, third]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[2]!)
-    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
-    // The user drops the carried push answer; decline and the rename are still answered.
-    const edited = input.value.split('\n').filter((line) => !line.startsWith(`Re: ${push.question}`)).join('\n')
-    fireEvent.change(input, { target: { value: edited } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSend.mock.calls[0]![2]).toEqual({ answersAsk: [decline.key, third.key] })
-  })
-
-  it('answers an ask whose question spans lines', () => {
-    const multiline: SessionAsk = { key: 'multi', question: 'Ship it?\nCI is green.', options: ['Yes'], askedAt: 43 }
-    const onSend = vi.fn()
-    render(<ChatPane chat={state} asks={[push, multiline]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
-    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
-    // Indenting the reply line still answers it.
-    fireEvent.change(input, { target: { value: `${input.value.replace('\nRe: Ship', '\n  Re: Ship')}after the release` } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSend.mock.calls[0]![2]).toEqual({ answersAsk: [push.key, multiline.key] })
-  })
-
-  it('keeps an ask\'s own pick at the start of its reply', () => {
-    renderChat()
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
-    expect((screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement).value).toBe(`Re: ${decline.question} → Decline `)
-  })
-
-  it('brings answers already picked into a reply, which then answers them all', () => {
+  it('sends picks and typed replies for several asks in one message', () => {
     const onSend = renderChat()
     fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
     fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
-    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
-    expect(input.value).toBe(`Re: ${push.question} → Leave them\nRe: ${decline.question} → `)
-    fireEvent.change(input, { target: { value: `${input.value}decline` } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them\nRe: ${decline.question} → decline`, [], { answersAsk: [push.key, decline.key] })
+    fireEvent.change(screen.getByRole('textbox', { name: `Reply to “${decline.question}”` }), { target: { value: 'decline' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them\nRe: ${decline.question} → decline`, undefined, { answersAsk: [push.key, decline.key] })
+  })
+
+  it('sends images pasted into a tray reply with the answers', async () => {
+    const onSend = vi.fn()
+    const services = { searchFiles: vi.fn(), pullRequests: vi.fn(), uploadImage: vi.fn(async () => ({ id: 'img-1', name: 'shot.png' })) }
+    render(<ChatPane chat={state} asks={[push, decline]} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} services={services} />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[0]!)
+    pasteImages(screen.getByRole('textbox', { name: `Reply to “${push.question}”` }), 'shot.png')
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → [image 1]`, [{ id: 'img-1', name: 'shot.png' }], { answersAsk: push.key })
   })
 })
 
@@ -273,7 +345,7 @@ describe('asks from commando-ui blocks', () => {
     fireEvent.click(screen.getByRole('button', { name: 'SQLite' }))
     fireEvent.click(screen.getByRole('button', { name: 'JSONL' }))
     expect(screen.getByRole('button', { name: 'SQLite' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByText(/^2 of 3 picked/)).toBeInTheDocument()
+    expect(screen.getByText(/^2 of 3 answered/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
     expect(onAnswer).toHaveBeenCalledWith([{ ask: targets, answer: 'iOS, Web' }, { ask: storage, answer: 'JSONL' }])
     expect(screen.getByText('Sent “iOS, Web”')).toBeInTheDocument()
@@ -337,17 +409,15 @@ describe('block asks in a chat', () => {
     expect(screen.getAllByTestId('commando-ui-also-waiting')).toHaveLength(1)
   })
 
-  it('carries a picked approve block into a reply to an agent ask, still naming its key', () => {
+  it('sends a picked approve block with a typed reply to an agent ask, in their own formats', () => {
     const ship: SessionAsk = { key: 'ui:#ship', question: 'Ship the migration', options: ['Ship it', 'Hold'], askedAt: 50, block: { itemId: 'a1', component: 'approve' } }
     const onSend = vi.fn()
     render(view(items, [push, ship], onSend))
     fireEvent.click(inTray('Hold'))
     fireEvent.click(inTray('Reply…'))
-    const input = screen.getByRole('textbox', { name: 'Message Claude' }) as HTMLTextAreaElement
-    expect(input.value).toBe(`Rejected: Ship the migration\nRe: ${push.question} → `)
-    fireEvent.change(input, { target: { value: `${input.value}after the release` } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSend).toHaveBeenCalledWith(`Rejected: Ship the migration\nRe: ${push.question} → after the release`, [], { answersAsk: [ship.key, push.key] })
+    fireEvent.change(within(tray()).getByRole('textbox', { name: `Reply to “${push.question}”` }), { target: { value: 'after the release' } })
+    fireEvent.click(inTray('Send 2 answers'))
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → after the release\nRejected: Ship the migration`, undefined, { answersAsk: [push.key, ship.key] })
   })
 
   it('dismisses a block ask from the tray without sending anything to the agent', () => {

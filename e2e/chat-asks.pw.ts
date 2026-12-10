@@ -126,7 +126,7 @@ test('pins open asks above the composer, marks the sidebar, and answers them all
   // Picking doesn't send; one Send answers both in a single message.
   await tray.getByRole('button', { name: 'Push as round 4 (recommended)' }).click()
   await tray.getByRole('button', { name: 'Add the tests' }).click()
-  await expect(tray.getByText('2 of 2 picked')).toBeVisible()
+  await expect(tray.getByText('2 of 2 answered')).toBeVisible()
   expect(sent).toHaveLength(0)
   // Settled, with the pointer away from the buttons.
   await page.mouse.move(0, 0)
@@ -188,6 +188,104 @@ test('lets the user pick several options of an agent ask that takes them, and se
   expect(sent[0]).toMatchObject({
     text: `Re: ${question} → Padlock leaderboard unlock, Lobby fallback: ship current curve, Solo stats restart on cohort 3`,
     answersAsk: 'next-steps',
+  })
+  await expect(tray).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('answers some asks by picking and others by typing a reply with a pasted image, in one message', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
+  const now = Date.now()
+  const chat: ChatState = {
+    paneId: pane.id, targetId: pane.targetId, hostConnected: true,
+    // A host that takes images, so a reply can carry one.
+    session: { paneId: pane.id, provider: 'claude', cwd: pane.path, status: 'idle', hostPid: 1, hostVersion: 3 },
+    items: [
+      { id: 'u1', kind: 'user_message', turnId: 't1', status: 'completed', text: 'Plan the rival school voting feature', createdAt: now - 3_600_000, updatedAt: now - 3_600_000 },
+      { id: 'a1', kind: 'assistant_message', turnId: 't1', status: 'completed', text: 'The plan is on the slide. Four calls before I start.', createdAt: now - 2_220_000, updatedAt: now - 2_220_000 },
+    ],
+  }
+  const asks = [
+    { key: 'change-vote', question: 'Where can someone change their vote?', context: 'Rival school voting: votes can change any time, but the interstitial only shows occasionally.',
+      options: ['Change vote button on the results screen', 'A rival section on the school profile page', 'Only when the interstitial shows again'], recommend: 0, askedAt: now - 2_220_000 },
+    { key: 'interstitial', question: 'How often does the vote interstitial show?', context: 'Tracked as a ProductAsk on the user profile.',
+      options: ['Until they vote; after Skip, again in 7 days', 'Once ever, vote or skip', 'Every week, even after voting'], recommend: 0, askedAt: now - 2_220_000 },
+    { key: 'user-count', question: 'Which user count do we show per school?', context: 'The backend already caches weekly and monthly active users per school.',
+      options: ['Monthly active users', 'Everyone who ever listed the school', 'Weekly active users'], recommend: 0, askedAt: now - 2_220_000 },
+    { key: 'build-stack', question: 'Shall I build the six-PR stack?', context: 'ADR, school worker, vote API, XP stamp, app, cleanup.',
+      options: ['Yes, build it with subagents', 'Write the ADR first, then decide', 'Not yet'], recommend: 0, askedAt: now - 2_220_000 },
+  ]
+  const brief: SessionBrief = {
+    paneId: pane.id, targetId: pane.targetId, sessionId: '$3', sessionName: 'asks-fixture', state: 'done',
+    headline: 'Plan ready', headlineSource: 'agent', updates: [], updatedAt: now, asks,
+  }
+  const imageId = `${'a'.repeat(64)}.png`
+  const sent = await mount(page, chat, brief)
+  // After mount's catch-all, so this route wins.
+  await page.route('**/api/chat/images', (route) => route.fulfill({ json: { image: { id: imageId } } }))
+  const tray = page.getByTestId('ask-tray')
+  const composer = page.getByRole('textbox', { name: 'Message Claude' })
+
+  await tray.getByRole('button', { name: 'Change vote button on the results screen (recommended)' }).click()
+  await tray.getByRole('button', { name: 'Until they vote; after Skip, again in 7 days (recommended)' }).click()
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(300)
+  await tray.screenshot({ path: testInfo.outputPath('inline-1-picked.png') })
+
+  // Reply… opens a box under its own ask; the composer is left alone.
+  const replyButtons = tray.getByRole('button', { name: 'Reply…' })
+  await replyButtons.nth(2).click()
+  const countReply = tray.getByRole('textbox', { name: 'Reply to “Which user count do we show per school?”' })
+  await expect(countReply).toBeFocused()
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(300)
+  await tray.screenshot({ path: testInfo.outputPath('inline-1b-reply-open.png') })
+  await countReply.fill('Monthly, but label it "active this month" so it reads as a live number')
+  await expect(composer).toHaveValue('')
+
+  // That ask's Reply… made way for its box, so the stack's is now the third.
+  await replyButtons.nth(2).click()
+  const stackReply = tray.getByRole('textbox', { name: 'Reply to “Shall I build the six-PR stack?”' })
+  await stackReply.fill('Yes, but fold the cleanup PR into the app one, like this sketch')
+  // Paste a screenshot into the reply.
+  await stackReply.evaluate((node) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 120
+    canvas.height = 80
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#7c3aed'
+    context.fillRect(0, 0, 120, 80)
+    context.fillStyle = '#fff'
+    context.fillRect(12, 12, 96, 20)
+    return new Promise<void>((resolve) => canvas.toBlob((blob) => {
+      const data = new DataTransfer()
+      data.items.add(new File([blob!], 'sketch.png', { type: 'image/png' }))
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+      resolve()
+    }, 'image/png'))
+  })
+  await expect(tray.getByRole('button', { name: 'Open sketch.png' })).toBeVisible()
+  await expect(tray.getByLabel('Uploading')).toHaveCount(0)
+  await expect(tray.getByRole('alert')).toHaveCount(0)
+  await expect(tray.getByText('4 of 4 answered')).toBeVisible()
+  await page.mouse.move(0, 0)
+  await tray.getByRole('list').evaluate((list) => { list.scrollTop = list.scrollHeight })
+  await page.waitForTimeout(300)
+  await tray.screenshot({ path: testInfo.outputPath('inline-2-typed.png') })
+  expect(sent).toHaveLength(0)
+
+  await tray.getByRole('button', { name: 'Send 4 answers' }).click()
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0]).toMatchObject({
+    text: [
+      'Re: Where can someone change their vote? → Change vote button on the results screen',
+      'Re: How often does the vote interstitial show? → Until they vote; after Skip, again in 7 days',
+      'Re: Which user count do we show per school? → Monthly, but label it "active this month" so it reads as a live number',
+      'Re: Shall I build the six-PR stack? → Yes, but fold the cleanup PR into the app one, like this sketch [image 1]',
+    ].join('\n'),
+    images: [{ id: imageId, name: 'sketch.png' }],
+    answersAsk: ['change-vote', 'interstitial', 'user-count', 'build-stack'],
   })
   await expect(tray).toHaveCount(0)
   expect(errors).toEqual([])

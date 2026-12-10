@@ -5,6 +5,7 @@ import { CommanderSplit, type CommanderPeek } from './CommanderReadingPane'
 import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
 import { Bot, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
+  hostTakesInput,
   hostTakesTurnFlow,
   hostTakesAsides,
   asideKey,
@@ -44,8 +45,8 @@ import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
 import { AskTray, type AskAnswer } from './AskTray'
 import { askAnchors, askMarkerCounts, chatTakesAskAnswers } from './sessionAsks'
-import { askAnswerText, askAnswersText, blockAskId } from '../../shared/session-asks'
-import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError, type ComposerInsert } from './ChatComposer'
+import { askAnswersText, blockAskId } from '../../shared/session-asks'
+import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendError } from './ChatComposer'
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
 import type { SavePlan } from './PlanCard'
@@ -553,16 +554,17 @@ function ChatColumn({
   const anchored = useMemo(() => new Set(anchors.keys()), [anchors])
   const openBlockAsks = useMemo(() => new Set(asks.flatMap((ask) => ask.block ? [blockAskId(ask.block.itemId, ask.key)] : [])), [asks])
   const [askTraySignal, setAskTraySignal] = useState(0)
-  const [composerInsert, setComposerInsert] = useState<ComposerInsert>()
   const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
   // Answers follow the composer's rules: none while the host would drop them, and while the
   // turn runs (or waits on a request) they queue like a typed message would.
   const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
   const asksDisabled = !chatTakesAskAnswers(chat, connected)
-  const answerAsks = (answers: readonly AskAnswer[]) => {
+  const answerAsks = (answers: readonly AskAnswer[], images?: readonly ChatImageRef[]) => {
     const keys = answers.map(({ ask }) => ask.key)
-    onSend(askAnswersText(answers), undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
+    onSend(askAnswersText(answers), images ? [...images] : undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
   }
+  // Images pasted into a tray reply upload as the composer's do, where the chat takes them.
+  const uploadAskImage = services && hostTakesInput(chat.session) ? services.uploadImage : undefined
   // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
   // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
   const uiSend = useRef({ onSend, queue: false })
@@ -571,18 +573,6 @@ function ChatColumn({
   const refusedAnswers = useMemo(() => sendError?.refused.map((entry) => entry.requestId), [sendError])
   const queuedTexts = chat.session.queue
   const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
-  // An answer goes to the main agent, never to a subagent picked for a relay.
-  // Answers already picked in the tray come along, above the line being written.
-  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
-    setRelay(undefined)
-    const text = [...picked.map(({ ask: other, answer }) => askAnswerText(other, answer)), askAnswerText(ask, current ? `${current} ` : '')].join('\n')
-    // A block's pick comes along as its whole line (`Approved: Q` has no `Re: Q →` to match); the ask replied to is never a block.
-    const answersAsk = [
-      ...picked.map(({ ask: other, answer }) => ({ key: other.key, prefix: other.block ? askAnswerText(other, answer) : askAnswerText(other, '').trim() })),
-      { key: ask.key, prefix: askAnswerText(ask, '').trim() },
-    ]
-    setComposerInsert((previous) => ({ id: (previous?.id ?? 0) + 1, text, answersAsk }))
-  }
   const jumpToAsk = (ask: SessionAsk) => {
     const itemId = anchors.get(ask.key)
     if (!itemId) return
@@ -741,7 +731,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
+      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} {...(uploadAskImage ? { uploadImage: uploadAskImage } : {})} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}
@@ -771,7 +761,6 @@ function ChatColumn({
         {...(flow?.takeCarried ? { onCarriedTaken: flow.takeCarried } : {})}
         {...(flow?.registerDraft ? { registerDraft: flow.registerDraft } : {})}
         {...(flow?.setUploading ? { onUploadingChange: flow.setUploading } : {})}
-        {...(composerInsert ? { insert: composerInsert } : {})}
       />
       </RichLinksContext>
     </section>

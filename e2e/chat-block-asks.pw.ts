@@ -122,7 +122,7 @@ test('lists a reply\'s choice blocks with the agent\'s asks, answers them all in
   await expect(tray.getByRole('button', { name: 'JSONL per session' })).toHaveAttribute('aria-pressed', 'false')
   await expect(tray.getByRole('button', { name: 'Main chats' })).toHaveAttribute('aria-pressed', 'true')
   await expect(tray.getByRole('button', { name: 'Subagent transcripts' })).toHaveAttribute('aria-pressed', 'true')
-  await expect(tray.getByText('3 of 3 picked')).toBeVisible()
+  await expect(tray.getByText('3 of 3 answered')).toBeVisible()
   expect(sent).toHaveLength(0)
   await page.mouse.move(0, 0)
   await page.waitForTimeout(300)
