@@ -834,6 +834,16 @@ describe('AgentResumeService', () => {
       await resume.flush()
     }
 
+    it('resumes it from its folder after the shell moved elsewhere', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      const command = resume.get(TARGET)!.command
+      await exitOn(resume)
+      panes.set(TARGET, pane({ command: 'zsh', path: '/tmp' }))
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
+      await advance(3_000)
+      expect(sent).toEqual([{ paneId: '%1', command: `cd /repo && ${command}`, clearLine: true }])
+    })
+
     it('offers Resume instead of forgetting it, and types it only when asked', async () => {
       const resume = await recordOn(OLD_SERVER)
       const command = resume.get(TARGET)!.command
@@ -989,7 +999,23 @@ describe('AgentResumeService', () => {
   })
 
   describe('resuming a conversation in a pane at its shell', () => {
-    const conversation = { provider: 'claude' as const, sessionId: SESSION, path: '/repo', command: `cd /repo && claude --resume ${SESSION}` }
+    const conversation = { provider: 'claude' as const, sessionId: SESSION, path: '/repo', command: `claude --resume ${SESSION}` }
+
+    it('types it from the conversation folder when the shell has moved', async () => {
+      const resume = service()
+      panes.set(TARGET, pane({ command: 'zsh', path: '/somewhere else' }))
+      resume.resumeInPane(TARGET, conversation, OLD_SERVER)
+      await advance(3_000)
+      expect(sent).toEqual([{ paneId: '%1', command: `cd /repo && claude --resume ${SESSION}`, clearLine: true }])
+    })
+
+    it('refuses a conversation already queued in another pane', () => {
+      const resume = service()
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+      resume.resumeInPane(OTHER_TARGET, conversation, OLD_SERVER)
+      expect(() => resume.resumeInPane(TARGET, conversation, OLD_SERVER)).toThrow('already open or being resumed in another pane')
+    })
 
     it('types it like a restored pane and keeps the pane', async () => {
       const resume = service()
