@@ -291,10 +291,15 @@ export class ChatConversationsApi {
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
       // A terminal pane back at its shell takes the conversation in place, typed like a restored
       // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.
+      // A TUI launched from its arguments (Cursor, OpenCode without a record) is typed the same way.
+      // A chat conversation still opens beside the pane: taking it over would end the shell.
       const serverId = this.dependencies.serverId?.()
-      if (placement === 'replace' && pane && !chat && !pane.empty && isShellCommand(pane.command) && command && serverId) {
+      // `env` runs the binary itself, so a shell alias or function named like it cannot take over.
+      const typed = command ?? (isTui && (provider === 'cursor' || provider === 'opencode')
+        ? buildResumeCommand(provider, sessionId, { args: [provider === 'cursor' ? 'agent' : 'opencode'], env: {} }) ?? undefined : undefined)
+      if (placement === 'replace' && pane && !chat && !pane.empty && isShellCommand(pane.command) && typed && serverId) {
         try {
-          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command }, serverId)
+          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command: typed }, serverId)
         } catch (error) {
           throw new HttpError(409, error instanceof Error ? error.message : String(error))
         }
