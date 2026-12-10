@@ -861,7 +861,9 @@ async function main(): Promise<void> {
     },
     chatEnv,
     currentPane: (targetId) => snapshot.panes.find((pane) => pane.targetId === targetId),
-    sendCommand: async (pane, command) => {
+    sendCommand: async (pane, command, options) => {
+      // Ctrl-U: zsh and bash keep the cleared text in their kill ring, so Ctrl-Y brings it back.
+      if (options?.clearLine) await tmux.sendBytes(pane.sessionId, pane.id, new Uint8Array([0x15]))
       await tmux.sendText(pane.sessionId, pane.id, command)
       await tmux.sendKey(pane.sessionId, pane.id, 'Enter')
     },
