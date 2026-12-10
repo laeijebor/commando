@@ -917,6 +917,30 @@ describe('AgentResumeService', () => {
       expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION })
     })
 
+    it('never retries a failed resume whose conversation now runs in another pane', async () => {
+      const resume = await recordOn(OLD_SERVER, service({ pathExists: async () => false }))
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      resume.reconcile([panes.get(TARGET)!], NEW_SERVER)
+      await advance(5_000)
+      expect(resumes.get(TARGET)?.state).toBe('failed')
+      await recordOn(NEW_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+      expect(resumes.has(TARGET)).toBe(false)
+      expect(resume.retry(undefined, NEW_SERVER)).toBe(0)
+    })
+
+    it('resumes it when the other pane that ran the conversation is gone', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      const other = pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 })
+      await recordOn(OLD_SERVER, resume, other)
+      // Ended in this pane again later, while the other pane was killed without an archive.
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus(), panes.get(TARGET), OLD_SERVER)
+      panes.delete(OTHER_TARGET)
+      await exitOn(resume)
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
+    })
+
     it('never resumes it while the conversation runs in another pane', async () => {
       const resume = await recordOn(OLD_SERVER)
       await exitOn(resume)
@@ -1011,10 +1035,9 @@ describe('agentExitOutput', () => {
     expect(agentExitOutput(`secret scrollback\n$ ${command}\nError: one\nError: two\n$ `, command)).toBe('Error: one Error: two')
   })
 
-  it('drops the first line of a two-line prompt (starship, powerlevel10k)', () => {
-    const prompt = '~/repo on main [?]'
-    expect(agentExitOutput(`${prompt}\n❯ ${command}\nNo conversation found\n\n${prompt}\n❯ `, command)).toBe('No conversation found')
-    expect(agentExitOutput(`${prompt}\n❯ ${command}\n\n${prompt}\n❯ `, command)).toBeUndefined()
+  it('keeps a Retry\'s error that repeats the one above the typed command', () => {
+    const error = `No conversation found with session ID: ${SESSION}`
+    expect(agentExitOutput(`$ ${command}\n${error}\n$ ${command}\n${error}\n$ `, command)).toBe(error)
   })
 
   it('reads nothing when the command is not in view', () => {

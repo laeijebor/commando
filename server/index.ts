@@ -862,8 +862,13 @@ async function main(): Promise<void> {
     chatEnv,
     currentPane: (targetId) => snapshot.panes.find((pane) => pane.targetId === targetId),
     sendCommand: async (pane, command, options) => {
-      // Ctrl-U: zsh and bash keep the cleared text in their kill ring, so Ctrl-Y brings it back.
-      if (options?.clearLine) await tmux.sendBytes(pane.sessionId, pane.id, new Uint8Array([0x15]))
+      if (options?.clearLine) {
+        // Ctrl-C discards the line at any bash, zsh (emacs or vi keymap) or fish prompt, where
+        // Ctrl-U can leave text after the cursor or vi mode can splice the command into it. It
+        // would interrupt a program, so the pane is read fresh, not from the last snapshot.
+        if (!isShellCommand(await tmux.paneCurrentCommand(pane.id))) throw new Error('the pane is running something now')
+        await tmux.sendBytes(pane.sessionId, pane.id, new Uint8Array([0x03]))
+      }
       await tmux.sendText(pane.sessionId, pane.id, command)
       await tmux.sendKey(pane.sessionId, pane.id, 'Enter')
     },
