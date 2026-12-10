@@ -107,11 +107,9 @@ export function agentExitOutput(tail: string, command: string): string | undefin
   }
   if (typed < 0) return undefined
   const output = lines.slice(typed + 1).filter((line) => line.trim())
-  // The prompt the shell drew after the exit: its last line, and the line above when the prompt
-  // takes two (starship, powerlevel10k), which then matches the line above the typed command.
+  // The prompt the shell drew after the exit. A two-line prompt's first line stays: text alone
+  // cannot tell it from a Retry's repeated error, and a little prompt beats a hidden error.
   output.pop()
-  const promptTop = lines[typed - 1]?.trim()
-  if (promptTop && output.at(-1)?.trim() === promptTop) output.pop()
   const text = output.join(' ').replace(/\s+/gu, ' ').trim()
   if (!text) return undefined
   return text.length > EXIT_OUTPUT_MAX_CHARS ? `…${text.slice(-EXIT_OUTPUT_MAX_CHARS)}` : text
@@ -206,8 +204,8 @@ export type AgentResumeDeps = {
   /** The pane with this target in the latest snapshot. */
   currentPane: (targetId: string) => ResumePane | undefined
   /**
-   * Types the command and presses Enter. `clearLine` first empties the prompt line (Ctrl-U; the
-   * shell keeps the text to yank back), for a shell the user was working in.
+   * Types the command and presses Enter. `clearLine` first discards whatever is on the prompt
+   * line, for a shell the user was working in; it must refuse a pane no longer at its shell.
    */
   sendCommand: (pane: ResumePane, command: string, options?: { clearLine?: boolean }) => Promise<void>
   /** The pane's cursor line up to the cursor, so typed input is not overwritten. */
@@ -237,7 +235,7 @@ type Job = {
   settled?: boolean
   /**
    * Asked for in a shell the user has been working in (Resume, or the picker), where text typed
-   * before the job was queued is in its baseline: the line is cleared before typing.
+   * before the job was queued is in its baseline: the line is discarded before typing.
    */
   liveShell?: boolean
 }
@@ -399,7 +397,7 @@ export class AgentResumeService {
       } : null
       if (!record || !validRecord(record)) return
       this.records.set(pane.targetId, record)
-      this.forgetEndedElsewhere(record)
+      this.forgetStaleElsewhere(record)
       if (chatKey) this.chatSettingsKeys.set(pane.targetId, chatKey)
       else this.chatSettingsKeys.delete(pane.targetId)
       // The agent is back in this pane, so an earlier failed or ended resume no longer applies.
@@ -588,6 +586,8 @@ export class AgentResumeService {
       // A pane running something again keeps its notice; its hook capture clears it if that is the agent.
       const pane = this.deps.currentPane(target)
       if (pane && !isShellCommand(pane.command)) return
+      // A conversation already running in another pane must not get a second process.
+      if (this.runsElsewhere(target, record)) return
       remove()
       this.records.set(target, record)
       jobs.push({ targetId: target, serverId: serverId ?? record.attemptedServerId ?? record.serverId, queuedAt: this.now(), notBefore: this.now(), active: true, liveShell: true })
@@ -597,10 +597,7 @@ export class AgentResumeService {
       take(failedTarget, record, () => this.failedRecords.delete(failedTarget))
     }
     const ended = targetId !== undefined && jobs.length === 0 ? this.endedRecords.get(targetId) : undefined
-    // A conversation already running in another pane must not get a second process.
-    const elsewhere = ended && [...this.records.values()].some((record) => record.targetId !== targetId
-      && record.provider === ended.provider && record.sessionId === ended.sessionId)
-    if (targetId !== undefined && ended && !elsewhere) take(targetId, ended, () => this.endedRecords.delete(targetId))
+    if (targetId !== undefined && ended) take(targetId, ended, () => this.endedRecords.delete(targetId))
     if (jobs.length > 0) this.persist()
     this.enqueue(jobs)
     return jobs.length
@@ -621,18 +618,29 @@ export class AgentResumeService {
     this.failedRecords.delete(targetId)
     this.endedRecords.delete(targetId)
     this.records.set(targetId, record)
-    this.forgetEndedElsewhere(record)
+    this.forgetStaleElsewhere(record)
     this.persist()
     this.enqueue([{ targetId, serverId, queuedAt: this.now(), notBefore: this.now(), active: true, liveShell: true }])
   }
 
-  /** A conversation running in one pane is no longer one to resume where it ended before. */
-  private forgetEndedElsewhere(record: AgentResumeRecord): void {
-    for (const [targetId, ended] of this.endedRecords) {
-      if (targetId === record.targetId || ended.provider !== record.provider || ended.sessionId !== record.sessionId) continue
-      this.endedRecords.delete(targetId)
-      if (this.resumes.get(targetId)?.state === 'ended') this.dropResume(targetId)
+  /** A conversation running in one pane is no longer one to resume where it ended or failed before. */
+  private forgetStaleElsewhere(record: AgentResumeRecord): void {
+    const stale = [
+      ...[...this.endedRecords].map(([targetId, ended]) => [targetId, ended] as const),
+      ...[...this.failedRecords].map(([targetId, failed]) => [targetId, failed.record] as const),
+    ]
+    for (const [targetId, other] of stale) {
+      if (targetId === record.targetId || other.provider !== record.provider || other.sessionId !== record.sessionId) continue
+      // Drops the notice too, and its saved ended or failed record.
+      this.dropResume(targetId)
     }
+  }
+
+  /** The conversation is recorded in another pane that still exists (a killed pane's record waits out its TTL). */
+  private runsElsewhere(targetId: string, record: AgentResumeRecord): boolean {
+    return [...this.records.values()].some((other) => other.targetId !== targetId
+      && other.provider === record.provider && other.sessionId === record.sessionId
+      && this.deps.currentPane(other.targetId) !== undefined)
   }
 
   private inFlight(targetId: string): boolean {
