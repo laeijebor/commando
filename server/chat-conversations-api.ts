@@ -17,7 +17,7 @@ import { repositoryContainers } from '../shared/session-repositories.js'
 import { chatLaunchProvider, chatPermissionModes, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
-import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand, shellQuote } from './agent-resume-command.js'
+import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand } from './agent-resume-command.js'
 import type { AgentResumeService } from './agent-resume.js'
 import { listClaudeProfiles, type TmuxCreator } from './tmux-create.js'
 import { claudeConfigDirOf, findClaudeConversationDir } from './agent-host/claude-profile-move.js'
@@ -290,12 +290,11 @@ export class ChatConversationsApi {
       const brief = this.dependencies.briefs.conversationRecords().find((entry) => entry.provider === provider && entry.id === sessionId)
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
       // A terminal pane back at its shell takes the conversation in place, typed like a restored
-      // pane's resume, so the pane keeps its worklog, board and pull requests.
+      // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.
       const serverId = this.dependencies.serverId?.()
       if (placement === 'replace' && pane && !chat && !pane.empty && isShellCommand(pane.command) && command && serverId) {
-        const typed = pane.path === conversation.cwd ? command : `cd ${shellQuote(conversation.cwd)} && ${command}`
         try {
-          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command: typed }, serverId)
+          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command }, serverId)
         } catch (error) {
           throw new HttpError(409, error instanceof Error ? error.message : String(error))
         }

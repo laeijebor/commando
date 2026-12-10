@@ -724,18 +724,12 @@ describe('resume placement and launch selection', () => {
     const shellPane = { id: '%1', targetId: 'target-1', command: 'zsh', path: '/elsewhere' }
     const command = `env CLAUDE_CONFIG_DIR=/Users/me/.claudew claude --resume ${ID}`
 
-    it('takes a TUI conversation in place, typed from its own folder, so the pane keeps its board', async () => {
+    it('takes a TUI conversation in place, in its own folder, so the pane keeps its board', async () => {
       const { resume, creator, resumeInPane } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
       expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200, body: { paneId: '%1' } })
-      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider: 'claude', sessionId: ID, path: folder, command: `cd ${folder} && ${command}` }, '1:2')
+      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider: 'claude', sessionId: ID, path: folder, command }, '1:2')
       expect(creator.respawnChatPane).not.toHaveBeenCalled()
       expect(creator.createPane).not.toHaveBeenCalled()
-    })
-
-    it('skips the cd when the shell is already in the conversation folder', async () => {
-      const { resume, resumeInPane } = setup({ chats: [], panes: [{ ...shellPane, path: folder }], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
-      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200 })
-      expect(resumeInPane.mock.calls[0]?.[1]).toMatchObject({ command })
     })
 
     it('reports why the pane cannot take it', async () => {

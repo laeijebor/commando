@@ -155,9 +155,18 @@ function validConversation(value: unknown): value is PreviousConversation {
   const record = value as PreviousConversation
   return typeof record.provider === 'string' && isResumableProvider(record.provider)
     && typeof record.sessionId === 'string' && isValidAgentSessionId(record.sessionId)
-    && typeof record.path === 'string' && record.path.startsWith('/') && !record.path.includes('\0')
+    // The folder is typed too (`cd <path> &&`), so it is held to the command's rules.
+    && typeof record.path === 'string' && record.path.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(record.path)
     && typeof record.command === 'string' && record.command.length > 0 && record.command.length <= 2_000
     && !/[\u0000-\u001f\u007f]/u.test(record.command)
+}
+
+/**
+ * The resume as typed into the pane: from the conversation's folder, where a shell the user has
+ * been working in may no longer be. A conversation's transcript is found from its folder.
+ */
+function typedCommand(record: PreviousConversation, pane: ResumePane): string {
+  return pane.path === record.path ? record.command : `cd ${shellQuote(record.path)} && ${record.command}`
 }
 
 function conversationOf(record: PreviousConversation): PreviousConversation {
@@ -615,6 +624,8 @@ export class AgentResumeService {
     if (this.inFlight(targetId)) throw new Error('This pane is already resuming a conversation')
     const record: AgentResumeRecord = { ...conversationOf(conversation), targetId, serverId, updatedAt: this.now() }
     if (!validRecord(record)) throw new Error('That conversation cannot be resumed here')
+    // Queued or running in another pane: a second process would write the same transcript.
+    if (this.runsElsewhere(targetId, record)) throw new Error('That conversation is already open or being resumed in another pane')
     this.failedRecords.delete(targetId)
     this.endedRecords.delete(targetId)
     this.records.set(targetId, record)
@@ -762,7 +773,7 @@ export class AgentResumeService {
     this.persist()
     this.lastSentAt = this.now()
     try {
-      await this.deps.sendCommand(pane, record.command, job.liveShell ? { clearLine: true } : undefined)
+      await this.deps.sendCommand(pane, typedCommand(record, pane), job.liveShell ? { clearLine: true } : undefined)
     } catch (error) {
       return this.fail(resume, `Could not type into the pane: ${error instanceof Error ? error.message : String(error)}`)
     }
