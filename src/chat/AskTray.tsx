@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronRight, ExternalLink, X } from 'lucide-react'
+import type { ChatImageRef } from '../../shared/agent-chat'
+import { fitAttachments } from '../../shared/chat-composer'
 import type { SessionAsk } from '../../shared/protocol'
 import { joinAskOptions } from '../../shared/session-asks'
 import { relativeTime } from '../relativeTime'
+import { prepareImage, type PreparedImage } from './attachImages'
+import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
 import { cn } from './cn'
 import { Button } from './ui/button'
 
@@ -10,6 +14,19 @@ const SENT_RETRY_MS = 15_000
 
 /** An option picked for an ask, waiting to be sent with the others. */
 export type AskAnswer = { ask: SessionAsk; answer: string }
+
+/** An image pasted into a reply: previewed at once, sendable once it has uploaded. */
+type ReplyImage = { key: string; name: string; previewUrl: string; ref?: ChatImageRef }
+/** A reply typed in the tray, under its ask's options. */
+type Reply = { text: string; images: readonly ReplyImage[]; error?: string }
+
+const EMPTY_REPLY: Reply = { text: '', images: [] }
+
+/** Names a reply's images by their place in the message, which carries every answer's images together. */
+function imageNote(first: number, count: number): string {
+  if (!count) return ''
+  return count === 1 ? `[image ${first}]` : `[images ${first}–${first + count - 1}]`
+}
 
 export type AskTrayProps = {
   asks: readonly SessionAsk[]
@@ -19,10 +36,10 @@ export type AskTrayProps = {
   anchored: ReadonlySet<string>
   /** Bumped to open the tray, e.g. from an inline marker. */
   openSignal?: number
-  /** Sends every picked answer as one message. */
-  onAnswer: (answers: readonly AskAnswer[]) => void
-  /** Starts a free-text answer to `ask` (after its own pick, if any) in the composer, below the other answers picked so far. */
-  onReply: (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => void
+  /** Sends every picked or typed answer as one message, with the images pasted into the replies. */
+  onAnswer: (answers: readonly AskAnswer[], images?: readonly ChatImageRef[]) => void
+  /** Uploads an image pasted into a reply; absent where the chat can't take images. */
+  uploadImage?: (image: PreparedImage) => Promise<ChatImageRef>
   onJump: (ask: SessionAsk) => void
   /** Closes `ask` without answering; nothing is sent to the agent now, it hears on its next turn. */
   onDismiss?: (ask: SessionAsk) => void
@@ -34,7 +51,7 @@ export type AskTrayProps = {
  * whenever a new question arrives; collapsed, it's one line with the count and the first
  * question. Options are picked per question (several for a `multiple` one) and sent together.
  */
-export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump, onDismiss }: AskTrayProps) {
+export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, uploadImage, onJump, onDismiss }: AskTrayProps) {
   const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
   // Picked options by ask key, until they are sent; one each unless the ask takes several.
@@ -42,6 +59,22 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
   // A refused send leaves the ask open, so its options come back after a while.
   const [sent, setSent] = useState<ReadonlyMap<string, string>>(new Map())
+  // Replies typed under an ask's options, by ask key; the box shows while the ask has one.
+  const [replies, setReplies] = useState<ReadonlyMap<string, Reply>>(new Map())
+  const [viewing, setViewing] = useState<ViewableImage | null>(null)
+  const closeViewer = useCallback(() => setViewing(null), [])
+  // Object URLs for previews, released as their images go or the tray unmounts.
+  const previews = useRef(new Set<string>())
+  useEffect(() => () => {
+    for (const url of previews.current) URL.revokeObjectURL(url)
+  }, [])
+  const release = (images: readonly ReplyImage[]) => {
+    for (const image of images) {
+      URL.revokeObjectURL(image.previewUrl)
+      previews.current.delete(image.previewUrl)
+    }
+  }
+  const focusReply = useRef<string | null>(null)
   const known = useRef<ReadonlySet<string>>(new Set(asks.map((ask) => ask.key)))
   useEffect(() => { if (openSignal) setOpen(true) }, [openSignal])
   useEffect(() => {
@@ -56,14 +89,31 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
       const kept = [...current].filter(([key]) => asks.some((ask) => ask.key === key))
       return kept.length === current.size ? current : new Map(kept)
     })
+    setReplies((current) => {
+      const kept = [...current].filter(([key]) => asks.some((ask) => ask.key === key))
+      return kept.length === current.size ? current : new Map(kept)
+    })
   }, [asks])
   if (!asks.length) return null
   const waiting = asks.filter((ask) => !sent.has(ask.key))
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
+  // Each answer is its picks and its typed reply; images are numbered across the whole message.
+  let imageCount = 0
+  const images: ChatImageRef[] = []
+  let uploading = false
   const choices: AskAnswer[] = waiting.flatMap((ask) => {
-    const options = picked.get(ask.key)
-    return options?.length ? [{ ask, answer: joinAskOptions(ask, options) }] : []
+    const options = picked.get(ask.key) ?? []
+    const reply = replies.get(ask.key)
+    const text = reply?.text.trim() ?? ''
+    const attached = reply?.images ?? []
+    if (!options.length && !text && !attached.length) return []
+    if (attached.some((image) => !image.ref)) uploading = true
+    const note = imageNote(imageCount + 1, attached.length)
+    imageCount += attached.length
+    images.push(...attached.flatMap((image) => image.ref ? [image.ref] : []))
+    const answer = [[options.length ? joinAskOptions(ask, options) : '', text].filter(Boolean).join(' — '), note].filter(Boolean).join(' ')
+    return [{ ask, answer }]
   })
   const pick = (ask: SessionAsk, option: string) => setPicked((current) => {
     const next = new Map(current)
@@ -78,31 +128,118 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
     for (const key of keys) next.delete(key)
     return next
   })
+  const updateReply = (key: string, change: (reply: Reply) => Reply | null) => setReplies((current) => {
+    const next = new Map(current)
+    const updated = change(current.get(key) ?? EMPTY_REPLY)
+    if (updated) next.set(key, updated)
+    else next.delete(key)
+    return next
+  })
+  const closeReply = (key: string) => {
+    release(replies.get(key)?.images ?? [])
+    updateReply(key, () => null)
+  }
+  const openReply = (ask: SessionAsk) => {
+    focusReply.current = ask.key
+    updateReply(ask.key, (reply) => reply)
+  }
+  const attach = (ask: SessionAsk, files: readonly File[]) => {
+    if (!uploadImage) {
+      updateReply(ask.key, (reply) => ({ ...reply, error: 'Restart this chat to attach images' }))
+      return
+    }
+    const attachedElsewhere = [...replies].reduce((total, [, reply]) => total + reply.images.length, 0)
+    const fit = fitAttachments(attachedElsewhere, files.length)
+    updateReply(ask.key, ({ error: _, ...reply }) => fit.error ? { ...reply, error: fit.error } : reply)
+    for (const file of files.slice(0, fit.accepted)) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+      const previewUrl = URL.createObjectURL(file)
+      previews.current.add(previewUrl)
+      const name = file.name || 'pasted image'
+      updateReply(ask.key, (reply) => ({ ...reply, images: [...reply.images, { key, name, previewUrl }] }))
+      const settle = (change: (image: ReplyImage) => ReplyImage | null, error?: string) => updateReply(ask.key, (reply) => ({
+        ...reply,
+        images: reply.images.flatMap((image) => {
+          if (image.key !== key) return [image]
+          const changed = change(image)
+          if (!changed) release([image])
+          return changed ? [changed] : []
+        }),
+        ...(error ? { error } : {}),
+      }))
+      void (async () => {
+        const prepared = await prepareImage(file)
+        if (!prepared.ok) return settle(() => null, prepared.error)
+        try {
+          const ref = await uploadImage(prepared.image)
+          settle((image) => ({ ...image, name: prepared.image.name, ref }))
+        } catch (error) {
+          settle(() => null, `${name} didn't upload: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      })()
+    }
+  }
+  const removeImage = (ask: SessionAsk, key: string) => updateReply(ask.key, ({ error: _, ...reply }) => {
+    release(reply.images.filter((image) => image.key === key))
+    return { ...reply, images: reply.images.filter((image) => image.key !== key) }
+  })
+  const canSend = !disabled && !uploading && choices.length > 0
   const send = () => {
-    if (!choices.length) return
-    onAnswer(choices)
-    unpick(choices.map(({ ask }) => ask.key))
+    if (!canSend) return
+    if (images.length) onAnswer(choices, images)
+    else onAnswer(choices)
+    const keys = choices.map(({ ask }) => ask.key)
+    unpick(keys)
+    // Kept, not released: a send that never closes its asks gives the replies back too.
+    const typed = new Map(keys.flatMap((key) => {
+      const reply = replies.get(key)
+      return reply ? [[key, reply] as const] : []
+    }))
+    setReplies((current) => new Map([...current].filter(([key]) => !keys.includes(key))))
     setSent((current) => {
       const next = new Map(current)
       for (const { ask, answer } of choices) next.set(ask.key, answer)
       return next
     })
-    // A send that never closed its asks gives the picks back, so one Send retries them all.
+    // A send that never closed its asks gives the picks and replies back, so one Send retries them all.
     window.setTimeout(() => setSent((current) => {
       const stale = choices.filter(({ ask, answer }) => current.get(ask.key) === answer)
       if (!stale.length) return current
-      setPicked((picks) => new Map([...picks, ...stale.map(({ ask }) => [ask.key, picked.get(ask.key) ?? []] as const)]))
+      const staleKeys = stale.map(({ ask }) => ask.key)
+      setPicked((picks) => new Map([...picks, ...staleKeys.flatMap((key) => picked.get(key)?.length ? [[key, picked.get(key)!] as const] : [])]))
+      setReplies((current) => new Map([...current, ...staleKeys.flatMap((key) => typed.has(key) ? [[key, typed.get(key)!] as const] : [])]))
       const next = new Map(current)
-      for (const { ask } of stale) next.delete(ask.key)
+      for (const key of staleKeys) next.delete(key)
       return next
     }), SENT_RETRY_MS)
   }
-  const reply = (ask: SessionAsk) => {
-    const others = choices.filter((choice) => choice.ask.key !== ask.key)
-    const own = picked.get(ask.key)
-    onReply(ask, others, own?.length ? joinAskOptions(ask, own) : undefined)
-    unpick([ask.key, ...others.map((choice) => choice.ask.key)])
+  const onReplyKeyDown = (ask: SessionAsk, event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter' && !event.shiftKey) {
+      // Enter sends every answer, as the Send button does; Shift+Enter starts a new line.
+      event.preventDefault()
+      send()
+    } else if (event.key === 'Escape') {
+      const reply = replies.get(ask.key)
+      if (reply && !reply.text && !reply.images.length) {
+        event.preventDefault()
+        closeReply(ask.key)
+      }
+    }
   }
+  const onReplyPaste = (ask: SessionAsk, event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'))
+    if (!files.length) return
+    event.preventDefault()
+    attach(ask, files)
+  }
+  const onReplyDrop = (ask: SessionAsk, event: DragEvent<HTMLTextAreaElement>) => {
+    const files = [...event.dataTransfer.files].filter((file) => file.type.startsWith('image/'))
+    if (!files.length) return
+    event.preventDefault()
+    attach(ask, files)
+  }
+  const ownPicks = waiting.length === 1 ? picked.get(waiting[0]!.key)?.length ?? 0 : 0
   const sendLabel = choices.length > 1 ? `Send ${choices.length} answers` : 'Send answer'
   return (
     <div className="chat-ask-tray" data-testid="ask-tray">
@@ -121,6 +258,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
               {asks.map((ask) => {
                 const answered = sent.get(ask.key)
                 const choice = picked.get(ask.key) ?? []
+                const reply = replies.get(ask.key)
                 const showWhy = whyOpen.has(ask.key)
                 return (
                   <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
@@ -129,7 +267,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                       {onDismiss && answered === undefined ? (
                         <Button size="xs" variant="ghost-muted" className="chat-ask-dismiss" aria-label={`Dismiss “${ask.question}”`}
                           title="Dismiss without answering; the agent is told on its next turn"
-                          onClick={() => { unpick([ask.key]); onDismiss(ask) }}>
+                          onClick={() => { unpick([ask.key]); closeReply(ask.key); onDismiss(ask) }}>
                           <X className="size-3" aria-hidden="true" /> Dismiss
                         </Button>
                       ) : null}
@@ -155,9 +293,54 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                           )
                         })}
                         {/* A block takes only its own options, as it does in the reply. */}
-                        {ask.block ? null : <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>}
+                        {ask.block || reply ? null : <Button size="xs" variant="ghost-muted" onClick={() => openReply(ask)}>Reply…</Button>}
                       </div>
                     )}
+                    {reply && answered === undefined ? (
+                      <div className="chat-ask-reply">
+                        {reply.images.length ? (
+                          <div className="chat-ask-reply-images" aria-label="Attached images">
+                            {reply.images.map((image) => (
+                              <Thumbnail key={image.key} size="sm" src={image.previewUrl} name={image.name} busy={!image.ref}
+                                onOpen={() => setViewing({ src: image.previewUrl, name: image.name })}
+                                onRemove={() => removeImage(ask, image.key)} />
+                            ))}
+                          </div>
+                        ) : null}
+                        <div className="chat-ask-reply-row">
+                          <textarea
+                            ref={(node) => {
+                              if (node && focusReply.current === ask.key) {
+                                focusReply.current = null
+                                node.focus()
+                                // Near the list's bottom edge, the new box would sit half out of view.
+                                node.scrollIntoView?.({ block: 'nearest' })
+                              }
+                            }}
+                            rows={1}
+                            value={reply.text}
+                            aria-label={`Reply to “${ask.question}”`}
+                            placeholder={choice.length ? 'Add to your pick…' : uploadImage ? 'Type a reply, or paste an image…' : 'Type a reply…'}
+                            onChange={(event) => { const text = event.target.value; updateReply(ask.key, (current) => ({ ...current, text })) }}
+                            onKeyDown={(event) => onReplyKeyDown(ask, event)}
+                            onPaste={(event) => onReplyPaste(ask, event)}
+                            onDrop={(event) => onReplyDrop(ask, event)}
+                          />
+                          <Button size="xs" variant="ghost-muted" className="chat-ask-reply-close" aria-label={`Discard reply to “${ask.question}”`} title="Discard reply"
+                            onClick={() => closeReply(ask.key)}>
+                            <X className="size-3" aria-hidden="true" />
+                          </Button>
+                        </div>
+                        {reply.error ? (
+                          <p className="chat-ask-reply-error text-destructive" role="alert">
+                            <span className="min-w-0 flex-1">{reply.error}</span>
+                            <button type="button" aria-label="Dismiss" onClick={() => updateReply(ask.key, ({ error: _, ...rest }) => rest)}>
+                              <X className="size-3" aria-hidden="true" />
+                            </button>
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {ask.why || anchored.has(ask.key) || ask.link ? (
                       <div className="chat-ask-links">
                         {ask.why ? (
@@ -179,15 +362,17 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
               <div className="chat-ask-actions">
                 <span className="text-muted-foreground">
                   {/* Several questions count answered questions; one counts its picked options. */}
-                  {waiting.length > 1 ? `${choices.length} of ${waiting.length} picked` : choices.length ? `${picked.get(waiting[0]!.key)?.length ?? 1} picked` : 'Pick an answer'}
+                  {waiting.length > 1 ? `${choices.length} of ${waiting.length} answered` : ownPicks ? `${ownPicks} picked` : choices.length ? 'Ready to send' : 'Pick or type an answer'}
                   {choices.length && choices.length < waiting.length ? ' · the rest stay open' : ''}
+                  {uploading ? ' · uploading images…' : ''}
                 </span>
-                <Button size="xs" disabled={disabled || !choices.length} onClick={send}>{sendLabel}</Button>
+                <Button size="xs" disabled={!canSend} onClick={send}>{sendLabel}</Button>
               </div>
             ) : null}
           </>
         ) : null}
       </div>
+      <ImageViewer image={viewing} onClose={closeViewer} />
     </div>
   )
 }
