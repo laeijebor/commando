@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronRight, ExternalLink, X } from 'lucide-react'
-import type { ChatImageRef } from '../../shared/agent-chat'
+import { chatImageUrl, type ChatImageRef } from '../../shared/agent-chat'
 import { fitAttachments } from '../../shared/chat-composer'
 import type { SessionAsk } from '../../shared/protocol'
 import { joinAskOptions } from '../../shared/session-asks'
@@ -22,6 +22,16 @@ type Reply = { text: string; images: readonly ReplyImage[]; error?: string }
 
 const EMPTY_REPLY: Reply = { text: '', images: [] }
 
+/** Unsent picks and replies by conversation, so leaving for an aside and back keeps them. */
+type TrayDraft = { picked: ReadonlyMap<string, readonly string[]>; replies: ReadonlyMap<string, Reply> }
+const trayDrafts = new Map<string, TrayDraft>()
+
+/** A reply as it can outlive the tray: uploaded images previewed from the daemon, as a saved composer draft's are. */
+function keepable(reply: Reply): Reply {
+  const images = reply.images.flatMap((image) => image.ref ? [{ ...image, previewUrl: chatImageUrl(image.ref.id) }] : [])
+  return { text: reply.text, images }
+}
+
 /** Names a reply's images by their place in the message, which carries every answer's images together. */
 function imageNote(first: number, count: number): string {
   if (!count) return ''
@@ -34,6 +44,8 @@ export type AskTrayProps = {
   disabled: boolean
   /** Keys of asks with a place in the conversation to jump back to. */
   anchored: ReadonlySet<string>
+  /** Names the conversation, so unsent picks and replies survive the tray unmounting (a switch to an aside and back). */
+  draftKey?: string
   /** Bumped to open the tray, e.g. from an inline marker. */
   openSignal?: number
   /** Sends every picked or typed answer as one message, with the images pasted into the replies. */
@@ -51,16 +63,30 @@ export type AskTrayProps = {
  * whenever a new question arrives; collapsed, it's one line with the count and the first
  * question. Options are picked per question (several for a `multiple` one) and sent together.
  */
-export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, uploadImage, onJump, onDismiss }: AskTrayProps) {
+export function AskTray({ asks, disabled, anchored, draftKey, openSignal, onAnswer, uploadImage, onJump, onDismiss }: AskTrayProps) {
   const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
   // Picked options by ask key, until they are sent; one each unless the ask takes several.
-  const [picked, setPicked] = useState<ReadonlyMap<string, readonly string[]>>(new Map())
+  const [saved] = useState(() => draftKey ? trayDrafts.get(draftKey) : undefined)
+  const [picked, setPicked] = useState<ReadonlyMap<string, readonly string[]>>(() => saved?.picked ?? new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
   // A refused send leaves the ask open, so its options come back after a while.
   const [sent, setSent] = useState<ReadonlyMap<string, string>>(new Map())
   // Replies typed under an ask's options, by ask key; the box shows while the ask has one.
-  const [replies, setReplies] = useState<ReadonlyMap<string, Reply>>(new Map())
+  const [replies, setReplies] = useState<ReadonlyMap<string, Reply>>(() => saved?.replies ?? new Map())
+  // Taken back while mounted, and put away as the tray goes, so another tray on the same chat
+  // (its pane and Commander's peek) never overwrites this one's mid-edit. An image still
+  // uploading when the tray goes is left behind.
+  const latest = useRef({ picked, replies })
+  latest.current = { picked, replies }
+  useEffect(() => {
+    if (!draftKey) return
+    trayDrafts.delete(draftKey)
+    return () => {
+      const { picked: picks, replies: typed } = latest.current
+      if (picks.size || typed.size) trayDrafts.set(draftKey, { picked: picks, replies: new Map([...typed].map(([key, reply]) => [key, keepable(reply)])) })
+    }
+  }, [draftKey])
   const [viewing, setViewing] = useState<ViewableImage | null>(null)
   const closeViewer = useCallback(() => setViewing(null), [])
   // Object URLs for previews, released as their images go or the tray unmounts.
