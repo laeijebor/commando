@@ -866,6 +866,7 @@ async function main(): Promise<void> {
       await tmux.sendKey(pane.sessionId, pane.id, 'Enter')
     },
     readPromptLine: (pane) => tmux.promptLine(pane.id),
+    readPaneTail: (pane) => tmux.paneTail(pane.id),
     lastInputAt: (paneId) => lastPaneInputAt.get(paneId),
     pathExists: (path) => stat(path).then((value) => value.isDirectory(), () => false),
     onChange: (change) => {

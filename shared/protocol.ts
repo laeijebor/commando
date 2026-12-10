@@ -131,14 +131,17 @@ export type AgentStatus = {
   details?: AgentDetails
 }
 
-export type AgentResumeState = 'queued' | 'resuming' | 'resumed' | 'failed'
+/** `ended`: the pane's agent exited while tmux kept running; its conversation waits for Resume. */
+export type AgentResumeState = 'queued' | 'resuming' | 'resumed' | 'failed' | 'ended'
 
-/** Commando bringing a pane's agent conversation back after tmux restored the pane. */
+/** Commando bringing a pane's agent conversation back: after tmux restored the pane, or on Resume. */
 export type AgentResume = {
   targetId: string
   paneId: string
   provider: Exclude<AgentProvider, 'unknown'>
   command: string
+  /** The conversation being resumed. */
+  sessionId?: string
   state: AgentResumeState
   error?: string
   updatedAt: number

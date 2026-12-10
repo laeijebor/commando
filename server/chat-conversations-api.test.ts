@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatSessionInfo, ChatState } from '../shared/agent-chat.js'
 import type { ChatConversation } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
-import type { AgentResumeRecord } from './agent-resume.js'
+import type { AgentResumeRecord, AgentResumeService } from './agent-resume.js'
 import { buildChatResumeCommand, buildChatReturnCommand } from './agent-resume-command.js'
 import type { ConversationBriefRecord } from './session-briefs.js'
 import { AgentStatusRegistry } from './agent-status-registry.js'
@@ -51,7 +51,8 @@ function openAgentSessions(registry: AgentStatusRegistry, panes: Pick<TmuxPane, 
   }).provider) ?? [])
 }
 
-function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; chatStates?: Pick<ChatState, 'paneId' | 'session' | 'asides'>[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>; claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined> } = {}) {
+function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command' | 'targetId' | 'path'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; chatStates?: Pick<ChatState, 'paneId' | 'session' | 'asides'>[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>; claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined>; resumeInPane?: AgentResumeService['resumeInPane'] } = {}) {
+  const resumeInPane = vi.fn(options.resumeInPane ?? (() => {}))
   const conversation: ChatConversation = { provider: 'codex', sessionId: ID, cwd: folder, title: 'Old', updatedAt: 1, ...options.conversation }
   const chats = options.chats ?? options.chatStates?.map((state) => state.session) ?? [chat()]
   const creator = {
@@ -63,7 +64,7 @@ function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: 
   const persistedAsides = new PersistedAsideSessions()
   const api = new ChatConversationsApi({
     index: { list: vi.fn(async () => [conversation, ...(options.listed ?? []).map((entry, index) => ({ ...conversation, sessionId: `listed-${index}`, ...entry }))]), find: vi.fn(async (provider, sessionId) => provider === conversation.provider && sessionId === conversation.sessionId ? conversation : undefined) },
-    resumes: { findConversation: (provider, sessionId) => options.resumeRecord ? { targetId: 'target', provider, sessionId, path: folder, command: 'env codex resume ' + ID, serverId: 'test', updatedAt: 1, ...options.resumeRecord } : undefined },
+    resumes: { findConversation: (provider, sessionId) => options.resumeRecord ? { targetId: 'target', provider, sessionId, path: folder, command: 'env codex resume ' + ID, serverId: 'test', updatedAt: 1, ...options.resumeRecord } : undefined, resumeInPane },
     briefs: { conversationRecords: () => options.records ?? [] },
     sessionPreferences: options.sessionPreferences ?? { loadReadOnly: async () => ({ version: 1, groups: options.groups ?? [], ungroupedSessionIds: [], groupingMode: options.groupingMode }) },
     serverId: () => options.serverId ?? null,
@@ -88,7 +89,7 @@ function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: 
     await api.handle(request('GET', '/api/chat-conversations'), fake, new URL('http://x/api/chat-conversations'))
     return result
   }
-  return { api, creator, resume, conversation, list }
+  return { api, creator, resume, conversation, list, resumeInPane }
 }
 
 describe('ChatConversationsApi', () => {
@@ -717,6 +718,38 @@ describe('resume placement and launch selection', () => {
     const { resume, creator } = setup({ conversation: { provider: 'muse' }, chats: [], empty: true })
     expect(await resume({ provider: 'muse' })).toMatchObject({ status: 200 })
     expect(creator.respawnChatPane).toHaveBeenCalledWith('%1', folder, undefined, `env muse resume ${ID}`)
+  })
+
+  describe('a terminal pane back at its shell', () => {
+    const shellPane = { id: '%1', targetId: 'target-1', command: 'zsh', path: '/elsewhere' }
+    const command = `env CLAUDE_CONFIG_DIR=/Users/me/.claudew claude --resume ${ID}`
+
+    it('takes a TUI conversation in place, typed from its own folder, so the pane keeps its board', async () => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200, body: { paneId: '%1' } })
+      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider: 'claude', sessionId: ID, path: folder, command: `cd ${folder} && ${command}` }, '1:2')
+      expect(creator.respawnChatPane).not.toHaveBeenCalled()
+      expect(creator.createPane).not.toHaveBeenCalled()
+    })
+
+    it('skips the cd when the shell is already in the conversation folder', async () => {
+      const { resume, resumeInPane } = setup({ chats: [], panes: [{ ...shellPane, path: folder }], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200 })
+      expect(resumeInPane.mock.calls[0]?.[1]).toMatchObject({ command })
+    })
+
+    it('reports why the pane cannot take it', async () => {
+      const { resume } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command },
+        resumeInPane: () => { throw new Error('This pane is already resuming a conversation') } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 409, body: { error: 'This pane is already resuming a conversation' } })
+    })
+
+    it('still opens beside a pane that runs something', async () => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [{ ...shellPane, command: 'vim' }], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200 })
+      expect(resumeInPane).not.toHaveBeenCalled()
+      expect(creator.createPane).toHaveBeenCalled()
+    })
   })
 
   it('resumes a saved chat from outside a chat with default permissions', async () => {
