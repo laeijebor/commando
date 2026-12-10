@@ -214,6 +214,31 @@ describe('AskTray', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Restart this chat to attach images')
   })
 
+  it("doesn't bring back a reply discarded while its image uploaded", async () => {
+    let finish: (ref: { id: string; name: string }) => void = () => {}
+    const uploadImage = vi.fn(() => new Promise<{ id: string; name: string }>((resolve) => { finish = resolve }))
+    renderTray({ asks: [decline], uploadImage })
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    pasteImages(screen.getByRole('textbox'), 'one.png')
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: `Discard reply to “${decline.question}”` }))
+    // Focus goes back to the Reply… button the box replaced.
+    expect(screen.getByRole('button', { name: 'Reply…' })).toHaveFocus()
+    await act(async () => { finish({ id: 'img', name: 'one.png' }) })
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeDisabled()
+  })
+
+  it('keeps Escape in a reply from reaching the pane', () => {
+    const onPaneKey = vi.fn((event: { defaultPrevented: boolean }) => event.defaultPrevented)
+    render(<div onKeyDown={(event) => onPaneKey(event)}><AskTray asks={[decline]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} /></div>)
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half a thought' } })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+    expect(onPaneKey).toHaveReturnedWith(true)
+    expect(screen.getByRole('textbox')).toHaveValue('half a thought')
+  })
+
   it('gives a typed reply back when its send never closed the ask', () => {
     vi.useFakeTimers()
     const { onAnswer } = renderTray({ asks: [decline] })

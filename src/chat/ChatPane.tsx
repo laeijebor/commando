@@ -562,6 +562,8 @@ function ChatColumn({
   const answerAsks = (answers: readonly AskAnswer[], images?: readonly ChatImageRef[]) => {
     const keys = answers.map(({ ask }) => ask.key)
     onSend(askAnswersText(answers), images ? [...images] : undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
+    // The reply box or Send button just went; the caret goes back to the composer.
+    requestAnimationFrame(focusComposer)
   }
   // Images pasted into a tray reply upload as the composer's do, where the chat takes them.
   const uploadAskImage = services && hostTakesInput(chat.session) ? services.uploadImage : undefined
