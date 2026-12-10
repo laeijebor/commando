@@ -239,6 +239,33 @@ describe('AskTray', () => {
     expect(screen.getByRole('textbox')).toHaveValue('half a thought')
   })
 
+  it('keeps unsent picks and replies, with uploaded images, when the tray unmounts and comes back', async () => {
+    const uploadImage = vi.fn(async () => ({ id: `${'b'.repeat(64)}.png`, name: 'shot.png' }))
+    const tray = (draftKey: string) => <AskTray asks={[push, decline]} disabled={false} anchored={new Set()} draftKey={draftKey} onAnswer={vi.fn()} onJump={vi.fn()} uploadImage={uploadImage} />
+    const { unmount } = render(tray('local:s1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'not this week' } })
+    pasteImages(screen.getByRole('textbox'), 'shot.png')
+    await act(async () => {})
+    // Off to an aside and back.
+    unmount()
+    const onAnswer = vi.fn()
+    render(<AskTray asks={[push, decline]} disabled={false} anchored={new Set()} draftKey="local:s1" onAnswer={onAnswer} onJump={vi.fn()} uploadImage={uploadImage} />)
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('textbox')).toHaveValue('not this week')
+    expect(screen.getByRole('button', { name: 'Open shot.png' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send 2 answers' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: push, answer: 'Leave them' }, { ask: decline, answer: 'not this week [image 1]' }], [{ id: `${'b'.repeat(64)}.png`, name: 'shot.png' }])
+    cleanup()
+    // Another conversation has its own, and a sent tray leaves nothing behind.
+    render(tray('local:s2'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    cleanup()
+    render(tray('local:s1'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
   it('gives a typed reply back when its send never closed the ask', () => {
     vi.useFakeTimers()
     const { onAnswer } = renderTray({ asks: [decline] })

@@ -43,6 +43,7 @@ import type { TurnRecord } from '../../shared/turn-recap'
 import { conversationRecords } from './turnCards'
 import { RichLinksContext } from './RichLinks'
 import { useRichLinkServices } from './useRichLinkServices'
+import { useHost } from '../HostContext'
 import { AskTray, type AskAnswer } from './AskTray'
 import { askAnchors, askMarkerCounts, chatTakesAskAnswers } from './sessionAsks'
 import { askAnswersText, blockAskId } from '../../shared/session-asks'
@@ -567,6 +568,8 @@ function ChatColumn({
   }
   // Images pasted into a tray reply upload as the composer's do, where the chat takes them.
   const uploadAskImage = services && hostTakesInput(chat.session) ? services.uploadImage : undefined
+  const { activeHost } = useHost()
+  const askDraftKey = `${activeHost}:${chat.session.sessionId ?? chat.paneId}`
   // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
   // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
   const uiSend = useRef({ onSend, queue: false })
@@ -733,7 +736,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} {...(uploadAskImage ? { uploadImage: uploadAskImage } : {})} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
+      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} draftKey={askDraftKey} openSignal={askTraySignal} onAnswer={answerAsks} {...(uploadAskImage ? { uploadImage: uploadAskImage } : {})} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}
