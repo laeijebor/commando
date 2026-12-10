@@ -732,6 +732,16 @@ describe('resume placement and launch selection', () => {
       expect(creator.createPane).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['cursor', `env agent --resume=${ID}`],
+      ['opencode', `env opencode -s ${ID}`],
+    ] as const)('takes a %s conversation without a saved command in place too', async (provider, typed) => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider } })
+      expect(await resume({ provider })).toMatchObject({ status: 200, body: { paneId: '%1' } })
+      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider, sessionId: ID, path: folder, command: typed }, '1:2')
+      expect(creator.createPane).not.toHaveBeenCalled()
+    })
+
     it('reports why the pane cannot take it', async () => {
       const { resume } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command },
         resumeInPane: () => { throw new Error('This pane is already resuming a conversation') } })
