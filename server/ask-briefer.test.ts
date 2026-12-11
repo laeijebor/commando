@@ -132,6 +132,12 @@ it('anchors transcripts, keeps newest first and bounds text', () => {
   const items = [item('u', 'a', 1, 'user_message', 'First'), item('a', 'a', 2, 'assistant_message', 'Answer'), item('u2', 'b', 200, 'user_message', 'Future')]
   expect(askTranscript(items, ask())).toBe('turn 1 Assistant: Answer\n\nturn 1 User: First')
   expect(askTranscript([item('a', 'a', 1, 'assistant_message', 'x'.repeat(70_000))], ask()).length).toBe(60_000)
+  // Raised mid-turn, before that turn's reply: the current request still counts.
+  const midTurn = [item('u', 'a', 1, 'user_message', 'First'), item('a', 'a', 2, 'assistant_message', 'Answer'), item('u2', 'b', 50, 'user_message', 'Current request'), item('u3', 'c', 200, 'user_message', 'Later')]
+  expect(askTranscript(midTurn, ask())).toBe('turn 2 User: Current request\n\nturn 1 Assistant: Answer\n\nturn 1 User: First')
+  // The turn's reply, published after the ask, is still included.
+  const replied = [...midTurn.slice(0, 3), item('a2', 'b', 150, 'assistant_message', 'Reply'), midTurn[3]!]
+  expect(askTranscript(replied, ask())).toBe('turn 2 Assistant: Reply\n\nturn 2 User: Current request\n\nturn 1 Assistant: Answer\n\nturn 1 User: First')
 })
 
 
