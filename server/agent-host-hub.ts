@@ -211,6 +211,7 @@ type PendingHostRequest<T> = {
 
 export class AgentHostHub {
   private readonly chats = new Map<string, ChatEntry>()
+  private readonly snapshotWaiters = new Set<() => void>()
   private readonly fileSearches = new Map<string, PendingHostRequest<ChatFileSearchResult>>()
   private readonly transcripts = new Map<string, PendingHostRequest<ChatSubagentTranscript>>()
   private readonly asideRequests = new Map<string, PendingHostRequest<ChatAsideResult>>()
@@ -222,6 +223,26 @@ export class AgentHostHub {
   private handoffSequence = 0
 
   constructor(private readonly dependencies: HubDependencies) {}
+
+  /** True only after verification, reply restoration and pane discovery completed. */
+  snapshotReady(paneId: string): boolean {
+    const entry = this.chats.get(paneId)
+    return Boolean(entry?.visible && entry.socket && entry.state.hostConnected)
+  }
+
+  /** Existing hosts reconnect themselves after the HTTP listener opens. Returns any still missing at the deadline. */
+  waitForSnapshots(paneIds: readonly string[], timeoutMs = 30_000): Promise<string[]> {
+    return new Promise((resolve) => {
+      const missing = () => paneIds.filter((paneId) => this.dependencies.paneExists(paneId) && !this.snapshotReady(paneId))
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (pending: string[]) => { clearTimeout(timer); this.snapshotWaiters.delete(check); resolve(pending) }
+      const check = () => { if (!missing().length) finish([]) }
+      if (!missing().length) { resolve([]); return }
+      this.snapshotWaiters.add(check)
+      timer = setTimeout(() => finish(missing()), timeoutMs)
+      timer.unref?.()
+    })
+  }
 
   connect(socket: WebSocket): void {
     // Messages are applied in order, even while a snapshot waits on verification.
@@ -458,6 +479,7 @@ export class AgentHostHub {
           this.syncInteractions(paneId, entry, state.items, true)
           this.refreshBlockAsks(paneId, entry)
         }
+        for (const check of this.snapshotWaiters) check()
         return
       }
       case 'session_update': {
@@ -995,6 +1017,7 @@ export class AgentHostHub {
       entry.state = { ...entry.state, ...(targetId ? { targetId } : {}) }
       this.dependencies.broadcast({ type: 'chat_state', chat: entry.state })
     }
+    for (const check of this.snapshotWaiters) check()
   }
 
   private async updateAvailable(hostBuild: string | undefined): Promise<boolean> {

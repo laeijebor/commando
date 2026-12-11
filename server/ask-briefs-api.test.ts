@@ -18,9 +18,9 @@ const content = { lede: '<img src=x onerror=bad()>', why: '<unsafe>', options: [
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ask-brief-api-'))
   briefer = new AskBriefer({ path: join(dir, 'settings.json'), storePath: join(dir, 'store.json'), getBrief: (id) => id === '%1' ? stored : undefined, items: () => [], cwd: () => dir, run: vi.fn(async () => JSON.stringify(content)) })
-  await briefer.update({ mode: 'off' })
+  await briefer.update({ mode: 'off' }); await briefer.start()
 })
-afterEach(async () => { await briefer.idle(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { await briefer.stop(); await briefer.idle(); await rm(dir, { recursive: true, force: true }) })
 
 /** In-memory routing harness: no listener, cookies or bearer token. */
 async function request(target: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}, ownerAuthorized = true): Promise<Response> {

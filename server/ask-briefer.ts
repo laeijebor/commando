@@ -23,7 +23,7 @@ const defaultCommand: BriefCommandRunner = (args, cwd) => new Promise((resolve, 
 })
 type Entry = { hash: string; targetId?: string; requested: boolean; pageId: string; createdAt: number; touchedAt: number; attempted: boolean; value?: AskBriefState }
 type Runtime = { day: string; briefsToday: number; lastBriefAt?: number; failures: number; status: AskBriefResponse['status'] }
-type Job = { paneId: string; ask: SessionAsk; entry: Entry; explicit: boolean; before?: AskBriefState }
+type Job = { paneId: string; ask: SessionAsk; entry: Entry; explicit: boolean; before?: AskBriefState; contextRetries: number; retryAt?: number }
 type Running = { controller: AbortController; task: Promise<void> }
 type Dependencies = {
   path?: string; storePath?: string; now?: () => number; run?: NameRunner; command?: BriefCommandRunner
@@ -31,6 +31,7 @@ type Dependencies = {
   briefs?: () => readonly SessionBrief[]
   items: (paneId: string) => readonly ChatItem[]
   cwd: (paneId: string) => string | undefined
+  contextReady?: (paneId: string) => boolean
   githubDisabledReason?: () => string | undefined
   changed?: (paneId: string) => void
   log?: (message: string) => void
@@ -117,6 +118,9 @@ export class AskBriefer {
   private mutations = Promise.resolve()
   private queued = new Map<string, Job>()
   private running = new Map<string, Running>()
+  private started = false
+  private stopped = false
+  private retryTimer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly deps: Dependencies) {
     this.now = deps.now ?? Date.now; this.run = deps.run ?? defaultNameRunner(); this.command = deps.command ?? defaultCommand
@@ -130,6 +134,21 @@ export class AskBriefer {
   }
   private async mutate<T>(action: () => T | Promise<T>): Promise<T> { await this.load(); return this.exclusive(action) }
   load(): Promise<void> { return this.loading ??= this.exclusive(() => this.read()) }
+  /** Enable model work only after pane discovery and existing host snapshots are ready. */
+  start(): Promise<void> {
+    return this.mutate(async () => {
+      this.started = true; this.stopped = false
+      await this.refreshSettings(); this.eligible(); this.pump(); await this.save()
+    })
+  }
+  stop(): Promise<void> {
+    return this.mutate(() => {
+      this.started = false; this.stopped = true
+      clearTimeout(this.retryTimer); this.retryTimer = undefined
+      this.queued.clear()
+      for (const running of this.running.values()) running.controller.abort()
+    })
+  }
   private async readSettings(): Promise<Record<string, unknown>> {
     try {
       const value: unknown = JSON.parse(await readFile(this.deps.path ?? defaultAskBriefsPath(), 'utf8'))
@@ -384,6 +403,7 @@ export class AskBriefer {
     })
   }
   private eligible(): void {
+    if (this.stopped) return
     for (const [id, entry] of this.entries) {
       if (entry.value?.state === 'ready' || entry.attempted || this.queued.has(id) || this.running.has(id)) continue
       const live = this.askFor(id)
@@ -400,10 +420,12 @@ export class AskBriefer {
     if (queued?.entry === entry) { queued.explicit ||= explicit; return }
     const previous = previousBrief(entry), before = entry.value
     entry.value = { state: 'writing', startedAt: this.now(), steps: ['Waiting for the brief model'], ...(previous ? { previous } : {}) }
-    this.queued.set(id, { paneId, ask: structuredClone(ask), entry, explicit, before }); this.markDirty(paneId)
+    this.queued.set(id, { paneId, ask: structuredClone(ask), entry, explicit, before, contextRetries: 0 }); this.markDirty(paneId)
   }
   /** Must be called under the mutation chain; automatic work is charged only when it starts. */
   private pump(): void {
+    if (!this.started) return
+    clearTimeout(this.retryTimer); this.retryTimer = undefined
     this.refreshClock()
     for (const [id, job] of this.queued) {
       const live = this.askFor(id)
@@ -412,12 +434,36 @@ export class AskBriefer {
         job.entry.value = job.before; this.queued.delete(id); this.markDirty(job.paneId); continue
       }
       if (this.running.size >= 2 || this.running.has(id)) continue
+      if (job.retryAt !== undefined && job.retryAt > Date.now()) continue
+      if (!this.deps.cwd(job.paneId) || this.deps.contextReady?.(job.paneId) === false) {
+        if (job.contextRetries >= 6) {
+          const previous = previousBrief(job.entry)
+          job.entry.value = { state: 'failed', at: this.now(), reason: 'Pane context is unavailable; try again', ...(previous ? { previous } : {}) }
+          job.entry.attempted = true; this.queued.delete(id); this.markDirty(job.paneId)
+          this.log('Pane context is unavailable after six retries')
+        } else {
+          job.contextRetries++; job.retryAt = Date.now() + 5000
+          if (job.entry.value?.state === 'writing') job.entry.value.steps.push(`Waiting for pane context (${job.contextRetries}/6)`)
+          this.markDirty(job.paneId)
+        }
+        continue
+      }
       this.queued.delete(id)
       job.entry.attempted = true; this.markDirty(job.paneId)
       if (!job.explicit) this.runtime.briefsToday++
       const settings = structuredClone(this.settings), controller = new AbortController()
       const task = this.generate(id, job, settings, controller).catch(() => this.log('Unable to persist brief state'))
       this.running.set(id, { controller, task })
+    }
+    const retries = [...this.queued.values()].flatMap((job) => job.retryAt !== undefined && job.retryAt > Date.now() ? [job.retryAt] : [])
+    if (retries.length) {
+      this.retryTimer = setTimeout(() => {
+        void this.mutate(async () => {
+          this.retryTimer = undefined
+          await this.refreshSettings(); this.eligible(); this.pump(); await this.save()
+        }).catch(() => this.log('Unable to retry pane context'))
+      }, Math.max(1, Math.min(...retries) - Date.now()))
+      this.retryTimer.unref?.()
     }
   }
   private current(id: string, job: Job): boolean {
@@ -503,7 +549,7 @@ export class AskBriefer {
     } catch (error) { failure = error } finally { clearTimeout(timeout) }
     await this.mutate(async () => {
       const wasAvailable = this.runtime.status.state === 'available'
-      if (this.current(id, job)) {
+      if (!this.stopped && this.current(id, job)) {
         this.markDirty(paneId)
         if (!failure && result) {
           entry.value = { state: 'ready', brief: result }; entry.touchedAt = this.now()
