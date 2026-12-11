@@ -1,3 +1,5 @@
+import { AskBriefer } from './ask-briefer.js'
+import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
 import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
 import { isReadOnlyWebPane } from '../shared/protocol.js'
 import { AgentChatsApi } from './agent-chats-api.js'
@@ -121,7 +123,7 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
-import { isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
+import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
 import { SessionIdeService } from './session-ides.js'
@@ -1016,12 +1018,15 @@ async function main(): Promise<void> {
       return session ? [{ paneId, sessionName: session.name }] : []
     }),
   })
-  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => (
+  let askBriefer: AskBriefer | undefined
+  let startAskBriefsWhenReady: (() => void) | undefined
+  const decorateAskBriefs = (brief: SessionBrief): SessionBrief => askBriefer ? askBriefer.decorate(brief) : brief
+  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => decorateAskBriefs((
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
-  )[0]
-  const clientSessionBriefs = (): Promise<SessionBrief[]> => (
-    assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
-  )
+  )[0])
+  const clientSessionBriefs = async (): Promise<SessionBrief[]> => Promise.all((
+    await assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
+  ).map(decorateAskBriefs))
 
   const reconcileWebPaneAgentSession = (paneId: string): boolean => {
     const pane = snapshot.panes.find((candidate) => candidate.id === paneId)
@@ -1966,6 +1971,7 @@ async function main(): Promise<void> {
         }
 
         syncRequiredSessions()
+        startAskBriefsWhenReady?.()
         if (snapshotStateChanged) {
           broadcast({ type: 'snapshot', snapshot })
           companion?.publish()
@@ -2292,10 +2298,58 @@ async function main(): Promise<void> {
     artifacts: redlineArtifacts, onRevive: publishWebPanes,
     revealInFinder: process.platform === 'darwin' ? revealInFinder : undefined,
   })
+  const startupChatPanes = new Set<string>()
+  let askBriefsStopped = false
+  askBriefer = new AskBriefer({
+    storePath: process.env.COMMANDO_ASK_BRIEFS_STORE_PATH ?? `${sessionBriefs.statePath}.ask-briefs.json`,
+    getBrief: (paneId) => sessionBriefs.get(paneId),
+    briefs: () => sessionBriefs.values(),
+    items: (paneId) => agentHosts.items(paneId),
+    cwd: (paneId) => paneForId(paneId)?.path,
+    contextReady: (paneId) => {
+      if (agentHosts.snapshotReady(paneId)) startupChatPanes.delete(paneId)
+      return !startupChatPanes.has(paneId)
+    },
+    githubDisabledReason: () => githubOffReason,
+    changed: (paneId) => {
+      void queueBriefPublication(async () => {
+        const brief = sessionBriefs.get(paneId)
+        if (brief) broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) })
+      })
+    },
+  })
+  await askBriefer.load()
+  sessionBriefs.onChange(() => {
+    void askBriefer!.sync().catch((error: unknown) => console.error('[commando] failed to sync ask briefs', error))
+  })
+  await askBriefer.sync()
+  let startingAskBriefs = false
+  startAskBriefsWhenReady = () => {
+    if (!listening || snapshotRevision === 0 || startingAskBriefs || askBriefsStopped) return
+    startingAskBriefs = true
+    void (async () => {
+      const rows = parseProcessTable(await readProcessTable())
+      startupChatPanes.clear()
+      for (const pane of snapshot.panes) {
+        if (pane.processId !== undefined && findChatHost(rows, pane.processId)) startupChatPanes.add(pane.id)
+      }
+      // Reconnects need the open listener. Only fully restored, verified snapshots count as ready.
+      const pending = await agentHosts.waitForSnapshots([...startupChatPanes])
+      startupChatPanes.clear()
+      for (const paneId of pending) startupChatPanes.add(paneId)
+      await agentHosts.reconcile()
+      if (!askBriefsStopped) await askBriefer!.start()
+    })().catch((error: unknown) => {
+      startingAskBriefs = false
+      console.error('[commando] failed to ready ask briefs', error)
+    })
+  }
   const sessionBriefApi = new SessionBriefApi({
     token: agentHookToken,
     store: sessionBriefs,
     screenshots: paneScreenshots,
+    decorate: clientSessionBrief,
+    attachBrief: (paneId, ask, brief) => askBriefer!.attach(paneId, ask, brief),
     paneTarget: (paneId) => {
       const pane = paneForId(paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -3606,6 +3660,7 @@ async function main(): Promise<void> {
       if (await schedulesApi.handleAgent(request, response, url)) return
       if (await agentSessionArchiveApi.handle(request, response, url)) return
       if (await redlineApi.handle(request, response, url)) return
+      if (await handleAskBriefPage(request, response, url, askBriefer!)) return
       if (await handlePaneScreenshotImage(request, response, url, paneScreenshots)) return
       if (await handleChatImage(request, response, url, chatImages)) return
 
@@ -3682,6 +3737,7 @@ async function main(): Promise<void> {
           refreshSnapshot: async () => { await refreshSnapshotFresh() },
         })) return
         if (await handleSessionNamingApi(request, response, url, sessionNamer)) return
+        if (await handleAskBriefsApi(request, response, url, askBriefer!)) return
         if (await handleUsageApi(request, response, url, providerUsage)) return
         if (await sessionManagement.handle(request, response, url)) return
         if (await sessionIdeApi.handle(request, response, url)) return
@@ -3836,6 +3892,7 @@ async function main(): Promise<void> {
     })
   })))
   listening = true
+  startAskBriefsWhenReady()
 
   let reportBackUrl: string | null = null
   if (reportBackMcp) {
@@ -3921,6 +3978,8 @@ async function main(): Promise<void> {
     claudePlanUsage.stop()
     boardThumbWorker.stop()
     turnBriefs.stop()
+    askBriefsStopped = true
+    void askBriefer?.stop().catch((error: unknown) => console.error('[commando] failed to stop ask briefs', error))
     commanderRelays.stop()
     commanderStalls.stop()
     deviceLockApi?.stop()

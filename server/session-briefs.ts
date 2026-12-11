@@ -685,6 +685,13 @@ export function defaultSessionBriefStatePath(): string {
 
 export class SessionBriefStore {
   readonly statePath: string
+  private readonly changeListeners = new Set<() => void>()
+
+  /** Called after any persisted store change, including answers and pane removal. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener)
+    return () => { this.changeListeners.delete(listener) }
+  }
   private readonly briefs = new Map<string, SessionBrief>()
   private readonly detached = new Map<string, SessionBrief>()
   private livePanes = new Map<string, BriefPaneIdentity>()
@@ -1159,7 +1166,7 @@ export class SessionBriefStore {
   private persist(): Promise<void> {
     const operation = this.writes.then(() => this.writeState())
     this.writes = operation.catch(() => undefined)
-    return operation
+    return operation.then(() => { for (const listener of this.changeListeners) listener() })
   }
 
   private async writeState(): Promise<void> {
