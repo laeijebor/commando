@@ -1,3 +1,6 @@
+/** Grants the gh token the scope GitHub wants before it merges changes near workflow files. */
+export const GH_WORKFLOW_SCOPE_FIX = 'gh auth refresh -h github.com -s workflow'
+
 export type PrMergeability = {
   state: string
   isDraft: boolean

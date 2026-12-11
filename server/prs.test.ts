@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  classifyGhFailure,
   githubDisabledReason,
+  missingMergeScopes,
   PrService,
   PrServiceError,
   PrPreferencesStore,
@@ -101,6 +103,49 @@ describe('GitHub access per daemon', () => {
   })
 })
 
+describe('gh merge failures and token scopes', () => {
+  const failure = (stderr: string) => classifyGhFailure(Object.assign(new Error('gh failed'), { code: 1 }), stderr)
+
+  it('names the missing workflow scope when GitHub times out checking workflow files', () => {
+    const error = failure('gh: Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required. (HTTP 403)\n')
+    expect(error).toMatchObject({ status: 403, code: 'workflow_check_timeout' })
+    expect(error.message).toContain('gh auth refresh -h github.com -s workflow')
+  })
+
+  it('names the missing workflow scope when the PR changes workflow files', () => {
+    const error = failure('gh: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope (HTTP 403)')
+    expect(error).toMatchObject({ status: 403, code: 'workflow_scope_required' })
+    expect(error.message).toContain('gh auth refresh -h github.com -s workflow')
+  })
+
+  const status = (account: Record<string, unknown>) => JSON.stringify({ hosts: { 'github.com': [{ active: false, scopes: '' }, { active: true, ...account }] } })
+
+  it.each([
+    [status({ scopes: 'admin:public_key, gist, read:org, repo' }), ['workflow']],
+    [status({ scopes: 'gist, read:org, repo, workflow' }), []],
+    [status({ scopes: '' }), []],
+    [status({}), []],
+    ['{"hosts":{}}', []],
+    ['not json', []],
+  ])('reads missing merge scopes from gh auth status %#', (output, missing) => {
+    expect(missingMergeScopes(output)).toEqual(missing)
+  })
+
+  it('caches the scope check and treats a failed check as nothing missing', async () => {
+    let now = 0
+    const runner = vi.fn()
+      .mockResolvedValueOnce(status({ scopes: 'repo' }))
+      .mockRejectedValueOnce(new Error('unknown flag: --json'))
+    const service = new PrService({ runner, now: () => now })
+    await expect(service.missingMergeScopes()).resolves.toEqual(['workflow'])
+    await expect(service.missingMergeScopes()).resolves.toEqual(['workflow'])
+    expect(runner).toHaveBeenCalledTimes(1)
+    now = 2 * 60_000
+    await expect(service.missingMergeScopes()).resolves.toEqual([])
+    expect(runner).toHaveBeenLastCalledWith(['auth', 'status', '--json', 'hosts'])
+  })
+})
+
 describe('throttle gate for gh calls outside PrService', () => {
   it('pauses polled reads when an outside call reports primary GraphQL throttling', async () => {
     const runner = vi.fn(async () => '{}')
@@ -143,7 +188,7 @@ describe('merging pull requests', () => {
     const service = new PrService({ runner })
     await expect(service.mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
     expect(runner).toHaveBeenNthCalledWith(1, ['pr', 'view', '12', '--repo', 'acme/widgets', '--json', 'state,isDraft,mergeable,mergeStateStatus,headRefOid'])
-    expect(runner).toHaveBeenLastCalledWith(['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge', '-f', `sha=${head}`, '-f', `merge_method=${method}`])
+    expect(runner).toHaveBeenLastCalledWith(['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge', '-f', `sha=${head}`, '-f', `merge_method=${method}`], { timeoutMs: 60_000 })
   })
 
   it.each([
@@ -201,6 +246,76 @@ describe('merging pull requests', () => {
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
     expect(runner).toHaveBeenCalledTimes(6)
+  })
+
+  describe('when the merge write fails', () => {
+    const workflowTimeout = () => new PrServiceError(403, 'workflow_check_timeout', 'GitHub timed out checking workflow files')
+    // Each PR read returns the next state; the last one repeats.
+    const mergeRunner = (writes: Array<() => unknown>, reads: Array<Record<string, unknown>> = [ready]) => {
+      let read = 0
+      let write = 0
+      return vi.fn(async (args: string[]) => {
+        if (args[0] === 'pr') return JSON.stringify(reads[Math.min(read++, reads.length - 1)])
+        if (args.includes('PUT')) return JSON.stringify(writes[Math.min(write++, writes.length - 1)]())
+        return JSON.stringify({ allow_squash_merge: true })
+      })
+    }
+    const writes = (runner: ReturnType<typeof mergeRunner>) => runner.mock.calls.filter(([args]) => args.includes('PUT')).length
+
+    it('retries a transient failure once GitHub still reports the PR ready', async () => {
+      const sleep = vi.fn(async () => undefined)
+      const runner = mergeRunner([() => { throw workflowTimeout() }, () => ({ merged: true })])
+      await expect(new PrService({ runner, sleep }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+      expect(sleep).toHaveBeenCalledWith(2_000)
+    })
+
+    it('reports success when a timed-out write merged anyway', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(504, 'github_timeout', 'GitHub request timed out') }],
+        [ready, { ...ready, state: 'MERGED' }],
+      )
+      const service = new PrService({ runner, sleep: async () => undefined })
+      await expect(service.mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(1)
+    })
+
+    it('reports success when a retry is refused because an earlier attempt landed', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: gh: HTTP 502') }, () => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: Pull Request is not mergeable (HTTP 405)') }],
+        [ready, ready, { ...ready, state: 'MERGED' }],
+      )
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+    })
+
+    it('gives up after three attempts with the actionable error', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+      expect(writes(runner)).toBe(3)
+    })
+
+    it('stops retrying once the PR is no longer ready', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }], [ready, { ...ready, headRefOid: '1'.repeat(40) }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+      expect(writes(runner)).toBe(1)
+    })
+
+    it('does not count a PR merged at another head as this merge', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }], [ready, { ...ready, state: 'MERGED', headRefOid: '1'.repeat(40) }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+    })
+
+    it.each([
+      new PrServiceError(403, 'workflow_scope_required', 'needs workflow scope'),
+      new PrServiceError(502, 'github_failed', 'GitHub request failed: Pull Request is not mergeable (HTTP 405)'),
+    ])('does not retry a definite refusal: $code', async (failure) => {
+      const sleep = vi.fn(async () => undefined)
+      const runner = mergeRunner([() => { throw failure }])
+      await expect(new PrService({ runner, sleep }).mergePullRequest('acme/widgets', 12, head)).rejects.toBe(failure)
+      expect(writes(runner)).toBe(1)
+      expect(sleep).not.toHaveBeenCalled()
+    })
   })
 
   it('invalidates cached lists after merging', async () => {
