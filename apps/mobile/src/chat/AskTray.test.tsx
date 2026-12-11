@@ -32,7 +32,7 @@ const askBrief: AskBrief = {
   recommendation: 'Choose Spacious for readability.',
   gaps: ['The tablet layout has not been discussed.'],
   timeline: [],
-  sources: [{ kind: 'turns', label: 'Turns 1–8' }, { kind: 'file', label: 'Layout', ref: 'chat/layout.tsx' }],
+  sources: [{ kind: 'turns', label: 'Turns 1–8' }, { kind: 'file', label: 'Layout', ref: 'chat/layout.tsx' }, { kind: 'file', label: 'ask-briefer.ts', ref: 'ask-briefer.ts' }],
   author: { kind: 'model', provider: 'codex', model: 'gpt-6.2-sol' },
   questionHash: 'layout-hash', createdAt: 2_100,
 }
@@ -310,9 +310,11 @@ describe('ask briefs in the tray', () => {
     expect(screen.getByText('Brief ready · 1 min read')).toBeTruthy()
     fireEvent.press(screen.getByText('✦ Read brief'))
     const sheet = within(screen.getByTestId('ask-brief-sheet'))
-    for (const text of ['✦ Brief · 1 min read', askBrief.lede, "Why you're asked", 'What changes', 'Your options', 'Worth checking', 'The agent recommends', 'Not in the conversation', 'Sources', 'Turns 1–8', 'Layout · chat/layout.tsx', 'codex · gpt-6.2-sol', 'Undo: Switch the layout back.']) {
+    for (const text of ['✦ Brief · 1 min read', askBrief.lede, "Why you're asked", 'What changes', 'Your options', 'Worth checking', 'The agent recommends', 'Not in the conversation', 'Sources', 'Turns 1–8', 'Layout · chat/layout.tsx', 'Undo: Switch the layout back.']) {
       expect(sheet.getByText(text)).toBeTruthy()
     }
+    expect(sheet.getByText(/^Sol 6\.2 · /)).toBeTruthy()
+    expect(sheet.getByText('ask-briefer.ts')).toBeTruthy()
     expect(sheet.getAllByText('Spacious ★')).toHaveLength(2)
     fireEvent.press(sheet.getByLabelText('Dismiss brief'))
     expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
@@ -399,7 +401,7 @@ describe('ask briefs in the tray', () => {
     const sheet = within(screen.getByTestId('ask-brief-sheet'))
     expect(sheet.queryByText('What changes')).toBeNull()
     expect(sheet.queryByText('The agent recommends')).toBeNull()
-    expect(sheet.getByText('Written by the agent')).toBeTruthy()
+    expect(sheet.getByText(/^Written by the agent · /)).toBeTruthy()
     fireEvent.press(sheet.getByText('Reply…'))
     await settle()
     expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()

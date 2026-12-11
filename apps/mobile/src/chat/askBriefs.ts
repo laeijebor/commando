@@ -19,6 +19,13 @@ export function briefReadMinutes(brief: AskBrief): number {
   return Math.max(1, Math.ceil(text.split(/\s+/).length / 200))
 }
 
+/** "gpt-6.2-sol" → "Sol 6.2", "claude-haiku-4-5" → "Haiku 4 5", matching the web tray. */
+export function briefModelName(model: string): string {
+  const codex = /^gpt-(\d+(?:\.\d+)?)-(sol|astra|terra|luna)$/u.exec(model)
+  if (codex) return `${codex[2]![0]!.toUpperCase()}${codex[2]!.slice(1)} ${codex[1]}`
+  return model.replace(/^claude-/u, '').split('-').map((part) => /^\d+$/u.test(part) ? part : part[0]?.toUpperCase() + part.slice(1)).join(' ')
+}
+
 /** POST ASK_BRIEF_ROUTES.write. The session_brief stream supplies progress and the result. */
 export async function writeAskBrief(host: Host, paneId: string, key: string): Promise<void> {
   const response = await daemonFetch(host, '/api/ask-briefs/write', { method: 'POST', body: { paneId, key } })
