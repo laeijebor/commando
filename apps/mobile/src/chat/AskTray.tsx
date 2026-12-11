@@ -11,7 +11,7 @@ import { useTheme } from '../theme'
 import { Button, withAlpha } from '../ui/primitives'
 import { keepPicks, pickedAnswer, pickedAnswers, takesSeveral, togglePick, type AskAnswer, type AskPicks } from './asks'
 import { AskBriefSheet } from './AskBriefSheet'
-import { briefReadMinutes, writeAskBrief } from './askBriefs'
+import { briefReadMinutes, canWriteAskBrief, writeAskBrief } from './askBriefs'
 
 /** A send the daemon never closed gives its picks back after this long, so one Send retries them. */
 export const ASK_SENT_RETRY_MS = 15_000
@@ -257,6 +257,7 @@ function AskBriefAction({ ask, host, paneId, chosen, disabled, onPick, onReply }
   const [pending, setPending] = useState<{ source: SessionAsk; startedAt: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const inFlight = useRef(false)
+  const writable = canWriteAskBrief(ask)
   useEffect(() => { setError(null) }, [ask.brief, ask.question])
   // A 202 acknowledges the request; keep showing progress until the stream replaces this ask.
   const submitting = pending?.source === ask
@@ -265,7 +266,7 @@ function AskBriefAction({ ask, host, paneId, chosen, disabled, onPick, onReply }
     ? { state: 'writing', startedAt: pending.startedAt, steps: [], previous }
     : error ? { state: 'failed', at: Date.now(), reason: error, previous } : ask.brief
   const write = async () => {
-    if (disabled || inFlight.current || state?.state === 'writing') return
+    if (!writable || disabled || inFlight.current || state?.state === 'writing') return
     inFlight.current = true
     setPending({ source: ask, startedAt: Date.now() })
     setError(null)
@@ -279,18 +280,19 @@ function AskBriefAction({ ask, host, paneId, chosen, disabled, onPick, onReply }
       inFlight.current = false
     }
   }
-  const label = state?.state === 'ready' ? '✦ Read brief'
+  const readPrevious = !writable && state?.state === 'failed' && !!state.previous
+  const label = state?.state === 'ready' || readPrevious ? '✦ Read brief'
     : state?.state === 'writing' ? 'Writing brief…'
       : state?.state === 'failed' ? 'Brief failed · Try again' : '✦ Brief me'
   const color = state?.state === 'writing' ? theme.cyan : state?.state === 'failed' ? theme.red : theme.accent
-  const canRead = state?.state === 'ready' || state?.state === 'writing'
+  const canRead = state?.state === 'ready' || state?.state === 'writing' || readPrevious
   return (
     <>
       <View style={styles.briefRow}>
-        <Pressable accessibilityRole="button" disabled={!canRead && disabled} accessibilityState={{ disabled: !canRead && disabled }}
+        {canRead || writable ? <Pressable accessibilityRole="button" disabled={!canRead && disabled} accessibilityState={{ disabled: !canRead && disabled }}
           onPress={() => { if (canRead) setOpen(true); else void write() }} style={styles.briefAction}>
           <Text style={[styles.link, { color }, state?.state === 'writing' ? [styles.chip, { borderColor: withAlpha(color, 0.45), backgroundColor: withAlpha(color, 0.08) }] : undefined]}>{label}</Text>
-        </Pressable>
+        </Pressable> : state?.state === 'failed' ? <Text style={[styles.link, { color: theme.red }]}>Brief failed</Text> : null}
         {state?.state === 'ready' ? <Text style={[styles.chip, { color: theme.accent, borderColor: withAlpha(theme.accent, 0.5), backgroundColor: withAlpha(theme.accent, 0.12) }]}>Brief ready · {briefReadMinutes(state.brief)} min read</Text> : null}
         {ask.needsContext ? <Text style={[styles.chip, { color: theme.amber, borderColor: withAlpha(theme.amber, 0.45), backgroundColor: withAlpha(theme.amber, 0.1) }]}>Needs context</Text> : null}
       </View>

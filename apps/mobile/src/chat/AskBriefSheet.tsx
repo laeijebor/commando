@@ -7,7 +7,7 @@ import type { AskBrief, AskBriefState } from '../../../../shared/ask-briefs'
 
 import { useTheme } from '../theme'
 import { Button, withAlpha } from '../ui/primitives'
-import { briefReadMinutes } from './askBriefs'
+import { briefReadMinutes, canWriteAskBrief } from './askBriefs'
 import { takesSeveral } from './asks'
 
 /** Like SignInSheet: a rounded modal over a dismissible backdrop, with decisions outside the scroll. */
@@ -66,10 +66,10 @@ export function AskBriefSheet({ ask, state, chosen, disabled, onClose, onPick, o
                   <Text style={[styles.meta, { color: theme.muted }]}>
                     {brief.author.kind === 'agent' ? 'Written by the agent' : `${brief.author.provider} · ${brief.author.model}`}
                   </Text>
-                  <Button disabled={disabled || state.state === 'writing'} label="↻ Regenerate" onPress={onRegenerate} />
+                  {canWriteAskBrief(ask) ? <Button disabled={disabled || state.state === 'writing'} label="↻ Regenerate" onPress={onRegenerate} /> : null}
                 </View>
               </>
-            ) : state.state === 'failed' ? <Button disabled={disabled} label="Try again" onPress={onRegenerate} /> : null}
+            ) : state.state === 'failed' && canWriteAskBrief(ask) ? <Button disabled={disabled} label="Try again" onPress={onRegenerate} /> : null}
           </ScrollView>
           <View style={[styles.decide, { maxHeight: height * 0.45, borderTopColor: theme.border, paddingBottom: Math.max(16, insets?.bottom ?? 0) }]}>
             <Text style={[styles.meta, { color: theme.muted }]}>Pick here, then Send in the tray.</Text>

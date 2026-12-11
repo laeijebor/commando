@@ -220,6 +220,61 @@ describe('ask briefs in the tray', () => {
   })
   afterEach(() => fetcher.mockRestore())
 
+  const blockAsks: { name: string; ask: SessionAsk }[] = [
+    { name: 'block metadata', ask: { ...layout, block: { itemId: 'reply', component: 'choice' } } },
+    { name: 'ui key', ask: { ...layout, key: 'ui:layout' } },
+    { name: 'both markers', ask: { ...layout, key: 'ui:layout', block: { itemId: 'reply', component: 'choice' } } },
+  ]
+
+  it.each(blockAsks)('hides Brief me for an ask with $name', async ({ ask }) => {
+    seed([{ ...ask, needsContext: true }])
+    renderChat()
+    await settle()
+    expect(screen.getByText(ask.question)).toBeTruthy()
+    expect(screen.getByText('Needs context')).toBeTruthy()
+    expect(screen.queryByText('✦ Brief me')).toBeNull()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it.each(blockAsks)('still reads an existing brief with $name, without Regenerate', async ({ ask }) => {
+    seed([{ ...ask, brief: { state: 'ready', brief: askBrief, pageId: 'unused-on-mobile' } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    expect(screen.getByText(askBrief.lede)).toBeTruthy()
+    expect(screen.queryByText('↻ Regenerate')).toBeNull()
+    fireEvent.press(screen.getByLabelText('Pick Spacious'))
+    expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
+    expect(screen.getByText('✓ Spacious (recommended)')).toBeTruthy()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it.each(blockAsks)('still reads a previous brief after failure with $name, without retry controls', async ({ ask }) => {
+    seed([{ ...ask, brief: { state: 'failed', at: 2_100, reason: 'No stored ask', previous: askBrief } }])
+    renderChat()
+    await settle()
+    expect(screen.queryByText('Brief failed · Try again')).toBeNull()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    expect(screen.getByText(askBrief.lede)).toBeTruthy()
+    expect(screen.getByText('Outdated: the question changed')).toBeTruthy()
+    expect(screen.queryByText('Try again')).toBeNull()
+    expect(screen.queryByText('↻ Regenerate')).toBeNull()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it.each(blockAsks)('hides sheet and tray retries when writing fails without a previous brief with $name', async ({ ask }) => {
+    seed([{ ...ask, brief: { state: 'writing', startedAt: 2_100, steps: ['Checking sources'] } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Writing brief…'))
+    act(() => seed([{ ...ask, brief: { state: 'failed', at: 2_200, reason: 'No stored ask' } }]))
+    expect(screen.getByText('No stored ask')).toBeTruthy()
+    expect(screen.queryByText('Brief failed · Try again')).toBeNull()
+    expect(screen.queryByText('Try again')).toBeNull()
+    expect(screen.queryByText('↻ Regenerate')).toBeNull()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it('offers context and requests a brief for this pane/key with the host authentication', async () => {
     seed([{ ...layout, needsContext: true }])
     renderChat()

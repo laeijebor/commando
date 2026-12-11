@@ -1,7 +1,13 @@
 import type { AskBrief } from '../../../../shared/ask-briefs'
+import type { SessionAsk } from '@commando/protocol'
 
 import { daemonFetch, DaemonHttpError } from '../hosts/api'
 import type { Host } from '../hosts/types'
+
+/** Block-derived questions aren't stored asks, so the daemon can't generate briefs for them. */
+export function canWriteAskBrief(ask: Pick<SessionAsk, 'block' | 'key'>): boolean {
+  return !ask.block && !ask.key.startsWith('ui:')
+}
 
 /** Only reading content counts; hashes, timestamps and model names don't. */
 export function briefReadMinutes(brief: AskBrief): number {
