@@ -1,3 +1,5 @@
+import { AskBriefer } from './ask-briefer.js'
+import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
 import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
 import { isReadOnlyWebPane } from '../shared/protocol.js'
 import { AgentChatsApi } from './agent-chats-api.js'
@@ -1008,12 +1010,14 @@ async function main(): Promise<void> {
       return session ? [{ paneId, sessionName: session.name }] : []
     }),
   })
-  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => (
+  let askBriefer: AskBriefer | undefined
+  const decorateAskBriefs = async (brief: SessionBrief): Promise<SessionBrief> => askBriefer ? askBriefer.decorate(brief) : brief
+  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => decorateAskBriefs((
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
-  )[0]
-  const clientSessionBriefs = (): Promise<SessionBrief[]> => (
-    assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
-  )
+  )[0])
+  const clientSessionBriefs = async (): Promise<SessionBrief[]> => Promise.all((
+    await assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
+  ).map(decorateAskBriefs))
 
   const reconcileWebPaneAgentSession = (paneId: string): boolean => {
     const pane = snapshot.panes.find((candidate) => candidate.id === paneId)
@@ -2284,10 +2288,23 @@ async function main(): Promise<void> {
     artifacts: redlineArtifacts, onRevive: publishWebPanes,
     revealInFinder: process.platform === 'darwin' ? revealInFinder : undefined,
   })
+  askBriefer = new AskBriefer({
+    getBrief: (paneId) => sessionBriefs.get(paneId),
+    items: (paneId) => agentHosts.items(paneId),
+    cwd: (paneId) => paneForId(paneId)?.path,
+    githubDisabledReason: () => githubOffReason,
+    changed: (paneId) => {
+      const brief = sessionBriefs.get(paneId)
+      if (brief) void queueBriefPublication(async () => broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) }))
+    },
+  })
+  await askBriefer.load()
   const sessionBriefApi = new SessionBriefApi({
     token: agentHookToken,
     store: sessionBriefs,
     screenshots: paneScreenshots,
+    decorate: clientSessionBrief,
+    attachBrief: (paneId, ask, brief) => askBriefer!.attach(paneId, ask, brief),
     paneTarget: (paneId) => {
       const pane = paneForId(paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -3598,6 +3615,7 @@ async function main(): Promise<void> {
       if (await schedulesApi.handleAgent(request, response, url)) return
       if (await agentSessionArchiveApi.handle(request, response, url)) return
       if (await redlineApi.handle(request, response, url)) return
+      if (await handleAskBriefPage(request, response, url, askBriefer!, (paneId) => sessionBriefs.get(paneId))) return
       if (await handlePaneScreenshotImage(request, response, url, paneScreenshots)) return
       if (await handleChatImage(request, response, url, chatImages)) return
 
@@ -3674,6 +3692,7 @@ async function main(): Promise<void> {
           refreshSnapshot: async () => { await refreshSnapshotFresh() },
         })) return
         if (await handleSessionNamingApi(request, response, url, sessionNamer)) return
+        if (await handleAskBriefsApi(request, response, url, askBriefer!)) return
         if (await handleUsageApi(request, response, url, providerUsage)) return
         if (await sessionManagement.handle(request, response, url)) return
         if (await sessionIdeApi.handle(request, response, url)) return
