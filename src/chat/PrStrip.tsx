@@ -8,11 +8,12 @@ import { usePanePullRequests } from '../PanePullRequests'
 import { PrBadges } from '../PrBadges'
 import type { PrQuickLookTab } from '../PrQuickLook'
 import { cachedPrSummary, markPrMerged, refreshPanePrs } from '../prStore'
+import { MergeScopeNotice } from '../MergeScopeNotice'
 import type { ChatSendError } from './ChatComposer'
 import { Button } from './ui/button'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover'
 
-type StripApi = Pick<PrsApiClient, 'pane' | 'list' | 'merge' | 'autofixStatus' | 'setAutofix'> & Partial<Pick<PrsApiClient, 'storeKey'>>
+type StripApi = Pick<PrsApiClient, 'pane' | 'list' | 'merge' | 'autofixStatus' | 'setAutofix'> & Partial<Pick<PrsApiClient, 'storeKey' | 'missingMergeScopes'>>
 
 export const DISMISSED_PRS_STORAGE_KEY = 'commando.chat.dismissed-prs'
 export const MINIMISED_PR_STRIPS_STORAGE_KEY = 'commando.chat.minimised-pr-strips'
@@ -228,7 +229,7 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
             </Button>
           ) : null}
           {mergeBlocked && !merging ? <p className="mt-2 text-xs text-muted-foreground">{mergeBlocked}</p> : null}
-          {mergeError ? <p className="mt-2 text-xs text-destructive" role="alert">{mergeError}</p> : null}
+          <MergeScopeNotice api={api} error={mergeError} errorClassName="mt-2 text-xs text-destructive" warningClassName="mt-2 text-xs text-warning" />
         </div>
       </PopoverPopup>
     </Popover>

@@ -1,3 +1,8 @@
+/** Grants the gh token the scope GitHub wants before it merges changes near workflow files. */
+export const GH_WORKFLOW_SCOPE_FIX = 'gh auth refresh -h github.com -s workflow'
+
+export const PR_MERGE_STILL_CHECKING = 'GitHub is still checking mergeability'
+
 export type PrMergeability = {
   state: string
   isDraft: boolean
@@ -14,7 +19,7 @@ export function prMergeDisabledReason(pr: PrMergeability): string | null {
   if (pr.state.toLowerCase() !== 'open') return 'Only open pull requests can be merged'
   if (pr.isDraft) return 'Draft pull requests cannot be merged'
   if (prHasMergeConflicts(pr)) return 'Resolve merge conflicts on GitHub first'
-  if (pr.mergeable !== 'MERGEABLE' || !pr.mergeStateStatus || pr.mergeStateStatus === 'UNKNOWN') return 'GitHub is still checking mergeability'
+  if (pr.mergeable !== 'MERGEABLE' || !pr.mergeStateStatus || pr.mergeStateStatus === 'UNKNOWN') return PR_MERGE_STILL_CHECKING
   if (pr.mergeStateStatus === 'BLOCKED') return 'GitHub reports unmet merge requirements'
   if (pr.mergeStateStatus === 'BEHIND') return 'Update this branch before merging'
   if (!['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pr.mergeStateStatus)) return 'GitHub reports this pull request is not mergeable'
