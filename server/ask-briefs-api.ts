@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ASK_BRIEF_ROUTES } from '../shared/ask-briefs.js'
-import type { AskBrief } from '../shared/ask-briefs.js'
+import type { AskBrief, AskBriefSource } from '../shared/ask-briefs.js'
 import type { SessionAsk, SessionBrief } from '../shared/protocol.js'
 import type { AskBriefer } from './ask-briefer.js'
 
@@ -21,19 +21,35 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   return value as Record<string, unknown>
 }
 function escape(value: string): string { return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!) }
+function renderSource(source: AskBriefSource): string {
+  const label = escape(source.label)
+  if (!source.ref) return label
+  try {
+    const url = new URL(source.ref)
+    if (url.protocol === 'https:') return `<a href="${escape(url.href)}" rel="noopener noreferrer" target="_blank">${label}</a>`
+  } catch { /* Non-URL references are shown as text. */ }
+  const ref = source.ref.trim()
+  const number = /^#?(\d+)$/.exec(ref)?.[1]
+  return ref === source.label.trim() || (number && source.label.match(/\d+/g)?.includes(number))
+    ? label : `${label} · ${escape(source.ref)}`
+}
 export function renderAskBrief(ask: SessionAsk, brief: AskBrief): string {
   const list = (values: string[]) => `<ul>${values.map((value) => `<li>${escape(value)}</li>`).join('')}</ul>`
   const section = (title: string, html: string) => `<section><h2>${title}</h2>${html}</section>`
+  const author = brief.author.kind === 'agent' ? 'the asking agent' : brief.author.model.replace(
+    /^gpt-(\d+(?:\.\d+)*)-(.+)$/, (_match, version: string, name: string) => `${name.replace(/^./, (letter) => letter.toUpperCase())} ${version}`,
+  )
+  const time = new Date(brief.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(brief.lede)}</title><style>
-  :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0b0f;color:#c9c9d3;font:14px/1.55 system-ui,sans-serif}main{max-width:800px;margin:auto;padding:36px}h1{font-size:24px;line-height:1.3;color:#ededf2}h2{font:600 11px ui-monospace,monospace;text-transform:uppercase;letter-spacing:.08em;color:#8b8b98}section{margin:26px 0}.eyebrow,.recommended{color:#c4b5fd}.question,footer{color:#8b8b98}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#121217;border:1px solid #2a2a33;padding:12px;border-radius:6px}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #2a2a33;padding:9px}th{color:#8b8b98;font-size:12px}.timeline{border-left:1px solid #2a2a33;list-style:none;padding-left:18px}.timeline li{margin:10px 0}.ref{font:12px ui-monospace,monospace;color:#a78bfa}li{overflow-wrap:anywhere}footer{border-top:1px solid #2a2a33;padding-top:16px;font-size:12px}@media(max-width:500px){main{padding:20px}td,th{padding:6px}}
+  :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0b0f;color:#c9c9d3;font:14px/1.55 system-ui,sans-serif}main{max-width:800px;margin:auto;padding:36px}h1{font-size:24px;line-height:1.3;color:#ededf2}h2{font:600 11px ui-monospace,monospace;text-transform:uppercase;letter-spacing:.08em;color:#8b8b98}section{margin:26px 0}.eyebrow,.recommended,a{color:#c4b5fd}.question,footer{color:#8b8b98}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#121217;border:1px solid #2a2a33;padding:12px;border-radius:6px}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #2a2a33;padding:9px}th{color:#8b8b98;font-size:12px}.timeline{border-left:1px solid #2a2a33;list-style:none;padding-left:18px}.timeline li{margin:10px 0}.ref{font:12px ui-monospace,monospace;color:#a78bfa}li{overflow-wrap:anywhere}footer{border-top:1px solid #2a2a33;padding-top:16px;font-size:12px}@media(max-width:500px){main{padding:20px}td,th{padding:6px}}
   </style></head><body><main><div class="eyebrow">Waiting on you · Ask brief</div><h1>${escape(brief.lede)}</h1><p class="question">The agent asked: ${escape(ask.question)}</p>
-  ${section('How we got here', `<ul class="timeline">${brief.timeline.map((item) => `<li><span class="ref">${escape(item.ref)}</span> ${escape(item.text)}</li>`).join('')}</ul>`)}
+  ${brief.timeline.length ? section('How we got here', `<ul class="timeline">${brief.timeline.map((item) => `<li><span class="ref">${escape(item.ref)}</span> ${escape(item.text)}</li>`).join('')}</ul>`) : ''}
   ${section("Why you're being asked", `<p>${escape(brief.why)}</p>`)}
   ${brief.change ? section('What changes', `<pre>${escape(brief.change)}</pre>`) : ''}
   ${section('Your options', `<table><thead><tr><th>Option</th><th>What happens</th><th>Undo</th></tr></thead><tbody>${brief.options.map((option, index) => `<tr${index === ask.recommend ? ' class="recommended"' : ''}><td>${escape(option.option)}${index === ask.recommend ? ' ★' : ''}</td><td>${escape(option.effect)}</td><td>${escape(option.undo ?? '—')}</td></tr>`).join('')}</tbody></table>${brief.recommendation ? `<p>${escape(brief.recommendation)}</p>` : ''}`)}
-  ${section('Worth checking', list(brief.checks))}${section('Not in the conversation', list(brief.gaps))}
-  ${section('Sources', list(brief.sources.map((source) => `${source.label}${source.ref ? ` · ${source.ref}` : ''}`)))}
-  <footer>${escape(brief.author.kind === 'agent' ? 'Written by the asking agent' : `${brief.author.provider} · ${brief.author.model}`)} · ${escape(new Date(brief.createdAt).toISOString())}</footer></main></body></html>`
+  ${brief.checks.length ? section('Worth checking', list(brief.checks)) : ''}${brief.gaps.length ? section('Not in the conversation', list(brief.gaps)) : ''}
+  ${brief.sources.length ? section('Sources', `<ul>${brief.sources.map((source) => `<li>${renderSource(source)}</li>`).join('')}</ul>`) : ''}
+  <footer>Written by ${escape(author)} · ${escape(time)}</footer></main></body></html>`
 }
 
 /**
