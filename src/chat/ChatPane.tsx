@@ -335,6 +335,8 @@ function ChatColumn({
   flow,
   asks = NO_ASKS,
   onDismissAsk,
+  onBrief,
+  onOpenBriefPage,
   focusMessage,
   onFocusMessageHandled,
   onOpenAside,
@@ -416,6 +418,8 @@ function ChatColumn({
   asks?: readonly SessionAsk[]
   /** Closes an ask without answering it. */
   onDismissAsk?: (ask: SessionAsk) => void
+  onBrief?: (ask: SessionAsk) => void
+  onOpenBriefPage?: (ask: SessionAsk) => void
   focusMessage?: ChatFocusMessageRequest
   onFocusMessageHandled?: (seq: number) => void
 }) {
@@ -741,7 +745,7 @@ function ChatColumn({
         />
       ) : null}
       {chat.session.login ? <CursorLoginBanner login={chat.session.login} disabled={!connected || !chat.hostConnected} onSend={onSend} /> : null}
-      <AskTray asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
+      <AskTray onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} asks={asks} disabled={asksDisabled} anchored={anchored} openSignal={askTraySignal} onAnswer={answerAsks} onReply={replyToAsk} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
         quickAside={quickAside} onQuickAside={onQuickAside}

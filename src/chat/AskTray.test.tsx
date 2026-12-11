@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CHAT_FLOW_HOST_VERSION, type ChatItem, type ChatSessionInfo, type ChatState } from '../../shared/agent-chat'
 import type { SessionAsk } from '../../shared/protocol'
+import { askBriefFixture } from './askBriefs.test-fixtures'
 import { AskTray } from './AskTray'
 import { ChatPane } from './ChatPane'
 
@@ -366,5 +367,108 @@ describe('block asks in a chat', () => {
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => { callback(0); return 0 })
     fireEvent.click(within(tray()).getByRole('button', { name: /Jump to where I asked/ }))
     expect(node.scrollIntoView).toHaveBeenCalled()
+  })
+})
+
+
+describe('Ask briefs in the tray', () => {
+  const school: SessionAsk = { key: 'school', question: 'Ship the school contract?', options: ['Approve', 'Hold'], recommend: 0, askedAt: 1 }
+
+  it('writes one brief or all missing briefs, leaving writing and ready asks alone', () => {
+    const onBrief = vi.fn()
+    const writing: SessionAsk = { ...push, brief: { state: 'writing', startedAt: 1, steps: ['Reading'] } }
+    const ready: SessionAsk = { ...decline, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    const other = { ...school, key: 'other' }
+    const block: SessionAsk = { ...school, key: 'block', block: { itemId: 'a', component: 'choice' } }
+    const uiKey: SessionAsk = { ...school, key: 'ui:school' }
+    renderTray({ asks: [school, other, writing, ready, block, uiKey], onBrief })
+    expect(screen.getAllByRole('button', { name: '✦ Brief me' })).toHaveLength(2)
+    fireEvent.click(screen.getAllByRole('button', { name: '✦ Brief me' })[0]!)
+    expect(onBrief).toHaveBeenCalledWith(school)
+    onBrief.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '✦ Brief all' }))
+    expect(onBrief.mock.calls).toEqual([[school], [other]])
+    expect(screen.getByRole('status', { name: 'Brief progress' })).toHaveTextContent('Reading')
+  })
+
+  it('does not count block-derived asks toward Brief all, but keeps attached briefs readable', () => {
+    const onBrief = vi.fn(), onOpenBriefPage = vi.fn()
+    const block: SessionAsk = { ...school, key: 'ui:school', block: { itemId: 'a', component: 'choice' } }
+    const props = { disabled: false, anchored: new Set<string>(), onAnswer: vi.fn(), onReply: vi.fn(), onJump: vi.fn(), onBrief, onOpenBriefPage }
+    const { rerender } = render(<AskTray {...props} asks={[school, block]} />)
+    expect(screen.queryByRole('button', { name: '✦ Brief all' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: '✦ Brief me' })).toHaveLength(1)
+    const ready: SessionAsk = { ...block, brief: { state: 'ready', pageId: 'block-page', brief: askBriefFixture } }
+    rerender(<AskTray {...props} asks={[ready]} />)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith(ready)
+    rerender(<AskTray {...props} asks={[{ ...ready, brief: { state: 'ready', brief: askBriefFixture } }]} />)
+    expect(screen.queryByRole('button', { name: 'Open as page' })).toBeNull()
+    rerender(<AskTray {...props} asks={[{ ...block, brief: { state: 'failed', at: 1, reason: 'Offline', previous: askBriefFixture } }]} />)
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    expect(onBrief).not.toHaveBeenCalled()
+  })
+
+  it('keeps ready briefs closed, shares picks and Send with Decide, and opens the page', () => {
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    const onOpenBriefPage = vi.fn()
+    const { onAnswer } = renderTray({ asks: [ready], onOpenBriefPage })
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    const decide = screen.getByRole('group', { name: 'Decide' })
+    fireEvent.click(within(decide).getByRole('button', { name: 'Approve (recommended)' }))
+    expect(screen.getAllByRole('button', { name: 'Approve (recommended)' })).toHaveLength(2)
+    for (const button of screen.getAllByRole('button', { name: 'Approve (recommended)' })) expect(button).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith(ready)
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: ready, answer: 'Approve' }])
+    expect(within(decide).getByRole('status')).toHaveTextContent('Sent “Approve”')
+  })
+
+  it('keeps a finished auto brief collapsed after writing', () => {
+    const { view } = renderTray({ asks: [{ ...school, brief: { state: 'writing', startedAt: 1, steps: ['Writing'] } }] })
+    expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Questions waiting on you' })).toHaveClass('has-expanded-brief')
+    view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+    expect(screen.getByRole('list', { name: 'Questions waiting on you' })).not.toHaveClass('has-expanded-brief')
+  })
+
+  it('gives expanded briefs more list space and keeps Send outside the scrolling list', () => {
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    renderTray({ asks: [ready] })
+    const list = screen.getByRole('list', { name: 'Questions waiting on you' })
+    expect(list).not.toHaveClass('has-expanded-brief')
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(list).toHaveClass('has-expanded-brief')
+    const send = screen.getByRole('button', { name: 'Send answer' })
+    expect(send).toBeVisible()
+    expect(list).not.toContainElement(send)
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(list).not.toHaveClass('has-expanded-brief')
+  })
+
+  it('starts a correction with the other picks and shares Reply from Decide', () => {
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    const { onReply } = renderTray({ asks: [ready, decline] })
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    fireEvent.click(screen.getByRole('button', { name: "Something's wrong" }))
+    expect(onReply).toHaveBeenCalledWith(ready, [{ ask: decline, answer: 'Decline' }], 'About the brief: ')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Decide' })).getByRole('button', { name: 'Reply…' }))
+    expect(onReply).toHaveBeenLastCalledWith(ready, [], undefined)
+  })
+
+  it('does not offer Reply for a block in Decide', () => {
+    const block: SessionAsk = { ...school, block: { itemId: 'a', component: 'choice' }, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    renderTray({ asks: [block] })
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(within(screen.getByRole('group', { name: 'Decide' })).queryByRole('button', { name: 'Reply…' })).toBeNull()
   })
 })

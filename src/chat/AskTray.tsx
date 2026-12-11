@@ -5,6 +5,7 @@ import { joinAskOptions } from '../../shared/session-asks'
 import { relativeTime } from '../relativeTime'
 import { cn } from './cn'
 import { Button } from './ui/button'
+import { AskBriefLink, AskBriefView, canWriteAskBrief } from './AskBriefView'
 
 const SENT_RETRY_MS = 15_000
 
@@ -26,6 +27,8 @@ export type AskTrayProps = {
   onJump: (ask: SessionAsk) => void
   /** Closes `ask` without answering; nothing is sent to the agent now, it hears on its next turn. */
   onDismiss?: (ask: SessionAsk) => void
+  onBrief?: (ask: SessionAsk) => void
+  onOpenBriefPage?: (ask: SessionAsk) => void
 }
 
 /**
@@ -34,9 +37,15 @@ export type AskTrayProps = {
  * whenever a new question arrives; collapsed, it's one line with the count and the first
  * question. Options are picked per question (several for a `multiple` one) and sent together.
  */
-export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump, onDismiss }: AskTrayProps) {
+export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump, onDismiss, onBrief, onOpenBriefPage }: AskTrayProps) {
   const [open, setOpen] = useState(true)
   const [whyOpen, setWhyOpen] = useState<ReadonlySet<string>>(new Set())
+  const [briefOpen, setBriefOpen] = useState<ReadonlySet<string>>(new Set())
+  const toggleBrief = (key: string) => setBriefOpen((current) => {
+    const next = new Set(current)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
   // Picked options by ask key, until they are sent; one each unless the ask takes several.
   const [picked, setPicked] = useState<ReadonlyMap<string, readonly string[]>>(new Map())
   // Answers on their way: the ask stays, marked sent, until the daemon closes it.
@@ -47,6 +56,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   useEffect(() => {
     if (asks.some((ask) => !known.current.has(ask.key))) setOpen(true)
     known.current = new Set(asks.map((ask) => ask.key))
+    setBriefOpen((current) => {
+      const kept = [...current].filter((key) => asks.some((ask) => ask.key === key))
+      return kept.length === current.size ? current : new Set(kept)
+    })
     // An ask that closed or was raised again without an option drops its picks.
     setPicked((current) => {
       const kept = [...current].filter(([key, options]) => asks.some((ask) => ask.key === key && options.every((option) => ask.options.includes(option))))
@@ -59,6 +72,8 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   }, [asks])
   if (!asks.length) return null
   const waiting = asks.filter((ask) => !sent.has(ask.key))
+  const isBriefExpanded = (ask: SessionAsk) => ask.brief?.state === 'writing' || (ask.brief?.state === 'failed' && Boolean(ask.brief.previous)) || briefOpen.has(ask.key)
+  const unbriefed = waiting.filter((ask) => !ask.brief && canWriteAskBrief(ask))
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
   const choices: AskAnswer[] = waiting.flatMap((ask) => {
@@ -107,21 +122,47 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   return (
     <div className="chat-ask-tray" data-testid="ask-tray">
       <div className={cn('chat-ask-panel', open && 'open')}>
-        <button type="button" className="chat-ask-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          <ChevronRight className="chat-ask-chevron size-3.5 shrink-0" aria-hidden="true" />
-          <span className="chat-ask-diamond" aria-hidden="true">◆</span>
-          <b className="shrink-0">Waiting on you</b>
-          <span className="chat-ask-count" aria-label={`${waiting.length} open`}>{waiting.length}</span>
-          {!open ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{first.question}</span> : <span className="flex-1" />}
-          <span className="shrink-0 text-2xs text-muted-foreground">asked {relativeTime(first.askedAt, now).replace('Just now', 'just now')}</span>
-        </button>
+        <div className="chat-ask-heading">
+          <button type="button" className="chat-ask-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            <ChevronRight className="chat-ask-chevron size-3.5 shrink-0" aria-hidden="true" />
+            <span className="chat-ask-diamond" aria-hidden="true">◆</span>
+            <b className="shrink-0">Waiting on you</b>
+            <span className="chat-ask-count" aria-label={`${waiting.length} open`}>{waiting.length}</span>
+            {!open ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{first.question}</span> : <span className="flex-1" />}
+            <span className="shrink-0 text-2xs text-muted-foreground">asked {relativeTime(first.askedAt, now).replace('Just now', 'just now')}</span>
+          </button>
+          {open && onBrief && unbriefed.length >= 2 ? <div className="chat-ask-brief-all"><Button size="xs" variant="ghost-muted" disabled={disabled} onClick={() => unbriefed.forEach((ask) => onBrief(ask))}>✦ Brief all</Button></div> : null}
+        </div>
         {open ? (
           <>
-            <ul className="chat-ask-list" aria-label="Questions waiting on you">
+            <ul className={cn('chat-ask-list', asks.some(isBriefExpanded) && 'has-expanded-brief')} aria-label="Questions waiting on you">
               {asks.map((ask) => {
                 const answered = sent.get(ask.key)
                 const choice = picked.get(ask.key) ?? []
                 const showWhy = whyOpen.has(ask.key)
+                const showBrief = isBriefExpanded(ask)
+                const answerControls = answered !== undefined ? (
+                  <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
+                ) : (
+                  <div className="chat-ask-options" role="group" aria-label={ask.question}>
+                    {ask.multiple ? <span className="chat-ask-hint text-2xs text-muted-foreground">Pick any</span> : null}
+                    {ask.options.map((option, index) => {
+                      const chosen = choice.includes(option)
+                      const recommended = index === ask.recommend
+                      return (
+                        <Button key={option} size="xs" variant={chosen ? 'default' : 'outline'} disabled={disabled} aria-pressed={chosen}
+                          className={cn(recommended && !chosen && 'chat-ask-recommended')}
+                          title={recommended ? 'Recommended by the agent' : undefined}
+                          onClick={() => pick(ask, option)}>
+                          {chosen ? <Check className="size-3" aria-hidden="true" /> : null}
+                          {option}{recommended ? ' (recommended)' : ''}
+                        </Button>
+                      )
+                    })}
+                    {/* A block takes only its own options, as it does in the reply. */}
+                    {ask.block ? null : <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>}
+                  </div>
+                )
                 return (
                   <li key={ask.key} className={cn('chat-ask-item', answered !== undefined && 'sent')}>
                     <div className="chat-ask-item-head">
@@ -136,30 +177,10 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                     </div>
                     {ask.context ? <p className="chat-ask-context">{ask.context}</p> : null}
                     {ask.why && showWhy ? <p className="chat-ask-why">{ask.why}</p> : null}
-                    {answered !== undefined ? (
-                      <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
-                    ) : (
-                      <div className="chat-ask-options" role="group" aria-label={ask.question}>
-                        {ask.multiple ? <span className="chat-ask-hint text-2xs text-muted-foreground">Pick any</span> : null}
-                        {ask.options.map((option, index) => {
-                          const chosen = choice.includes(option)
-                          const recommended = index === ask.recommend
-                          return (
-                            <Button key={option} size="xs" variant={chosen ? 'default' : 'outline'} disabled={disabled} aria-pressed={chosen}
-                              className={cn(recommended && !chosen && 'chat-ask-recommended')}
-                              title={recommended ? 'Recommended by the agent' : undefined}
-                              onClick={() => pick(ask, option)}>
-                              {chosen ? <Check className="size-3" aria-hidden="true" /> : null}
-                              {option}{recommended ? ' (recommended)' : ''}
-                            </Button>
-                          )
-                        })}
-                        {/* A block takes only its own options, as it does in the reply. */}
-                        {ask.block ? null : <Button size="xs" variant="ghost-muted" onClick={() => reply(ask)}>Reply…</Button>}
-                      </div>
-                    )}
-                    {ask.why || anchored.has(ask.key) || ask.link ? (
+                    {answerControls}
+                    {onBrief || ask.brief || ask.needsContext || ask.why || anchored.has(ask.key) || ask.link ? (
                       <div className="chat-ask-links">
+                        <AskBriefLink ask={ask} expanded={showBrief} onToggle={() => toggleBrief(ask.key)} onBrief={onBrief} disabled={disabled} />
                         {ask.why ? (
                           <button type="button" aria-expanded={showWhy} onClick={() => setWhyOpen((current) => {
                             const next = new Set(current)
@@ -171,6 +192,14 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                         {ask.link ? <a href={ask.link} target="_blank" rel="noopener noreferrer">Open link <ExternalLink className="size-3" aria-hidden="true" /></a> : null}
                       </div>
                     ) : null}
+                    {showBrief ? <AskBriefView ask={ask} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage}
+                      onCollapse={() => toggleBrief(ask.key)} disabled={disabled}
+                      decide={answerControls}
+                      onCorrection={answered === undefined ? () => {
+                        const others = choices.filter((choice) => choice.ask.key !== ask.key)
+                        onReply(ask, others, 'About the brief: ')
+                        unpick([ask.key, ...others.map((choice) => choice.ask.key)])
+                      } : undefined} /> : null}
                   </li>
                 )
               })}
