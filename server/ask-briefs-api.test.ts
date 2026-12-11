@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SessionBrief, SessionAsk } from '../shared/protocol.js'
 import { askBriefUrl } from '../shared/ask-briefs.js'
+import type { AskBrief } from '../shared/ask-briefs.js'
 import { AskBriefer } from './ask-briefer.js'
-import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
+import { handleAskBriefPage, handleAskBriefsApi, renderAskBrief } from './ask-briefs-api.js'
 
 let dir: string, briefer: AskBriefer
 const base = 'http://localhost'
@@ -70,8 +71,10 @@ it('serves escaped self-contained read-only HTML and 404 without a ready brief',
   const html = await response.text()
   expect(html).toContain('&lt;img src=x onerror=bad()&gt;'); expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;')
   expect(html).toContain('&lt;Yes&gt; ★'); expect(html).toContain('Not in the conversation'); expect(html).toContain('Written by the asking agent')
+  for (const heading of ['How we got here', 'Worth checking', 'Sources']) expect(html).toContain(`<h2>${heading}</h2>`)
   expect(html).not.toMatch(/<script|<img|<button|href="javascript:/)
   expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
+  expect(response.headers.get('cache-control')).toBe('no-store')
   expect((await request(`${base}${askBriefUrl('%1', 'other')}`)).status).toBe(404)
 })
 
@@ -95,4 +98,54 @@ it('mounts only the read-only page before the production owner-auth gate', async
   expect(gate).toBeGreaterThan(page)
   expect(authorization).toBeGreaterThan(gate)
   expect(api).toBeGreaterThan(authorization)
+})
+
+function render(overrides: Partial<AskBrief> = {}): string {
+  return renderAskBrief(ask, {
+    ...content, sources: [], author: { kind: 'model', provider: 'codex', model: 'gpt-6.2-sol' },
+    questionHash: 'hash', createdAt: new Date(2026, 11, 11, 12, 23).getTime(), ...overrides,
+  })
+}
+
+it('omits empty optional sections while retaining the question and options', () => {
+  const html = render({ timeline: [], checks: [], gaps: [], sources: [] })
+  for (const heading of ['How we got here', 'Worth checking', 'Not in the conversation', 'Sources']) expect(html).not.toContain(`<h2>${heading}</h2>`)
+  expect(html).toContain("Why you're being asked")
+  expect(html).toContain('Your options')
+})
+
+it.each([
+  ['gpt-6.2-sol', 'Sol 6.2'], ['gpt-6.1-sol', 'Sol 6.1'], ['gpt-6-luna', 'Luna 6'],
+  ['claude-sonnet-4', 'claude-sonnet-4'], ['<model>', '&lt;model&gt;'],
+])('formats %s authorship and the daemon local time readably', (model, label) => {
+  const html = render({ author: { kind: 'model', provider: 'codex', model } })
+  expect(html).toContain(`<footer>Written by ${label} · 11 Dec, 12:23</footer>`)
+  expect(html).not.toContain(new Date(2026, 11, 11, 12, 23).toISOString())
+})
+
+it('attributes agent-authored briefs with the same readable local time', () => {
+  expect(render({ author: { kind: 'agent' } })).toContain('<footer>Written by the asking agent · 11 Dec, 12:23</footer>')
+})
+
+it.each([
+  ['PR #304', '#304', 'PR #304'], ['PR #304', '304', 'PR #304'],
+  ['docs/adr/0001.md', 'docs/adr/0001.md', 'docs/adr/0001.md'],
+  ['PR #304', '#305', 'PR #304 · #305'], ['PR #304', '#30', 'PR #304 · #30'],
+  ['Chat', undefined, 'Chat'],
+])('avoids redundant source refs for %s / %s', (label, ref, expected) => {
+  expect(render({ sources: [{ kind: 'pr', label, ...(ref ? { ref } : {}) }] })).toContain(`<li>${expected}</li>`)
+})
+
+it('links HTTPS sources using escaped labels and URLs, without repeating the URL', () => {
+  const html = render({ sources: [{ kind: 'pr', label: '<PR #304>', ref: 'https://github.com/example/repo/pull/304?x=1&y=2' }] })
+  expect(html).toContain('<li><a href="https://github.com/example/repo/pull/304?x=1&amp;y=2" rel="noopener noreferrer" target="_blank">&lt;PR #304&gt;</a></li>')
+  expect(html).not.toContain(' · https:')
+  expect(html).not.toContain('<script')
+})
+
+it.each(['javascript:alert("x")', 'data:text/html,<script>bad()</script>', 'http://example.com', 'https://'])('keeps non-HTTPS or invalid URL refs inert: %s', (ref) => {
+  const html = render({ sources: [{ kind: 'file', label: '<source>', ref }] })
+  expect(html).not.toContain('<a ')
+  expect(html).toContain('&lt;source&gt; · ')
+  expect(html).not.toContain('<script>')
 })
