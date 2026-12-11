@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import type { PrAutofixSnapshot } from './pr-autofix.js'
-import { GH_WORKFLOW_SCOPE_FIX, prMergeDisabledReason } from '../shared/pr-merge.js'
+import { GH_WORKFLOW_SCOPE_FIX, PR_MERGE_STILL_CHECKING, prMergeDisabledReason } from '../shared/pr-merge.js'
 import { PrConflictInspector } from './pr-conflicts.js'
 import { PrStackService } from './pr-stacks.js'
 import { PrReadCache } from './pr-read-cache.js'
@@ -932,7 +932,9 @@ export class PrService {
         mergeable: typeof current.mergeable === 'string' ? current.mergeable : undefined,
         mergeStateStatus: typeof current.mergeStateStatus === 'string' ? current.mergeStateStatus : undefined,
       })
-      if (reason) throw new PrServiceError(409, 'not_mergeable', reason)
+      // Right after a failed write GitHub often recomputes mergeability; the SHA-pinned
+      // retry is still safe, as GitHub refuses it if the PR has stopped being mergeable.
+      if (reason && !(afterWrite && reason === PR_MERGE_STILL_CHECKING)) throw new PrServiceError(409, 'not_mergeable', reason)
       if (current.headRefOid !== headInput) throw new PrServiceError(409, 'head_changed', 'The PR has new commits. Resync and try again.')
       if (baseInput !== undefined && current.baseRefName !== baseInput) throw new PrServiceError(409, 'target_changed', 'The PR merge target changed. Resync and review the new target before merging.')
       return 'ready'
