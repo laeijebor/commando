@@ -176,6 +176,16 @@ export async function handlePrsApi(
       return true
     }
 
+    if (path.length === 1 && path[0] === 'token-scopes') {
+      if (request.method !== 'GET') {
+        response.setHeader('Allow', 'GET')
+        json(response, 405, { error: 'Method not allowed' })
+        return true
+      }
+      json(response, 200, { missingScopes: await service.missingMergeScopes() })
+      return true
+    }
+
     if (path.length === 1 && path[0] === 'merge') {
       if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST')
