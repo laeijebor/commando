@@ -276,10 +276,10 @@ describe('subagents', () => {
     fireEvent.click(within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' }))
     expect(screen.getByTestId('relay-chip')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
-    expect(screen.queryByTestId('relay-chip')).not.toBeInTheDocument()
-    fireEvent.change(textbox(), { target: { value: 'Re: Push the nits? → not yet' } })
-    fireEvent.keyDown(textbox(), { key: 'Enter' })
-    expect(onSend).toHaveBeenLastCalledWith('Re: Push the nits? → not yet', [], { delivery: 'queue', answersAsk: 'push' })
+    const reply = screen.getByRole('textbox', { name: 'Reply to “Push the nits?”' })
+    fireEvent.change(reply, { target: { value: 'not yet' } })
+    fireEvent.keyDown(reply, { key: 'Enter' })
+    expect(onSend).toHaveBeenLastCalledWith('Re: Push the nits? → not yet', undefined, { delivery: 'queue', answersAsk: 'push' })
   })
 
   it("won't relay to a foreground subagent that holds main Claude", () => {

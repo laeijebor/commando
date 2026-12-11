@@ -227,11 +227,6 @@ const savedAttachments = (refs: ChatImageRef[]): Attachment[] => refs.map((ref, 
 /** The draft a switch to Claude Code carries across: text and uploaded images. */
 export type ChatDraft = { text: string; images: ChatImageRef[] }
 
-/** Text for the composer from outside it; `answersAsk` names the ask it starts a reply to. */
-export type ComposerInsert = { id: number; text: string; answersAsk?: readonly ComposerAskLine[] }
-/** An ask the inserted text answers, closed on send if a draft line still starts with `prefix`. */
-export type ComposerAskLine = { key: string; prefix: string }
-
 /**
  * Carried drafts this page already put in a composer, with how many of their
  * images, so a remount before the daemon clears one doesn't add it twice.
@@ -367,7 +362,6 @@ export function ChatComposer({
   onCarriedTaken,
   registerDraft,
   onUploadingChange,
-  insert,
   onOpenAside,
   onQuickAside,
   quickAside,
@@ -427,8 +421,6 @@ export function ChatComposer({
   registerDraft?: (read: (() => ChatDraft) | null) => void
   /** An image is still uploading: a switch now would leave it behind. */
   onUploadingChange?: (uploading: boolean) => void
-  /** Text put at the start of the draft from outside, such as an ask's Reply…; a new `id` puts it there again. */
-  insert?: ComposerInsert
 }) {
   const { activeHost } = useHost()
   const hostDraftId = session.sessionId && (activeHost === 'local' ? session.sessionId : `${activeHost}:${session.sessionId}`)
@@ -553,18 +545,6 @@ export function ChatComposer({
   const active = items.find((item) => item.key === activeKey) ?? items[0]
 
   useEffect(() => { setActiveKey(null) }, [trigger?.kind, trigger?.rangeStart, trigger?.query])
-
-  // Asks a reply started from the tray answers: each one whose line is still in the draft when
-  // it's sent, however many replies were started or lines edited.
-  const replyingTo = useRef<ReadonlyMap<string, string>>(new Map())
-  const lastInsert = useRef(insert?.id)
-  useEffect(() => {
-    if (!insert || insert.id === lastInsert.current) return
-    lastInsert.current = insert.id
-    if (insert.answersAsk?.length) replyingTo.current = new Map([...replyingTo.current, ...insert.answersAsk.map(({ key, prefix }) => [key, prefix] as const)])
-    pendingCaret.current = insert.text.length
-    setDraft((current) => [insert.text, current.trim()].filter(Boolean).join('\n\n'))
-  }, [insert])
 
   const applyText = (next: { text: string; cursor: number }) => {
     pendingCaret.current = next.cursor
@@ -834,20 +814,9 @@ export function ChatComposer({
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
     const typedText = draft.trim()
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
-    // A line starts with the ask's prefix; the prefix itself may span lines (questions can hold
-    // newlines), and indenting or CRLF line ends don't matter.
-    const lineText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
-    const draftLines = lineText(typedText)
-    const startsALine = (prefix: string) => {
-      const line = lineText(prefix)
-      return draftLines.startsWith(line) || draftLines.includes(`\n${line}`)
-    }
-    const answered = relayTarget ? [] : [...replyingTo.current].flatMap(([key, prefix]) => startsALine(prefix) ? [key] : [])
-    replyingTo.current = new Map()
-    const answersAsk = answered.length ? { answersAsk: answered.length === 1 ? answered[0]! : answered } : {}
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
-      : { ...(running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}), ...answersAsk }
+      : running && turnFlow ? { delivery: steer ? 'steer' as const : 'queue' as const } : {}
     const requestId = Object.keys(options).length ? onSend(text, images, options) : images.length ? onSend(text, images) : onSend(text)
     if (requestId) {
       sentDrafts.current.set(requestId, { text: reportReferences.length && onReportsSent ? '' : text, images })

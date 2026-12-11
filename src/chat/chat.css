@@ -268,6 +268,15 @@
 .commando-chat .chat-ask-why { margin: 0 0 8px; padding: 2px 0 2px 8px; border-left: 2px solid color-mix(in srgb, #a78bfa 40%, var(--border)); color: var(--muted); }
 .commando-chat .chat-ask-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .commando-chat .chat-ask-options .chat-ask-recommended { border-color: color-mix(in srgb, #a78bfa 55%, var(--border)); }
+.commando-chat .chat-ask-reply { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.commando-chat .chat-ask-reply-images { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+.commando-chat .chat-ask-reply-row { display: flex; align-items: flex-start; gap: 4px; padding: 4px 4px 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); }
+.commando-chat .chat-ask-reply-row:focus-within { border-color: color-mix(in srgb, #a78bfa 55%, var(--border)); }
+.commando-chat .chat-ask-reply textarea { flex: 1; min-width: 0; min-height: 20px; max-height: 160px; padding: 2px 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; line-height: 1.45; resize: none; field-sizing: content; }
+.commando-chat .chat-ask-reply textarea::placeholder { color: var(--muted); }
+.commando-chat .chat-ask-reply-close { flex-shrink: 0; }
+.commando-chat .chat-ask-reply-error { display: flex; align-items: flex-start; gap: 4px; margin: 0; }
+.commando-chat .chat-ask-reply-error button { flex-shrink: 0; color: var(--muted); cursor: pointer; }
 .commando-chat .chat-ask-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 8px; }
 .commando-chat .chat-ask-sent { display: flex; align-items: center; gap: 4px; margin: 0; }
 .commando-chat .chat-ask-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; }
