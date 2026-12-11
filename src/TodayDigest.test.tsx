@@ -195,10 +195,17 @@ describe('Today ask briefs', () => {
     expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
   })
 
-  it('keeps Decide disabled when answering is blocked', () => {
+  it.each(['Disconnected', 'Answer in its pane: only chat panes take answers from here'])('omits Decide when answering is blocked: %s', (reason) => {
     const ready: SessionAsk = { ...ask, brief: { state: 'ready', brief: askBriefFixture } }
-    render(<Digest digest={withAsk(ready)} answerBlocked={() => 'Disconnected'} />)
+    const onAnswer = vi.fn()
+    render(<Digest digest={withAsk(ready)} answerBlocked={() => reason} onAnswer={onAnswer} />)
     fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
-    for (const button of within(screen.getByRole('group', { name: 'Decide' })).getAllByRole('button')) expect(button).toBeDisabled()
+    expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Decide' })).toBeNull()
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    const option = screen.getByRole('button', { name: 'Rebuild now (recommended)' })
+    expect(option).toBeDisabled()
+    fireEvent.click(option)
+    expect(onAnswer).not.toHaveBeenCalled()
   })
 })

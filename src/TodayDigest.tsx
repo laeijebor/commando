@@ -118,7 +118,7 @@ function AskBlock({ session, now, blocked, sent, sendError, onAnswer, onBrief, o
               <AskBriefLink ask={ask} expanded={showBrief} onToggle={() => toggleBrief(ask.key)} onBrief={onBrief} />
             </div>
             {showBrief ? <AskBriefView ask={ask} compact onBrief={onBrief} onOpenBriefPage={onOpenBriefPage}
-              onCollapse={() => toggleBrief(ask.key)} decide={answerControls} /> : null}
+              onCollapse={() => toggleBrief(ask.key)} decide={blocked ? undefined : answerControls} /> : null}
             {refused ? <p className="today-ask-error" role="alert">Not sent: {refused}</p> : null}
             {blocked && answered === undefined ? <p className="today-ask-hint">{blocked}</p> : null}
           </div>
