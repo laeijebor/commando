@@ -182,7 +182,10 @@ it('persists random page capabilities for the entry lifetime and revokes them on
   current.asks![0]!.askedAt = 200; await briefer.sync('%1')
   expect(briefer.decorate(current).asks![0]!.brief!.pageId).toBe(pageId)
   current.asks![0]!.recommend = 0; await briefer.sync('%1')
-  expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'failed', pageId, previous: { lede: 'Approve this?' } })
+  // The old brief no longer answers the question, so its page is neither offered nor served.
+  expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'failed', previous: { lede: 'Approve this?' } })
+  expect(briefer.decorate(current).asks![0]!.brief).not.toHaveProperty('pageId')
+  expect(briefer.page(pageId)).toBeUndefined()
   await briefer.attach('%1', current.asks![0]!, content())
   briefer = make(); await briefer.start(); await briefer.load()
   expect(briefer.page(pageId)?.ask.recommend).toBe(0)
@@ -237,6 +240,18 @@ it('drops queued automatic work when running jobs enter backoff', async () => {
   expect((await briefer.describe()).status.state).toBe('resting')
   expect(briefer.decorate(current).asks![2]!.brief).toBeUndefined()
   expect((await briefer.describe()).briefsToday).toBe(2)
+})
+
+it('keeps serving the last brief page while it is rewritten and after a rewrite fails', async () => {
+  await briefer.update({ mode: 'off' }); await briefer.attach('%1', ask(), content())
+  const pageId = briefer.decorate(current).asks![0]!.brief!.pageId!
+  const pending = holdModels(); await briefer.write('%1', 'approve')
+  await vi.waitFor(() => expect(pending).toHaveLength(1))
+  expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'writing', pageId })
+  expect(briefer.page(pageId)?.brief.lede).toBe('Approve this?')
+  pending[0]!.resolve('not json'); await briefer.idle()
+  expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'failed', pageId })
+  expect(briefer.page(pageId)?.brief.lede).toBe('Approve this?')
 })
 
 it('starts queued explicit jobs with current model and source settings even in Off mode', async () => {
@@ -334,6 +349,10 @@ it('bounds the aggregate prompt, truncating transcript before files and files be
   const oversizedPr = askBriefPrompt(ask(), [], [], transcript, files, ['P'.repeat(120_000)])
   expect(oversizedPr.length).toBeLessThanOrEqual(100_000); expect(oversizedPr).not.toContain('F'.repeat(8000))
   expect(oversizedPr).toContain('Ask: {"question":"Approve?"')
+  // CJK takes three bytes a character: the prompt is one CLI argument, so it is bounded in bytes.
+  const wide = askBriefPrompt(ask(), [], [], '会'.repeat(60_000), ['文'.repeat(8000)], ['议'.repeat(16_000)])
+  expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(100_000)
+  expect(wide).toContain('Ask: {"question":"Approve?"')
 })
 
 it('applies the aggregate budget to the prompt actually sent to the model', async () => {

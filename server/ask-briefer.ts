@@ -38,6 +38,11 @@ type Dependencies = {
 }
 const idFor = (paneId: string, key: string): string => JSON.stringify([paneId, key])
 const previousBrief = (entry: Entry | undefined): AskBrief | undefined => entry?.value?.state === 'ready' ? entry.value.brief : entry?.value?.previous
+/** The brief a page may show: the last one written, only while it still answers the current question. */
+const servableBrief = (entry: Entry | undefined): AskBrief | undefined => {
+  const brief = previousBrief(entry)
+  return brief && brief.questionHash === entry!.hash ? brief : undefined
+}
 function day(at: number): string { const date = new Date(at); return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}` }
 
 function settingsUpdate(current: AskBriefSettings, input: unknown): AskBriefSettings {
@@ -84,6 +89,8 @@ export function askTranscript(items: readonly ChatItem[], ask: SessionAsk): stri
   return lines.join('\n\n').slice(0, 60_000)
 }
 
+const PROMPT_BYTES = 100_000
+
 /** Bound the whole request, preserving the question and higher-priority external evidence. */
 export function askBriefPrompt(ask: SessionAsk, gaps: string[], sources: AskBrief['sources'], transcript: string, files: string[], prs: string[]): string {
   const question = { question: ask.question, context: ask.context, why: ask.why, options: ask.options, recommend: ask.recommend, link: ask.link, multiple: ask.multiple }
@@ -98,12 +105,15 @@ export function askBriefPrompt(ask: SessionAsk, gaps: string[], sources: AskBrie
   const joined = () => parts.filter(Boolean).join('\n\n')
   // Remove the oldest transcript first, then file tails, then PR tails.
   const priority = [1, ...files.map((_, index) => 2 + index).reverse(), ...prs.map((_, index) => 2 + files.length + index).reverse()]
+  // Measured in bytes: the prompt is one CLI argument, and Linux caps an argument at 128 KiB.
   for (const index of priority) {
-    const excess = joined().length - 100_000
+    const excess = Buffer.byteLength(joined()) - PROMPT_BYTES
     if (excess <= 0) break
     parts[index] = parts[index]!.slice(0, Math.max(0, parts[index]!.length - excess))
   }
-  return joined().slice(0, 100_000)
+  let prompt = joined()
+  while (Buffer.byteLength(prompt) > PROMPT_BYTES) prompt = prompt.slice(0, prompt.length - Math.max(1, Math.ceil((Buffer.byteLength(prompt) - PROMPT_BYTES) / 4)))
+  return prompt
 }
 
 export class AskBriefer {
@@ -368,14 +378,16 @@ export class AskBriefer {
   }
   private project(entry: Entry): AskBriefState | undefined {
     if (!entry.value) return undefined
-    return { ...structuredClone(entry.value), ...(previousBrief(entry) ? { pageId: entry.pageId } : {}) }
+    return { ...structuredClone(entry.value), ...(servableBrief(entry) ? { pageId: entry.pageId } : {}) }
   }
   page(pageId: string): { ask: SessionAsk; brief: AskBrief } | undefined {
     if (!this.loaded) return undefined
     for (const [id, entry] of this.entries) {
-      if (entry.pageId !== pageId || entry.value?.state !== 'ready') continue
+      // While a brief is rewritten, or after a rewrite failed, the page keeps showing the last one.
+      const brief = entry.pageId === pageId ? servableBrief(entry) : undefined
+      if (!brief) continue
       const live = this.askFor(id)
-      if (live && live.brief.targetId === entry.targetId && askBriefHash(live.ask) === entry.hash) return structuredClone({ ask: live.ask, brief: entry.value.brief })
+      if (live && live.brief.targetId === entry.targetId && askBriefHash(live.ask) === entry.hash) return structuredClone({ ask: live.ask, brief })
     }
     return undefined
   }
