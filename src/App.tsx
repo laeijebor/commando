@@ -3372,7 +3372,8 @@ function HostApp() {
   }
 
   const openAskBriefPage = (paneId: string, ask: SessionAsk) => {
-    void openWebPane(new URL(path(askBriefUrl(paneId, ask.key)), window.location.origin).href, paneId)
+    if (!ask.brief?.pageId) return
+    void openWebPane(new URL(path(askBriefUrl(ask.brief.pageId)), window.location.origin).href, paneId)
   }
 
   // Remembers when each agent joined Needs you, so status updates don't reshuffle the group.

@@ -4,6 +4,11 @@ import type { AskBrief } from '../../shared/ask-briefs'
 import type { SessionAsk } from '../../shared/protocol'
 import { relativeTime } from '../relativeTime'
 
+/** Block-derived asks have no writable daemon brief, even if an older brief is attached. */
+export function canWriteAskBrief(ask: SessionAsk): boolean {
+  return !ask.block && !ask.key.startsWith('ui:')
+}
+
 /** Count the visible prose, rather than metadata such as hashes and model ids. */
 export function briefReadMinutes(brief: AskBrief): number {
   const prose = [brief.lede, brief.why, brief.change, brief.recommendation,
@@ -34,10 +39,10 @@ export function AskBriefLink({ ask, expanded, onToggle, onBrief, disabled = fals
   </>
   if (state?.state === 'failed') return <>
     <span className="chat-ask-brief-failure">Brief failed: {state.reason}</span>
-    {onBrief ? <button type="button" disabled={disabled} onClick={() => onBrief(ask)}>Try again</button> : null}
+    {onBrief && canWriteAskBrief(ask) ? <button type="button" disabled={disabled} onClick={() => onBrief(ask)}>Try again</button> : null}
   </>
   return <>
-    {onBrief ? <button type="button" className="chat-ask-brief-link" disabled={disabled} onClick={() => onBrief(ask)}>✦ Brief me</button> : null}
+    {onBrief && canWriteAskBrief(ask) ? <button type="button" className="chat-ask-brief-link" disabled={disabled} onClick={() => onBrief(ask)}>✦ Brief me</button> : null}
     {ask.needsContext ? <span className="chat-ask-brief-chip is-context">Needs context</span> : null}
   </>
 }
@@ -63,7 +68,7 @@ export function AskBriefView({ ask, onBrief, onOpenBriefPage, onCollapse, onCorr
       <span className="chat-ask-brief-spark" aria-hidden="true">✦</span><b>Brief</b>
       <span>{writing ? `Writing${model ? ` · ${briefModelName(model)}` : ''}` : brief ? `· ${briefReadMinutes(brief)} min read` : ''}</span>
       <span className="chat-ask-brief-grow" />
-      {onOpenBriefPage && brief ? <button type="button" className="chat-ask-brief-link" onClick={() => onOpenBriefPage(ask)}>Open as page <ArrowUpRight aria-hidden="true" /></button> : null}
+      {onOpenBriefPage && brief && state.pageId ? <button type="button" className="chat-ask-brief-link" onClick={() => onOpenBriefPage(ask)}>Open as page <ArrowUpRight aria-hidden="true" /></button> : null}
       {onCollapse && state.state === 'ready' ? <button type="button" aria-expanded="true" onClick={onCollapse}>Collapse</button> : null}
     </header>
     {writing ? <div className="chat-ask-brief-body" role="status" aria-label="Brief progress">
@@ -97,7 +102,7 @@ export function AskBriefView({ ask, onBrief, onOpenBriefPage, onCollapse, onCorr
       <footer className="chat-ask-brief-foot">
         <span>{brief.author.kind === 'model' ? briefModelName(brief.author.model) : 'Written by the agent'} · {relativeTime(brief.createdAt, Date.now()).replace('Just now', 'just now')}</span>
         <span className="chat-ask-brief-grow" />
-        {onBrief ? <button type="button" disabled={disabled || writing} onClick={() => onBrief(ask)}><RefreshCw aria-hidden="true" />Regenerate</button> : null}
+        {onBrief && canWriteAskBrief(ask) ? <button type="button" disabled={disabled || writing} onClick={() => onBrief(ask)}><RefreshCw aria-hidden="true" />Regenerate</button> : null}
         {onCorrection ? <button type="button" disabled={disabled} onClick={onCorrection}>Something's wrong</button> : null}
       </footer>
     </> : null}

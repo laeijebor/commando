@@ -377,9 +377,12 @@ describe('Ask briefs in the tray', () => {
   it('writes one brief or all missing briefs, leaving writing and ready asks alone', () => {
     const onBrief = vi.fn()
     const writing: SessionAsk = { ...push, brief: { state: 'writing', startedAt: 1, steps: ['Reading'] } }
-    const ready: SessionAsk = { ...decline, brief: { state: 'ready', brief: askBriefFixture } }
+    const ready: SessionAsk = { ...decline, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
     const other = { ...school, key: 'other' }
-    renderTray({ asks: [school, other, writing, ready], onBrief })
+    const block: SessionAsk = { ...school, key: 'block', block: { itemId: 'a', component: 'choice' } }
+    const uiKey: SessionAsk = { ...school, key: 'ui:school' }
+    renderTray({ asks: [school, other, writing, ready, block, uiKey], onBrief })
+    expect(screen.getAllByRole('button', { name: '✦ Brief me' })).toHaveLength(2)
     fireEvent.click(screen.getAllByRole('button', { name: '✦ Brief me' })[0]!)
     expect(onBrief).toHaveBeenCalledWith(school)
     onBrief.mockClear()
@@ -388,8 +391,31 @@ describe('Ask briefs in the tray', () => {
     expect(screen.getByRole('status', { name: 'Brief progress' })).toHaveTextContent('Reading')
   })
 
+  it('does not count block-derived asks toward Brief all, but keeps attached briefs readable', () => {
+    const onBrief = vi.fn(), onOpenBriefPage = vi.fn()
+    const block: SessionAsk = { ...school, key: 'ui:school', block: { itemId: 'a', component: 'choice' } }
+    const props = { disabled: false, anchored: new Set<string>(), onAnswer: vi.fn(), onReply: vi.fn(), onJump: vi.fn(), onBrief, onOpenBriefPage }
+    const { rerender } = render(<AskTray {...props} asks={[school, block]} />)
+    expect(screen.queryByRole('button', { name: '✦ Brief all' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: '✦ Brief me' })).toHaveLength(1)
+    const ready: SessionAsk = { ...block, brief: { state: 'ready', pageId: 'block-page', brief: askBriefFixture } }
+    rerender(<AskTray {...props} asks={[ready]} />)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith(ready)
+    rerender(<AskTray {...props} asks={[{ ...ready, brief: { state: 'ready', brief: askBriefFixture } }]} />)
+    expect(screen.queryByRole('button', { name: 'Open as page' })).toBeNull()
+    rerender(<AskTray {...props} asks={[{ ...block, brief: { state: 'failed', at: 1, reason: 'Offline', previous: askBriefFixture } }]} />)
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    expect(onBrief).not.toHaveBeenCalled()
+  })
+
   it('keeps ready briefs closed, shares picks and Send with Decide, and opens the page', () => {
-    const ready: SessionAsk = { ...school, brief: { state: 'ready', brief: askBriefFixture } }
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
     const onOpenBriefPage = vi.fn()
     const { onAnswer } = renderTray({ asks: [ready], onOpenBriefPage })
     expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
@@ -409,13 +435,13 @@ describe('Ask briefs in the tray', () => {
     const { view } = renderTray({ asks: [{ ...school, brief: { state: 'writing', startedAt: 1, steps: ['Writing'] } }] })
     expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Questions waiting on you' })).toHaveClass('has-expanded-brief')
-    view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
     expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
     expect(screen.getByRole('list', { name: 'Questions waiting on you' })).not.toHaveClass('has-expanded-brief')
   })
 
   it('gives expanded briefs more list space and keeps Send outside the scrolling list', () => {
-    const ready: SessionAsk = { ...school, brief: { state: 'ready', brief: askBriefFixture } }
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
     renderTray({ asks: [ready] })
     const list = screen.getByRole('list', { name: 'Questions waiting on you' })
     expect(list).not.toHaveClass('has-expanded-brief')
@@ -429,7 +455,7 @@ describe('Ask briefs in the tray', () => {
   })
 
   it('starts a correction with the other picks and shares Reply from Decide', () => {
-    const ready: SessionAsk = { ...school, brief: { state: 'ready', brief: askBriefFixture } }
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
     const { onReply } = renderTray({ asks: [ready, decline] })
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
@@ -440,7 +466,7 @@ describe('Ask briefs in the tray', () => {
   })
 
   it('does not offer Reply for a block in Decide', () => {
-    const block: SessionAsk = { ...school, block: { itemId: 'a', component: 'choice' }, brief: { state: 'ready', brief: askBriefFixture } }
+    const block: SessionAsk = { ...school, block: { itemId: 'a', component: 'choice' }, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
     renderTray({ asks: [block] })
     fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
     expect(within(screen.getByRole('group', { name: 'Decide' })).queryByRole('button', { name: 'Reply…' })).toBeNull()
