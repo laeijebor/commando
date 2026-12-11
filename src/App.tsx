@@ -3460,7 +3460,7 @@ function HostApp() {
         onDismissPrs={(prs) => closePrTabs(paneId, prs)}
         onDismissAsk={(ask) => dismissAsk(paneId, ask)}
         onBrief={(ask) => { void writeAskBrief(paneId, ask) }}
-        onOpenBriefPage={(ask) => openAskBriefPage(paneId, ask)}
+        {...(local ? { onOpenBriefPage: (ask: SessionAsk) => openAskBriefPage(paneId, ask) } : {})}
         asides={chatAsidesFor(paneId)} services={chatServicesFor(paneId)} flow={chatFlowFor(paneId)}
         {...(chatSendErrors[paneId] ? { sendError: chatSendErrors[paneId] } : {})}
         onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
@@ -5275,7 +5275,7 @@ function HostApp() {
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
                             onChatDismissAsk={(ask) => dismissAsk(pane.id, ask)}
                             onBrief={(ask) => { void writeAskBrief(pane.id, ask) }}
-                            onOpenBriefPage={(ask) => openAskBriefPage(pane.id, ask)}
+                            {...(local ? { onOpenBriefPage: (ask: SessionAsk) => openAskBriefPage(pane.id, ask) } : {})}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
                               onChatFocusMessageHandled: (seq: number) => setPendingChatMessageFocus((current) => current?.seq === seq ? null : current),
@@ -5481,7 +5481,12 @@ function HostApp() {
               prLists={digestPrLists}
               local={local}
               onBrief={(paneId, ask) => { void writeAskBrief(paneId, ask) }}
-              onOpenBriefPage={openAskBriefPage}
+              {...(local ? { onOpenBriefPage: (paneId: string, ask: SessionAsk) => {
+                // Today has no side panel: go to the session so its new tab is in view.
+                if (!paneMap.has(paneId)) return
+                jumpToPane(paneId)
+                openAskBriefPage(paneId, ask)
+              } } : {})}
               answerBlocked={digestAnswerBlocked}
               onAnswer={answerFromDigest}
               sendErrors={chatSendErrors}

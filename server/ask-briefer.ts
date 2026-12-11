@@ -60,13 +60,19 @@ function settingsUpdate(current: AskBriefSettings, input: unknown): AskBriefSett
   return { mode: (change.mode ?? current.mode) as AskBriefSettings['mode'], model, sources, maxAutoPerDay: cap }
 }
 
-/** Text up to the ask's anchored reply, with stable turn numbers and the newest context first. */
+/**
+ * Text up to the ask, with stable turn numbers and the newest context first. It runs to the
+ * ask's anchored reply or to `askedAt`, whichever is later: an ask raised mid-turn anchors to
+ * the previous turn's reply, and cutting there would drop the request that prompted it.
+ */
 export function askTranscript(items: readonly ChatItem[], ask: SessionAsk): string {
   const anchor = askAnchors(items, [ask]).get(ask.key)
-  const index = anchor ? items.findIndex((item) => item.id === anchor) : -1
+  const anchored = anchor ? items.findIndex((item) => item.id === anchor) : -1
+  let asked = -1
+  items.forEach((item, index) => { if (item.createdAt <= ask.askedAt) asked = index })
   const turns = new Map<string, number>()
   for (const item of items) if (!item.parentToolUseId && !turns.has(item.turnId)) turns.set(item.turnId, turns.size + 1)
-  const eligible = index >= 0 ? items.slice(0, index + 1) : items.filter((item) => item.createdAt <= ask.askedAt)
+  const eligible = items.slice(0, Math.max(anchored, asked) + 1)
   let remaining = 60_000
   const lines: string[] = []
   for (const item of [...eligible].reverse()) {
