@@ -7,7 +7,8 @@ import type { AskBrief, AskBriefState } from '../../../../shared/ask-briefs'
 
 import { useTheme } from '../theme'
 import { Button, withAlpha } from '../ui/primitives'
-import { briefReadMinutes, canWriteAskBrief } from './askBriefs'
+import { relativeTime } from '../time'
+import { briefModelName, briefReadMinutes, canWriteAskBrief } from './askBriefs'
 import { takesSeveral } from './asks'
 
 /** Like SignInSheet: a rounded modal over a dismissible backdrop, with decisions outside the scroll. */
@@ -64,7 +65,7 @@ export function AskBriefSheet({ ask, state, chosen, disabled, onClose, onPick, o
                 </View>
                 <View style={[styles.footer, { borderColor: theme.border }]}>
                   <Text style={[styles.meta, { color: theme.muted }]}>
-                    {brief.author.kind === 'agent' ? 'Written by the agent' : `${brief.author.provider} · ${brief.author.model}`}
+                    {brief.author.kind === 'agent' ? 'Written by the agent' : briefModelName(brief.author.model)} · {relativeTime(brief.createdAt)}
                   </Text>
                   {canWriteAskBrief(ask) ? <Button disabled={disabled || state.state === 'writing'} label="↻ Regenerate" onPress={onRegenerate} /> : null}
                 </View>
@@ -137,7 +138,7 @@ function BriefContent({ ask, brief }: { ask: SessionAsk; brief: AskBrief }): Rea
       </Section>
       <Section title="Sources">
         {brief.sources.length ? brief.sources.map((source, index) => (
-          <Text selectable key={index} style={[styles.source, paragraph, { borderColor: theme.border, backgroundColor: theme.surfaceDeep }]}>{source.label}{source.ref ? ` · ${source.ref}` : ''}</Text>
+          <Text selectable key={index} style={[styles.source, paragraph, { borderColor: theme.border, backgroundColor: theme.surfaceDeep }]}>{source.label}{source.ref && source.ref !== source.label ? ` · ${source.ref}` : ''}</Text>
         )) : <Text style={paragraph}>No sources listed.</Text>}
       </Section>
     </>
