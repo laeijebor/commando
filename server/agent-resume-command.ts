@@ -2,6 +2,7 @@ import { isCursorEnvironmentName } from '../shared/cursor-cloud-agents.js'
 import { basename, dirname, join } from 'node:path'
 import { isChatProvider, type ChatProvider } from '../shared/agent-chat.js'
 import type { AgentProvider } from '../shared/protocol.js'
+export { isShellCommand } from '../shared/shell-command.js'
 
 export type ResumableProvider = Exclude<AgentProvider, 'unknown'>
 
@@ -150,7 +151,6 @@ function museLauncher(executable: readonly string[]): string {
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
 const SAFE_WORD = /^[\w@%+=:,./~-]+$/
 const SCRIPT_RUNTIMES = new Set(['node', 'bun', 'deno'])
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'login'])
 
 export function isResumableProvider(provider: AgentProvider): provider is ResumableProvider {
   return provider !== 'unknown'
@@ -158,11 +158,6 @@ export function isResumableProvider(provider: AgentProvider): provider is Resuma
 
 export function isValidAgentSessionId(sessionId: string): boolean {
   return SESSION_ID.test(sessionId)
-}
-
-/** tmux reports a login shell as `-zsh`; a version string is a running agent (Claude sets its title). */
-export function isShellCommand(command: string): boolean {
-  return SHELLS.has(basename(command.trim().replace(/^-/, '')))
 }
 
 export function shellQuote(word: string): string {

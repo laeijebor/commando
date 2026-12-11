@@ -278,6 +278,12 @@ export class TmuxClient {
     return line.replace(/\n$/, '').slice(0, x)
   }
 
+  /** The pane's last lines, wrapped lines joined, as plain text. */
+  async paneTail(paneId: string, lines = 40): Promise<string> {
+    if (!PANE_ID.test(paneId)) throw new Error('Invalid tmux pane id')
+    return this.run(['capture-pane', '-p', '-J', '-t', paneId, '-S', String(-lines)], { timeout: DISCOVERY_TIMEOUT_MS, maxBuffer: 256 * 1024 })
+  }
+
   capturePaneSeed(
     sessionId: string,
     paneId: string,
