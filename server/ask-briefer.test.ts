@@ -33,9 +33,9 @@ async function decorated() { await briefer.sync('%1'); return briefer.decorate(c
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ask-briefer-')); now = new Date(2026, 0, 1, 12).getTime()
   current = { paneId: '%1', sessionId: '$1', sessionName: 'test', asks: [ask()], state: 'needs_input', headlineSource: 'agent', headline: '', updates: [], updatedAt: 1 }
-  run = vi.fn<NameRunner>(async () => JSON.stringify(content())); command = vi.fn<BriefCommandRunner>(async () => '{}'); briefer = make()
+  run = vi.fn<NameRunner>(async () => JSON.stringify(content())); command = vi.fn<BriefCommandRunner>(async () => '{}'); briefer = make(); await briefer.start()
 })
-afterEach(async () => { await briefer.idle(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { await briefer.stop(); await briefer.idle(); vi.useRealTimers(); await rm(dir, { recursive: true, force: true }) })
 
 describe('AskBriefer', () => {
   it('keeps a stable re-raise and rewrites changed hashes with previous', async () => {
@@ -78,7 +78,7 @@ describe('AskBriefer', () => {
   it('stores agent authorship, overrides metadata, survives reload and suppresses auto', async () => {
     await briefer.attach('%1', ask(), { ...content(), author: { kind: 'model' }, questionHash: 'wrong' })
     await decorated(); await briefer.idle(); expect(run).not.toHaveBeenCalled()
-    briefer = make(); expect((await decorated())[0]!.brief).toMatchObject({ state: 'ready', brief: { author: { kind: 'agent' }, questionHash: askBriefHash(ask()) } })
+    briefer = make(); await briefer.start(); expect((await decorated())[0]!.brief).toMatchObject({ state: 'ready', brief: { author: { kind: 'agent' }, questionHash: askBriefHash(ask()) } })
     await expect(briefer.attach('%1', ask(), { ...content(), options: [] })).rejects.toThrow('options')
   })
   it('fails invalid JSON and rests after consecutive failures; clicks and retry work', async () => {
@@ -115,12 +115,12 @@ describe('AskBriefer', () => {
     const prompt = run.mock.calls[0]![1] as string
     expect(prompt).toContain('Decision content'); expect(prompt).toContain('File safe.md:'); expect(prompt).not.toContain('File escape.md:')
     expect(prompt).not.toContain('b'.repeat(4001)); expect(prompt).not.toContain('x'.repeat(8001))
-    command.mockClear(); run.mockClear(); briefer = make({ githubDisabledReason: () => 'Disabled' })
+    command.mockClear(); run.mockClear(); briefer = make({ githubDisabledReason: () => 'Disabled' }); await briefer.start()
     current.asks = [{ ...ask(), question: 'new #7' }]; await decorated(); await briefer.idle(); expect(command).not.toHaveBeenCalled()
     expect((await decorated())[0]!.brief).toMatchObject({ state: 'ready', brief: { gaps: expect.arrayContaining([expect.stringContaining('GitHub is disabled')]) } })
   })
   it('disables transcript, files and PR commands when sources are off and accepts fenced JSON', async () => {
-    const items = vi.fn(() => []); briefer = make({ items })
+    const items = vi.fn(() => []); briefer = make({ items }); await briefer.start()
     await briefer.update({ sources: { transcript: false, prs: false, files: false } }); run.mockResolvedValue('```json\n' + JSON.stringify(content()) + '\n```')
     await decorated(); await briefer.idle(); expect(items).not.toHaveBeenCalled(); expect(command).not.toHaveBeenCalled()
     expect((await decorated())[0]!.brief?.state).toBe('ready')
@@ -162,10 +162,11 @@ it('keeps agent attachments across concurrent syncs, stale projections and model
 })
 
 it('decoration alone never loads, creates entries or schedules work', async () => {
+  briefer = make({ storePath: join(dir, 'unloaded-store.json') })
   expect(briefer.decorate(current).asks![0]!.needsContext).toBe(true)
   expect(briefer.decorate(current).asks![0]!.brief).toBeUndefined()
   expect(run).not.toHaveBeenCalled()
-  await expect(readFile(join(dir, 'store.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(readFile(join(dir, 'unloaded-store.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it('persists random page capabilities for the entry lifetime and revokes them on removal', async () => {
@@ -177,7 +178,7 @@ it('persists random page capabilities for the entry lifetime and revokes them on
   current.asks![0]!.recommend = 0; await briefer.sync('%1')
   expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'failed', pageId, previous: { lede: 'Approve this?' } })
   await briefer.attach('%1', current.asks![0]!, content())
-  briefer = make(); await briefer.load()
+  briefer = make(); await briefer.start(); await briefer.load()
   expect(briefer.page(pageId)?.ask.recommend).toBe(0)
   current.asks = []; await briefer.sync('%1'); expect(briefer.page(pageId)).toBeUndefined()
   current.asks = [ask()]; await briefer.attach('%1', ask(), content())
@@ -265,7 +266,7 @@ it('separates runtime state between stores and merges PUTs from fresh shared set
 it('migrates the old combined settings and array store into scoped runtime and entry records', async () => {
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ settings: { mode: 'off' }, day: '2026-0-1', briefsToday: 7, lastBriefAt: 123, failures: 2, status: { state: 'resting', until: now + 60_000 } }))
   await writeFile(join(dir, 'store.json'), JSON.stringify([[JSON.stringify(['%1', 'approve']), { hash: askBriefHash(ask()), requested: false, value: { state: 'ready', brief: { ...content(), author: { kind: 'agent' }, questionHash: askBriefHash(ask()), createdAt: 1 } } }]]))
-  await briefer.load()
+  briefer = make(); await briefer.start(); await briefer.load()
   expect(await briefer.describe()).toMatchObject({ briefsToday: 7, lastBriefAt: 123, status: { state: 'resting' } })
   expect(Object.keys(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')))).toEqual(['settings'])
   expect(briefer.decorate(current).asks![0]!.brief?.pageId).toMatch(/^[A-Za-z0-9_-]{22}$/)
@@ -284,7 +285,7 @@ it('prunes closed panes on load/sync and evicts the oldest entries above 500', a
   })
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ settings: { mode: 'off' } }))
   await writeFile(join(dir, 'store.json'), JSON.stringify(rows))
-  briefer = make({ getBrief: (id) => records.get(id), briefs: () => [...records.values()] }); await briefer.load()
+  briefer = make({ getBrief: (id) => records.get(id), briefs: () => [...records.values()] }); await briefer.start(); await briefer.load()
   let saved = JSON.parse(await readFile(join(dir, 'store.json'), 'utf8')).entries as [string, unknown][]
   expect(saved).toHaveLength(500); expect(saved.some(([id]) => id === JSON.stringify(['%600', 'approve']))).toBe(false)
   expect(saved[0]![0]).toBe(JSON.stringify(['%100', 'approve']))
@@ -299,7 +300,7 @@ it('prunes closed panes on load/sync and evicts the oldest entries above 500', a
 
 it('syncs from the central session-store change notification for patches, answers, dismissals and removal', async () => {
   const store = new SessionBriefStore(join(dir, 'sessions.json'))
-  briefer = make({ getBrief: (id) => store.get(id), briefs: () => store.values() })
+  briefer = make({ getBrief: (id) => store.get(id), briefs: () => store.values() }); await briefer.start()
   await briefer.update({ mode: 'off' })
   let pending = Promise.resolve()
   const unsubscribe = store.onChange(() => { pending = briefer.sync() })
@@ -334,7 +335,7 @@ it('applies the aggregate budget to the prompt actually sent to the model', asyn
   await Promise.all(['a', 'b', 'c'].map((name) => writeFile(join(dir, `${name}.md`), name.repeat(9000))))
   command.mockResolvedValue(JSON.stringify({ body: 'body', files: [{ path: 'file', patch: 'P'.repeat(30_000) }] }))
   const item: ChatItem = { id: 'reply', turnId: 'turn', kind: 'assistant_message', text: 'T'.repeat(70_000), createdAt: 1, updatedAt: 1, status: 'completed' }
-  briefer = make({ items: () => [item] })
+  briefer = make({ items: () => [item] }); await briefer.start()
   await briefer.sync('%1'); await briefer.idle()
   const prompt = run.mock.calls[0]![1]
   expect(prompt.length).toBeLessThanOrEqual(100_000)
@@ -352,7 +353,7 @@ it('rejects block-derived or missing questions with the explicit availability er
 
 it('does no writes or notifications for unchanged syncs and describe calls', async () => {
   const changed = vi.fn()
-  briefer = make({ changed })
+  briefer = make({ changed }); await briefer.start()
   await briefer.update({ mode: 'off' }); await briefer.attach('%1', ask(), content()); await briefer.idle()
   changed.mockClear(); vi.mocked(writeFile).mockClear(); vi.mocked(rename).mockClear(); vi.mocked(readFile).mockClear()
   for (let index = 0; index < 10; index++) {
@@ -370,7 +371,7 @@ it('does not rewrite unchanged state on reload, no-op PUT, retry or identical at
   await briefer.update({ mode: 'off' }); await briefer.attach('%1', ask(), content())
   const changed = vi.fn()
   vi.mocked(writeFile).mockClear(); vi.mocked(rename).mockClear()
-  briefer = make({ changed }); await briefer.load(); await briefer.sync('%1'); await briefer.describe()
+  briefer = make({ changed }); await briefer.start(); await briefer.load(); await briefer.sync('%1'); await briefer.describe()
   await briefer.update({ mode: 'off' }); await briefer.retry(); await briefer.attach('%1', ask(), content())
   expect(writeFile).not.toHaveBeenCalled()
   expect(rename).not.toHaveBeenCalled()
@@ -432,7 +433,7 @@ it('notifies only the pane whose decorated asks changed, including progress and 
   const other = { ...current, paneId: '%2', asks: [ask('other')] }
   const records = new Map([['%1', current], ['%2', other]])
   const changed = vi.fn()
-  briefer = make({ getBrief: (id) => records.get(id), briefs: () => [...records.values()], changed })
+  briefer = make({ getBrief: (id) => records.get(id), briefs: () => [...records.values()], changed }); await briefer.start()
   await briefer.update({ mode: 'off' })
   await briefer.attach('%1', ask(), content()); await briefer.attach('%2', other.asks[0]!, content())
   changed.mockClear()
@@ -447,4 +448,69 @@ it('notifies only the pane whose decorated asks changed, including progress and 
   expect(changed.mock.calls).toEqual([['%1']])
   changed.mockClear(); await briefer.sync(); await briefer.describe()
   expect(changed).not.toHaveBeenCalled()
+})
+
+
+it('queues automatic and explicit work before start without collecting incomplete context', async () => {
+  await briefer.stop()
+  let ready = false
+  const restored: ChatItem = { id: 'reply', turnId: 'turn', kind: 'assistant_message', text: 'Restored chat context', createdAt: 1, updatedAt: 1, status: 'completed' }
+  const items = vi.fn(() => ready ? [restored] : [])
+  briefer = make({ cwd: () => ready ? dir : undefined, items })
+  await briefer.load(); await briefer.sync('%1'); await briefer.write('%1', 'approve'); await briefer.idle()
+  expect(run).not.toHaveBeenCalled(); expect(items).not.toHaveBeenCalled()
+  expect(briefer.decorate(current).asks![0]!.brief?.state).toBe('writing')
+  expect((await briefer.describe()).briefsToday).toBe(0)
+  ready = true
+  await briefer.start(); await briefer.idle()
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(run.mock.calls[0]![1]).toContain('Restored chat context')
+})
+
+it('retries a missing cwd after five seconds and then runs with the restored context', async () => {
+  await briefer.stop(); vi.useFakeTimers()
+  let ready = false
+  const restored: ChatItem = { id: 'reply', turnId: 'turn', kind: 'assistant_message', text: 'Context after reattach', createdAt: 1, updatedAt: 1, status: 'completed' }
+  briefer = make({ cwd: () => ready ? dir : undefined, items: () => ready ? [restored] : [] })
+  await briefer.sync('%1'); await briefer.start(); await briefer.idle()
+  expect(run).not.toHaveBeenCalled()
+  expect((await briefer.describe()).briefsToday).toBe(0)
+  await vi.advanceTimersByTimeAsync(4999); await briefer.idle(); expect(run).not.toHaveBeenCalled()
+  ready = true
+  await vi.advanceTimersByTimeAsync(1); await briefer.idle()
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(run.mock.calls[0]![1]).toContain('Context after reattach')
+  expect(run.mock.calls[0]![1]).not.toContain('No chat transcript is available')
+  expect(run.mock.calls[0]![1]).not.toContain('working directory is unavailable')
+  expect((await briefer.describe()).briefsToday).toBe(1)
+})
+
+it('waits for a reconnecting chat snapshot even when its cwd is already known', async () => {
+  await briefer.stop(); vi.useFakeTimers()
+  let restored = false
+  briefer = make({ contextReady: () => restored })
+  await briefer.sync('%1'); await briefer.start(); await briefer.idle()
+  expect(run).not.toHaveBeenCalled()
+  restored = true
+  await vi.advanceTimersByTimeAsync(5000); await briefer.idle()
+  expect(run).toHaveBeenCalledTimes(1)
+})
+
+it('bounds missing-context retries at six without charging quota or resting the model', async () => {
+  await briefer.stop(); vi.useFakeTimers()
+  briefer = make({ cwd: () => undefined })
+  await briefer.sync('%1'); await briefer.start()
+  for (let retry = 0; retry < 6; retry++) { await vi.advanceTimersByTimeAsync(5000); await briefer.idle() }
+  expect(run).not.toHaveBeenCalled()
+  expect(briefer.decorate(current).asks![0]!.brief).toMatchObject({ state: 'failed', reason: 'Pane context is unavailable; try again' })
+  expect(await briefer.describe()).toMatchObject({ briefsToday: 0, status: { state: 'available' } })
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('cancels deferred context retries during shutdown', async () => {
+  await briefer.stop(); vi.useFakeTimers()
+  briefer = make({ cwd: () => undefined })
+  await briefer.sync('%1'); await briefer.start(); await briefer.stop()
+  await vi.advanceTimersByTimeAsync(60_000); await briefer.idle()
+  expect(run).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0)
 })

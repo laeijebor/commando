@@ -1220,3 +1220,25 @@ describe('AgentHostHub block asks', () => {
     expect(reported.at(-1)).toEqual({ paneId: '%1', keys: [] })
   })
 })
+
+
+it('waits for a verified reconnect snapshot to finish restoring its reply resources', async () => {
+  let release!: () => void
+  const restoring = new Promise<void>((resolve) => { release = resolve })
+  const { hub, connect } = setup({ replyImages: async (items) => { await restoring; return [...items] } })
+  const socket = connect()
+  let ready = false
+  const pending = hub.waitForSnapshots(['%1']).then((missing) => { ready = true; return missing })
+  socket.host({ type: 'session_snapshot', session: session('%1'), items: [item('reply', '![picture](pic.png)')] })
+  await settle()
+  expect(ready).toBe(false); expect(hub.snapshotReady('%1')).toBe(false)
+  release()
+  expect(await pending).toEqual([])
+  expect(hub.snapshotReady('%1')).toBe(true)
+  expect(hub.items('%1')).toHaveLength(1)
+})
+
+it('bounds the initial snapshot wait and reports hosts that have not reattached', async () => {
+  const { hub } = setup()
+  expect(await hub.waitForSnapshots(['%1'], 1)).toEqual(['%1'])
+})

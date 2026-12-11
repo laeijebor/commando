@@ -123,7 +123,7 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
-import { isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
+import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
 import { SessionIdeService } from './session-ides.js'
@@ -1011,6 +1011,7 @@ async function main(): Promise<void> {
     }),
   })
   let askBriefer: AskBriefer | undefined
+  let startAskBriefsWhenReady: (() => void) | undefined
   const decorateAskBriefs = (brief: SessionBrief): SessionBrief => askBriefer ? askBriefer.decorate(brief) : brief
   const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => decorateAskBriefs((
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
@@ -1962,6 +1963,7 @@ async function main(): Promise<void> {
         }
 
         syncRequiredSessions()
+        startAskBriefsWhenReady?.()
         if (snapshotStateChanged) {
           broadcast({ type: 'snapshot', snapshot })
           companion?.publish()
@@ -2288,12 +2290,18 @@ async function main(): Promise<void> {
     artifacts: redlineArtifacts, onRevive: publishWebPanes,
     revealInFinder: process.platform === 'darwin' ? revealInFinder : undefined,
   })
+  const startupChatPanes = new Set<string>()
+  let askBriefsStopped = false
   askBriefer = new AskBriefer({
     storePath: process.env.COMMANDO_ASK_BRIEFS_STORE_PATH ?? `${sessionBriefs.statePath}.ask-briefs.json`,
     getBrief: (paneId) => sessionBriefs.get(paneId),
     briefs: () => sessionBriefs.values(),
     items: (paneId) => agentHosts.items(paneId),
     cwd: (paneId) => paneForId(paneId)?.path,
+    contextReady: (paneId) => {
+      if (agentHosts.snapshotReady(paneId)) startupChatPanes.delete(paneId)
+      return !startupChatPanes.has(paneId)
+    },
     githubDisabledReason: () => githubOffReason,
     changed: (paneId) => {
       void queueBriefPublication(async () => {
@@ -2307,6 +2315,27 @@ async function main(): Promise<void> {
     void askBriefer!.sync().catch((error: unknown) => console.error('[commando] failed to sync ask briefs', error))
   })
   await askBriefer.sync()
+  let startingAskBriefs = false
+  startAskBriefsWhenReady = () => {
+    if (!listening || snapshotRevision === 0 || startingAskBriefs || askBriefsStopped) return
+    startingAskBriefs = true
+    void (async () => {
+      const rows = parseProcessTable(await readProcessTable())
+      startupChatPanes.clear()
+      for (const pane of snapshot.panes) {
+        if (pane.processId !== undefined && findChatHost(rows, pane.processId)) startupChatPanes.add(pane.id)
+      }
+      // Reconnects need the open listener. Only fully restored, verified snapshots count as ready.
+      const pending = await agentHosts.waitForSnapshots([...startupChatPanes])
+      startupChatPanes.clear()
+      for (const paneId of pending) startupChatPanes.add(paneId)
+      await agentHosts.reconcile()
+      if (!askBriefsStopped) await askBriefer!.start()
+    })().catch((error: unknown) => {
+      startingAskBriefs = false
+      console.error('[commando] failed to ready ask briefs', error)
+    })
+  }
   const sessionBriefApi = new SessionBriefApi({
     token: agentHookToken,
     store: sessionBriefs,
@@ -3855,6 +3884,7 @@ async function main(): Promise<void> {
     })
   })))
   listening = true
+  startAskBriefsWhenReady()
 
   let reportBackUrl: string | null = null
   if (reportBackMcp) {
@@ -3940,6 +3970,8 @@ async function main(): Promise<void> {
     claudePlanUsage.stop()
     boardThumbWorker.stop()
     turnBriefs.stop()
+    askBriefsStopped = true
+    void askBriefer?.stop().catch((error: unknown) => console.error('[commando] failed to stop ask briefs', error))
     commanderRelays.stop()
     commanderStalls.stop()
     deviceLockApi?.stop()
