@@ -254,7 +254,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
         />
       ) : null}
       {asks.length ? (
-        <AskTray anchored={anchored} asks={asks} disabled={asksDisabled} onAnswer={answerAsks} onJump={jumpToAsk} onReply={replyToAsk} openSignal={askTraySignal} />
+        <AskTray host={host} paneId={chat.paneId} anchored={anchored} asks={asks} disabled={asksDisabled} onAnswer={answerAsks} onJump={jumpToAsk} onReply={replyToAsk} openSignal={askTraySignal} />
       ) : null}
       {channel ? (
         <View testID="chat-composer-dock" style={styles.composerDock}><ChatComposer

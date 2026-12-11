@@ -1,7 +1,8 @@
 import { FlatList } from 'react-native'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 
 import type { SessionAsk, SessionBrief } from '@commando/protocol'
+import type { AskBrief } from '../../../../shared/ask-briefs'
 
 import { EMPTY_HOST_STATE } from '../daemon/state'
 import { useDaemonStore } from '../daemon/store'
@@ -19,6 +20,22 @@ const PANE = '%14'
 
 const layout: SessionAsk = { key: 'layout', question: 'Which reply layout?', context: 'The phone chat', why: 'It sets the rhythm of every reply.', options: ['Compact', 'Spacious'], recommend: 1, askedAt: 2_000 }
 const naming: SessionAsk = { key: 'name', question: 'What should the tray be called?', options: ['Your turn', 'Questions'], askedAt: 2_000 }
+const askBrief: AskBrief = {
+  lede: 'Should replies be roomy on the phone?',
+  why: 'This sets how every reply reads.',
+  change: '- compact\n+ spacious',
+  options: [
+    { option: 'Compact', effect: 'More replies fit on screen.', undo: 'Switch the layout back.' },
+    { option: 'Spacious', effect: 'Each reply gets more breathing room.' },
+  ],
+  checks: ['Check a long reply on a small phone.'],
+  recommendation: 'Choose Spacious for readability.',
+  gaps: ['The tablet layout has not been discussed.'],
+  timeline: [],
+  sources: [{ kind: 'turns', label: 'Turns 1–8' }, { kind: 'file', label: 'Layout', ref: 'chat/layout.tsx' }],
+  author: { kind: 'model', provider: 'codex', model: 'gpt-6.2-sol' },
+  questionHash: 'layout-hash', createdAt: 2_100,
+}
 
 function seed(asks: SessionAsk[]) {
   const brief: SessionBrief = { ...BRIEFS['%40']!, paneId: PANE, targetId: PANE, asks }
@@ -193,5 +210,193 @@ describe('the asks tray', () => {
     render(composer(reply))
     await settle()
     expect(input().props.value).toBe('Re: Which reply layout? → ')
+  })
+})
+
+describe('ask briefs in the tray', () => {
+  let fetcher: jest.SpyInstance
+  beforeEach(() => {
+    fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}', { status: 202 }))
+  })
+  afterEach(() => fetcher.mockRestore())
+
+  it('offers context and requests a brief for this pane/key with the host authentication', async () => {
+    seed([{ ...layout, needsContext: true }])
+    renderChat()
+    await settle()
+    expect(screen.getByText('Needs context')).toBeTruthy()
+    fireEvent.press(screen.getByText('✦ Brief me'))
+    await settle()
+    expect(fetcher).toHaveBeenCalledWith(`${HOST.baseUrl}/api/ask-briefs/write`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ paneId: PANE, key: layout.key }),
+      headers: expect.objectContaining({ Authorization: 'Bearer secret', 'Content-Type': 'application/json' }),
+    }))
+  })
+
+  it('opens writing progress and refreshes the same sheet from the session brief stream', async () => {
+    seed([{ ...layout, brief: { state: 'writing', startedAt: 2_100, steps: ['Reading the conversation', 'Checking sources'] } }])
+    renderChat()
+    await settle()
+    expect(screen.queryByText('Needs context')).toBeNull()
+    fireEvent.press(screen.getByText('Writing brief…'))
+    const sheet = () => within(screen.getByTestId('ask-brief-sheet'))
+    expect(sheet().getByText('· Reading the conversation')).toBeTruthy()
+    expect(sheet().getByText('· Checking sources')).toBeTruthy()
+    act(() => seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }]))
+    expect(sheet().getByText(askBrief.lede)).toBeTruthy()
+    expect(sheet().queryByText('Writing brief…')).toBeNull()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('opens the one-pager with the approved sections, sources, author, and recommended option', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }])
+    renderChat()
+    await settle()
+    expect(screen.getByText('Brief ready · 1 min read')).toBeTruthy()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    const sheet = within(screen.getByTestId('ask-brief-sheet'))
+    for (const text of ['✦ Brief · 1 min read', askBrief.lede, "Why you're asked", 'What changes', 'Your options', 'Worth checking', 'The agent recommends', 'Not in the conversation', 'Sources', 'Turns 1–8', 'Layout · chat/layout.tsx', 'codex · gpt-6.2-sol', 'Undo: Switch the layout back.']) {
+      expect(sheet.getByText(text)).toBeTruthy()
+    }
+    expect(sheet.getAllByText('Spacious ★')).toHaveLength(2)
+    fireEvent.press(sheet.getByLabelText('Dismiss brief'))
+    expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
+  })
+
+  it('picks from the sheet, closes it, and sends only when the tray Send is tapped', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }, naming])
+    const client = renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Questions'))
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    fireEvent.press(screen.getByLabelText('Pick Spacious'))
+    expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
+    expect(screen.getByText('✓ Spacious (recommended)')).toBeTruthy()
+    expect(client.sent.filter((message) => message.type === 'chat_send')).toHaveLength(0)
+    fireEvent.press(screen.getByText('Send 2 answers'))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Re: Which reply layout? → Spacious\nRe: What should the tray be called? → Questions', answersAsk: ['layout', 'name'] })
+  })
+
+  it('uses the same toggle and multiple-pick behavior as the tray', async () => {
+    seed([{ ...layout, multiple: true, brief: { state: 'ready', brief: askBrief } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Compact'))
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    expect(screen.getByLabelText('Pick Compact').props.accessibilityState.checked).toBe(true)
+    fireEvent.press(screen.getByLabelText('Pick Spacious'))
+    expect(screen.getByText('✓ Compact')).toBeTruthy()
+    expect(screen.getByText('✓ Spacious (recommended)')).toBeTruthy()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    fireEvent.press(screen.getByLabelText('Pick Compact'))
+    expect(screen.getByText('Compact')).toBeTruthy()
+    expect(screen.getByText('✓ Spacious (recommended)')).toBeTruthy()
+  })
+
+  it('regenerates through the same API and dims the previous brief while writing or failed', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    fireEvent.press(screen.getByText('↻ Regenerate'))
+    await settle()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    act(() => seed([{ ...layout, brief: { state: 'writing', startedAt: 2_200, steps: ['Reading updated question'], previous: askBrief } }]))
+    expect(screen.getByText('Outdated: the question changed')).toBeTruthy()
+    expect(screen.getByTestId('ask-brief-content')).toHaveStyle({ opacity: 0.5 })
+    expect(screen.getByText('· Reading updated question')).toBeTruthy()
+    act(() => seed([{ ...layout, brief: { state: 'failed', at: 2_300, reason: 'Model unavailable', previous: askBrief } }]))
+    expect(screen.getByText('Model unavailable')).toBeTruthy()
+    expect(screen.getByTestId('ask-brief-content')).toHaveStyle({ opacity: 0.5 })
+    fireEvent.press(screen.getByText('↻ Regenerate'))
+    await settle()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers retry after generation fails and shows authenticated HTTP failures', async () => {
+    fetcher.mockImplementation(async () => new Response('{"error":"Brief service is resting"}', { status: 400 }))
+    seed([{ ...layout, brief: { state: 'failed', at: 2_100, reason: 'Model unavailable' } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Brief failed · Try again'))
+    await settle()
+    expect(screen.getByText('Brief service is resting')).toBeTruthy()
+    fireEvent.press(screen.getByText('Try again'))
+    await settle()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows a minimum one-minute estimate and rounds up at 200 words per minute', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: { ...askBrief, lede: 'word '.repeat(201) } } }])
+    renderChat()
+    await settle()
+    expect(screen.getByText('Brief ready · 2 min read')).toBeTruthy()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    expect(screen.getByText('✦ Brief · 2 min read')).toBeTruthy()
+  })
+
+  it('starts a free-text reply from the sheet using the current tray pick', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: { ...askBrief, change: undefined, recommendation: undefined, author: { kind: 'agent' } } } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('Compact'))
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    const sheet = within(screen.getByTestId('ask-brief-sheet'))
+    expect(sheet.queryByText('What changes')).toBeNull()
+    expect(sheet.queryByText('The agent recommends')).toBeNull()
+    expect(sheet.getByText('Written by the agent')).toBeTruthy()
+    fireEvent.press(sheet.getByText('Reply…'))
+    await settle()
+    expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
+    expect(screen.getByPlaceholderText('Ask Claude… / for commands, @ for files').props.value).toBe('Re: Which reply layout? → Compact ')
+  })
+
+  it('drops the sheet when the ask is resolved by the daemon', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    act(() => seed([]))
+    expect(screen.queryByTestId('ask-brief-sheet')).toBeNull()
+    expect(screen.queryByTestId('ask-tray')).toBeNull()
+  })
+
+  it('keeps an accepted request in progress until the stream arrives and avoids duplicate writes', async () => {
+    seed([layout])
+    renderChat()
+    await settle()
+    fireEvent.press(screen.getByText('✦ Brief me'))
+    await settle()
+    expect(within(screen.getByTestId('ask-brief-sheet')).getByText('Writing brief…')).toBeTruthy()
+    fireEvent.press(screen.getByLabelText('Dismiss brief'))
+    fireEvent.press(screen.getByText('Writing brief…'))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    act(() => seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }]))
+    expect(screen.getByText('✦ Brief · 1 min read')).toBeTruthy()
+  })
+
+  it('can read offline, while picks, regeneration and requesting a new brief stay disabled', async () => {
+    seed([{ ...layout, brief: { state: 'ready', brief: askBrief } }, naming])
+    render(<ThemeProvider><ChatView chat={chatWithAsk()} client={fakeClient()} host={HOST} phase="idle" /></ThemeProvider>)
+    await settle()
+    fireEvent.press(screen.getByText('✦ Brief me'))
+    fireEvent.press(screen.getByText('✦ Read brief'))
+    expect(screen.getByText(askBrief.lede)).toBeTruthy()
+    fireEvent.press(screen.getByLabelText('Pick Spacious'))
+    fireEvent.press(screen.getByText('↻ Regenerate'))
+    expect(screen.getByTestId('ask-brief-sheet')).toBeTruthy()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('uses the existing session cookie authentication for session hosts', async () => {
+    seed([layout])
+    const host: Host = { ...HOST, auth: { kind: 'session' } }
+    render(<ThemeProvider><ChatView chat={chatWithAsk()} client={fakeClient()} host={host} phase="live" /></ThemeProvider>)
+    await settle()
+    fireEvent.press(screen.getByText('✦ Brief me'))
+    await settle()
+    expect(fetcher).toHaveBeenCalledWith(`${HOST.baseUrl}/api/ask-briefs/write`, expect.objectContaining({
+      credentials: 'include', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    }))
   })
 })

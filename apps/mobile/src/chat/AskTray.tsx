@@ -3,16 +3,22 @@ import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, View, useWi
 import Feather from '@expo/vector-icons/Feather'
 
 import type { SessionAsk } from '@commando/protocol'
+import type { AskBriefState } from '../../../../shared/ask-briefs'
 
+import type { Host } from '../hosts/types'
 import { relativeTime } from '../time'
 import { useTheme } from '../theme'
 import { Button, withAlpha } from '../ui/primitives'
 import { keepPicks, pickedAnswer, pickedAnswers, takesSeveral, togglePick, type AskAnswer, type AskPicks } from './asks'
+import { AskBriefSheet } from './AskBriefSheet'
+import { briefReadMinutes, writeAskBrief } from './askBriefs'
 
 /** A send the daemon never closed gives its picks back after this long, so one Send retries them. */
 export const ASK_SENT_RETRY_MS = 15_000
 
 export type AskTrayProps = {
+  host: Host
+  paneId: string
   asks: readonly SessionAsk[]
   /** Not connected, so answers can't be sent. */
   disabled: boolean
@@ -43,7 +49,7 @@ function safeLink(link: string | undefined): string | null {
  * new question arrives; collapsed, it's one line with the count and the first
  * question. Options are picked per question and go out together in one message.
  */
-export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps): React.JSX.Element | null {
+export function AskTray({ host, paneId, asks, disabled, anchored, openSignal, onAnswer, onReply, onJump }: AskTrayProps): React.JSX.Element | null {
   const theme = useTheme()
   const { height } = useWindowDimensions()
   // The keyboard takes half the phone: an open tray then leaves the composer no room. So the tray
@@ -163,6 +169,8 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
                   <Text selectable style={[styles.question, { color: theme.text }]}>{ask.question}</Text>
                   {ask.context ? <Text selectable style={[styles.context, { color: theme.muted }]}>{ask.context}</Text> : null}
                   {ask.why && showWhy ? <Text selectable style={[styles.context, { color: theme.textSoft }]}>{ask.why}</Text> : null}
+                  <AskBriefAction ask={ask} host={host} paneId={paneId} chosen={chosen} disabled={disabled || answered !== undefined}
+                    onPick={(option) => setPicks((current) => togglePick(current, ask, option))} onReply={() => reply(ask)} />
                   {answered !== undefined ? (
                     <Text accessibilityLiveRegion="polite" style={[styles.sent, { color: theme.green }]}>✓ Sent “{answered}”</Text>
                   ) : (
@@ -234,6 +242,63 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   )
 }
 
+/** Kept per ask key so stream updates refresh an open sheet without losing the tray's picks. */
+function AskBriefAction({ ask, host, paneId, chosen, disabled, onPick, onReply }: {
+  ask: SessionAsk
+  host: Host
+  paneId: string
+  chosen: readonly string[]
+  disabled: boolean
+  onPick: (option: string) => void
+  onReply: () => void
+}): React.JSX.Element {
+  const theme = useTheme()
+  const [open, setOpen] = useState(false)
+  const [pending, setPending] = useState<{ source: SessionAsk; startedAt: number } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const inFlight = useRef(false)
+  useEffect(() => { setError(null) }, [ask.brief, ask.question])
+  // A 202 acknowledges the request; keep showing progress until the stream replaces this ask.
+  const submitting = pending?.source === ask
+  const previous = ask.brief?.state === 'ready' ? ask.brief.brief : ask.brief?.previous
+  const state: AskBriefState | undefined = submitting
+    ? { state: 'writing', startedAt: pending.startedAt, steps: [], previous }
+    : error ? { state: 'failed', at: Date.now(), reason: error, previous } : ask.brief
+  const write = async () => {
+    if (disabled || inFlight.current || state?.state === 'writing') return
+    inFlight.current = true
+    setPending({ source: ask, startedAt: Date.now() })
+    setError(null)
+    setOpen(true)
+    try {
+      await writeAskBrief(host, paneId, ask.key)
+    } catch (cause) {
+      setPending(null)
+      setError(cause instanceof Error ? cause.message : 'Could not write brief')
+    } finally {
+      inFlight.current = false
+    }
+  }
+  const label = state?.state === 'ready' ? '✦ Read brief'
+    : state?.state === 'writing' ? 'Writing brief…'
+      : state?.state === 'failed' ? 'Brief failed · Try again' : '✦ Brief me'
+  const color = state?.state === 'writing' ? theme.cyan : state?.state === 'failed' ? theme.red : theme.accent
+  const canRead = state?.state === 'ready' || state?.state === 'writing'
+  return (
+    <>
+      <View style={styles.briefRow}>
+        <Pressable accessibilityRole="button" disabled={!canRead && disabled} accessibilityState={{ disabled: !canRead && disabled }}
+          onPress={() => { if (canRead) setOpen(true); else void write() }} style={styles.briefAction}>
+          <Text style={[styles.link, { color }, state?.state === 'writing' ? [styles.chip, { borderColor: withAlpha(color, 0.45), backgroundColor: withAlpha(color, 0.08) }] : undefined]}>{label}</Text>
+        </Pressable>
+        {state?.state === 'ready' ? <Text style={[styles.chip, { color: theme.accent, borderColor: withAlpha(theme.accent, 0.5), backgroundColor: withAlpha(theme.accent, 0.12) }]}>Brief ready · {briefReadMinutes(state.brief)} min read</Text> : null}
+        {ask.needsContext ? <Text style={[styles.chip, { color: theme.amber, borderColor: withAlpha(theme.amber, 0.45), backgroundColor: withAlpha(theme.amber, 0.1) }]}>Needs context</Text> : null}
+      </View>
+      {open && state ? <AskBriefSheet ask={ask} state={state} chosen={chosen} disabled={disabled} onClose={() => setOpen(false)} onPick={onPick} onReply={onReply} onRegenerate={() => void write()} /> : null}
+    </>
+  )
+}
+
 const styles = StyleSheet.create({
   tray: { flexShrink: 0, marginHorizontal: 12, marginBottom: 6, borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, minHeight: 36 },
@@ -255,6 +320,9 @@ const styles = StyleSheet.create({
   reply: { paddingHorizontal: 6, paddingVertical: 6, minHeight: 32, justifyContent: 'center' },
   links: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   link: { fontSize: 12, fontWeight: '600' },
+  briefRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  briefAction: { minHeight: 32, justifyContent: 'center' },
+  chip: { fontSize: 11, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   status: { flex: 1, fontSize: 12 },
   send: { paddingVertical: 7, paddingHorizontal: 12, minHeight: 34, borderRadius: 9 },
