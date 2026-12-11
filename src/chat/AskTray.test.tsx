@@ -557,7 +557,7 @@ describe('Ask briefs in the tray', () => {
     const { view } = renderTray({ asks: [{ ...school, brief: { state: 'writing', startedAt: 1, steps: ['Writing'] } }] })
     expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Questions waiting on you' })).toHaveClass('has-expanded-brief')
-    view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
+    view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onJump={vi.fn()} />)
     expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
     expect(screen.getByRole('list', { name: 'Questions waiting on you' })).not.toHaveClass('has-expanded-brief')
   })
@@ -576,15 +576,22 @@ describe('Ask briefs in the tray', () => {
     expect(list).not.toHaveClass('has-expanded-brief')
   })
 
-  it('starts a correction with the other picks and shares Reply from Decide', () => {
+  it('opens a reply about the brief from Something\'s wrong, keeping other picks', () => {
     const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
-    const { onReply } = renderTray({ asks: [ready, decline] })
+    renderTray({ asks: [ready, decline] })
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
     fireEvent.click(screen.getByRole('button', { name: "Something's wrong" }))
-    expect(onReply).toHaveBeenCalledWith(ready, [{ ask: decline, answer: 'Decline' }], 'About the brief: ')
+    expect(screen.getByRole('textbox', { name: `Reply to “${ready.question}”` })).toHaveValue('About the brief: ')
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('opens the same reply box from Reply in Decide', () => {
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    renderTray({ asks: [ready] })
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
     fireEvent.click(within(screen.getByRole('group', { name: 'Decide' })).getByRole('button', { name: 'Reply…' }))
-    expect(onReply).toHaveBeenLastCalledWith(ready, [], undefined)
+    expect(screen.getByRole('textbox', { name: `Reply to “${ready.question}”` })).toHaveValue('')
   })
 
   it('does not offer Reply for a block in Decide', () => {
