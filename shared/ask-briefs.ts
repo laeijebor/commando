@@ -18,10 +18,14 @@ export type AskBrief = {
   createdAt: number
   durationMs?: number
 }
-export type AskBriefState =
+export type AskBriefState = (
   | { state: 'ready'; brief: AskBrief }
   | { state: 'writing'; startedAt: number; steps: string[]; previous?: AskBrief }
   | { state: 'failed'; at: number; reason: string; previous?: AskBrief }
+) & {
+  /** Opaque page capability, present when a ready or previous brief is available. */
+  pageId?: string
+}
 
 export type AskBriefSettings = {
   mode: 'off' | 'click' | 'needs-context' | 'all'
@@ -44,13 +48,13 @@ export type AskBriefResponse = {
 }
 
 /** Relative daemon URL; callers may resolve it against their daemon origin. */
-export function askBriefUrl(paneId: string, key: string): string {
-  return `/ask-briefs/${encodeURIComponent(paneId)}/${encodeURIComponent(key)}`
+export function askBriefUrl(pageId: string): string {
+  return `/ask-briefs/${encodeURIComponent(pageId)}`
 }
 
-type HashAsk = Pick<SessionAsk, 'question' | 'options' | 'context'>
+type HashAsk = Pick<SessionAsk, 'question' | 'options' | 'context' | 'recommend' | 'why' | 'link' | 'multiple'>
 export function askBriefHash(ask: HashAsk): string {
-  const input = JSON.stringify([ask.question, ask.options, ask.context ?? ''])
+  const input = JSON.stringify([ask.question, ask.options, ask.context ?? '', ask.recommend ?? null, ask.why ?? '', ask.link ?? '', ask.multiple ?? false])
   let hash = 0x811c9dc5
   for (let i = 0; i < input.length; i++) hash = Math.imul(hash ^ input.charCodeAt(i), 0x01000193)
   return (hash >>> 0).toString(36)

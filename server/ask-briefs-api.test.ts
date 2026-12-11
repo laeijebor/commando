@@ -35,7 +35,7 @@ async function request(target: string, options: { method?: string; headers?: Rec
     end(value = '') { text = value; return this },
   } as unknown as ServerResponse
   const url = new URL(target)
-  if (!(await handleAskBriefPage(req, res, url, briefer, (id) => id === '%1' ? stored : undefined))) {
+  if (!(await handleAskBriefPage(req, res, url, briefer))) {
     if (!ownerAuthorized) return new Response('Unauthorized', { status: 401 })
     if (!(await handleAskBriefsApi(req, res, url, briefer))) return new Response('Not found', { status: 404 })
   }
@@ -64,9 +64,10 @@ it('explicit write works in off mode with zero cap and retry returns available s
   expect(await (await request(`${base}/api/ask-briefs/retry`, { method: 'POST' })).json()).toMatchObject({ status: { state: 'available' } })
 })
 it('serves escaped self-contained read-only HTML and 404 without a ready brief', async () => {
-  const url = `${base}${askBriefUrl('%1', 'test')}`
-  expect((await request(url)).status).toBe(404)
+  expect((await request(`${base}/ask-briefs/${'a'.repeat(22)}`)).status).toBe(404)
   await briefer.attach('%1', ask, content)
+  const pageId = briefer.decorate(stored).asks![0]!.brief!.pageId!
+  const url = `${base}${askBriefUrl(pageId)}`
   const response = await request(url, {}, false); expect(response.status).toBe(200)
   const html = await response.text()
   expect(html).toContain('&lt;img src=x onerror=bad()&gt;'); expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;')
@@ -75,12 +76,13 @@ it('serves escaped self-contained read-only HTML and 404 without a ready brief',
   expect(html).not.toMatch(/<script|<img|<button|href="javascript:/)
   expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
   expect(response.headers.get('cache-control')).toBe('no-store')
-  expect((await request(`${base}${askBriefUrl('%1', 'other')}`)).status).toBe(404)
+  expect((await request(`${base}/ask-briefs/${'b'.repeat(22)}`)).status).toBe(404)
 })
 
 it('serves the page without owner auth while settings and generation require owner auth', async () => {
   await briefer.attach('%1', ask, content)
-  expect((await request(`${base}${askBriefUrl('%1', 'test')}`, {}, false)).status).toBe(200)
+  const pageId = briefer.decorate(stored).asks![0]!.brief!.pageId!
+  expect((await request(`${base}${askBriefUrl(pageId)}`, {}, false)).status).toBe(200)
   for (const [path, method] of [['/api/ask-briefs', 'GET'], ['/api/ask-briefs', 'PUT'], ['/api/ask-briefs/retry', 'POST'], ['/api/ask-briefs/write', 'POST']]) {
     expect((await request(`${base}${path}`, { method }, false)).status).toBe(401)
   }
@@ -148,4 +150,14 @@ it.each(['javascript:alert("x")', 'data:text/html,<script>bad()</script>', 'http
   expect(html).not.toContain('<a ')
   expect(html).toContain('&lt;source&gt; · ')
   expect(html).not.toContain('<script>')
+})
+
+
+it('rejects guessable old pane/key URLs and block-derived write requests', async () => {
+  await briefer.attach('%1', ask, content)
+  expect((await request(`${base}/ask-briefs/%251/test`, {}, false)).status).toBe(404)
+  expect((await request(`${base}/ask-briefs/test`, {}, false)).status).toBe(404)
+  const response = await request(`${base}/api/ask-briefs/write`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paneId: '%1', key: 'ui:derived' }) })
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: "Briefs aren't available for this question" })
 })
