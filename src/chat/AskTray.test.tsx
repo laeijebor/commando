@@ -408,8 +408,24 @@ describe('Ask briefs in the tray', () => {
   it('keeps a finished auto brief collapsed after writing', () => {
     const { view } = renderTray({ asks: [{ ...school, brief: { state: 'writing', startedAt: 1, steps: ['Writing'] } }] })
     expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Questions waiting on you' })).toHaveClass('has-expanded-brief')
     view.rerender(<AskTray asks={[{ ...school, brief: { state: 'ready', brief: askBriefFixture } }]} disabled={false} anchored={new Set()} onAnswer={vi.fn()} onReply={vi.fn()} onJump={vi.fn()} />)
     expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+    expect(screen.getByRole('list', { name: 'Questions waiting on you' })).not.toHaveClass('has-expanded-brief')
+  })
+
+  it('gives expanded briefs more list space and keeps Send outside the scrolling list', () => {
+    const ready: SessionAsk = { ...school, brief: { state: 'ready', brief: askBriefFixture } }
+    renderTray({ asks: [ready] })
+    const list = screen.getByRole('list', { name: 'Questions waiting on you' })
+    expect(list).not.toHaveClass('has-expanded-brief')
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(list).toHaveClass('has-expanded-brief')
+    const send = screen.getByRole('button', { name: 'Send answer' })
+    expect(send).toBeVisible()
+    expect(list).not.toContainElement(send)
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(list).not.toHaveClass('has-expanded-brief')
   })
 
   it('starts a correction with the other picks and shares Reply from Decide', () => {

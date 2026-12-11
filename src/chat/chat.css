@@ -258,6 +258,7 @@
 .commando-chat .chat-ask-diamond, .commando-chat .chat-ask-marker-diamond { color: #b59bea; }
 .commando-chat .chat-ask-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, #a78bfa 30%, transparent); color: var(--text-soft); font-size: 11px; text-align: center; }
 .commando-chat .chat-ask-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; padding: 0 8px 8px; margin: 0; list-style: none; }
+.commando-chat .chat-ask-list.has-expanded-brief { max-height: 70vh; }
 .commando-chat .chat-ask-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-deep); }
 .commando-chat .chat-ask-item.sent { opacity: .6; }
 .commando-chat .chat-ask-item h4 { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: var(--text); }

@@ -72,6 +72,7 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
   }, [asks])
   if (!asks.length) return null
   const waiting = asks.filter((ask) => !sent.has(ask.key))
+  const isBriefExpanded = (ask: SessionAsk) => ask.brief?.state === 'writing' || (ask.brief?.state === 'failed' && Boolean(ask.brief.previous)) || briefOpen.has(ask.key)
   const unbriefed = waiting.filter((ask) => !ask.brief)
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
@@ -134,12 +135,12 @@ export function AskTray({ asks, disabled, anchored, openSignal, onAnswer, onRepl
         </div>
         {open ? (
           <>
-            <ul className="chat-ask-list" aria-label="Questions waiting on you">
+            <ul className={cn('chat-ask-list', asks.some(isBriefExpanded) && 'has-expanded-brief')} aria-label="Questions waiting on you">
               {asks.map((ask) => {
                 const answered = sent.get(ask.key)
                 const choice = picked.get(ask.key) ?? []
                 const showWhy = whyOpen.has(ask.key)
-                const showBrief = ask.brief?.state === 'writing' || (ask.brief?.state === 'failed' && Boolean(ask.brief.previous)) || briefOpen.has(ask.key)
+                const showBrief = isBriefExpanded(ask)
                 const answerControls = answered !== undefined ? (
                   <p className="chat-ask-sent text-success" role="status"><Check className="size-3.5" aria-hidden="true" /> Sent “{answered}”</p>
                 ) : (
