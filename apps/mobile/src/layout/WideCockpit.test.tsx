@@ -18,7 +18,7 @@ import { ThemeProvider } from '../theme'
 import { useFocusStore } from './focusStore'
 import { WideCockpit } from './WideCockpit'
 
-const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), canGoBack: () => true }
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), setParams: jest.fn(), canGoBack: () => true }
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
@@ -83,7 +83,7 @@ beforeEach(async () => {
   }) as unknown as typeof fetch
 })
 
-async function renderCockpit(mode: 'wide' | 'tablet' = 'wide'): Promise<void> {
+async function renderCockpit(mode: 'wide' | 'tablet' | 'split' = 'wide'): Promise<void> {
   render(
     <ThemeProvider>
       <WideCockpit
@@ -177,6 +177,8 @@ describe('the iPad cockpit', () => {
     await act(async () => undefined)
 
     expect(useFocusStore.getState().byHost['host-1']).toBe('%40')
+    // Consumed, so a later remount cannot re-apply it over the owner's pick.
+    expect(mockRouter.setParams).toHaveBeenCalledWith({ focus: undefined })
     const row = screen.getByLabelText(
       `island: ${DONE_STATUS.details?.recap?.summary}`,
     )
@@ -213,5 +215,54 @@ describe('the iPad cockpit', () => {
     expect(screen.getAllByText('commando').length).toBeGreaterThan(0)
     expect(screen.getByText(/ · Claude · working$/)).toBeTruthy()
     expect(screen.getByText('The card now shows the request.')).toBeTruthy()
+  })
+})
+
+describe('the unfolded iPhone Duo', () => {
+  it('draws the sessions list beside the pane, with no HUD column', async () => {
+    await renderCockpit('split')
+    expect(screen.getByText('Attention')).toBeTruthy()
+    expect(screen.getByText('+ New session')).toBeTruthy()
+    expect(screen.getByTestId('terminal-surface')).toBeTruthy()
+    expect(screen.queryByLabelText('Show sessions')).toBeNull()
+    // No HUD: no answer card and no Info sections beside the pane.
+    expect(screen.queryByText('Owner email + password')).toBeNull()
+    expect(screen.queryByText('CHANGES')).toBeNull()
+  })
+
+  it('opens the Info screen from the pane, as the phone does', async () => {
+    await renderCockpit('split')
+    fireEvent.press(screen.getByLabelText('Pane info'))
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      pathname: '/(host)/[hostId]/pane/[paneId]/info',
+      params: { hostId: 'host-1', paneId: '~14' },
+    })
+  })
+
+  it('focuses a native chat waiting on the owner, which asks in its own timeline', async () => {
+    useChatStore.setState({
+      byHost: { 'host-1': { '%14': chatState({ paneId: '%14', session: session({ paneId: '%14', status: 'waiting' }) }) } },
+    })
+    await renderCockpit('split')
+    fireEvent.press(screen.getByLabelText(`commando: ${NEEDS_INPUT_STATUS.details?.requests?.[0]?.questions?.[0]?.question}`))
+    await act(async () => undefined)
+    expect(useFocusStore.getState().byHost['host-1']).toBe('%14')
+    expect(mockRouter.push).not.toHaveBeenCalled()
+  })
+
+  it('opens the answer screen for a terminal pane waiting on the owner, and focuses any other row', async () => {
+    await renderCockpit('split')
+    const request = NEEDS_INPUT_STATUS.details?.requests?.[0]
+    fireEvent.press(screen.getByLabelText(`commando: ${request?.questions?.[0]?.question}`))
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      pathname: '/(host)/[hostId]/answer/[paneId]/[interactionId]',
+      params: { hostId: 'host-1', paneId: '~14', interactionId: request?.id },
+    })
+
+    mockRouter.push.mockClear()
+    fireEvent.press(screen.getByLabelText('lavish: Add retry to the feedback poll'))
+    await act(async () => undefined)
+    expect(useFocusStore.getState().byHost['host-1']).toBe('%20')
+    expect(mockRouter.push).not.toHaveBeenCalled()
   })
 })

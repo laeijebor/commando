@@ -3,7 +3,7 @@
     "name": "Commando",
     "slug": "commando-companion",
     "scheme": "commando",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -30,6 +30,7 @@
       }
     },
     "plugins": [
+      "./plugins/with-scene-lifecycle",
       "expo-router",
       "expo-secure-store",
       "expo-notifications",
