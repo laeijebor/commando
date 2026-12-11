@@ -9,7 +9,7 @@ import { prepareImage, type PreparedImage } from './attachImages'
 import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
 import { cn } from './cn'
 import { Button } from './ui/button'
-import { AskBriefLink, AskBriefView } from './AskBriefView'
+import { AskBriefLink, AskBriefView, canWriteAskBrief } from './AskBriefView'
 
 const SENT_RETRY_MS = 15_000
 
@@ -140,7 +140,7 @@ export function AskTray({ asks, disabled, anchored, draftKey, openSignal, onAnsw
   if (!asks.length) return null
   const waiting = asks.filter((ask) => !sent.has(ask.key))
   const isBriefExpanded = (ask: SessionAsk) => ask.brief?.state === 'writing' || (ask.brief?.state === 'failed' && Boolean(ask.brief.previous)) || briefOpen.has(ask.key)
-  const unbriefed = waiting.filter((ask) => !ask.brief)
+  const unbriefed = waiting.filter((ask) => !ask.brief && canWriteAskBrief(ask))
   const first = waiting[0] ?? asks[0]!
   const now = Date.now()
   // Each answer is its picks and its typed reply; images are numbered across the whole message.
