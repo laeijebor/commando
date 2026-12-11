@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ASK_BRIEF_ROUTES } from '../shared/ask-briefs.js'
 import type { AskBrief, AskBriefSource } from '../shared/ask-briefs.js'
-import type { SessionAsk, SessionBrief } from '../shared/protocol.js'
+import type { SessionAsk } from '../shared/protocol.js'
 import type { AskBriefer } from './ask-briefer.js'
 
 function json(response: ServerResponse, status: number, value: unknown): void {
@@ -56,16 +56,14 @@ export function renderAskBrief(ask: SessionAsk, brief: AskBrief): string {
  * Unauthenticated read-only serving, like /redline/*: web-pane tiles have no bearer
  * token or auth session. The daemon enforces its host/origin network gate upstream.
  */
-export async function handleAskBriefPage(request: IncomingMessage, response: ServerResponse, url: URL, briefer: AskBriefer, getBrief: (paneId: string) => SessionBrief | null | undefined): Promise<boolean> {
-  const page = /^\/ask-briefs\/([^/]+)\/([^/]+)$/.exec(url.pathname)
-  if (!page) return false
+export async function handleAskBriefPage(request: IncomingMessage, response: ServerResponse, url: URL, briefer: AskBriefer): Promise<boolean> {
+  if (!url.pathname.startsWith('/ask-briefs/')) return false
+  const page = /^\/ask-briefs\/([A-Za-z0-9_-]{22})$/.exec(url.pathname)
   try {
     if (request.method !== 'GET') { json(response, 405, { error: 'Method not allowed' }); return true }
-    const paneId = decodeURIComponent(page[1]!), key = decodeURIComponent(page[2]!)
-    const stored = getBrief(paneId)
-    const ask = stored ? (await briefer.decorate(stored)).asks?.find((ask) => ask.key === key) : undefined
-    response.writeHead(ask?.brief?.state === 'ready' ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'" })
-    response.end(ask?.brief?.state === 'ready' ? renderAskBrief(ask, ask.brief.brief) : '<!doctype html><html lang="en"><meta charset="utf-8"><title>Brief not found</title><body style="background:#0b0b0f;color:#ededf2;font:16px system-ui;padding:36px"><h1>Brief not found</h1><p>No ready brief is available for this ask.</p></body></html>')
+    const ready = page ? briefer.page(page[1]!) : undefined
+    response.writeHead(ready ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'" })
+    response.end(ready ? renderAskBrief(ready.ask, ready.brief) : '<!doctype html><html lang="en"><meta charset="utf-8"><title>Brief not found</title><body style="background:#0b0b0f;color:#ededf2;font:16px system-ui;padding:36px"><h1>Brief not found</h1><p>No ready brief is available for this ask.</p></body></html>')
     return true
   } catch (error) { if (!response.headersSent) json(response, 400, { error: error instanceof Error ? error.message : 'Unable to read brief' }) }
   return true

@@ -1011,7 +1011,7 @@ async function main(): Promise<void> {
     }),
   })
   let askBriefer: AskBriefer | undefined
-  const decorateAskBriefs = async (brief: SessionBrief): Promise<SessionBrief> => askBriefer ? askBriefer.decorate(brief) : brief
+  const decorateAskBriefs = (brief: SessionBrief): SessionBrief => askBriefer ? askBriefer.decorate(brief) : brief
   const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => decorateAskBriefs((
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
   )[0])
@@ -2291,15 +2291,22 @@ async function main(): Promise<void> {
   askBriefer = new AskBriefer({
     storePath: process.env.COMMANDO_ASK_BRIEFS_STORE_PATH ?? `${sessionBriefs.statePath}.ask-briefs.json`,
     getBrief: (paneId) => sessionBriefs.get(paneId),
+    briefs: () => sessionBriefs.values(),
     items: (paneId) => agentHosts.items(paneId),
     cwd: (paneId) => paneForId(paneId)?.path,
     githubDisabledReason: () => githubOffReason,
     changed: (paneId) => {
-      const brief = sessionBriefs.get(paneId)
-      if (brief) void queueBriefPublication(async () => broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) }))
+      void queueBriefPublication(async () => {
+        const brief = sessionBriefs.get(paneId)
+        if (brief) broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) })
+      })
     },
   })
   await askBriefer.load()
+  sessionBriefs.onChange(() => {
+    void askBriefer!.sync().catch((error: unknown) => console.error('[commando] failed to sync ask briefs', error))
+  })
+  await askBriefer.sync()
   const sessionBriefApi = new SessionBriefApi({
     token: agentHookToken,
     store: sessionBriefs,
@@ -3616,7 +3623,7 @@ async function main(): Promise<void> {
       if (await schedulesApi.handleAgent(request, response, url)) return
       if (await agentSessionArchiveApi.handle(request, response, url)) return
       if (await redlineApi.handle(request, response, url)) return
-      if (await handleAskBriefPage(request, response, url, askBriefer!, (paneId) => sessionBriefs.get(paneId))) return
+      if (await handleAskBriefPage(request, response, url, askBriefer!)) return
       if (await handlePaneScreenshotImage(request, response, url, paneScreenshots)) return
       if (await handleChatImage(request, response, url, chatImages)) return
 

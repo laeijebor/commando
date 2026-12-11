@@ -11,13 +11,17 @@ describe('ask briefs', () => {
   })
   it('accepts a self-contained ask and encodes a daemon page URL', () => {
     expect(askNeedsContext({ question: 'Should I continue?', context: 'Continuing saves the result to disk and takes about ten seconds.' })).toBe(false)
-    expect(askBriefUrl('%1', 'ui:abc')).toBe('/ask-briefs/%251/ui%3Aabc')
+    expect(askBriefUrl('unguessable-token')).toBe('/ask-briefs/unguessable-token')
   })
-  it('hashes only question, ordered options and context', () => {
+  it('hashes the question, ordered options and all decision-relevant fields', () => {
     const ask = { question: 'Approve?', options: ['Yes', 'No'], context: 'Details' }
     expect(askBriefHash({ ...ask })).toBe(askBriefHash(ask))
     expect(askBriefHash({ ...ask, options: ['No', 'Yes'] })).not.toBe(askBriefHash(ask))
     expect(askBriefHash({ ...ask, context: 'Other' })).not.toBe(askBriefHash(ask))
+    for (const change of [{ recommend: 0 }, { why: 'A reason' }, { link: 'https://example.com' }, { multiple: true }]) {
+      expect(askBriefHash({ ...ask, ...change })).not.toBe(askBriefHash(ask))
+    }
+    expect(askBriefHash({ ...ask, multiple: false })).toBe(askBriefHash(ask))
   })
   it('validates agent and model authors and strips unknown fields', () => {
     expect(parseAskBrief({ ...brief(), extra: true })).toEqual(brief())
