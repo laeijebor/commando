@@ -2289,6 +2289,7 @@ async function main(): Promise<void> {
     revealInFinder: process.platform === 'darwin' ? revealInFinder : undefined,
   })
   askBriefer = new AskBriefer({
+    storePath: process.env.COMMANDO_ASK_BRIEFS_STORE_PATH ?? `${sessionBriefs.statePath}.ask-briefs.json`,
     getBrief: (paneId) => sessionBriefs.get(paneId),
     items: (paneId) => agentHosts.items(paneId),
     cwd: (paneId) => paneForId(paneId)?.path,
