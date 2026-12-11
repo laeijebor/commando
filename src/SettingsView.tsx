@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { ModelCatalogs } from '../shared/tmux-create'
+import { AskBriefsSection } from './AskBriefsSettings'
+import type { AskBriefsApi } from './askBriefsApi'
 import { SessionNamingSection } from './SessionNamingSettings'
 import { DeviceFarmSection, type DeviceFarmApi } from './DeviceFarmSettings'
 import type { SessionNamingApi } from './sessionNamingApi'
@@ -105,7 +107,7 @@ function CommanderSection({ commander, profiles, busy, run }: {
 }
 
 /** Settings: Claude profiles to label, default, hide, log in and add; other agents read-only; Commander's profile. */
-export function SettingsView({ api, onOpenPane, commander, naming, deviceFarm }: {
+export function SettingsView({ api, onOpenPane, commander, naming, deviceFarm, askBriefs }: {
   api: AgentProfilesApi
   onOpenPane: (paneId: string) => void
   commander?: CommanderProfileSetting
@@ -113,6 +115,7 @@ export function SettingsView({ api, onOpenPane, commander, naming, deviceFarm }:
   naming?: { api: SessionNamingApi; loadModels: () => Promise<ModelCatalogs> }
   /** Settings → Device farm: where Commando's device locks run. */
   deviceFarm?: DeviceFarmApi
+  askBriefs?: { api: AskBriefsApi; loadModels: () => Promise<ModelCatalogs> }
 }) {
   const [data, setData] = useState<AgentProfilesResponse>()
   const [loading, setLoading] = useState(false)
@@ -207,6 +210,7 @@ export function SettingsView({ api, onOpenPane, commander, naming, deviceFarm }:
     {commander && data ? <CommanderSection commander={commander} profiles={data.claude} busy={busy} run={act} /> : null}
 
     {naming ? <SessionNamingSection api={naming.api} loadModels={naming.loadModels} profiles={data?.claude ?? []} /> : null}
+    {askBriefs ? <AskBriefsSection api={askBriefs.api} loadModels={askBriefs.loadModels} profiles={data?.claude ?? []} /> : null}
 
     {deviceFarm ? <DeviceFarmSection api={deviceFarm} /> : null}
 
