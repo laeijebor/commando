@@ -1,9 +1,11 @@
+import { askBriefHash, parseAskBrief } from '../shared/ask-briefs.js'
+import type { AskBrief } from '../shared/ask-briefs.js'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
 
-import type { AgentStatusKind, SessionBrief, SessionBriefUpdateKind } from '../shared/protocol.js'
+import type { AgentStatusKind, SessionAsk, SessionBrief, SessionBriefUpdateKind } from '../shared/protocol.js'
 import type { SessionBriefPatch, SessionBriefStore } from './session-briefs.js'
 import { SessionReferenceLimitError, cleanConversationTitle, referenceFieldsValid, referenceKindIsValid, referenceValueIsUrl, referenceValueLimit } from './session-briefs.js'
 import { PaneScreenshotError, type PaneScreenshotRegistry } from './pane-screenshots.js'
@@ -12,7 +14,7 @@ import { ASK_KEY, dismissedAskNote, parseSessionAsk } from '../shared/session-as
 const API_PATH = '/api/session-brief'
 /** The pane's open and dismissed asks; reading it tells the agent about new dismissals. */
 const ASKS_PATH = '/api/session-brief/asks'
-const MAX_REQUEST_BYTES = 16 * 1024
+const MAX_REQUEST_BYTES = 64 * 1024
 const PANE_ID = /^%\d+$/
 const UPDATE_KINDS = new Set<SessionBriefUpdateKind>(['changed', 'decision', 'check', 'blocker', 'note', 'screenshots'])
 const STATUS_KINDS = new Set<AgentStatusKind>(['working', 'needs_input', 'done', 'failed', 'stale', 'unknown'])
@@ -25,6 +27,8 @@ type SessionBriefApiDependencies = {
   /** The pane's agent ran `--state complete`: it considers all requested work finished. */
   onComplete?: (paneId: string) => void
   screenshots?: PaneScreenshotRegistry
+  decorate?: (brief: SessionBrief) => Promise<SessionBrief>
+  attachBrief?: (paneId: string, ask: SessionAsk, brief: AskBrief) => Promise<void>
   now?: () => number
 }
 
@@ -112,6 +116,7 @@ function optionalText(
 }
 
 export type ParsedSessionBriefPatch = Omit<SessionBriefPatch, 'publishedScreenshots'> & {
+  attachedBrief?: AskBrief
   screenshots?: { dir: string }
   /** `state: "complete"` is the agent declaring the work finished, not a brief state. */
   complete?: true
@@ -165,6 +170,12 @@ export function parseSessionBriefPatch(body: Record<string, unknown>): ParsedSes
     const { askedAt: _askedAt, ...raised } = parsed
     ask = raised
   }
+  let attachedBrief: AskBrief | undefined
+  if (isRecord(body.ask) && body.ask.brief !== undefined) {
+    if (!ask || !isRecord(body.ask.brief)) throw new HttpError(400, 'ask.brief is invalid')
+    attachedBrief = parseAskBrief({ ...body.ask.brief, author: { kind: 'agent' }, questionHash: askBriefHash(ask), createdAt: 0 })
+    if (!attachedBrief || attachedBrief.options.length !== ask.options.length || attachedBrief.options.some((option, index) => option.option !== ask!.options[index])) throw new HttpError(400, 'ask.brief is invalid or options do not match the ask')
+  }
   const resolveAsk = body.resolveAsk
   if (resolveAsk !== undefined && (typeof resolveAsk !== 'string' || !ASK_KEY.test(resolveAsk))) {
     throw new HttpError(400, 'resolveAsk is invalid')
@@ -197,6 +208,7 @@ export function parseSessionBriefPatch(body: Record<string, unknown>): ParsedSes
     ...(screenshots ? { screenshots } : {}),
     ...(reference ? { reference } : {}),
     ...(ask ? { ask } : {}),
+    ...(attachedBrief ? { attachedBrief } : {}),
     ...(resolveAsk !== undefined ? { resolveAsk } : {}),
     ...(complete ? { complete } : {}),
   }
@@ -239,12 +251,13 @@ export class SessionBriefApi {
         return true
       }
       const parsed = parseSessionBriefPatch(await readJson(request))
-      const { screenshots: _screenshots, complete, ...patch } = parsed
+      const { screenshots: _screenshots, attachedBrief, complete, ...patch } = parsed
       if (complete && !parsed.screenshots && Object.keys(patch).length === 0) {
         this.dependencies.onComplete?.(paneId)
         writeJson(response, 200, { ok: true, brief: null })
         return true
       }
+      if (attachedBrief && !this.dependencies.attachBrief) throw new HttpError(503, 'Ask briefs are unavailable')
       const publishedScreenshots = parsed.screenshots
         ? await this.dependencies.screenshots?.register(paneId, parsed.screenshots.dir)
         : undefined
@@ -256,6 +269,10 @@ export class SessionBriefApi {
         { ...patch, ...(publishedScreenshots ? { publishedScreenshots } : {}) },
         now,
       )
+      if (attachedBrief) {
+        const ask = brief.asks?.find((ask) => ask.key === patch.ask?.key)
+        if (ask) await this.dependencies.attachBrief?.(paneId, ask, attachedBrief)
+      }
       this.dependencies.onChange(brief)
       if (complete) this.dependencies.onComplete?.(paneId)
       // The agent runs this command often, so it is where a provider without a prompt hook hears of dismissals.
@@ -263,7 +280,7 @@ export class SessionBriefApi {
       if (patch.ask && !brief.asks?.some((ask) => ask.key === patch.ask!.key)) {
         notices.push(`Not pinned: the user already dismissed "${patch.ask.question}" (key ${patch.ask.key}). Reword the question to ask again.`)
       }
-      writeJson(response, 200, { ok: true, brief, ...(notices.length ? { notices } : {}) })
+      writeJson(response, 200, { ok: true, brief: await this.dependencies.decorate?.(brief) ?? brief, ...(notices.length ? { notices } : {}) })
       return true
     } catch (error) {
       if (error instanceof HttpError || error instanceof PaneScreenshotError || error instanceof SessionReferenceLimitError) {
