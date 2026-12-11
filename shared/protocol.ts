@@ -1,3 +1,4 @@
+import type { AskBriefState } from './ask-briefs.js'
 import type { SessionCreation } from './tmux-create.js'
 import type { CommanderRelay, CommanderState, TurnBrief } from './commander.js'
 import type { TurnRecord } from './turn-recap.js'
@@ -211,6 +212,8 @@ export type SimulatorClaim = {
  * it or the agent resolves it; the agent raises it again with the same key to update it.
  */
 export type SessionAsk = {
+  brief?: AskBriefState
+  needsContext?: boolean
   key: string
   question: string
   /** What the question refers to, so it reads on its own away from the conversation. */
