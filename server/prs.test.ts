@@ -295,6 +295,15 @@ describe('merging pull requests', () => {
       expect(writes(runner)).toBe(3)
     })
 
+    it('retries while GitHub is still recomputing mergeability after the failed write', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: Base branch was modified. Review and try the merge again. (HTTP 405)') }, () => ({ merged: true })],
+        [ready, { ...ready, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }],
+      )
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+    })
+
     it('stops retrying once the PR is no longer ready', async () => {
       const runner = mergeRunner([() => { throw workflowTimeout() }], [ready, { ...ready, headRefOid: '1'.repeat(40) }])
       await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
