@@ -149,6 +149,8 @@ import type { LineageSnapshot } from './chatLineage'
 import { ideFrameKey, SessionIdeView, type IdeInitialFile } from './SessionIdeView'
 import { createSessionIdesApi } from './sessionIdesApi'
 import { createTmuxHttpApi } from './tmuxCreateApi'
+import { askBriefUrl } from '../shared/ask-briefs'
+import { createAskBriefsApi } from './askBriefsApi'
 import { createSessionNamingApi } from './sessionNamingApi'
 import { createChatConversationsApi } from './chatConversationsApi'
 import { createChatMessagesApi } from './chatMessagesApi'
@@ -501,6 +503,8 @@ type TerminalPaneProps = {
   cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
   onChatDismissAsk?: (ask: SessionAsk) => void
+  onBrief?: (ask: SessionAsk) => void
+  onOpenBriefPage?: (ask: SessionAsk) => void
   chatServices?: ChatInputServices
   chatAsides?: ChatAsideServices
   chatFlow?: ChatFlowServices
@@ -611,6 +615,8 @@ export function TerminalPaneCard({
   cloudCheckout,
   onChatDismissPrs,
   onChatDismissAsk,
+  onBrief,
+  onOpenBriefPage,
   chatServices,
   chatFlow,
   chatAsides,
@@ -934,6 +940,8 @@ export function TerminalPaneCard({
             {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
             {...(onChatDismissAsk ? { onDismissAsk: onChatDismissAsk } : {})}
+            onBrief={onBrief}
+            onOpenBriefPage={onOpenBriefPage}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
             {...(chatSendError ? { sendError: chatSendError } : {})}
@@ -3098,6 +3106,13 @@ function HostApp() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const providerModels = useMemo(() => availableProviderModels(modelCatalogs, Object.values(chats).map((chat) => chat.session)), [modelCatalogs, chatModelsKey])
   const handoffChat = useCallback((paneId: string, target: ChatHandoffTarget) => handoffChatPane(token, paneId, target, daemonFetch), [token, daemonFetch])
+  const askBriefsApi = useMemo(() => createAskBriefsApi(token, daemonFetch), [token, daemonFetch])
+  const askBriefsSettings = useMemo(() => ({ api: askBriefsApi, loadModels: tmuxCreateApi.models }), [askBriefsApi, tmuxCreateApi])
+  const writeAskBrief = async (paneId: string, ask: SessionAsk) => {
+    setPaneActionError('')
+    try { await askBriefsApi.write({ paneId, key: ask.key }) }
+    catch (cause) { setPaneActionError(cause instanceof Error ? cause.message : 'Unable to write brief') }
+  }
   const sessionNamingApi = useMemo(() => createSessionNamingApi(token, daemonFetch), [token])
   const sessionNamingSettings = useMemo(() => ({ api: sessionNamingApi, loadModels: createTmuxHttpApi(token, daemonFetch).models }), [sessionNamingApi, token])
   const chatConversationsApi = useMemo(() => createChatConversationsApi(token, daemonFetch), [token])
@@ -3370,6 +3385,10 @@ function HostApp() {
     }
   }
 
+  const openAskBriefPage = (paneId: string, ask: SessionAsk) => {
+    void openWebPane(new URL(path(askBriefUrl(paneId, ask.key)), window.location.origin).href, paneId)
+  }
+
   // Remembers when each agent joined Needs you, so status updates don't reshuffle the group.
   const needsYouOrder = useRef<NeedsYouOrder>(new Map())
   const commanderGroups = useMemo(() => {
@@ -3453,6 +3472,8 @@ function HostApp() {
         onOpenPr={(repo, number, tab) => { void revealPrTab(paneId, repo, number, tab) }}
         onDismissPrs={(prs) => closePrTabs(paneId, prs)}
         onDismissAsk={(ask) => dismissAsk(paneId, ask)}
+        onBrief={(ask) => { void writeAskBrief(paneId, ask) }}
+        onOpenBriefPage={(ask) => openAskBriefPage(paneId, ask)}
         asides={chatAsidesFor(paneId)} services={chatServicesFor(paneId)} flow={chatFlowFor(paneId)}
         {...(chatSendErrors[paneId] ? { sendError: chatSendErrors[paneId] } : {})}
         onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
@@ -5288,6 +5309,8 @@ function HostApp() {
                             }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
                             onChatDismissAsk={(ask) => dismissAsk(pane.id, ask)}
+                            onBrief={(ask) => { void writeAskBrief(pane.id, ask) }}
+                            onOpenBriefPage={(ask) => openAskBriefPage(pane.id, ask)}
                             {...(pendingChatMessageFocus?.paneId === pane.id ? {
                               chatFocusMessage: pendingChatMessageFocus,
                               onChatFocusMessageHandled: (seq: number) => setPendingChatMessageFocus((current) => current?.seq === seq ? null : current),
@@ -5449,7 +5472,7 @@ function HostApp() {
           {area === 'settings' ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening settings...</p></section>}>
               <HostsSettings token={token} />
-              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} deviceFarm={deviceFarmApi} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
+              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} deviceFarm={deviceFarmApi} askBriefs={askBriefsSettings} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
                 commander={{ ...(commanderState.configDir ? { configDir: commanderState.configDir } : {}), open: Boolean(commanderState.sessionId), onSwitch: switchCommanderProfile }} />
             </Suspense>
           ) : null}
@@ -5492,6 +5515,8 @@ function HostApp() {
               statuses={agentStatuses}
               prLists={digestPrLists}
               local={local}
+              onBrief={(paneId, ask) => { void writeAskBrief(paneId, ask) }}
+              onOpenBriefPage={openAskBriefPage}
               answerBlocked={digestAnswerBlocked}
               onAnswer={answerFromDigest}
               sendErrors={chatSendErrors}

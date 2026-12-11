@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentStatus, SessionAsk, SessionBrief, TmuxPane } from '../shared/protocol'
 import type { TurnRecord } from '../shared/turn-recap'
+import { askBriefFixture } from './chat/askBriefs.test-fixtures'
 import { TodayDigest } from './TodayDigest'
 import { buildTodayDigest } from './todayDigestModel'
 import { turnRecordsByTarget } from './turnRecapItems'
@@ -160,5 +161,44 @@ describe('TodayDigest', () => {
     expect(screen.getAllByRole('article', { name: /:/ }).map((article) => article.getAttribute('aria-label'))).toEqual(['DO Cost analysis: ◆ 1 question'])
     fireEvent.click(questions)
     expect(screen.getByRole('region', { name: 'Finished' })).toBeVisible()
+  })
+})
+
+
+describe('Today ask briefs', () => {
+  const withAsk = (entry: SessionAsk) => {
+    const value = digest()
+    return { ...value, groups: value.groups.map((group) => ({ ...group, sessions: group.sessions.map((session) => session.paneId === '%1' ? { ...session, asks: [entry] } : session) })) }
+  }
+
+  it('writes a brief and toggles a compact ready panel without expanding the session', () => {
+    const onBrief = vi.fn(), onOpenBriefPage = vi.fn(), onAnswer = vi.fn(() => 'answer')
+    const plain = { ...ask, needsContext: true }
+    const { rerender } = render(<Digest digest={withAsk(plain)} onBrief={onBrief} />)
+    expect(screen.getByText('Needs context')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '✦ Brief me' }))
+    expect(onBrief).toHaveBeenCalledWith('%1', plain)
+    const ready: SessionAsk = { ...ask, brief: { state: 'ready', brief: askBriefFixture } }
+    rerender(<Digest digest={withAsk(ready)} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} onAnswer={onAnswer} />)
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: '✦ Read brief' })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('region', { name: 'Ask brief' })).toHaveClass('is-compact')
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith('%1', ready)
+    fireEvent.click(within(screen.getByRole('group', { name: 'Decide' })).getByRole('button', { name: 'Rebuild now (recommended)' }))
+    expect(onAnswer).toHaveBeenCalledWith('%1', ready, 'Rebuild now')
+    expect(screen.getAllByText('Sent “Rebuild now”')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+  })
+
+  it('keeps Decide disabled when answering is blocked', () => {
+    const ready: SessionAsk = { ...ask, brief: { state: 'ready', brief: askBriefFixture } }
+    render(<Digest digest={withAsk(ready)} answerBlocked={() => 'Disconnected'} />)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    for (const button of within(screen.getByRole('group', { name: 'Decide' })).getAllByRole('button')) expect(button).toBeDisabled()
   })
 })
