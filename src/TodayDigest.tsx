@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentStatus, PaneScreenshotFolder, SessionAsk, SessionBrief } from '../shared/protocol'
 import type { PanePrList } from '../shared/pr-types'
 import { TURN_RECORDS_PER_TARGET, type TurnRecordPr } from '../shared/turn-recap'
+import { AskBriefLink, AskBriefView } from './chat/AskBriefView'
 import type { ChatSendError } from './chat/ChatComposer'
 import type { OpenPaneScreenshot } from './PaneScreenshots'
 import { plural, TurnChips } from './TurnChips'
@@ -36,6 +37,8 @@ export type TodayDigestProps = {
   onAnswer: (paneId: string, ask: SessionAsk, answer: string) => string | null
   /** Sends the daemon refused, by pane, so a refused answer gives its options back. */
   sendErrors: Readonly<Record<string, ChatSendError>>
+  onBrief?: (paneId: string, ask: SessionAsk) => void
+  onOpenBriefPage?: (paneId: string, ask: SessionAsk) => void
   onOpenPane: (paneId: string) => void
   onOpenPr: (paneId: string, repo: string, number: number) => void
   onOpenScreenshot: (paneId: string, ...args: Parameters<OpenPaneScreenshot>) => void
@@ -64,14 +67,22 @@ function SessionMeta({ session, now, mode }: { session: DigestSession; now: numb
 
 type SentAnswer = { answer: string; requestId: string }
 
-function AskBlock({ session, now, blocked, sent, sendError, onAnswer }: {
+function AskBlock({ session, now, blocked, sent, sendError, onAnswer, onBrief, onOpenBriefPage }: {
   session: DigestSession
   now: number
   blocked: string | null
   sent: ReadonlyMap<string, SentAnswer>
   sendError?: ChatSendError
   onAnswer: (ask: SessionAsk, answer: string) => void
+  onBrief?: (ask: SessionAsk) => void
+  onOpenBriefPage?: (ask: SessionAsk) => void
 }) {
+  const [briefOpen, setBriefOpen] = useState<ReadonlySet<string>>(new Set())
+  const toggleBrief = (key: string) => setBriefOpen((current) => {
+    const next = new Set(current)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
   return (
     <div className="today-asks" role="group" aria-label={`Questions from ${session.name}`}>
       {session.asks.map((ask) => {
@@ -79,6 +90,20 @@ function AskBlock({ session, now, blocked, sent, sendError, onAnswer }: {
         // A refused send leaves the ask open: its options come back with the reason.
         const refused = entry && sendError?.refused.some((request) => request.requestId === entry.requestId) ? sendError.message : undefined
         const answered = refused ? undefined : entry?.answer
+        const showBrief = ask.brief?.state === 'writing' || (ask.brief?.state === 'failed' && Boolean(ask.brief.previous)) || briefOpen.has(ask.key)
+        const answerControls = answered !== undefined ? (
+          <p className="today-ask-sent" role="status"><Check aria-hidden="true" /> Sent “{answered}”</p>
+        ) : ask.options.length ? (
+          <div className="today-ask-opts" role="group" aria-label={ask.question}>
+            {ask.options.map((option, index) => (
+              <button key={option} type="button" className={`today-opt${index === ask.recommend ? ' is-rec' : ''}`}
+                disabled={Boolean(blocked)} title={blocked ?? (index === ask.recommend ? 'Recommended by the agent' : undefined)}
+                onClick={() => onAnswer(ask, option)}>
+                {option}{index === ask.recommend ? ' (recommended)' : ''}
+              </button>
+            ))}
+          </div>
+        ) : null
         return (
           <div className="today-ask" key={ask.key}>
             <div className="today-ask-q">
@@ -88,19 +113,12 @@ function AskBlock({ session, now, blocked, sent, sendError, onAnswer }: {
               <time>asked {digestDuration(now - ask.askedAt)}</time>
             </div>
             {ask.context ? <p className="today-ask-context">{ask.context}</p> : null}
-            {answered !== undefined ? (
-              <p className="today-ask-sent" role="status"><Check aria-hidden="true" /> Sent “{answered}”</p>
-            ) : ask.options.length ? (
-              <div className="today-ask-opts" role="group" aria-label={ask.question}>
-                {ask.options.map((option, index) => (
-                  <button key={option} type="button" className={`today-opt${index === ask.recommend ? ' is-rec' : ''}`}
-                    disabled={Boolean(blocked)} title={blocked ?? (index === ask.recommend ? 'Recommended by the agent' : undefined)}
-                    onClick={() => onAnswer(ask, option)}>
-                    {option}{index === ask.recommend ? ' (recommended)' : ''}
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            {answerControls}
+            <div className="today-ask-brief-links">
+              <AskBriefLink ask={ask} expanded={showBrief} onToggle={() => toggleBrief(ask.key)} onBrief={onBrief} />
+            </div>
+            {showBrief ? <AskBriefView ask={ask} compact onBrief={onBrief} onOpenBriefPage={onOpenBriefPage}
+              onCollapse={() => toggleBrief(ask.key)} decide={answerControls} /> : null}
             {refused ? <p className="today-ask-error" role="alert">Not sent: {refused}</p> : null}
             {blocked && answered === undefined ? <p className="today-ask-hint">{blocked}</p> : null}
           </div>
@@ -171,7 +189,9 @@ function SessionCard({ session, open, onToggle, props, sent, onAnswer }: {
       </div>
       <div className="today-s-body">
         {session.outcome ? <p className="today-s-outcome">{session.outcome}{showTime ? <time>{recapTime(session.outcomeAt!)}</time> : null}</p> : null}
-        {session.asks.length ? <AskBlock session={session} now={props.now} blocked={props.answerBlocked(session.paneId)} sent={sent} sendError={props.sendErrors[session.paneId]} onAnswer={onAnswer} /> : null}
+        {session.asks.length ? <AskBlock session={session} now={props.now} blocked={props.answerBlocked(session.paneId)} sent={sent} sendError={props.sendErrors[session.paneId]} onAnswer={onAnswer}
+          onBrief={props.onBrief ? (ask) => props.onBrief!(session.paneId, ask) : undefined}
+          onOpenBriefPage={props.onOpenBriefPage ? (ask) => props.onOpenBriefPage!(session.paneId, ask) : undefined} /> : null}
         <TurnChips record={session.chips} merged={merged} onOpenPr={openPr} groupPrsOver={GROUP_PRS_OVER} onOpenPrs={open ? undefined : onToggle} />
         {open ? (
           <SessionTurns session={session} status={props.statuses[session.paneId]} brief={props.briefs[session.paneId]} prList={props.prLists[session.paneId]}
