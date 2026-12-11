@@ -108,6 +108,11 @@ export function createPrsApi(token: string, fetcher: typeof fetch = fetch) {
       (await request<{ diff: import('../shared/pr-quick-look.js').PrRemoteDiff }>(`/diff?repo=${encodeURIComponent(repo)}&number=${number}`)).diff,
     renderDiff: async (path: string, patch: string, width: number) =>
       (await request<{ ansi: string }>('/diff-render', { method: 'POST', body: JSON.stringify({ path, patch, width }) })).ansi,
+    /** Merge scopes the daemon's gh token lacks; empty when unknown. */
+    missingMergeScopes: async () => {
+      const { missingScopes } = await request<{ missingScopes?: unknown }>('/token-scopes')
+      return Array.isArray(missingScopes) ? missingScopes.filter((scope): scope is string => typeof scope === 'string') : []
+    },
     merge: async (repo: string, number: number, headRefOid: string, baseRefName?: string) =>
       request<{ merged: true }>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) }) }),
     list: async (repo: string, state: PrStateFilter, options?: { refresh?: boolean; scope?: PrScope }) =>
