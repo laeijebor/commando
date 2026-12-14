@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Continuous delivery for the companion app: when local `next` moves and the
+// Continuous delivery for the companion app: when local `main` moves and the
 // change touches the mobile app (apps/mobile or shared/), check it and publish
 // an EAS Update to the `production` channel the phone listens on.
 //
-//   node scripts/mobile-ota.mjs install     # LaunchAgent that watches `next`
+//   node scripts/mobile-ota.mjs install     # LaunchAgent that watches `main`
 //   node scripts/mobile-ota.mjs baseline <commit>   # the commit a new native build was made from
 //   node scripts/mobile-ota.mjs run [--force]
 //   node scripts/mobile-ota.mjs status | uninstall
@@ -14,7 +14,7 @@
 // installed build, and skips with a notification when they differ.
 //
 // It publishes from its own detached worktree (`../commando-mobile-ota`),
-// never touching the checkouts people work in. `next` itself is only read.
+// never touching the checkouts people work in. `main` itself is only read.
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const LABEL = 'com.commando.mobile-ota'
-const BRANCH = 'next'
+const BRANCH = 'main'
 const WATCHED = ['apps/mobile', 'shared']
 const CHANNEL = 'production'
 const POLL_SECONDS = 900
@@ -43,12 +43,12 @@ const LAUNCHER_PATH = join(commandoDir, 'bin', 'mobile-ota-launch')
 // Pure decisions (unit-tested in mobile-ota.test.ts)
 
 /**
- * What a run does with `next` at `sha`, given the state and what git says.
+ * What a run does with `main` at `sha`, given the state and what git says.
  * `changedMobile` is null when there is no last publish to compare against
  * (or it is no longer an ancestor), which always counts as a change.
  */
 export function planRun({ sha, state, changedMobile, force = false }) {
-  if (!force && state.lastSeen === sha) return { action: 'idle', reason: 'next has not moved' }
+  if (!force && state.lastSeen === sha) return { action: 'idle', reason: `${BRANCH} has not moved` }
   if (!force && state.lastPublished === sha) return { action: 'idle', reason: 'already published' }
   if (!force && changedMobile === false) return { action: 'skip', reason: 'no mobile changes since the last publish' }
   return { action: 'check' }
@@ -56,7 +56,7 @@ export function planRun({ sha, state, changedMobile, force = false }) {
 
 /** Whether the code at `sha` can run on the installed build. */
 export function nativeVerdict(baseline, current) {
-  if (!baseline) return { ok: false, reason: 'No native baseline is recorded. Run `node scripts/mobile-ota.mjs baseline` once the installed build matches next.' }
+  if (!baseline) return { ok: false, reason: `No native baseline is recorded. Run \`node scripts/mobile-ota.mjs baseline\` once the installed build matches ${BRANCH}.` }
   if (baseline.runtime !== current.runtime) {
     return { ok: false, reason: `Runtime version is ${current.runtime} but the installed build is ${baseline.runtime}. Build and install ${current.runtime}, then run baseline <its commit>.` }
   }
@@ -81,7 +81,7 @@ export function baselineVerdict(previous, next) {
 /** The update's message: the short sha and the mobile commits it brings. */
 export function updateMessage(shortSha, subjects) {
   const body = subjects.length ? subjects.slice(0, 4).join('; ') + (subjects.length > 4 ? `; +${subjects.length - 4} more` : '') : 'mobile changes'
-  const message = `next ${shortSha}: ${body}`
+  const message = `${BRANCH} ${shortSha}: ${body}`
   return message.length > 480 ? `${message.slice(0, 479)}…` : message
 }
 
@@ -246,10 +246,10 @@ function run({ force }) {
   try {
     publishIfNeeded(where, sha, force)
   } catch (error) {
-    // Recorded against this commit, so the poll doesn't alert again until next moves.
+    // Recorded against this commit, so the poll doesn't alert again until main moves.
     const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
     log(`${sha.slice(0, 8)}: error — ${reason}`)
-    notify('Commando app update failed', `next ${sha.slice(0, 8)}: ${reason}`)
+    notify('Commando app update failed', `${BRANCH} ${sha.slice(0, 8)}: ${reason}`)
     writeState({ ...readState(), lastSeen: sha, lastResult: { sha, at: new Date().toISOString(), status: 'error', reason } })
   }
 }
@@ -267,7 +267,7 @@ function publishIfNeeded(where, sha, force) {
 
   const fail = (reason) => {
     log(`${short}: not published — ${reason}`)
-    notify('Commando app update not published', `next ${short}: ${reason}`)
+    notify('Commando app update not published', `${BRANCH} ${short}: ${reason}`)
     seen({ status: 'blocked', reason })
   }
 
@@ -302,7 +302,7 @@ function baseline({ commit, force }) {
   const where = locations()
   const sha = git(where.mainCheckout, 'rev-parse', '--verify', `${commit}^{commit}`)
   // A throwaway worktree: the delivery worktree (and its installed packages)
-  // stays on next, so the launcher and the next run never see the build commit.
+  // stays on main, so the launcher and the next run never see the build commit.
   const scratch = `${where.worktree}-baseline`
   const removeScratch = () => {
     spawnSync('git', ['-C', where.mainCheckout, 'worktree', 'remove', '--force', scratch], { stdio: 'ignore' })
@@ -333,7 +333,7 @@ function install() {
   const node = process.execPath
   const path = [dirname(node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':')
   // A fixed launcher, so a removed worktree, an uninstalled Node or a broken
-  // script on next still raises a notification instead of failing silently.
+  // script on main still raises a notification instead of failing silently.
   const shell = (text) => `'${text.replace(/'/g, `'\\''`)}'`
   mkdirSync(dirname(LAUNCHER_PATH), { recursive: true })
   writeFileSync(LAUNCHER_PATH, `#!/bin/sh

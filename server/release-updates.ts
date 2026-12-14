@@ -114,7 +114,7 @@ export class ReleaseUpdates {
     await this.check()
     this.pollTimer = setInterval(() => { void this.check() }, POLL_MS)
     this.pollTimer.unref?.()
-    // Promoting next into main rewrites refs/heads/main, so the banner shows within
+    // Integrating into main rewrites refs/heads/main, so the banner shows within
     // a second. The poll catches anything the watch misses, such as packed refs.
     try {
       const commonDir = resolve(this.options.repo, await this.git(['rev-parse', '--git-common-dir']))
