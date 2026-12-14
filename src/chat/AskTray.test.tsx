@@ -516,7 +516,7 @@ describe('Ask briefs in the tray', () => {
   it('does not count block-derived asks toward Brief all, but keeps attached briefs readable', () => {
     const onBrief = vi.fn(), onOpenBriefPage = vi.fn()
     const block: SessionAsk = { ...school, key: 'ui:school', block: { itemId: 'a', component: 'choice' } }
-    const props = { disabled: false, anchored: new Set<string>(), onAnswer: vi.fn(), onReply: vi.fn(), onJump: vi.fn(), onBrief, onOpenBriefPage }
+    const props = { disabled: false, anchored: new Set<string>(), onAnswer: vi.fn(), onJump: vi.fn(), onBrief, onOpenBriefPage }
     const { rerender } = render(<AskTray {...props} asks={[school, block]} />)
     expect(screen.queryByRole('button', { name: '✦ Brief all' })).toBeNull()
     expect(screen.getAllByRole('button', { name: '✦ Brief me' })).toHaveLength(1)
@@ -582,8 +582,13 @@ describe('Ask briefs in the tray', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
     fireEvent.click(screen.getByRole('button', { name: "Something's wrong" }))
-    expect(screen.getByRole('textbox', { name: `Reply to “${ready.question}”` })).toHaveValue('About the brief: ')
+    const reply = screen.getByRole('textbox', { name: `Reply to “${ready.question}”` })
+    expect(reply).toHaveValue('About the brief: ')
+    expect(reply).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(reply, { target: { value: 'The deadline is wrong' } })
+    fireEvent.click(screen.getByRole('button', { name: "Something's wrong" }))
+    expect(reply).toHaveValue('The deadline is wrong')
   })
 
   it('opens the same reply box from Reply in Decide', () => {
