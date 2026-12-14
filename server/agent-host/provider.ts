@@ -61,7 +61,10 @@ export interface ChatProviderSession {
   /** The agent's MCP servers, after acting on one; absent where the provider has none to manage. */
   mcp?(request: ChatMcpRequest): Promise<ChatMcpResult>
   setResumeCommand(command: string): void
-  /** A reading of the login's plan limits the daemon made; absent where the provider reads its own. */
+  /**
+   * A reading of the login's plan limits from the daemon: its own (Claude), or the newest a
+   * sibling chat on the same login made (Codex). Absent where readings aren't shared.
+   */
   applyPlanUsage?(usage: ChatPlanUsage): void
   /** The host has started a profile switch: refuse sends from now on. Claude chats only. */
   startProfileSwitch?(): void

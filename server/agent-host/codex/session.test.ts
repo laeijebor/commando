@@ -71,6 +71,41 @@ describe('CodexChatSession', () => {
     expect(client.requests.some((request) => request.method === 'mcpServerStatus/list')).toBe(false)
     session.close()
   })
+  it('names its CODEX_HOME, defaulting to ~/.codex, so chats on one login can share readings', () => {
+    expect(harness({ env: { CODEX_HOME: '/h/.codex-work' } }).session.snapshot().session.codexHome).toBe('/h/.codex-work')
+    expect(harness({ env: { HOME: '/h' } }).session.snapshot().session.codexHome).toBe('/h/.codex')
+    // An empty CODEX_HOME is unset to Codex.
+    expect(harness({ env: { HOME: '/h', CODEX_HOME: '' } }).session.snapshot().session.codexHome).toBe('/h/.codex')
+    expect(parseChatSessionInfo(harness({ env: { HOME: '/h' } }).session.snapshot().session)?.codexHome).toBe('/h/.codex')
+  })
+
+  it("takes a sibling chat's newer reading and skips its own read right after", async () => {
+    const { session, client } = harness()
+    await session.start()
+    await tick()
+    const own = session.snapshot().session.planUsage!
+    session.applyPlanUsage({ ...own, updatedAt: own.updatedAt - 1, limits: [] })
+    expect(session.snapshot().session.planUsage).toBe(own)
+    // Two minutes on, a turn's end would read again; a sibling's fresh reading stands in for it.
+    const later = Date.now() + 120_000
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      const shared = { ...own, updatedAt: later, limits: [{ kind: 'session' as const, title: 'Current session', percent: 77, severity: 'warning' as const }] }
+      session.applyPlanUsage(shared)
+      expect(session.snapshot().session.planUsage).toBe(shared)
+      const reads = () => client.requests.filter((request) => request.method === 'account/rateLimits/read').length
+      const before = reads()
+      client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+      await tick()
+      expect(reads()).toBe(before)
+      now.mockReturnValue(later + 61_000)
+      client.notify('turn/completed', { turn: turn('turn-2', 'completed') })
+      await tick()
+      expect(reads()).toBe(before + 1)
+    } finally { now.mockRestore() }
+    session.close()
+  })
+
   it('reads the account rate limits at start and merges pushed updates', async () => {
     const { session, client } = harness()
     await session.start()

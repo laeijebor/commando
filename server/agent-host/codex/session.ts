@@ -34,6 +34,7 @@ import { chatResumeInstruction, commandoChatInstructions } from '../commando-con
 import { WorkspaceFileIndex } from '../file-index.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from '../provider.js'
 import { applyCodexRateLimits } from '../plan-usage.js'
+import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
@@ -172,6 +173,7 @@ export class CodexChatSession implements ChatProviderSession {
     this.mapper = new CodexItemMapper(Date.now, imageForPath)
     this.subagents = new CodexSubagentThreads(this.mapper, (parent) => new CodexItemMapper(Date.now, imageForPath, parent))
     this.files = new WorkspaceFileIndex(spec.cwd)
+    const codexHome = codexHomeOf(spec.env)
     this.info = {
       ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId,
@@ -189,6 +191,7 @@ export class CodexChatSession implements ChatProviderSession {
       ...(spec.prePlanPermissionMode ? { prePlanPermissionMode: spec.prePlanPermissionMode } : {}),
       ...(spec.hostBuild ? { hostBuild: spec.hostBuild } : {}),
       ...(spec.resumeCommand ? { resumeCommand: spec.resumeCommand } : {}),
+      ...(codexHome ? { codexHome } : {}),
     }
     this.client.onNotification((message) => this.notification(message))
     this.client.onRequest((request) => this.serverRequest(request))
@@ -695,6 +698,15 @@ export class CodexChatSession implements ChatProviderSession {
     } finally {
       this.pushedDuringReads.delete(pushed)
     }
+  }
+  /**
+   * A newer reading another chat on this CODEX_HOME made, relayed by the daemon. It counts as
+   * this chat's own read, so a turn ending soon after doesn't ask Codex again.
+   */
+  applyPlanUsage(usage: ChatPlanUsage): void {
+    if (this.closing || (this.info.planUsage && this.info.planUsage.updatedAt >= usage.updatedAt)) return
+    this.planUsageReadAt = Math.max(this.planUsageReadAt, usage.updatedAt)
+    this.update({ planUsage: usage })
   }
   private applyRateLimits(...snapshots: unknown[]): void {
     const usage = snapshots.reduce<ChatPlanUsage | undefined>((current, snapshot) => applyCodexRateLimits(current, snapshot, Date.now()), this.info.planUsage)
