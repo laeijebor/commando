@@ -126,6 +126,19 @@ describe('MCP elicitations', () => {
     expect(codexReply(two, { kind: 'question', answers: { regions: 'US' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions needs at least 2 choices' } })
     expect(codexReply(two, { kind: 'question', answers: { regions: 'US, Europe' } })?.result).toEqual({ action: 'accept', content: { regions: ['us', 'eu'] }, _meta: null })
   })
+  it('enforces numeric bounds and names a single bound in the hint', () => {
+    const asked = form({
+      share: { type: 'number', title: 'Share', minimum: 0, maximum: 1 },
+      count: { type: 'integer', title: 'Count', minimum: 1 },
+      cap: { type: 'number', title: 'Cap', maximum: 10 },
+    })
+    expect(codexRequestFields(asked)?.questions?.map((question) => question.question)).toEqual(['Share (number, 0–1)', 'Count (whole number, at least 1)', 'Cap (number, at most 10)'])
+    const reply = (share: string, count: string, cap: string) => codexReply(asked, { kind: 'question', answers: { 'Share (number, 0–1)': share, 'Count (whole number, at least 1)': count, 'Cap (number, at most 10)': cap } })
+    expect(reply('1', '1', '10')?.result).toEqual({ action: 'accept', content: { share: 1, count: 1, cap: 10 }, _meta: null })
+    expect(reply('100', '1', '10')).toMatchObject({ result: { action: 'decline' }, stored: { kind: 'cancelled', reason: 'Share must be between 0 and 1' }, notice: 'Share must be between 0 and 1, so the deploy form was declined.' })
+    expect(reply('0', '0', '10')).toMatchObject({ stored: { reason: 'Count must be at least 1' } })
+    expect(reply('0', '2', '11')).toMatchObject({ stored: { reason: 'Cap must be at most 10' } })
+  })
   it('keeps question texts distinct and refuses forms it cannot show', () => {
     expect(codexRequestFields(form({ a: { type: 'string', title: 'Name' }, b: { type: 'string', title: 'Name' } }))?.questions?.map((question) => question.question)).toEqual(['Name', 'Name (b)'])
     expect(codexRequestFields(form({ nested: { type: 'object' } }))).toBeUndefined()
