@@ -152,6 +152,48 @@ describe('CodexChatSession', () => {
     expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error' })
     session.close()
   })
+  it('plans in Codex plan mode, then implements in the pre-plan mode with the default collaboration mode', async () => {
+    const { session, client } = harness({ permissionMode: 'auto' })
+    await session.start()
+    await session.configure({ permissionMode: 'plan' })
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'plan', prePlanPermissionMode: 'auto' })
+    session.send('Plan a README section')
+    await tick()
+    const turns = () => client.requests.filter((request) => request.method === 'turn/start').map((request) => request.params as ClientMethods['turn/start'])
+    expect(turns()[0]).toMatchObject({
+      approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      collaborationMode: { mode: 'plan', settings: { model: 'test-model', reasoning_effort: 'medium', developer_instructions: null } },
+    })
+    client.notify('item/completed', { turnId: 'turn-1', item: { type: 'plan', id: 'p1', text: '# Add Usage\n\n- Write it' } })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'plan', toolUseId: 'p1', text: '# Add Usage\n\n- Write it' })
+    // Implement: the chat leaves plan mode for the mode it had before, and Codex leaves plan mode too.
+    session.send('PLEASE IMPLEMENT THIS PLAN:\n# Add Usage', [], { permissionMode: 'auto' })
+    await tick()
+    expect(turns()[1]).toMatchObject({ approvalsReviewer: 'auto_review', sandboxPolicy: { type: 'workspaceWrite' }, collaborationMode: { mode: 'default' } })
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'auto', prePlanPermissionMode: undefined })
+    session.close()
+  })
+  it('starts an auto-review thread and turns, and never plans in an aside', async () => {
+    const { session, client } = await running({ permissionMode: 'auto' })
+    expect(client.requests.find((request) => request.method === 'thread/start')).toMatchObject({ params: { approvalsReviewer: 'auto_review', sandbox: 'workspace-write', approvalPolicy: 'on-request' } })
+    expect(client.requests.find((request) => request.method === 'turn/start')).toMatchObject({ params: { approvalsReviewer: 'auto_review', collaborationMode: { mode: 'default' } } })
+    session.close()
+    const aside = await running({ permissionMode: 'plan', readOnly: true, aside: { parentPaneId: '%3', id: 'abcd1234', title: 'Quick', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1, ephemeral: true } })
+    expect(aside.client.requests.find((request) => request.method === 'turn/start')).toMatchObject({ params: { sandboxPolicy: { type: 'readOnly' }, collaborationMode: { mode: 'default' } } })
+    aside.session.close()
+  })
+  it('shows auto-review outcomes as compact notices', async () => {
+    const { session, client } = await running({ permissionMode: 'auto' })
+    const action = { type: 'command', source: 'unifiedExec', command: "/bin/zsh -lc 'curl -sI https://example.com'", cwd: '/tmp' }
+    client.notify('item/autoApprovalReview/started', { turnId: 'turn-1', reviewId: 'r1', targetItemId: 'c1', startedAtMs: 1, review: { status: 'inProgress', riskLevel: null, userAuthorization: null, rationale: null }, action })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'info', status: 'running', text: 'Auto-review is checking curl -sI https://example.com' })
+    client.notify('item/autoApprovalReview/completed', { turnId: 'turn-1', reviewId: 'r1', targetItemId: 'c1', startedAtMs: 1, completedAtMs: 2, decisionSource: 'agent', review: { status: 'denied', riskLevel: 'critical', userAuthorization: 'high', rationale: 'Sends credentials off the machine.' }, action })
+    const notices = session.snapshot().items.filter((item) => item.kind === 'notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ level: 'error', status: 'completed', text: 'Auto-review blocked curl -sI https://example.com (critical risk): Sends credentials off the machine.' })
+    session.close()
+  })
   it('runs turns on the fast tier while fast mode is on, and back on standard once it is off', async () => {
     const { session, client } = await running({ fast: true })
     const turns = () => client.requests.filter((request) => request.method === 'turn/start').map((request) => (request.params as ClientMethods['turn/start']).serviceTier)
@@ -384,10 +426,11 @@ describe('Codex controls', () => {
     expect(codexPermissions('default', '/tmp')).toMatchObject({ approvalPolicy: 'on-request', sandbox: 'workspace-write' })
     expect(codexPermissions('acceptEdits', '/tmp')).toEqual(codexPermissions('default', '/tmp'))
     expect(codexPermissions('bypassPermissions', '/tmp')).toMatchObject({ approvalPolicy: 'never', sandbox: 'danger-full-access' })
-    expect(() => codexPermissions('auto', '/tmp')).toThrow('does not support')
+    expect(codexPermissions('auto', '/tmp')).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write' })
+    expect(() => codexPermissions('dontAsk', '/tmp')).toThrow('does not support')
     expect(codexContextUsage({ modelContextWindow: 10000, total: { totalTokens: 999999 }, last: { inputTokens: 200, outputTokens: 50 } })).toMatchObject({ usedTokens: 250, maxTokens: 10000 })
     expect(codexContextUsage({ modelContextWindow: null })).toBeUndefined()
-    expect(codexModels([model('a', ['none', 'high', 'xhigh', 'unrecognized']), { id: 'bad' }])[0]?.efforts).toEqual(['high', 'xhigh'])
+    expect(codexModels([model('a', ['none', 'high', 'xhigh', 'unrecognized']), { id: 'bad' }])[0]).toMatchObject({ efforts: ['high', 'xhigh'], supportsAutoMode: true })
   })
   it('quotes TUI commands and returns to Codex chat on the exact thread', () => {
     const command = codexTuiSwitchCommand({ cwd: '/tmp', model: 'test-model', effort: 'high', permissionMode: 'plan' }, '/bin/codex', '/c/commando-agent', 'thread-123', ['--permission-mode', 'plan'])
@@ -397,6 +440,10 @@ describe('Codex controls', () => {
     expect(command).not.toContain('service_tier')
     expect(codexTuiSwitchCommand({ cwd: '/tmp', permissionMode: 'default', serviceTier: 'priority' }, '/bin/codex', '/c/commando-agent', 'thread-123', ['--fast']))
       .toContain(`--no-daemon -c '"'"'service_tier="priority"'"'"' --ask-for-approval`)
+    // The TUI's auto-review flag replaces the approval and sandbox flags, which it can't be combined with.
+    const auto = codexTuiSwitchCommand({ cwd: '/tmp', permissionMode: 'auto' }, '/bin/codex', '/c/commando-agent', 'thread-123', [])
+    expect(auto).toContain('--no-daemon --approve-for-me thread-123')
+    expect(auto).not.toMatch(/--ask-for-approval|--sandbox/)
   })
 })
 
