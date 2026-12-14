@@ -598,6 +598,12 @@ export type ChatItem = ChatItemBase & (
       prompt?: string
       /** Runs in the background: the Agent call returned at once and the turn went on. */
       background?: boolean
+      /**
+       * A background terminal Codex left running (a unified-exec process), not an agent: its
+       * agentId is the process id, Stop terminates it, and it takes no messages. Its output is
+       * a command item nested under it.
+       */
+      shell?: boolean
       state: ChatSubagentState
       toolUses?: number
       durationMs?: number
@@ -1434,6 +1440,7 @@ export function parseChatItem(value: unknown): ChatItem | null {
         agentId: isAgentId(value.agentId) ? value.agentId : undefined,
         prompt: optionalText(value.prompt, 16_384),
         background: value.background === true ? true : undefined,
+        shell: value.shell === true ? true : undefined,
         toolUses: optionalCount(value.toolUses),
         durationMs: optionalCount(value.durationMs),
         totalTokens: optionalCount(value.totalTokens),
