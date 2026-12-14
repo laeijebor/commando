@@ -536,12 +536,20 @@ it.each([
   }
 })
 
-it('validates Cursor modes without widening Claude or Codex launch modes', async () => {
+it('validates Cursor modes without widening Claude launch modes', async () => {
   const s = await setup()
   s.chats.set('%1', { provider: 'cursor', permissionMode: 'bypassPermissions' } as ChatSessionInfo)
   for (const permissionMode of ['acceptEdits', 'dontAsk']) expect(await s.call('POST', '', { ...s.input, agent: 'cursor-chat', permissionMode })).toMatchObject({ status: 400 })
-  for (const agent of ['claude-chat', 'codex-chat']) expect(await s.call('POST', '', { ...s.input, agent, permissionMode: 'auto' })).toMatchObject({ status: 400 })
+  expect(await s.call('POST', '', { ...s.input, agent: 'claude-chat', permissionMode: 'auto' })).toMatchObject({ status: 400 })
   expect((await s.call('POST', '', { ...s.input, agent: 'cursor-chat', permissionMode: 'auto' })).result.agent).toEqual({ provider: 'cursor-chat', permissionMode: 'auto' })
+})
+
+it('lets only a full-access caller open a Codex auto-review chat', async () => {
+  const s = await setup()
+  s.chats.set('%1', { provider: 'claude', permissionMode: 'bypassPermissions' } as ChatSessionInfo)
+  expect((await s.call('POST', '', { ...s.input, agent: 'codex-chat', permissionMode: 'auto' })).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'auto' })
+  s.chats.set('%1', { provider: 'claude', permissionMode: 'acceptEdits' } as ChatSessionInfo)
+  expect(await s.call('POST', '', { ...s.input, agent: 'codex-chat', permissionMode: 'auto' })).toMatchObject({ status: 403 })
 })
 
 
