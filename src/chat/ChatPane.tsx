@@ -55,7 +55,7 @@ import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
 import { Button } from './ui/button'
 import { latestTodos, pendingRequests, withExternalAgentRuns, type SubagentItem } from '../../shared/chat-timeline'
 import { withTileEvents, type ChatCardEvent } from '../../shared/chat-tile-events'
-import { findSubagent, implementPermissionMode, planAwaitingFollowUp, subagentLabel, switcherSubagents } from './turnFlow'
+import { findSubagent, implementPermissionMode, planAwaitingFollowUp, relaysToSubagents, subagentLabel, switcherSubagents } from './turnFlow'
 import { AsideTabs, AsideBanner, asideStatus } from './AsideTabs'
 import { AsideReportSheet, useAsideReports, type AsideReportDraft } from './AsideReport'
 import { QuickAside } from './QuickAside'
@@ -687,7 +687,7 @@ function ChatColumn({
             disabled={!connected || !chat.hostConnected}
             onBack={() => select(undefined)}
             onTask={task}
-            {...(chat.session.provider === 'claude' ? { onMessage: () => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) } : {})}
+            {...(relaysToSubagents(chat.session.provider) ? { onMessage: () => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) } : {})}
           />
           <SubagentTimeline provider={chat.session.provider} agent={agent} items={chat.items} ownItems={ownItems} transcript={transcript} cwd={chat.session.cwd} onOpenSubagent={select} onResourceAction={onResourceAction} onRetry={() => agent.agentId && retryTranscript(agent.agentId)} />
         </>
