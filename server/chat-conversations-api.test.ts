@@ -8,7 +8,7 @@ import type { ChatSessionInfo, ChatState } from '../shared/agent-chat.js'
 import type { ChatConversation } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
 import type { AgentResumeRecord, AgentResumeService } from './agent-resume.js'
-import { buildChatResumeCommand, buildChatReturnCommand } from './agent-resume-command.js'
+import { buildChatResumeCommand, buildChatReturnCommand, isChatResumeCommand } from './agent-resume-command.js'
 import type { ConversationBriefRecord } from './session-briefs.js'
 import { AgentStatusRegistry } from './agent-status-registry.js'
 import { inferAgentProcessStatus } from './agent-status.js'
@@ -133,6 +133,27 @@ describe('ChatConversationsApi', () => {
     const command = String((vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2])
     expect(command).toContain(`--resume ${ID}`)
     expect(command).not.toContain('--config-dir')
+  })
+  it("promotes a Codex chat's aside on the chat's CODEX_HOME, where its rollout is", async () => {
+    const { api, creator } = setup()
+    const codex = chat({ provider: 'codex', permissionMode: 'default', codexHome: '/home/me/.codex-work' })
+    await api.promoteAside(codex, ID)
+    expect(creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ provider: 'codex-chat', resume: ID, codexHome: '/home/me/.codex-work' }) }))
+
+    const other = setup()
+    await other.api.promoteAside({ ...codex, resumeCommand: '/repo/bin/commando-agent codex --permission-mode default' }, ID)
+    const command = String((vi.mocked(other.creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toBe(`env CODEX_HOME=/home/me/.codex-work /repo/bin/commando-agent codex --permission-mode default --resume ${ID}`)
+    expect(isChatResumeCommand(command)).toBe(true)
+    // A home already in the command is replaced, and the rest of its environment kept.
+    const third = setup()
+    await third.api.promoteAside({ ...codex, resumeCommand: 'env COMMANDO_PORT=4999 CODEX_HOME=/home/me/.codex /repo/bin/commando-agent codex' }, ID)
+    expect(String((vi.mocked(third.creator.createPane).mock.calls as unknown[][])[0]?.[2]))
+      .toBe(`env CODEX_HOME=/home/me/.codex-work COMMANDO_PORT=4999 /repo/bin/commando-agent codex --permission-mode default --resume ${ID}`)
+    // A Claude main's aside never takes a CODEX_HOME.
+    const claude = setup()
+    await claude.api.promoteAside(chat({ codexHome: '/home/me/.codex-work' }), ID)
+    expect(claude.creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.not.objectContaining({ codexHome: expect.anything() }) }))
   })
   it('releases a failed promotion reservation so Open as chat can retry', async () => {
     const { api, creator } = setup()

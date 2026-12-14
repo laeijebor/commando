@@ -308,6 +308,8 @@ export type ChatResumeSettings = {
   bypassAllowed?: boolean
   /** Claude only: the profile to resume on, in place of the command's own. */
   configDir?: string
+  /** Codex only: the CODEX_HOME to resume on, in place of any the command sets. */
+  codexHome?: string
 }
 
 function withChatSettings(flags: readonly string[], settings: ChatResumeSettings): string[] {
@@ -477,5 +479,17 @@ export function retargetChatResumeCommand(command: string, provider: ChatProvide
   if (host < 0 || words[host + 1] !== provider) return null
   const rest = words.slice(host + 2)
   const flags = carriedFlags(CHAT_FLAGS, rest)
-  return [...words.slice(0, host + 2), ...withChatSettings(flags, settings), '--resume', sessionId].map(shellQuote).join(' ')
+  return [...withCodexHome(words.slice(0, host), settings.codexHome), ...words.slice(host, host + 2),
+    ...withChatSettings(flags, settings), '--resume', sessionId].map(shellQuote).join(' ')
+}
+
+/**
+ * The words before the host, starting it on `codexHome` (the host reports its CODEX_HOME as the
+ * chat's). Written as `env NAME=value …` like the restore commands, so it still reads as a chat.
+ */
+function withCodexHome(prefix: readonly string[], codexHome: string | undefined): readonly string[] {
+  if (!codexHome) return prefix
+  const kept = prefix.filter((word) => !word.startsWith('CODEX_HOME='))
+  if (kept[0] === 'env') return ['env', `CODEX_HOME=${codexHome}`, ...kept.slice(1)]
+  return ['env', `CODEX_HOME=${codexHome}`, ...kept]
 }
