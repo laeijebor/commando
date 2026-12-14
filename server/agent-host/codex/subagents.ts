@@ -304,9 +304,13 @@ export class CodexSubagentThreads {
   }
 }
 
-/** Reads a sub-agent's own turns from its thread, oldest first, up to `limit` items. */
+/**
+ * Reads a sub-agent's own turns from its thread, up to `limit` items, and returns them oldest
+ * first. Pages go newest first, as the main chat's resume reads them, so a long sub-agent keeps
+ * its latest turns and final answer rather than the start of its history.
+ */
 export async function readSubagentTranscript(
-  request: (method: 'thread/turns/list', params: { threadId: string; cursor?: string; limit: number; sortDirection: 'asc'; itemsView: 'full' }) => Promise<unknown>,
+  request: (method: 'thread/turns/list', params: { threadId: string; cursor?: string; limit: number; sortDirection: 'desc'; itemsView: 'full' }) => Promise<unknown>,
   threadId: string,
   replay: (turns: CodexTurn[]) => ChatItem[],
   limit: number,
@@ -316,15 +320,17 @@ export async function readSubagentTranscript(
   let cursor: string | undefined
   let items = 0
   do {
-    const page = record(await request('thread/turns/list', { threadId, ...(cursor ? { cursor } : {}), limit: 50, sortDirection: 'asc', itemsView: 'full' }))
-    const parsed = parseThread({ id: threadId, turns: page.data }).turns
-    turns.push(...parsed)
-    items += parsed.reduce((count, turn) => count + turn.items.length, 0)
+    const page = record(await request('thread/turns/list', { threadId, ...(cursor ? { cursor } : {}), limit: 50, sortDirection: 'desc', itemsView: 'full' }))
+    for (const turn of parseThread({ id: threadId, turns: page.data }).turns) {
+      turns.push(turn)
+      items += turn.items.length
+      if (items >= limit) break
+    }
     cursor = string(page.nextCursor)
     if (cursor && seen.has(cursor)) throw new Error('Codex repeated a turn cursor')
     if (cursor) seen.add(cursor)
   } while (cursor && items < limit)
-  const replayed = replay(turns)
+  const replayed = replay(turns.reverse())
   return replayed.length ? { items: replayed.slice(-limit) } : { items: [], error: "Codex hasn't saved any of this sub-agent's turns yet" }
 }
 

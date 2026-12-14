@@ -102,9 +102,10 @@ describe('Codex sub-agents', () => {
   })
 
   it('reads a transcript across pages and reports an empty one', async () => {
+    // Newest first, as asked for.
     const pages: Record<string, unknown> = {
-      first: { data: [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', id: 'm1', text: 'one' }] }], nextCursor: 'next' },
-      next: { data: [{ id: 't2', status: 'completed', items: [{ type: 'agentMessage', id: 'm2', text: 'two' }] }], nextCursor: null },
+      first: { data: [{ id: 't2', status: 'completed', items: [{ type: 'agentMessage', id: 'm2', text: 'two' }] }], nextCursor: 'next' },
+      next: { data: [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', id: 'm1', text: 'one' }] }], nextCursor: null },
     }
     const request = async (_method: string, params: { cursor?: string }) => pages[params.cursor ?? 'first']
     const replay = (turns: Parameters<CodexItemMapper['replay']>[0][]) => { const mapper = new CodexItemMapper(); return turns.flatMap((turn) => mapper.replay(turn)) }
@@ -112,6 +113,30 @@ describe('Codex sub-agents', () => {
     expect(transcript.items.map((item) => item.kind === 'assistant_message' && item.text)).toEqual(['one', 'two'])
     expect(transcript.items.every((item) => !item.parentToolUseId)).toBe(true)
     expect(await readSubagentTranscript(async () => ({ data: [], nextCursor: null }), 'c1', replay, 100)).toMatchObject({ items: [], error: expect.stringContaining('any of this sub-agent') })
+  })
+  it('keeps the newest turns and the final answer of a transcript longer than the limit', async () => {
+    // 12 turns of 3 items each, served newest first in pages of 5 turns.
+    const turn = (n: number) => ({ id: `t${n}`, status: 'completed', items: [
+      { type: 'userMessage', id: `u${n}`, content: [{ type: 'text', text: `ask ${n}`, text_elements: [] }] },
+      { type: 'commandExecution', id: `c${n}`, command: `step ${n}`, cwd: '/w', status: 'completed', aggregatedOutput: '' },
+      { type: 'agentMessage', id: `m${n}`, text: n === 12 ? 'Final answer' : `reply ${n}` },
+    ] })
+    const newestFirst = Array.from({ length: 12 }, (_, index) => turn(12 - index))
+    const requests: { cursor?: string; sortDirection: string }[] = []
+    const request = async (_method: string, params: { cursor?: string; sortDirection: string }) => {
+      requests.push(params)
+      const start = Number(params.cursor ?? 0)
+      return { data: newestFirst.slice(start, start + 5), nextCursor: start + 5 < newestFirst.length ? String(start + 5) : null }
+    }
+    const replay = (turns: Parameters<CodexItemMapper['replay']>[0][]) => { const mapper = new CodexItemMapper(); return turns.flatMap((entry) => mapper.replay(entry)) }
+    const transcript = await readSubagentTranscript(request, 'c1', replay, 20)
+    const replies = transcript.items.flatMap((item) => item.kind === 'assistant_message' ? [item.text] : [])
+    expect(transcript.items.length).toBeLessThanOrEqual(20)
+    expect(replies.at(-1)).toBe('Final answer')
+    expect(replies).toContain('reply 6')
+    expect(replies).not.toContain('reply 1')
+    // Two pages hold enough; the oldest is never read.
+    expect(requests).toEqual([{ threadId: 'c1', limit: 50, sortDirection: 'desc', itemsView: 'full' }, { threadId: 'c1', cursor: '5', limit: 50, sortDirection: 'desc', itemsView: 'full' }])
   })
   it('reads back labels with quotes or line breaks in them', () => {
     const relayed = parseCodexRelay(codexRelayPrompt('Check "x"', { agentId: 'child-1', label: 'Find the "slow" test\nnow' }))
