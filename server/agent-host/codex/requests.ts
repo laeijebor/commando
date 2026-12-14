@@ -94,7 +94,8 @@ type Elicitation =
  * label. A repeat gets its key added (then a number), never a label another entry has as its own.
  */
 function distinctLabels(entries: readonly { label: string; key: string }[], max: number): string[] {
-  const fit = (label: string, extra = '') => `${label.slice(0, max - extra.length)}${extra}`
+  // Answers come back trimmed, so a label never ends in whitespace.
+  const fit = (label: string, extra = '') => `${label.slice(0, max - extra.length).trimEnd()}${extra}`
   const base = entries.map((entry) => fit(entry.label))
   const taken = new Set(base)
   const used = new Set<string>()
