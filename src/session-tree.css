@@ -188,6 +188,7 @@ button.session-indicator::before { width: 6px; height: 6px; content: ''; border-
 .managed-session.quiet:hover, .managed-session.quiet:focus-within { opacity: 1; }
 .session-attention-pill { margin: 0 2px; padding: 1px 5px; border-radius: 8px; color: #1a1205; background: var(--amber); font-size: 8px; font-weight: 700; white-space: nowrap; }
 .session-attention-pill.attention-failed { color: #1a0505; background: var(--red); }
+button.session-resume-failed { border: 0; font-family: inherit; line-height: inherit; cursor: pointer; }
 .session-row-age { min-width: 18px; padding: 0 2px 0 3px; color: var(--text-faint); font: 8px/1 var(--mono); text-align: right; }
 .managed-session.unread .session-row-age { color: var(--text-soft); }
 .session-group-counts { display: inline-flex; flex: 0 0 auto; gap: 3px; margin-left: auto; padding-right: 2px; }

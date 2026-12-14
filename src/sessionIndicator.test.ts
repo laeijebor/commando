@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentStatus, PaneMark } from '../shared/protocol'
-import { compactAge, isQuiet, paneAttention, QUIET_AFTER_MS, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
+import type { AgentResume, AgentStatus, PaneMark } from '../shared/protocol'
+import { compactAge, failedResumePane, isQuiet, paneAttention, QUIET_AFTER_MS, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
 
 const status = (paneId: string, value: AgentStatus['status'], extra: Partial<AgentStatus> = {}): AgentStatus => ({
   paneId, provider: 'claude', status: value, summary: '', source: 'hook', confidence: 'high', reason: '', updatedAt: 1, ...extra,
@@ -126,5 +126,16 @@ describe('sessionAttention', () => {
     expect(compactAge(0, 3 * 3_600_000 + 5)).toBe('3h')
     expect(compactAge(0, 6 * day)).toBe('6d')
     expect(compactAge(100, 50)).toBe('now')
+  })
+})
+
+describe('failedResumePane', () => {
+  const resume = (targetId: string, state: AgentResume['state']): AgentResume => ({ targetId, paneId: '%x', provider: 'claude', command: 'claude', state, updatedAt: 1 })
+
+  it('finds the pane whose resume failed, ignoring resumes still under way or ended', () => {
+    const panes = [{ id: '%1', targetId: 'a' }, { id: '%2', targetId: 'b' }, { id: '%3', targetId: 'c' }]
+    expect(failedResumePane(panes, { a: resume('a', 'queued'), b: resume('b', 'ended'), c: resume('c', 'failed') })).toBe('%3')
+    expect(failedResumePane(panes, { a: resume('a', 'resuming') })).toBeUndefined()
+    expect(failedResumePane(panes, undefined)).toBeUndefined()
   })
 })

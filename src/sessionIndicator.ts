@@ -1,4 +1,4 @@
-import type { AgentStatus, PaneMark } from '../shared/protocol'
+import type { AgentResume, AgentStatus, PaneMark } from '../shared/protocol'
 
 /**
  * What a pane's dot tells the user. `done` splits three ways: `finished` when
@@ -127,4 +127,15 @@ export function compactAge(at: number, now: number): string {
   if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m`
   if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)}h`
   return `${Math.floor(elapsed / 86_400_000)}d`
+}
+
+/**
+ * The first of these panes whose agent Commando could not resume. Its Retry lives in that pane's
+ * worklog, which is out of sight while another window of the session is shown.
+ */
+export function failedResumePane(
+  panes: readonly { id: string; targetId: string }[],
+  resumes: Readonly<Record<string, AgentResume>> | undefined,
+): string | undefined {
+  return resumes ? panes.find((pane) => resumes[pane.targetId]?.state === 'failed')?.id : undefined
 }
