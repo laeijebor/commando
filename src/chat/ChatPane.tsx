@@ -691,7 +691,7 @@ function ChatColumn({
             disabled={!connected || !chat.hostConnected}
             onBack={() => select(undefined)}
             onTask={task}
-            {...(relaysToSubagents(chat.session.provider) ? { onMessage: () => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) } : {})}
+            {...(relaysToSubagents(chat.session.provider) && !agent.shell ? { onMessage: () => agent.agentId && setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) } : {})}
           />
           <SubagentTimeline provider={chat.session.provider} agent={agent} items={chat.items} ownItems={ownItems} transcript={transcript} cwd={chat.session.cwd} onOpenSubagent={select} onResourceAction={onResourceAction} onRetry={() => agent.agentId && retryTranscript(agent.agentId)} />
         </>
