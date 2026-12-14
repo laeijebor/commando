@@ -911,6 +911,15 @@ describe('AgentStatusRegistry', () => {
     expect(openCode.applyInferred(inferred({ provider: 'opencode' }))).toBeNull()
   })
 
+  it('retains a Codex recap through process exit; Codex has no session-end event to drop it', () => {
+    const codex = new AgentStatusRegistry()
+    codex.applyCodexEvent(paneId, codexEvent({ 'last-assistant-message': 'Codex finished' }), 1, 'codex')
+    expect(codex.removeIfProcessChanged(paneId, 'zsh')).toBeNull()
+    expect(codex.get(paneId)).toMatchObject({ provider: 'codex', status: 'done', details: { recap: { summary: 'Codex finished' } } })
+    expect(codex.applyInferred(inferred({ provider: 'codex' }))).toBeNull()
+    expect(codex.get(paneId)?.details?.recap?.summary).toBe('Codex finished')
+  })
+
   it('retains blocked recaps through Claude SessionEnd and process exit', () => {
     const claude = new AgentStatusRegistry()
     claude.applyClaudeHook(paneId, claudePayload('Stop', {
