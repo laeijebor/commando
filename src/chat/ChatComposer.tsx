@@ -109,7 +109,7 @@ function ApprovalPanel({ request, pendingCount, cwd, disabled, onAnswer }: { req
       ) : null}
       <div className="flex flex-wrap gap-1.5">
         <Button size="xs" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow' })}>Allow once</Button>
-        {request.noAlwaysAllow ? null : <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow_always' })}>Always allow</Button>}
+        {request.noAlwaysAllow ? null : <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow_always' })}>{request.alwaysAllowLabel ?? 'Always allow'}</Button>}
         <Button size="xs" variant="destructive-outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'deny' })}>Deny</Button>
       </div>
     </div>
@@ -132,10 +132,11 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
     const typed = other[question]?.trim()
     return typed || (selected[question] ?? []).join(', ')
   }
-  const complete = questions.every((question) => answerFor(question.question))
+  const complete = questions.every((question) => question.optional || answerFor(question.question))
   return (
     <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={`${provider} is asking`}>
       <span className="text-2xs font-semibold uppercase tracking-wide text-warning">{provider} is asking</span>
+      {request.detail ? <p className="whitespace-pre-wrap break-words text-sm text-foreground">{request.detail}</p> : null}
       {questions.map((question) => {
         const chosen = selected[question.question] ?? []
         return (
@@ -166,12 +167,16 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
                 </button>
               )
             })}
-            <input
-              className="h-7 rounded-md border border-input bg-background px-2 text-sm text-foreground placeholder:text-muted-foreground"
-              placeholder="Or type an answer"
-              value={other[question.question] ?? ''}
-              onChange={(event) => setOther((current) => ({ ...current, [question.question]: event.target.value }))}
-            />
+            {question.optionsOnly ? null : (
+              <input
+                className="h-7 rounded-md border border-input bg-background px-2 text-sm text-foreground placeholder:text-muted-foreground"
+                // A secret is masked and kept only until it is sent.
+                {...(question.secret ? { type: 'password', autoComplete: 'off', 'aria-label': question.question } : {})}
+                placeholder={question.options.length ? 'Or type an answer' : question.optional ? 'Type an answer (optional)' : 'Type an answer'}
+                value={other[question.question] ?? ''}
+                onChange={(event) => setOther((current) => ({ ...current, [question.question]: event.target.value }))}
+              />
+            )}
           </fieldset>
         )
       })}
