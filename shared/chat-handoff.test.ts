@@ -6,11 +6,14 @@ import {
   MAX_HANDOFF_BRIEF_CHARS,
   availableProviderModels,
   buildHandoffBrief,
+  effectivePermissionRank,
   handoffDividerLabel,
   handoffDividerText,
   handoffPermissionMode,
+  inheritedPermissionMode,
   isHandoffNotice,
   parseHandoffNotice,
+  PERMISSION_RANK,
   supportsHandoffPermissionMode,
 } from './chat-handoff.js'
 import type { ModelCatalogs } from './tmux-create.js'
@@ -227,6 +230,16 @@ describe('handoffPermissionMode', () => {
     expect(handoffPermissionMode(session({ provider: 'cursor', permissionMode: 'auto' }), 'claude-chat')).toBe('bypassPermissions')
     // Cursor Sandboxed maps down to Claude acceptEdits, never bypass.
     expect(handoffPermissionMode(session({ provider: 'cursor', permissionMode: 'default' }), 'claude-chat')).toBe('acceptEdits')
+  })
+
+  it('treats Codex auto-review as needing full access but granting only workspace access', () => {
+    expect(effectivePermissionRank('codex-chat', 'auto')).toBe(PERMISSION_RANK.bypassPermissions)
+    // Only a full-access caller may open one, and it still prefers full access on a tie.
+    expect(inheritedPermissionMode('codex-chat', PERMISSION_RANK.acceptEdits)).toBe('default')
+    expect(inheritedPermissionMode('codex-chat', PERMISSION_RANK.bypassPermissions)).toBe('bypassPermissions')
+    // A Codex auto-review chat hands on what its workspace access allows, never more.
+    expect(handoffPermissionMode(session({ provider: 'codex', permissionMode: 'auto' }), 'claude-chat')).toBe('acceptEdits')
+    expect(handoffPermissionMode(session({ provider: 'codex', permissionMode: 'auto' }), 'codex-chat')).toBe('default')
   })
 
   it('respects Muse sandboxed vs yolo full access boundaries', () => {

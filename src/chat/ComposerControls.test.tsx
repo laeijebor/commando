@@ -83,12 +83,15 @@ describe('Codex model and permissions controls', () => {
     fireEvent.click(await screen.findByRole('radio', { name: 'Low' }))
     expect(onConfigure).toHaveBeenCalledWith({ effort: 'low' })
   })
-  it('offers workspace access, read only and explicitly enabled full access', async () => {
-    render(<PermissionPicker session={{ ...fresh, provider: 'codex', bypassAllowed: true }} disabled={false} onConfigure={vi.fn()} />)
+  it('offers workspace access, plan mode, auto-review and explicitly enabled full access', async () => {
+    const onConfigure = vi.fn()
+    render(<PermissionPicker session={{ ...fresh, provider: 'codex', bypassAllowed: true, selectedModel: 'gpt', models: [{ value: 'gpt', displayName: 'GPT', supportsAutoMode: true }] }} disabled={false} onConfigure={onConfigure} />)
     fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
-    expect(await screen.findByRole('menuitemradio', { name: /Read only/ })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitemradio', { name: /Plan mode/ })).toBeInTheDocument()
     expect(screen.getByRole('menuitemradio', { name: /Full access/ })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitemradio', { name: /Accept edits|Auto/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: /Accept edits/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Auto-review/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ permissionMode: 'auto' })
   })
 })
 

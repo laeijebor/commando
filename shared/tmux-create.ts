@@ -74,7 +74,8 @@ export const CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode; label:
 
 export const CODEX_CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode; label: string }[] = [
   { value: 'default', label: 'Workspace access' },
-  { value: 'plan', label: 'Read only' },
+  { value: 'auto', label: 'Auto-review' },
+  { value: 'plan', label: 'Plan mode' },
   { value: 'bypassPermissions', label: 'Full access' },
 ]
 
