@@ -153,6 +153,7 @@ import { useSentMessageSearch } from './useSentMessageSearch'
 import type { SentMessageMatch } from '../shared/chat-messages'
 import type { ChatFocusMessageRequest } from './chat/ChatTimeline'
 import { ConversationPicker } from './ConversationPicker'
+import { isShellCommand } from '../shared/shell-command'
 import { confirmOpenPane, type ConversationTargets } from './ConversationRows'
 import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './PanePalette'
 import { McpSettings } from './McpSettings'
@@ -4048,7 +4049,8 @@ function HostApp() {
       const pane = paneMap.get(paneId)
       return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
     },
-    canReplace: Boolean(conversationChat || conversationPane.empty),
+    // A terminal pane back at its shell resumes the conversation in place, keeping its board and pull requests.
+    canReplace: Boolean(conversationChat || conversationPane.empty || isShellCommand(conversationPane.command)),
     busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
     onPick: resumeConversation,
     onJump: async (paneId, conversation, placement) => {

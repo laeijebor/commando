@@ -17,7 +17,7 @@ import { repositoryContainers } from '../shared/session-repositories.js'
 import { chatLaunchProvider, chatPermissionModes, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
-import { buildResumeCommand, isChatResumeCommand, retargetChatResumeCommand } from './agent-resume-command.js'
+import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand } from './agent-resume-command.js'
 import type { AgentResumeService } from './agent-resume.js'
 import { listClaudeProfiles, type TmuxCreator } from './tmux-create.js'
 import { claudeConfigDirOf, findClaudeConversationDir } from './agent-host/claude-profile-move.js'
@@ -44,7 +44,7 @@ type Dependencies = {
   /** Open hook conversations matching their pane's current process; excludes retained completions. */
   agentSessions: () => AgentStatus[]
   creator: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>
-  resumes: Pick<AgentResumeService, 'findConversation'>
+  resumes: Pick<AgentResumeService, 'findConversation' | 'resumeInPane'>
   beforePaneCreated: (paneId: string) => Promise<void>
   refreshSnapshot: () => Promise<unknown>
   /** The Claude profile folder holding a conversation, `first` checked first; undefined when none does. */
@@ -289,6 +289,23 @@ export class ChatConversationsApi {
       // Session ownership is daemon metadata, never supplied by the requester.
       const brief = this.dependencies.briefs.conversationRecords().find((entry) => entry.provider === provider && entry.id === sessionId)
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
+      // A terminal pane back at its shell takes the conversation in place, typed like a restored
+      // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.
+      // A TUI launched from its arguments (Cursor, OpenCode without a record) is typed the same way.
+      // A chat conversation still opens beside the pane: taking it over would end the shell.
+      const serverId = this.dependencies.serverId?.()
+      // `env` runs the binary itself, so a shell alias or function named like it cannot take over.
+      const typed = command ?? (isTui && (provider === 'cursor' || provider === 'opencode')
+        ? buildResumeCommand(provider, sessionId, { args: [provider === 'cursor' ? 'agent' : 'opencode'], env: {} }) ?? undefined : undefined)
+      if (placement === 'replace' && pane && !chat && !pane.empty && isShellCommand(pane.command) && typed && serverId) {
+        try {
+          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command: typed }, serverId)
+        } catch (error) {
+          throw new HttpError(409, error instanceof Error ? error.message : String(error))
+        }
+        launched = true
+        return { paneId: pane.id }
+      }
       const effectivePlacement = placement === 'replace' && !chat && !pane?.empty ? 'split' : placement
       const fallback = paneId ?? snapshot.panes.find((entry) => entry.active)?.id ?? snapshot.panes[0]?.id
       return await this.launch(fallback, conversation.cwd, agent, command, effectivePlacement, session, () => { launched = true })
