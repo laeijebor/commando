@@ -264,6 +264,8 @@ type Job = {
   waitingSince?: number
   /** The pane ran what the user typed while this waited, so a changed prompt may be that command's doing. */
   ranCommand?: boolean
+  /** A changed prompt read after that command, failed on once a second look reads the same. */
+  changedPrompt?: string
   /** The user's input was seen on this pane while queued: the line is cleared before typing. */
   sawInput?: boolean
   /** The record this job resumes; a newer one captured meanwhile belongs to a live agent. */
@@ -820,8 +822,13 @@ export class AgentResumeService {
       // Wait for the user to send or clear it; only a baseline that is the bare prompt shows when they have.
       job.waitingSince ??= this.now()
       job.sawInput = true
-      // A command that changed the prompt (a branch, a folder) leaves no bare prompt to wait for.
-      if (job.ranCommand) return this.fail(resume, 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.')
+      // A command that changed the prompt (a branch, a folder) leaves no bare prompt to wait for. A
+      // row that still starts with the prompt is the user typing again; a prompt still drawing its
+      // late segments reads differently a moment later.
+      const promptChanged = job.ranCommand && job.baseline !== undefined && read !== undefined && !read.line.startsWith(job.baseline.line)
+      const seen = promptChanged ? `${read!.line}\u0000${read!.rest}` : undefined
+      if (seen !== undefined && seen === job.changedPrompt) return this.fail(resume, 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.')
+      job.changedPrompt = seen
       if (clearable && this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.waitForInput(job, resume)
       return this.fail(resume, 'The pane has unsent input, so nothing was typed. Clear it, then retry.')
     }
