@@ -194,10 +194,11 @@ function agentLabel(provider: AgentProvider): string {
 function resumeMessage(resume: AgentResume): string {
   const agent = agentLabel(resume.provider)
   switch (resume.state) {
-    case 'queued': return `Resuming the ${agent} conversation shortly. tmux restored this pane after a restart.`
+    case 'queued': return `Resuming the ${agent} conversation shortly.`
     case 'resuming': return `Resuming the ${agent} conversation…`
-    case 'resumed': return `Resumed the ${agent} conversation automatically after tmux restarted.`
+    case 'resumed': return `Resumed the ${agent} conversation.`
     case 'failed': return `Couldn't resume the ${agent} conversation. ${resume.error ?? ''}`.trim()
+    case 'ended': return `The ${agent} conversation in this pane has ended. Resume it here to carry on with its board and pull requests.`
   }
 }
 
@@ -276,15 +277,15 @@ function EarlierSession({ session, turns, connected, onTypeCommand, onOpenScreen
   )
 }
 
-/** Commando bringing the pane's agent back after a tmux restart, with a retry when it failed. */
+/** Commando bringing the pane's agent back, with Retry when that failed and Resume when it had ended. */
 function AgentResumeNotice({ resume, connected, onRetry }: { resume: AgentResume; connected: boolean; onRetry?: () => void }) {
   return (
     <div className={`pane-worklog-resume is-${resume.state}`} role="status">
       <span>{resumeMessage(resume)}</span>
-      {resume.state === 'failed' && onRetry ? (
+      {(resume.state === 'failed' || resume.state === 'ended') && onRetry ? (
         <button type="button" onClick={onRetry} disabled={!connected} title={resume.command}>
           <RotateCcw aria-hidden="true" />
-          Retry
+          {resume.state === 'ended' ? 'Resume' : 'Retry'}
         </button>
       ) : null}
     </div>
