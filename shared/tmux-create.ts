@@ -41,6 +41,8 @@ export type SessionAgentLaunch = {
   cursorCloud?: { repoUrl: string; ref?: string; environment?: string }
   /** claude-chat and claude: the Claude config dir (`~/.claudep`, `~/.claudew`) that picks the login. */
   configDir?: string
+  /** codex-chat and codex: the CODEX_HOME that picks the login; absent starts on the daemon's own. */
+  codexHome?: string
   /** Chat providers, claude and codex: the model to start on (a picker value such as `sonnet` or `gpt-6.1-sol`). */
   model?: string
   /** Chat providers only: start in fast mode (the host keeps it only on a model that offers it). */

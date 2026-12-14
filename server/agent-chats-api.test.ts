@@ -9,9 +9,10 @@ import type { ChatSessionInfo } from '../shared/agent-chat.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
 import { TmuxAgentLaunchCompatibilityError, type CreateTmuxSessionRequest, type TmuxCreateResponse } from '../shared/tmux-create.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
-import { AgentChatsApi, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
+import { AgentChatsApi, codexPolicyRank, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
 import type { AgentLaunch } from './agent-resume-command.js'
 import { ChatPlanStore } from './chat-plans.js'
+import type { CodexTurnPolicy } from './external-agents/codex-rollout.js'
 import { GitWorktreeError } from './git-worktree.js'
 import { RepoPrepareCommands } from './repo-prepare-commands.js'
 
@@ -30,6 +31,7 @@ async function setup() {
   // What `ps` shows for each terminal pane's agent; a terminal Codex with no flags by default.
   const launches = new Map<number, AgentLaunch | undefined>([[100, { args: ['codex'], env: {} }]])
   const agentLaunch = vi.fn(async (pid: number) => launches.get(pid))
+  const codexPolicy = vi.fn(async (_sessionId: string, _codexHome: string | undefined): Promise<CodexTurnPolicy | undefined> => undefined)
   const changed = vi.fn()
   const requests = new AgentChatRequests(changed, () => now)
   const prepareCommands = new RepoPrepareCommands(join(dir, 'prepare.json'))
@@ -58,7 +60,7 @@ async function setup() {
     agentToken: TOKEN, ownerAuthorized: async (request) => request.headers.authorization === 'Bearer owner', snapshot: () => snapshot,
     status: (id) => statuses.get(id), chatSession: (id) => chats.get(id), chatOwns: (id) => chats.has(id),
     sendChat, sendTerminal, agentLabel: () => 'codex · parent', creator: { createSession, createPane, setChatLineage },
-    prepareCommands, plans, requests, agentLaunch, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', now: () => now,
+    prepareCommands, plans, requests, agentLaunch, codexPolicy, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', now: () => now,
   })
   const call = async (method: string, path = '', value?: unknown, token = TOKEN, paneId = '%1') => {
     const request = Readable.from(value === undefined ? [] : [Buffer.from(JSON.stringify(value))]) as IncomingMessage
@@ -73,7 +75,7 @@ async function setup() {
     return { status, result }
   }
   const input = { title: 'Fix bug', prompt: 'Fix it\nTest it\tcarefully' }
-  return { api, call, input, snapshot, parent, statuses, chats, launches, agentLaunch, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
+  return { api, call, input, snapshot, parent, statuses, chats, launches, agentLaunch, codexPolicy, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
 }
 
 describe('AgentChatsApi', () => {
@@ -209,12 +211,62 @@ describe('AgentChatsApi', () => {
     }
   })
 
-  it('opens codex-chat from a terminal Codex caller, as permissive as its sandbox', async () => {
+  it('opens codex-chat from a terminal Codex caller, as permissive as its sandbox, on its CODEX_HOME', async () => {
     const s = await setup()
+    const codexHome = join(homedir(), '.codex')
     s.launches.set(100, { args: ['codex', '--dangerously-bypass-approvals-and-sandbox'], env: {} })
-    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'bypassPermissions' })
-    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: {} })
-    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'plan' })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'bypassPermissions', codexHome })
+    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: { CODEX_HOME: '/h/.codex-work' } })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'plan', codexHome: '/h/.codex-work' })
+    expect(s.createSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ codexHome: '/h/.codex-work' }) }))
+    // Another provider's chat doesn't take a Codex caller's login.
+    expect((await s.call('POST', '', { ...s.input, agent: 'claude-chat' })).result.agent).not.toHaveProperty('codexHome')
+  })
+
+  it("lowers a terminal Codex's rank to its newest turn's policy but never raises it", async () => {
+    const s = await setup()
+    // Past the open rate limit each time.
+    let clock = 0
+    const open = (body: object) => { s.clock(clock += 200_000); return s.call('POST', '', body) }
+    const policies: { sessionId: string; codexHome: string | undefined }[] = []
+    let policy: CodexTurnPolicy | undefined = { sandbox: 'danger-full-access', approval: 'never' }
+    s.codexPolicy.mockImplementation(async (sessionId, codexHome) => { policies.push({ sessionId, codexHome }); return policy })
+    s.statuses.set('%1', { provider: 'codex', status: 'working', agentSessionId: 'thread-1' } as AgentStatus)
+    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: { CODEX_HOME: '/h/.codex-work' } })
+    // A rollout claiming full access (a TUI switch, or another thread's id) can't lift the flags.
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'plan' })
+    expect((await open({ ...s.input, permissionMode: 'bypassPermissions' })).status).toBe(403)
+    expect(policies[0]).toEqual({ sessionId: 'thread-1', codexHome: '/h/.codex-work' })
+    s.launches.set(100, { args: ['codex', '--dangerously-bypass-approvals-and-sandbox'], env: {} })
+    policy = { sandbox: 'read-only', approval: 'on-request' }
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'plan' })
+    expect((await open({ ...s.input, permissionMode: 'default' })).status).toBe(403)
+    // No turn yet, or a sandbox this doesn't know: the launch flags decide.
+    policy = undefined
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+    policy = { sandbox: 'future-sandbox', approval: 'never' }
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+    s.codexPolicy.mockRejectedValueOnce(new Error('unreadable'))
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+  })
+
+  it('opens codex-chat from a Codex chat on its CODEX_HOME', async () => {
+    const s = await setup()
+    s.chats.set('%1', { paneId: '%1', provider: 'codex', cwd: '/repo', status: 'idle', hostPid: 1, hostVersion: 12, permissionMode: 'default', codexHome: '/h/.codex-work' })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'default', codexHome: '/h/.codex-work' })
+    s.chats.set('%1', { paneId: '%1', provider: 'claude', cwd: '/repo', status: 'idle', hostPid: 1, hostVersion: 12, permissionMode: 'acceptEdits', configDir: '/h/.claudep' })
+    expect((await s.call('POST', '', { ...s.input, agent: 'codex-chat' })).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'default' })
+  })
+
+  it('ranks Codex turn policies', () => {
+    const rank = (sandbox: string, approval = 'on-request') => codexPolicyRank({ sandbox, approval })
+    expect(rank('read-only', 'never')).toBe(terminalLaunchRank('codex', ['codex', '-s', 'read-only']))
+    expect(rank('workspace-write')).toBe(terminalLaunchRank('codex', ['codex']))
+    expect(rank('danger-full-access')).toBe(terminalLaunchRank('codex', ['codex']))
+    expect(rank('danger-full-access', 'never')).toBe(terminalLaunchRank('codex', ['codex', '--dangerously-bypass-approvals-and-sandbox']))
+    expect(rank('dangerFullAccess', 'never')).toBe(rank('danger-full-access', 'never'))
+    expect(rank('external-sandbox')).toBe(rank('workspace-write'))
+    expect(rank('something-new')).toBeUndefined()
   })
 
   it('ranks terminal launch flags', () => {

@@ -6,10 +6,16 @@ const usage = (updatedAt: number, limits: ChatPlanUsage['limits'] = [{ kind: 'se
 const session = (configDir: string | undefined, planUsage?: ChatPlanUsage) => ({ paneId: '%1', provider: 'claude', cwd: '/', status: 'idle', hostPid: 1, hostVersion: 1, ...(configDir ? { configDir } : {}), ...(planUsage ? { planUsage } : {}) }) as ChatSessionInfo
 
 describe('plan usage helpers', () => {
-  it('keeps the newest reading per Claude login and leaves Codex chats to their own', () => {
+  it('keeps the newest reading per Claude login and leaves Codex chats without a home to their own', () => {
     const codex = { ...session(undefined, usage(20)), provider: 'codex' } as ChatSessionInfo
     const map = newestPlanUsage([session('/a', usage(5)), session('/a', usage(9)), session('/b', usage(1)), session(undefined, usage(2)), session('/c'), codex])
     expect([...map].map(([key, value]) => [key, value.updatedAt])).toEqual([['claude:/a', 9], ['claude:/b', 1], ['claude:', 2]])
+  })
+
+  it('shares Codex readings per CODEX_HOME, apart from a Claude dir of the same path', () => {
+    const codex = (codexHome: string, updatedAt: number) => ({ ...session(undefined, usage(updatedAt)), provider: 'codex', codexHome }) as ChatSessionInfo
+    const map = newestPlanUsage([codex('/h/.codex', 3), codex('/h/.codex', 8), codex('/h/.codex-work', 4), session('/h/.codex', usage(1))])
+    expect([...map].map(([key, value]) => [key, value.updatedAt])).toEqual([['codex:/h/.codex', 8], ['codex:/h/.codex-work', 4], ['claude:/h/.codex', 1]])
   })
 
   it('goes stale after ten minutes or once a shown window has reset', () => {

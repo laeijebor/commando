@@ -28,6 +28,27 @@ async function readRolloutCandidate(path: string): Promise<RolloutCandidate | un
   return { path, cwd: payload.cwd, originator: payload.originator, startedAt, sessionId: typeof payload.id === 'string' ? payload.id : undefined }
 }
 
+/** The sandbox and approval policy a Codex turn ran under, as its rollout's `turn_context` records them. */
+export type CodexTurnPolicy = {
+  /** `read-only`, `workspace-write`, `danger-full-access`, `external-sandbox`. */
+  sandbox: string
+  /** `untrusted`, `on-failure`, `on-request`, `never`; `granular` for a per-kind policy. */
+  approval: string
+}
+
+/**
+ * The policy of the newest turn in these rollout lines. It reflects permission changes made
+ * inside the TUI (`/permissions`) and in config files, which launch flags don't show.
+ */
+export function codexTurnPolicy(lines: readonly Record<string, unknown>[]): CodexTurnPolicy | undefined {
+  const line = [...lines].reverse().find((candidate) => candidate.type === 'turn_context')
+  if (!line) return undefined
+  const payload = record(line.payload)
+  const sandbox = record(payload.sandbox_policy).type
+  if (typeof sandbox !== 'string' || !sandbox) return undefined
+  return { sandbox, approval: typeof payload.approval_policy === 'string' ? payload.approval_policy : 'granular' }
+}
+
 /** Old resumed sessions need an archive lookup; cap directory and metadata reads per attempt. */
 export async function findResumeRollout(sessionsDir: string, resumeId: string, now: number, cache: Map<string, ResumeRolloutLookup>, maxDirectories = 4_096): Promise<RolloutCandidate | undefined> {
   const known = cache.get(resumeId)

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isChatProvider, isModelValue, parseChatImageRefs, type ChatImageRef } from '../shared/agent-chat.js'
+import { isChatProvider, isCodexHomePath, isModelValue, parseChatImageRefs, type ChatImageRef } from '../shared/agent-chat.js'
 import {
   DEFAULT_SESSION_NAMING,
   MAX_NAMING_TIMEOUT_SECONDS,
@@ -19,14 +19,18 @@ import {
 } from '../shared/session-naming.js'
 import { autoSessionName, modelCatalogKey, type ModelCatalogs } from '../shared/tmux-create.js'
 import { modelPrintEnv } from './model-print.js'
+import { codexHomeOf } from './codex-home.js'
 import { resolveAgentExecutable, validClaudeConfigDir } from './tmux-create.js'
 
 export function defaultSessionNamingPath(): string {
   return process.env.COMMANDO_SESSION_NAMING_PATH ?? join(homedir(), '.commando', 'session-naming.json')
 }
 
-/** A model that can name a session; the chat's own may run on its provider's default. */
-export type NamerModel = Omit<NamingModel, 'model'> & { model?: string }
+/**
+ * A model that can name a session; the chat's own may run on its provider's default, and a
+ * Codex chat's on its CODEX_HOME (login).
+ */
+export type NamerModel = Omit<NamingModel, 'model'> & { model?: string; codexHome?: string }
 
 /** `hard`: it won't work until something changes (login, model, CLI); `soft`: worth trying again. */
 export class NamingFailure extends Error {
@@ -94,7 +98,7 @@ export function defaultNameRunner(env: NodeJS.ProcessEnv = process.env, resolveE
       await run(executable, [
         'exec', ...(model.model ? ['-m', model.model] : []), '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '--ignore-rules', '--ignore-user-config',
         '-c', 'model_reasoning_effort=low', '-C', dir, '-o', output, ...imagePaths.flatMap((path) => ['-i', path]), '--', prompt,
-      ], modelPrintEnv(env), dir, signal, prompt)
+      ], { ...modelPrintEnv(env), ...(model.codexHome ? { CODEX_HOME: model.codexHome } : {}) }, dir, signal, prompt)
       return await readFile(output, 'utf8')
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -128,7 +132,7 @@ const NAMING_MODEL_SHARE = 0.6
 const MAX_PROMPT = 4_000
 
 function modelKey(model: NamerModel): string {
-  return `${model.provider}:${model.configDir ?? ''}:${model.model ?? ''}`
+  return `${model.provider}:${model.configDir ?? model.codexHome ?? ''}:${model.model ?? ''}`
 }
 
 function parseSettings(value: unknown): SessionNamingSettings {
@@ -281,8 +285,10 @@ export class SessionNamer {
       return path && /\.(png|jpe?g|gif|webp)$/iu.test(path) ? [path] : []
     })
     const chat: NamerModel | null = input.chat && (input.chat.provider === 'claude' || input.chat.provider === 'codex')
-      ? { provider: input.chat.provider, ...(input.chat.model && input.chat.model !== 'default' ? { model: input.chat.model } : {}), ...(input.chat.provider === 'claude' && input.chat.configDir ? { configDir: input.chat.configDir } : {}) }
+      ? { provider: input.chat.provider, ...(input.chat.model && input.chat.model !== 'default' ? { model: input.chat.model } : {}), ...(input.chat.provider === 'claude' && input.chat.configDir ? { configDir: input.chat.configDir } : {}), ...(input.chat.provider === 'codex' && input.chat.codexHome && input.chat.codexHome !== codexHomeOf(process.env) ? { codexHome: input.chat.codexHome } : {}) }
       : null
+    // A chat on the daemon's own CODEX_HOME runs the same login as the naming model, so it
+    // shares the naming model's key: not tried twice, and held back by its failure.
     // Claude is asked in text only: a screenshot alone gives it nothing to go on.
     const canRead = (model: NamerModel) => Boolean(text) || (model.provider === 'codex' && imagePaths.length > 0)
     const attempts: { model: NamerModel; remember: boolean }[] = []
@@ -376,11 +382,12 @@ export function parseSuggestRequest(input: Record<string, unknown>): SuggestSess
   if (images !== undefined && !refs) throw new Error('images must be up to 10 uploaded images')
   let chatModel: SuggestSessionNameRequest['chat']
   if (chat !== undefined) {
-    const { provider, model, configDir } = (chat && typeof chat === 'object' ? chat : {}) as Record<string, unknown>
+    const { provider, model, configDir, codexHome } = (chat && typeof chat === 'object' ? chat : {}) as Record<string, unknown>
     if (!isChatProvider(provider)) throw new Error('chat.provider must be a chat provider')
     if (model !== undefined && !isModelValue(model)) throw new Error('chat.model must be a model id')
     if (configDir !== undefined && (typeof configDir !== 'string' || !validClaudeConfigDir(configDir))) throw new Error('chat.configDir must be a Claude profile')
-    chatModel = { provider, ...(typeof model === 'string' ? { model } : {}), ...(typeof configDir === 'string' ? { configDir } : {}) }
+    if (codexHome !== undefined && (provider !== 'codex' || !isCodexHomePath(codexHome))) throw new Error('chat.codexHome must be a Codex chat\'s absolute CODEX_HOME')
+    chatModel = { provider, ...(typeof model === 'string' ? { model } : {}), ...(typeof configDir === 'string' ? { configDir } : {}), ...(typeof codexHome === 'string' ? { codexHome } : {}) }
   }
   return { ...(typeof prompt === 'string' ? { prompt } : {}), ...(refs ? { images: refs } : {}), ...(chatModel ? { chat: chatModel } : {}) }
 }

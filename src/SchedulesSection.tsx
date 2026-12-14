@@ -254,7 +254,7 @@ function ScheduleDetails({ schedule, now }: { schedule: Schedule; now: number })
     <dl className="cloud-data">
       <dt>When</dt><dd><ScheduleWhen schedule={schedule} /></dd>
       <dt>Next run</dt><dd>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} (${relativeTime(schedule.nextRunAt, now)})` : schedule.enabled ? '—' : 'Paused'}</dd>
-      <dt>Agent</dt><dd>{providerLabel(schedule.agent.provider)}{schedule.agent.configDir ? ` · ${schedule.agent.configDir.replace(/^\/Users\/[^/]+/u, '~')}` : ''}{schedule.agent.model ? ` · ${schedule.agent.model}` : ''} · {modeLabel(schedule.agent.permissionMode)}</dd>
+      <dt>Agent</dt><dd>{providerLabel(schedule.agent.provider)}{schedule.agent.configDir ?? schedule.agent.codexHome ? ` · ${(schedule.agent.configDir ?? schedule.agent.codexHome)!.replace(/^\/Users\/[^/]+/u, '~')}` : ''}{schedule.agent.model ? ` · ${schedule.agent.model}` : ''} · {modeLabel(schedule.agent.permissionMode)}</dd>
       <dt>Runs in</dt><dd>{schedule.cwd ?? 'Its own output folder'}{schedule.worktree ? ' · fresh worktree each run' : ''}</dd>
       <dt>Created by</dt><dd>{schedule.createdBy.kind === 'agent' ? `Agent (${schedule.createdBy.label})` : 'You'} · {new Date(schedule.createdAt).toLocaleDateString()}</dd>
     </dl>
