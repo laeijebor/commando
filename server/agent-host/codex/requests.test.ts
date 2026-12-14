@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { codexDismissal, codexReply, codexRequestFields, inputQuestions } from './requests.js'
+import { MAX_CHAT_QUESTIONS } from '../../../shared/agent-chat.js'
 
 const request = (method: string, params: Record<string, unknown>) => ({ id: 1, method, params: { threadId: 't', turnId: 'u', itemId: 'i', ...params } })
 const elicit = (params: Record<string, unknown>) => request('mcpServer/elicitation/request', { serverName: 'deploy', _meta: null, ...params })
@@ -125,6 +126,17 @@ describe('MCP elicitations', () => {
     expect(codexReply(two, { kind: 'question', answers: { regions: '' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions needs an answer' } })
     expect(codexReply(two, { kind: 'question', answers: { regions: 'US' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions needs at least 2 choices' } })
     expect(codexReply(two, { kind: 'question', answers: { regions: 'US, Europe' } })?.result).toEqual({ action: 'accept', content: { regions: ['us', 'eu'] }, _meta: null })
+  })
+  it('declines a multi-select answer over its maxItems', () => {
+    const one = form({ regions: { type: 'array', items: { enum: ['A', 'B'] }, maxItems: 1 } }, ['regions'])
+    expect(codexRequestFields(one)?.questions?.[0]?.question).toBe('regions (up to 1)')
+    expect(codexReply(one, { kind: 'question', answers: { 'regions (up to 1)': 'A, B' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions takes at most 1 choice' } })
+    expect(codexReply(one, { kind: 'question', answers: { regions: 'B' } })?.result).toEqual({ action: 'accept', content: { regions: ['B'] }, _meta: null })
+  })
+  it('treats a form with more questions than a card carries as unshowable', () => {
+    const fields = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, { type: 'string' }]))
+    expect(codexRequestFields(form(fields(MAX_CHAT_QUESTIONS)))?.questions).toHaveLength(MAX_CHAT_QUESTIONS)
+    expect(codexRequestFields(form(fields(MAX_CHAT_QUESTIONS + 1)))).toBeUndefined()
   })
   it('enforces numeric bounds and names a single bound in the hint', () => {
     const asked = form({

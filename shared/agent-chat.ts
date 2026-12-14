@@ -1115,9 +1115,12 @@ function parseTodos(value: unknown): ChatTodo[] | null {
   })
 }
 
+/** The most questions one request card carries; the parser drops the rest. */
+export const MAX_CHAT_QUESTIONS = 16
+
 function parseQuestions(value: unknown): ChatQuestion[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.slice(0, 16).flatMap((question) => {
+  return value.slice(0, MAX_CHAT_QUESTIONS).flatMap((question) => {
     if (!isRecord(question) || typeof question.question !== 'string') return []
     const options = Array.isArray(question.options)
       ? question.options.slice(0, 32).flatMap((option) => (
