@@ -9,9 +9,14 @@ export const CODEX_BUILTIN_COMMANDS: readonly ChatCommand[] = [
 ]
 export type CodexBuiltinCommand = { name: 'compact' | 'clear' | 'rename'; args: string }
 
-/** A message that is exactly one of the built-in commands, with what follows it. */
+/**
+ * A message that is one of the built-in commands, with what follows it. `/clear` takes
+ * nothing, so `/clear and then…` stays a message rather than wiping the conversation.
+ */
 export function codexBuiltinCommand(text: string): CodexBuiltinCommand | undefined {
-  const match = /^\/(compact|clear|rename)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  const trimmed = text.trim()
+  if (trimmed === '/clear') return { name: 'clear', args: '' }
+  const match = /^\/(compact|rename)(?:\s+([\s\S]*))?$/.exec(trimmed)
   return match ? { name: match[1] as CodexBuiltinCommand['name'], args: (match[2] ?? '').trim() } : undefined
 }
 

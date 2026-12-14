@@ -476,6 +476,13 @@ export class CodexChatSession implements ChatProviderSession {
     // The old thread's events are ignored from here; stop Codex sending them.
     this.client.request('thread/unsubscribe', { threadId: previous }).catch((error) => this.spec.log?.(`Couldn't unsubscribe from the cleared Codex thread: ${errorText(error)}`))
   }
+  private compactionEnded(): void {
+    if (this.activeTurn !== CODEX_COMPACTING) return
+    this.activeTurn = undefined
+    this.update({ status: this.pending.size ? 'waiting' : 'idle' })
+    this.switchReady()
+    this.flushQueue()
+  }
   /** The compaction runs as a turn of its own; until Codex names it, the chat counts as busy. */
   private async compactThread(threadId: string, instructions: string): Promise<void> {
     this.activeTurn ??= CODEX_COMPACTING
@@ -485,16 +492,23 @@ export class CodexChatSession implements ChatProviderSession {
   }
   updateQueue(change: ChatQueueAction): void {
     if (change.action === 'steer_all') {
-      const { batch, rest } = takeQueueBatch(this.queue)
-      if (!batch.length) return
-      this.setQueue(rest)
+      // A queued command can't be steered into a turn: steer what is ahead of it, and it runs after.
+      const command = this.queue.findIndex((entry) => this.queuedCommand(entry))
+      const { batch } = takeQueueBatch(command < 0 ? this.queue : this.queue.slice(0, command))
+      if (!batch.length) { if (command === 0) this.refuseSteer(this.queue[0]!); return }
+      this.setQueue(this.queue.slice(batch.length))
       this.send(batch.map((entry) => entry.text).filter(Boolean).join('\n\n'), batch.flatMap((entry) => entry.images ?? []), { delivery: 'steer' })
       return
     }
     const entry = this.queue.find((entry) => entry.id === change.id)
     if (!entry) { this.emitItems(this.mapper.notice('info', 'That queued message has already been sent.')); return }
     if (change.action === 'edit') this.setQueue(this.queue.map((value) => value === entry ? { ...value, text: change.text.trim() || value.text } : value))
+    else if (change.action === 'steer' && this.queuedCommand(entry) && (this.activeTurn || this.sending)) this.refuseSteer(entry)
     else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer' }) }
+  }
+  private queuedCommand(entry: ChatQueuedMessage): boolean { return !entry.images?.length && Boolean(codexBuiltinCommand(entry.text)) }
+  private refuseSteer(entry: ChatQueuedMessage): void {
+    this.emitItems(this.mapper.notice('info', `${entry.text.split(/\s/)[0]} can't join the running turn; it stays queued and runs when the turn ends.`))
   }
   private setQueue(queue: ChatQueuedMessage[]): void { this.queue = queue; this.update({ queue: queue.length ? [...queue] : undefined }) }
   private flushQueue(): void {
@@ -522,7 +536,9 @@ export class CodexChatSession implements ChatProviderSession {
       await this.operations
       this.cancelRequests('Interrupted')
       const turnId = this.activeTurn
-      if (turnId && turnId !== CODEX_COMPACTING && this.info.sessionId) {
+      // Codex hasn't named the compaction's turn yet, so there is nothing to interrupt.
+      if (turnId === CODEX_COMPACTING) this.compactionEnded()
+      else if (turnId && this.info.sessionId) {
         await this.client.request('turn/interrupt', { threadId: this.info.sessionId, turnId })
         this.emitItems(this.mapper.settle(turnId, 'interrupted'))
         // turn/completed owns the transition to idle, so no queued work starts too soon.
@@ -627,6 +643,9 @@ export class CodexChatSession implements ChatProviderSession {
       return
     }
     this.emitItems(this.mapper.notification(message))
+    // A compaction announced without a turn of its own still ends the wait for one.
+    if (this.activeTurn === CODEX_COMPACTING && (message.method === 'thread/compacted'
+      || message.method === 'item/completed' && record(params.item).type === 'contextCompaction')) this.compactionEnded()
     if (message.method === 'serverRequest/resolved') this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
     if (message.method === 'turn/completed') {
       const turnId = string(record(params.turn).id)
