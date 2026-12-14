@@ -154,6 +154,21 @@ describe('provider restart requests', () => {
     stopped()
     await vi.waitFor(() => expect(state.execFile).toHaveBeenCalledTimes(1))
   })
+  it('waits again when a message arrives while background work stops', async () => {
+    let stopped!: () => void
+    state.stopBackgroundWork = vi.fn<() => Promise<void>>().mockImplementationOnce(() => new Promise<void>((resolve) => { stopped = resolve })).mockResolvedValue(undefined)
+    await import('./main.js')
+    await vi.waitFor(() => expect(state.listeners.has('restart')).toBe(true))
+    emit('restart')
+    // A message starts a turn during the wait: respawning now would cut it off.
+    state.busy = true
+    stopped()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(state.execFile).not.toHaveBeenCalled()
+    state.busy = false
+    emit('session')
+    await vi.waitFor(() => expect(state.execFile).toHaveBeenCalledTimes(1))
+  })
   it('waits for a busy Cursor chat to become idle before respawning', async () => {
     state.busy = true
     state.info = { ...state.info, status: 'running' }

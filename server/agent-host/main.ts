@@ -437,7 +437,15 @@ async function main(): Promise<void> {
     // unrecorded with it, so they are stopped first.
     write(dim('Restarting to update…'))
     // Only Codex has any: other providers respawn at once.
-    if (session.stopBackgroundWork) await session.stopBackgroundWork()
+    if (session.stopBackgroundWork) {
+      await session.stopBackgroundWork()
+      // A message sent during the wait would be cut off mid-turn: the next idle update retries.
+      if (session.busy || host.asidesBusy(paneId)) {
+        respawning = false
+        write(dim('Will restart to update when this chat and its asides finish.'))
+        return
+      }
+    }
     respawn(settings, sessionId, (error) => {
       if (error) restartFailed(`Restart failed: ${error.message}. The chat keeps running; quit and start commando-agent again to restart it.`)
     })
