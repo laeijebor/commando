@@ -206,6 +206,12 @@ export interface ChatQuestion {
   header?: string
   options: ChatQuestionOption[]
   multiSelect: boolean
+  /** Only a listed option answers it; no typed answer is offered. */
+  optionsOnly?: boolean
+  /** It may be left blank. */
+  optional?: boolean
+  /** A typed answer the chat masks and never keeps (a password or token); it has no options. */
+  secret?: boolean
 }
 
 /** What the user decided about a request; kept on the item once answered. */
@@ -566,6 +572,8 @@ export type ChatItem = ChatItemBase & (
       reason?: string
       /** The agent won't keep an "always allow" for this request, so only once or deny are offered. */
       noAlwaysAllow?: boolean
+      /** What "Always allow" keeps, when the agent remembers something narrower than every such request (e.g. this session only). */
+      alwaysAllowLabel?: string
       questions?: ChatQuestion[]
       answer?: ChatRequestAnswer
     }
@@ -1103,7 +1111,13 @@ function parseQuestions(value: unknown): ChatQuestion[] | undefined {
             : []
         ))
       : []
-    return [withOptional({ question: question.question.slice(0, 4096), options, multiSelect: question.multiSelect === true } as ChatQuestion, { header: optionalText(question.header, 200) })]
+    const secret = question.secret === true
+    return [withOptional({ question: question.question.slice(0, 4096), options: secret ? [] : options, multiSelect: question.multiSelect === true } as ChatQuestion, {
+      header: optionalText(question.header, 200),
+      optionsOnly: question.optionsOnly === true && options.length && !secret ? true : undefined,
+      optional: question.optional === true ? true : undefined,
+      secret: secret ? true : undefined,
+    })]
   })
 }
 
@@ -1400,6 +1414,7 @@ export function parseChatItem(value: unknown): ChatItem | null {
         ...base, kind: 'request' as const, requestId: value.requestId, requestKind: value.requestKind as 'approval' | 'question', toolName: value.toolName.slice(0, 200), title: value.title.slice(0, 1000),
       }, {
         detail: optionalText(value.detail, 16_384), reason: optionalText(value.reason, 1000), noAlwaysAllow: value.noAlwaysAllow === true ? true : undefined,
+        alwaysAllowLabel: value.noAlwaysAllow === true ? undefined : optionalText(value.alwaysAllowLabel, 200),
         questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
       })
     case 'notice':

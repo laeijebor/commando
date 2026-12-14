@@ -45,6 +45,21 @@ describe('parseChatItem', () => {
     const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'approval', toolName: 'Bash', title: 'Allow Bash?' }
     expect(parseChatItem({ ...request, reason: 'Safety check: rm', noAlwaysAllow: true })).toEqual({ ...request, reason: 'Safety check: rm', noAlwaysAllow: true })
     expect(parseChatItem({ ...request, reason: 5, noAlwaysAllow: 'yes' })).toEqual(request)
+    expect(parseChatItem({ ...request, alwaysAllowLabel: 'Allow for this session' })).toEqual({ ...request, alwaysAllowLabel: 'Allow for this session' })
+    expect(parseChatItem({ ...request, noAlwaysAllow: true, alwaysAllowLabel: 'Allow for this session' })).toEqual({ ...request, noAlwaysAllow: true })
+  })
+
+  it('keeps question flags, and a secret question never has options', () => {
+    const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'question', toolName: 'request_user_input', title: 'Q' }
+    expect(parseChatItem({ ...request, questions: [
+      { question: 'Pick?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, optional: true },
+      { question: 'Token?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, secret: true },
+      { question: 'Name?', options: [], multiSelect: false, optionsOnly: true, secret: 'yes' },
+    ] })).toEqual({ ...request, questions: [
+      { question: 'Pick?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, optional: true },
+      { question: 'Token?', options: [], multiSelect: false, secret: true },
+      { question: 'Name?', options: [], multiSelect: false },
+    ] })
   })
 
   it('rejects malformed items', () => {
