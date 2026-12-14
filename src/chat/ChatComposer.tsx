@@ -96,6 +96,9 @@ type TodoItem = Extract<ChatItem, { kind: 'todo_list' }>
 
 // Approval panel, after t3code's ComposerPendingApprovalPanel/Actions.
 function ApprovalPanel({ request, pendingCount, cwd, disabled, onAnswer }: { request: RequestItem; pendingCount: number; cwd: string; disabled: boolean; onAnswer: (answer: ChatAnswer) => void }) {
+  const { url } = request
+  // A link request (an MCP sign-in) shows its link on its own, not again in the detail.
+  const detail = url ? request.detail?.split('\n').filter((line) => line !== url).join('\n') : request.detail
   return (
     <div className="flex flex-col gap-2 border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={request.title}>
       <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground">
@@ -103,13 +106,16 @@ function ApprovalPanel({ request, pendingCount, cwd, disabled, onAnswer }: { req
         {pendingCount > 1 ? <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span> : null}
       </div>
       {request.reason ? <p className="text-xs text-foreground">{shortPath(request.reason, cwd)}</p> : null}
-      {request.detail ? (
+      {detail ? (
         <code className="block max-h-24 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs text-foreground">
-          {shortPath(request.detail, cwd)}
+          {shortPath(detail, cwd)}
         </code>
       ) : null}
+      {url ? <a className="block min-w-0 truncate text-xs text-primary underline" href={url} target="_blank" rel="noopener noreferrer" title={url}>{url}</a> : null}
       <div className="flex flex-wrap gap-1.5">
-        <Button size="xs" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow' })}>Allow once</Button>
+        {url
+          ? <Button size="xs" disabled={disabled} onClick={() => { window.open(url, '_blank', 'noopener,noreferrer'); onAnswer({ kind: 'approval', decision: 'allow' }) }}>Open link</Button>
+          : <Button size="xs" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow' })}>Allow once</Button>}
         {request.noAlwaysAllow ? null : <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow_always' })}>{request.alwaysAllowLabel ?? 'Always allow'}</Button>}
         <Button size="xs" variant="destructive-outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'deny' })}>Deny</Button>
       </div>
