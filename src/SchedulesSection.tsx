@@ -4,7 +4,10 @@ import {
   type Schedule, type ScheduleInput, type ScheduleRun,
 } from '../shared/schedules'
 import { PERMISSION_MODES } from '../shared/chat-composer'
-import { claudeProfileLabel, defaultClaudeProfile, type ChatLaunchProvider, type ChatPermissionMode, type ClaudeProfile } from '../shared/tmux-create'
+import {
+  claudeProfileLabel, defaultClaudeProfile, modelCatalogFor, modelChoices, modelProvider,
+  type ChatLaunchProvider, type ChatPermissionMode, type ClaudeProfile, type ModelCatalogs,
+} from '../shared/tmux-create'
 import { describeSchedule, relativeTime, type ScheduleData, type SchedulesApi } from './schedulesApi'
 import './cloud-tasks.css'
 import './schedules.css'
@@ -23,6 +26,48 @@ const STATUS: Record<ScheduleRun['status'], { glyph: string; label: string }> = 
 }
 const providerLabel = (provider: ChatLaunchProvider) => PROVIDERS.find((entry) => entry.value === provider)?.label ?? provider
 const modeLabel = (mode: ChatPermissionMode) => PERMISSION_MODES[mode]?.label ?? mode
+
+/** What a schedule's runs need to name their model: profiles (for their own default) and the cached model lists. */
+type AgentChoices = { profiles: ClaudeProfile[]; catalogs: ModelCatalogs | null; error?: string }
+const NO_CHOICES: AgentChoices = { profiles: [], catalogs: null }
+
+/** A model value as its picker calls it ("sonnet" → "Sonnet 5.5"), else the value itself. */
+function modelName(choices: AgentChoices, provider: ChatLaunchProvider, configDir: string | undefined, value: string): string {
+  return modelCatalogFor(choices.catalogs, provider, configDir)?.models.find((model) => model.value === value)?.displayName ?? value
+}
+
+/** The model an unpinned run gets: the Claude profile's own setting, or the provider's default. */
+function inheritedModel(choices: AgentChoices, provider: ChatLaunchProvider, configDir: string | undefined): string | undefined {
+  if (provider !== 'claude-chat') return undefined
+  const profile = choices.profiles.find((candidate) => candidate.configDir === configDir)
+  return profile?.defaultModel ? modelName(choices, provider, configDir, profile.defaultModel) : undefined
+}
+
+/** "Sonnet 5.5" for a pinned model; "Profile default (Fable 5.2)" when it is inherited. */
+export function scheduleModelText(schedule: Pick<Schedule, 'agent'>, choices: AgentChoices): string {
+  const { provider, configDir, model } = schedule.agent
+  if (model) return modelName(choices, provider, configDir, model)
+  const inherited = inheritedModel(choices, provider, configDir)
+  return provider === 'claude-chat' ? `Profile default${inherited ? ` (${inherited})` : ''}` : 'Default model'
+}
+
+/** Loads profiles and model lists once for the whole section; a failure leaves the defaults unnamed. */
+function useAgentChoices(loadClaudeProfiles: () => Promise<ClaudeProfile[]>, loadModels: () => Promise<ModelCatalogs>): AgentChoices {
+  const [choices, setChoices] = useState<AgentChoices>(NO_CHOICES)
+  useEffect(() => {
+    let active = true
+    void Promise.allSettled([loadClaudeProfiles(), loadModels()]).then(([profiles, catalogs]) => {
+      if (!active) return
+      setChoices({
+        profiles: profiles.status === 'fulfilled' ? profiles.value : [],
+        catalogs: catalogs.status === 'fulfilled' ? catalogs.value : null,
+        ...(profiles.status === 'rejected' ? { error: "Couldn't load Claude profiles, so the schedule will use the default profile" } : {}),
+      })
+    })
+    return () => { active = false }
+  }, [loadClaudeProfiles, loadModels])
+  return choices
+}
 /** The card's state chip. */
 function cardState(schedule: Schedule, runs: ScheduleRun[]): { state: string; label: string } {
   const live = runs.find(isLiveRun)
@@ -74,11 +119,14 @@ type Props = {
   renderChat?: (paneId: string, targetId: string) => ReactNode
   onOpenChat: (paneId: string) => void
   loadClaudeProfiles: () => Promise<ClaudeProfile[]>
+  /** Each provider's model list, for the picker and for naming a schedule's model. */
+  loadModels: () => Promise<ModelCatalogs>
   selectedId: string | null
   onSelect: (id: string | null) => void
 }
 
-export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, loadClaudeProfiles, selectedId, onSelect }: Props) {
+export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, loadClaudeProfiles, loadModels, selectedId, onSelect }: Props) {
+  const choices = useAgentChoices(loadClaudeProfiles, loadModels)
   const [editing, setEditing] = useState<Schedule | 'new' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -127,12 +175,12 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
             <span className="schedule-card-title"><strong>{schedule.name}</strong>
               {unread ? <span className="schedule-unread-count" title={`${unread} unread`}>{unread} new</span> : null}
               <em data-state={state}>{label}</em></span>
-            <small>{describeSchedule(schedule)} · {providerLabel(schedule.agent.provider)}</small>
+            <small>{describeSchedule(schedule)} · {providerLabel(schedule.agent.provider)} · {scheduleModelText(schedule, choices)}</small>
             {schedule.nextRunAt ? <small>Next {relativeTime(schedule.nextRunAt, now)}</small> : null}
           </button>
         })}</div>
       </nav> : null}
-      {selected ? <ScheduleView key={selected.id} schedule={selected} schedules={size === 'wide' ? undefined : data.schedules}
+      {selected ? <ScheduleView key={selected.id} schedule={selected} choices={choices} schedules={size === 'wide' ? undefined : data.schedules}
         runs={runsBySchedule.get(selected.id) ?? []} now={now} busy={busy} size={size} measured={measured !== undefined} newButton={size === 'wide' ? undefined : newButton}
         runPane={runPane} renderChat={renderChat} onOpenChat={onOpenChat} onSeen={markSeen} onSelect={onSelect}
         onRestore={async (run) => { await act(() => api.restoreRun(run.id)) }}
@@ -141,7 +189,7 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
         onEdit={() => setEditing(selected)}
         onDelete={() => { if (window.confirm(`Delete “${selected.name}”? Its run chats stay open.`)) void act(async () => { await api.remove(selected.id); onSelect(null) }) }} /> : null}
     </div>}
-    {editing ? <ScheduleDialog schedule={editing === 'new' ? undefined : editing} loadClaudeProfiles={loadClaudeProfiles}
+    {editing ? <ScheduleDialog schedule={editing === 'new' ? undefined : editing} choices={choices}
       onCancel={() => setEditing(null)}
       onSave={async (input) => {
         const saved = editing === 'new' ? await api.create(input) : await api.update(editing.id, input)
@@ -150,8 +198,9 @@ export function SchedulesSection({ api, data, runPane, renderChat, onOpenChat, l
   </section>
 }
 
-function ScheduleView({ schedule, schedules, runs, now, busy, size, measured, newButton, runPane, renderChat, onOpenChat, onSeen, onSelect, onRestore, onRun, onToggle, onEdit, onDelete }: {
+function ScheduleView({ schedule, choices, schedules, runs, now, busy, size, measured, newButton, runPane, renderChat, onOpenChat, onSeen, onSelect, onRestore, onRun, onToggle, onEdit, onDelete }: {
   schedule: Schedule
+  choices: AgentChoices
   /** Every schedule, for the header switcher when the rail is folded away. */
   schedules?: Schedule[]
   runs: ScheduleRun[]; now: number; busy: boolean; size: Size
@@ -217,7 +266,7 @@ function ScheduleView({ schedule, schedules, runs, now, busy, size, measured, ne
       {view === 'run' && run ? <span className="schedule-pane-when">{when(runTime(run))}</span> : null}
       {view === 'run' && paneId ? <button type="button" className="schedule-open" onClick={() => onOpenChat(paneId)}>Open in tab</button> : null}
     </header>
-    {view === 'details' || !run ? <ScheduleDetails schedule={schedule} now={now} />
+    {view === 'details' || !run ? <ScheduleDetails schedule={schedule} choices={choices} now={now} />
       : <RunBody key={run.id} run={run} paneId={paneId} renderChat={renderChat} busy={busy || live}
         onOpenChat={onOpenChat} onRestore={onRestore} onRun={runNow} />}
   </section>
@@ -249,12 +298,13 @@ function ScheduleWhen({ schedule }: { schedule: Schedule }) {
   return <>{described}{schedule.trigger.kind === 'cron' && !described.startsWith(schedule.trigger.expression) ? <code className="schedule-cron">{schedule.trigger.expression}</code> : null}</>
 }
 
-function ScheduleDetails({ schedule, now }: { schedule: Schedule; now: number }) {
+function ScheduleDetails({ schedule, choices, now }: { schedule: Schedule; choices: AgentChoices; now: number }) {
   return <div className="schedule-details">
     <dl className="cloud-data">
       <dt>When</dt><dd><ScheduleWhen schedule={schedule} /></dd>
       <dt>Next run</dt><dd>{schedule.nextRunAt ? `${when(schedule.nextRunAt)} (${relativeTime(schedule.nextRunAt, now)})` : schedule.enabled ? '—' : 'Paused'}</dd>
-      <dt>Agent</dt><dd>{providerLabel(schedule.agent.provider)}{schedule.agent.configDir ? ` · ${schedule.agent.configDir.replace(/^\/Users\/[^/]+/u, '~')}` : ''}{schedule.agent.model ? ` · ${schedule.agent.model}` : ''} · {modeLabel(schedule.agent.permissionMode)}</dd>
+      <dt>Agent</dt><dd>{providerLabel(schedule.agent.provider)}{schedule.agent.configDir ? ` · ${schedule.agent.configDir.replace(/^\/Users\/[^/]+/u, '~')}` : ''} · {modeLabel(schedule.agent.permissionMode)}</dd>
+      <dt>Model</dt><dd>{scheduleModelText(schedule, choices)}</dd>
       <dt>Runs in</dt><dd>{schedule.cwd ?? 'Its own output folder'}{schedule.worktree ? ' · fresh worktree each run' : ''}</dd>
       <dt>Created by</dt><dd>{schedule.createdBy.kind === 'agent' ? `Agent (${schedule.createdBy.label})` : 'You'} · {new Date(schedule.createdAt).toLocaleDateString()}</dd>
     </dl>
@@ -288,8 +338,8 @@ function RunBody({ run, paneId, renderChat, busy, onOpenChat, onRestore, onRun }
   </div>
 }
 
-function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
-  schedule?: Schedule; loadClaudeProfiles: () => Promise<ClaudeProfile[]>
+function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
+  schedule?: Schedule; choices: AgentChoices
   onCancel: () => void; onSave: (input: ScheduleInput) => Promise<void>
 }) {
   const id = useId()
@@ -305,24 +355,23 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
   })
   const [at, setAt] = useState(initialAt)
   const [provider, setProvider] = useState<ChatLaunchProvider>(schedule?.agent.provider ?? 'claude-chat')
-  const [configDir, setConfigDir] = useState(schedule?.agent.configDir ?? '')
+  const [chosenConfigDir, setConfigDir] = useState(schedule?.agent.configDir ?? '')
+  /** '' runs on the profile's (or provider's) default model. */
+  const [model, setModel] = useState(schedule?.agent.model ?? '')
   const [mode, setMode] = useState<ChatPermissionMode>(schedule?.agent.permissionMode ?? defaultSchedulePermissionMode('claude-chat'))
   const [cwd, setCwd] = useState(schedule?.cwd ?? '')
   const [worktree, setWorktree] = useState(schedule?.worktree ?? false)
-  const [profiles, setProfiles] = useState<ClaudeProfile[]>([])
+  const profiles = choices.profiles
+  // A new schedule starts on the default profile, which may load after the dialog opens.
+  const configDir = chosenConfigDir || (schedule ? '' : defaultClaudeProfile(profiles)?.configDir ?? '')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    void loadClaudeProfiles().then((found) => {
-      if (!active) return
-      setProfiles(found)
-      if (!schedule) setConfigDir((current) => current || defaultClaudeProfile(found)?.configDir || '')
-    }).catch(() => { if (active) setError("Couldn't load Claude profiles, so the schedule will use the default profile") })
-    return () => { active = false }
-  }, [loadClaudeProfiles, schedule])
   const modes = schedulePermissionModes(provider)
+  const pickable = modelProvider(provider) !== null
+  const inherited = inheritedModel(choices, provider, configDir || undefined)
+  const models = modelChoices(modelCatalogFor(choices.catalogs, provider, configDir || undefined)).filter((option) => option.value !== 'default')
+  // A model typed by an agent may not be in the cached list; keep it choosable.
+  if (model && !models.some((option) => option.value === model)) models.unshift({ value: model, displayName: model })
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -330,6 +379,7 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
     try {
       await onSave({
         name, prompt, provider, permissionMode: mode, worktree, cwd: cwd.trim() || null,
+        model: pickable && model ? model : null,
         ...(provider === 'claude-chat' && configDir ? { configDir } : {}),
         // An unchanged one-off time is left out, so a one-off that already ran can still be edited.
         ...(kind === 'cron' ? { cron, timezone } : schedule?.trigger.kind === 'once' && at === initialAt ? {} : { at: new Date(at).toISOString() }),
@@ -360,10 +410,14 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
       <div className="schedule-row">
         <label>Agent<select value={provider} onChange={(event) => {
           const next = event.target.value as ChatLaunchProvider
-          setProvider(next); setMode(defaultSchedulePermissionMode(next))
+          setProvider(next); setMode(defaultSchedulePermissionMode(next)); setModel('')
         }}>{PROVIDERS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
         {provider === 'claude-chat' && profiles.length ? <label>Profile<select value={configDir} onChange={(event) => setConfigDir(event.target.value)}>
           {profiles.map((profile) => <option key={profile.configDir} value={profile.configDir}>{claudeProfileLabel(profile)}</option>)}
+        </select></label> : null}
+        {pickable ? <label>Model<select value={model} onChange={(event) => setModel(event.target.value)}>
+          <option value="">{provider === 'claude-chat' ? `Profile default${inherited ? ` (${inherited})` : ''}` : 'Default'}</option>
+          {models.map((option) => <option key={option.value} value={option.value}>{option.displayName}{option.description ? ` · ${option.description}` : ''}</option>)}
         </select></label> : null}
         <label>Permissions<select value={mode} onChange={(event) => setMode(event.target.value as ChatPermissionMode)}>
           {modes.map((value) => <option key={value} value={value}>{modeLabel(value)}</option>)}
@@ -371,7 +425,7 @@ function ScheduleDialog({ schedule, loadClaudeProfiles, onCancel, onSave }: {
       </div>
       <label>Folder (optional)<input value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="Leave empty to run in the run's own output folder" spellCheck={false} /></label>
       <label className="schedule-check"><input type="checkbox" checked={worktree} disabled={!cwd.trim()} onChange={(event) => setWorktree(event.target.checked)} /> Start each run on a fresh worktree (for runs that change code)</label>
-      {error && <p className="cloud-notice" role="alert">{error}</p>}
+      {(error || choices.error) && <p className="cloud-notice" role="alert">{error || choices.error}</p>}
       <div className="cloud-actions">
         <button type="submit" className="cloud-primary" disabled={saving}>{schedule ? 'Save' : 'Create schedule'}</button>
         <button type="button" onClick={onCancel}>Cancel</button>
