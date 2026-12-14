@@ -726,6 +726,11 @@ export interface ChatSessionInfo {
   planUsage?: ChatPlanUsage
   /** Claude config directory (`~/.claudep`, `~/.claudew`); decides the login used. */
   configDir?: string
+  /**
+   * Codex only: the chat's CODEX_HOME (`~/.codex` unless set), which decides its login.
+   * Kept apart from `configDir`, which callers read as a Claude profile.
+   */
+  codexHome?: string
   hostPid: number
   hostVersion: number
   /** Fingerprint of the host's source; the daemon compares it with the checkout. */
@@ -951,6 +956,12 @@ export function isModelValue(value: unknown): value is string {
 }
 
 /** An absolute folder path without control characters; the daemon checks it names a profile. */
+/** An absolute, normalised folder for CODEX_HOME: no `.`/`..` segments, trailing slash or control characters. */
+export function isCodexHomePath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 1 && value.length <= 1024 && value.startsWith('/') && !value.endsWith('/')
+    && !/[\u0000-\u001f\u007f]/u.test(value) && !value.split('/').some((segment, index) => index > 0 && (!segment || segment === '.' || segment === '..'))
+}
+
 function isConfigDirPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 1024 && value.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(value)
 }
@@ -1462,6 +1473,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
   for (const key of ['sessionId', 'model', 'permissionMode', 'configDir', 'error', 'hostBuild', 'title', 'resumeCommand'] as const) {
     if (!optionalString(value[key], 4096)) return null
   }
+  if (value.codexHome !== undefined && !isCodexHomePath(value.codexHome)) return null
   if (value.selectedModel !== undefined && !isModelValue(value.selectedModel)) return null
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
   const aside = value.aside === undefined ? undefined : parseChatAsideInfo(value.aside)
@@ -1487,6 +1499,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(typeof value.model === 'string' ? { model: value.model } : {}),
     ...(typeof value.permissionMode === 'string' ? { permissionMode: value.permissionMode } : {}),
     ...(typeof value.configDir === 'string' ? { configDir: value.configDir } : {}),
+    ...(isCodexHomePath(value.codexHome) ? { codexHome: value.codexHome } : {}),
     ...(typeof value.error === 'string' ? { error: value.error } : {}),
     ...(typeof value.hostBuild === 'string' ? { hostBuild: value.hostBuild } : {}),
     ...(typeof value.title === 'string' ? { title: value.title } : {}),
