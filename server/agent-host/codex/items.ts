@@ -31,6 +31,8 @@ export class CodexItemMapper {
   private readonly expectedUsers: { text: string; images: ChatImageRef[]; steered: boolean }[] = []
   /** Running unified-exec commands by item id: one still running when its turn ends goes to the background. */
   private readonly shellStarts = new Map<string, { processId: string; description: string }>()
+  /** Shells ended here because Codex no longer had their process: Codex's own end, should it come, still wins. */
+  private readonly endedHere = new Set<string>()
   private counter = 0
   private static instances = 0
   /** Sub-agents' notices share the chat with main's, so each sub-agent mapper numbers its own. */
@@ -54,19 +56,25 @@ export class CodexItemMapper {
     return [this.put({ ...existing, ...change, status: subagentStatus(state), updatedAt: this.now() })]
   }
   /**
-   * Ends a background shell: as Codex's completed item says, or as stopped for one whose process
-   * Codex no longer has (so it won't complete the item).
+   * Ends a background shell as Codex's completed item says, or, with no item, as stopped: Codex no
+   * longer has its process, so it may never complete the item.
    */
-  endShell(id: string, item: Record<string, unknown> = { exitCode: -1 }): ChatItem[] {
+  endShell(id: string, item?: Record<string, unknown>): ChatItem[] {
     const card = this.items.get(id)
-    if (card?.kind !== 'subagent' || !card.shell || card.state !== 'running') return []
-    return shellEnded(card, this.shellOutputItem(id), item, this.now()).map((entry) => this.put(entry))
+    if (card?.kind !== 'subagent' || !card.shell || (card.state !== 'running' && !(item && this.endedHere.has(id)))) return []
+    if (item) this.endedHere.delete(id)
+    else {
+      this.endedHere.add(id)
+      if (this.endedHere.size > 500) this.endedHere.delete(this.endedHere.values().next().value!)
+    }
+    return shellEnded(card, this.shellOutputItem(id), item ?? { exitCode: -1 }, this.now()).map((entry) => this.put(entry))
   }
   /** /clear: the new thread starts from an empty timeline. */
   clear(): void {
     this.items.clear()
     this.summaries.clear()
     this.shellStarts.clear()
+    this.endedHere.clear()
     this.expectedUsers.length = 0
     this.turnId = 'codex-start'
   }

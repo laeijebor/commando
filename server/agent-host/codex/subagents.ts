@@ -206,6 +206,7 @@ export interface SubagentMapper {
   settle(turnId: string | undefined, state: Exclude<ChatItemStatus, 'running'>, includeSubagents?: boolean): ChatItem[]
   patch(id: string, change: Partial<SubagentItem>): ChatItem[]
   subagent(agentId: string): SubagentItem | undefined
+  endShell(id: string): ChatItem[]
 }
 
 /** The last tool a sub-agent used, in the words of its item. */
@@ -284,11 +285,20 @@ export class CodexSubagentThreads {
     return last ? { lastToolName: last } : undefined
   }
 
+  /** A mapper holding a running shell stays: the shell's output and end still go to its card. */
   private evictFinished(): void {
-    for (const threadId of this.mappers.keys()) {
+    for (const [threadId, mapper] of this.mappers) {
       if (this.mappers.size <= MAX_MAPPERS) return
-      if (!this.active.has(threadId)) this.mappers.delete(threadId)
+      if (!this.active.has(threadId) && !mapper.list().some((item) => item.kind === 'subagent' && item.shell && item.state === 'running')) this.mappers.delete(threadId)
     }
+  }
+  /** Ends a sub-agent's shell card in the mapper holding it (see CodexItemMapper.endShell). */
+  endShell(cardId: string): ChatItem[] {
+    for (const mapper of this.mappers.values()) {
+      const items = mapper.endShell(cardId)
+      if (items.length) return items
+    }
+    return []
   }
 
   /** Every sub-agent's items, oldest first. */

@@ -788,8 +788,10 @@ export class CodexChatSession implements ChatProviderSession {
     try {
       const result = record(await this.client.request('thread/backgroundTerminals/terminate', { threadId, processId: card.agentId }))
       if (result.terminated === true || this.closing) return
-      // Codex no longer has the process, so it won't report an end for it.
-      this.emitItems([...this.mapper.endShell(card.id), ...this.mapper.notice('info', 'That shell had already ended.')])
+      // Codex no longer has the process, so it may never report an end for it. A sub-agent's
+      // shell card lives in that sub-agent's mapper.
+      const ended = card.parentToolUseId ? this.subagents.endShell(card.id) : this.mapper.endShell(card.id)
+      this.emitItems([...ended, ...this.mapper.notice('info', 'That shell had already ended.')])
     } catch (error) {
       if (!this.closing) this.emitItems(this.mapper.notice('error', `Couldn't stop the shell: ${errorText(error)}`))
     }
