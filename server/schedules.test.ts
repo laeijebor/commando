@@ -90,6 +90,17 @@ describe('ScheduleService', () => {
     await expect(daily({ permissionMode: 'auto' })).rejects.toThrow(/does not support permission mode auto/)
   })
 
+  it("keeps the CODEX_HOME of the Codex agent that made a schedule, until its provider changes", async () => {
+    const agent = { kind: 'agent' as const, targetId: 't-1', label: 'codex' }
+    const schedule = await service.create({ name: 'Codex', prompt: 'p', cron: '@daily', timezone: 'UTC' }, agent, { provider: 'codex-chat', codexHome: '/Users/me/.codex-work' })
+    expect(schedule.agent).toEqual({ provider: 'codex-chat', codexHome: '/Users/me/.codex-work', permissionMode: 'default' })
+    expect((await service.update(schedule.id, { model: 'gpt-6.1-sol' })).agent.codexHome).toBe('/Users/me/.codex-work')
+    expect((await service.update(schedule.id, { provider: 'claude-chat' })).agent).not.toHaveProperty('codexHome')
+    // A Claude caller's schedule switched to Codex starts on the daemon's own CODEX_HOME.
+    const claude = await service.create({ name: 'Claude', prompt: 'p', cron: '@daily', timezone: 'UTC', provider: 'codex-chat' }, agent, { provider: 'claude-chat', configDir: '/Users/me/.claudep' })
+    expect(claude.agent).toEqual({ provider: 'codex-chat', permissionMode: 'default' })
+  })
+
   it('fires a due schedule once, in the run folder, with run context', async () => {
     const schedule = await daily()
     now = at('2026-12-02T09:00:20Z')

@@ -16,6 +16,8 @@ import {
   launchPermissionModeFor,
 } from '../shared/chat-handoff.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
+import { launchCodexHome } from './codex-home.js'
+import type { CodexTurnPolicy } from './external-agents/codex-rollout.js'
 import { launchFlags, type AgentLaunch } from './agent-resume-command.js'
 import type { ChatPlanStore } from './chat-plans.js'
 import { TokenBucketRateLimiter } from './client-messages.js'
@@ -46,6 +48,8 @@ type Dependencies = {
   requests: AgentChatRequests
   /** The CLI running in a terminal pane: its argv and profile variables. */
   agentLaunch?: (panePid: number, provider: 'claude' | 'codex' | 'muse') => Promise<AgentLaunch | undefined>
+  /** A terminal Codex conversation's newest turn policy, from its rollout under `codexHome`. */
+  codexPolicy?: (sessionId: string, codexHome: string | undefined) => Promise<CodexTurnPolicy | undefined>
   chatCliPath?: string
   now?: () => number
 }
@@ -61,7 +65,7 @@ export function inheritedChatPermissionMode(chat: Pick<ChatSessionInfo, 'provide
   return handoffPermissionMode(chat, provider)
 }
 
-type TerminalCaller = { provider: ChatLaunchProvider; rank: number; configDir?: string; warning?: string }
+type TerminalCaller = { provider: ChatLaunchProvider; rank: number; configDir?: string; codexHome?: string; warning?: string }
 
 const modeOfRank = (rank: number): ChatPermissionMode =>
   (Object.keys(PERMISSION_RANK) as ChatPermissionMode[]).find((mode) => PERMISSION_RANK[mode] === rank) ?? 'default'
@@ -104,6 +108,19 @@ export function terminalLaunchRank(provider: 'claude' | 'codex' | 'muse', args: 
   const readOnly = flagValue(flags, '-s', '--sandbox') === 'read-only' || /^sandbox_mode\s*=\s*["']?read-only/u.test(config ?? '')
   // Codex's default sandbox writes the workspace without asking, like Claude's acceptEdits.
   return readOnly ? PERMISSION_RANK.plan : effectiveRank('codex-chat', 'default')
+}
+
+/**
+ * How permissive the policy a terminal Codex's newest turn ran under makes it. Undefined for a
+ * sandbox this doesn't know, so the launch flags decide.
+ */
+export function codexPolicyRank(policy: CodexTurnPolicy): number | undefined {
+  const sandbox = policy.sandbox.replace(/[-_]/gu, '').toLowerCase()
+  if (sandbox === 'readonly') return PERMISSION_RANK.plan
+  // Full access without approvals is what --dangerously-bypass-approvals-and-sandbox sets.
+  if (sandbox === 'dangerfullaccess' && policy.approval === 'never') return PERMISSION_RANK.bypassPermissions
+  if (sandbox === 'dangerfullaccess' || sandbox === 'workspacewrite' || sandbox === 'externalsandbox') return effectiveRank('codex-chat', 'default')
+  return undefined
 }
 
 class HttpError extends Error {
@@ -197,16 +214,27 @@ export class AgentChatsApi {
 
   /**
    * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
-   * own Claude profile and no more permissive than the flags it was launched with.
+   * own Claude profile or CODEX_HOME and no more permissive than the flags it was launched
+   * with. A Codex caller's newest turn, when its rollout records one, can only lower that, as
+   * a TUI switch to read-only does: the rollout is found through a thread id the hook reports,
+   * so it cannot grant more than the process itself was started with.
    */
   private async terminalCaller(caller: TmuxPane): Promise<TerminalCaller | undefined> {
-    const provider = this.dependencies.status(caller.id)?.provider
+    const status = this.dependencies.status(caller.id)
+    const provider = status?.provider
     if (provider !== 'claude' && provider !== 'codex' && provider !== 'muse') return undefined
     const hosted = chatLaunchProvider(provider)
     const launch = caller.processId === undefined ? undefined
       : await this.dependencies.agentLaunch?.(caller.processId, provider).catch(() => undefined)
     if (!launch) return { provider: hosted, rank: PERMISSION_RANK.default, warning: `Could not read the caller's ${provider} process; the chat uses the default profile and asks before edits.` }
     const rank = terminalLaunchRank(provider, launch.args)
+    if (provider === 'codex') {
+      const codexHome = launchCodexHome(launch)
+      const sessionId = status?.agentSessionId
+      const policy = sessionId && /^[A-Za-z0-9_-]+$/u.test(sessionId) ? await this.dependencies.codexPolicy?.(sessionId, codexHome).catch(() => undefined) : undefined
+      const policyRank = policy && codexPolicyRank(policy)
+      return { provider: hosted, rank: policyRank === undefined ? rank : Math.min(policyRank, rank), ...(codexHome ? { codexHome } : {}) }
+    }
     const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
     if (!configDir) return { provider: hosted, rank }
     return validClaudeConfigDir(configDir) ? { provider: hosted, rank, configDir }
@@ -231,8 +259,10 @@ export class AgentChatsApi {
     if (effectiveRank(provider, permissionMode) > callerRank) throw new HttpError(403, `Cannot raise permission mode from ${callerMode} to ${permissionMode}`)
     if (!hosted) return { launch: { provider: provider as SessionAgentProvider } }
     const configDir = provider !== 'claude-chat' ? undefined : chat ? (chatLaunchProvider(chat.provider) === 'claude-chat' ? chat.configDir : undefined) : terminal?.configDir
+    // A Codex child runs on its Codex caller's login; any other caller leaves the daemon's.
+    const codexHome = provider !== 'codex-chat' ? undefined : chat ? (chat.provider === 'codex' ? chat.codexHome : undefined) : terminal?.codexHome
     // The caller's rank already allows a Muse bypass, so the child gets full access as asked.
-    return { launch: { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}) }, ...(terminal?.warning && provider === terminal.provider ? { warning: terminal.warning } : {}) }
+    return { launch: { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(codexHome ? { codexHome } : {}) }, ...(terminal?.warning && provider === terminal.provider ? { warning: terminal.warning } : {}) }
   }
 
   private take(buckets: Map<string, TokenBucketRateLimiter>, caller: TmuxPane, capacity: number, seconds: number): boolean {

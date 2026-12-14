@@ -911,6 +911,15 @@ describe('AgentStatusRegistry', () => {
     expect(openCode.applyInferred(inferred({ provider: 'opencode' }))).toBeNull()
   })
 
+  it('retains a Codex recap through process exit; Codex has no session-end event to drop it', () => {
+    const codex = new AgentStatusRegistry()
+    codex.applyCodexEvent(paneId, codexEvent({ 'last-assistant-message': 'Codex finished' }), 1, 'codex')
+    expect(codex.removeIfProcessChanged(paneId, 'zsh')).toBeNull()
+    expect(codex.get(paneId)).toMatchObject({ provider: 'codex', status: 'done', details: { recap: { summary: 'Codex finished' } } })
+    expect(codex.applyInferred(inferred({ provider: 'codex' }))).toBeNull()
+    expect(codex.get(paneId)?.details?.recap?.summary).toBe('Codex finished')
+  })
+
   it('retains blocked recaps through Claude SessionEnd and process exit', () => {
     const claude = new AgentStatusRegistry()
     claude.applyClaudeHook(paneId, claudePayload('Stop', {
@@ -1382,6 +1391,32 @@ describe('AgentStatusRegistry', () => {
     }), 11, 'codex')).toMatchObject({
       status: { agentSessionId: 'codex:%9', summary: 'Codex completed the turn' },
     })
+  })
+
+  it('ignores the hidden title turn Codex runs on a side thread after the first turn', () => {
+    const registry = new AgentStatusRegistry()
+    registry.applyCodexEvent(paneId, codexEvent({
+      'input-messages': ['Reply with the single word PING.'],
+      'last-assistant-message': 'PING',
+    }), 10, 'codex')
+
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'thread-id': 'title-thread',
+      'input-messages': ['Generate a concise, single-line task title of at most 36 characters.\n\nUser prompt:\nReply with the single word PING.'],
+      'last-assistant-message': '{"title":"Reply PING"}',
+    }), 11, 'codex')).toBeNull()
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'thread-id': 'title-thread',
+      'input-messages': ['Write a short title for this task'],
+      'last-assistant-message': '{"title":"Reply PING"}',
+    }), 12, 'codex')).toBeNull()
+    expect(registry.get(paneId)).toMatchObject({ agentSessionId: codexThreadId, summary: 'PING' })
+
+    // The pane's own thread may still answer with title-shaped JSON.
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'input-messages': ['Return {"title":"x"} as JSON'],
+      'last-assistant-message': '{"title":"x"}',
+    }), 13, 'codex')).toMatchObject({ type: 'upsert', status: { agentSessionId: codexThreadId } })
   })
 
   it('treats a red Codex quick recap as needing attention and ignores unknown events', () => {
