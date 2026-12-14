@@ -201,7 +201,7 @@ export class ScheduleService {
     const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
     // Set only from the agent that made it: no one picks a CODEX_HOME yet.
     const codexHome = provider !== 'codex-chat' || providerChanged ? undefined : base.codexHome
-    const model = input.model ?? (providerChanged ? undefined : base.model)
+    const model = input.model === null ? undefined : input.model ?? (providerChanged ? undefined : base.model)
     if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 100 || /[\s\u0000-\u001f]/u.test(model))) throw new ScheduleInputError('Invalid model')
     const stored = providerChanged ? undefined : base.permissionMode
     const permissionMode = input.permissionMode ?? stored ?? defaultSchedulePermissionMode(provider)
