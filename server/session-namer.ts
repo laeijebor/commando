@@ -19,6 +19,7 @@ import {
 } from '../shared/session-naming.js'
 import { autoSessionName, modelCatalogKey, type ModelCatalogs } from '../shared/tmux-create.js'
 import { modelPrintEnv } from './model-print.js'
+import { codexHomeOf } from './codex-home.js'
 import { resolveAgentExecutable, validClaudeConfigDir } from './tmux-create.js'
 
 export function defaultSessionNamingPath(): string {
@@ -284,8 +285,10 @@ export class SessionNamer {
       return path && /\.(png|jpe?g|gif|webp)$/iu.test(path) ? [path] : []
     })
     const chat: NamerModel | null = input.chat && (input.chat.provider === 'claude' || input.chat.provider === 'codex')
-      ? { provider: input.chat.provider, ...(input.chat.model && input.chat.model !== 'default' ? { model: input.chat.model } : {}), ...(input.chat.provider === 'claude' && input.chat.configDir ? { configDir: input.chat.configDir } : {}), ...(input.chat.provider === 'codex' && input.chat.codexHome ? { codexHome: input.chat.codexHome } : {}) }
+      ? { provider: input.chat.provider, ...(input.chat.model && input.chat.model !== 'default' ? { model: input.chat.model } : {}), ...(input.chat.provider === 'claude' && input.chat.configDir ? { configDir: input.chat.configDir } : {}), ...(input.chat.provider === 'codex' && input.chat.codexHome && input.chat.codexHome !== codexHomeOf(process.env) ? { codexHome: input.chat.codexHome } : {}) }
       : null
+    // A chat on the daemon's own CODEX_HOME runs the same login as the naming model, so it
+    // shares the naming model's key: not tried twice, and held back by its failure.
     // Claude is asked in text only: a screenshot alone gives it nothing to go on.
     const canRead = (model: NamerModel) => Boolean(text) || (model.provider === 'codex' && imagePaths.length > 0)
     const attempts: { model: NamerModel; remember: boolean }[] = []
