@@ -1123,20 +1123,24 @@ function parseTodos(value: unknown): ChatTodo[] | null {
 
 /** The most questions one request card carries; the parser drops the rest. */
 export const MAX_CHAT_QUESTIONS = 16
+/** The most options a question carries, and the longest question and option label it keeps. */
+export const MAX_CHAT_OPTIONS = 32
+export const MAX_CHAT_QUESTION_TEXT = 4096
+export const MAX_CHAT_OPTION_LABEL = 500
 
 function parseQuestions(value: unknown): ChatQuestion[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.slice(0, MAX_CHAT_QUESTIONS).flatMap((question) => {
     if (!isRecord(question) || typeof question.question !== 'string') return []
     const options = Array.isArray(question.options)
-      ? question.options.slice(0, 32).flatMap((option) => (
+      ? question.options.slice(0, MAX_CHAT_OPTIONS).flatMap((option) => (
           isRecord(option) && typeof option.label === 'string'
-            ? [withOptional({ label: option.label.slice(0, 500) } as ChatQuestionOption, { description: optionalText(option.description, 2000) })]
+            ? [withOptional({ label: option.label.slice(0, MAX_CHAT_OPTION_LABEL) } as ChatQuestionOption, { description: optionalText(option.description, 2000) })]
             : []
         ))
       : []
     const secret = question.secret === true
-    return [withOptional({ question: question.question.slice(0, 4096), options: secret ? [] : options, multiSelect: question.multiSelect === true } as ChatQuestion, {
+    return [withOptional({ question: question.question.slice(0, MAX_CHAT_QUESTION_TEXT), options: secret ? [] : options, multiSelect: question.multiSelect === true } as ChatQuestion, {
       header: optionalText(question.header, 200),
       optionsOnly: question.optionsOnly === true && options.length && !secret ? true : undefined,
       optional: question.optional === true ? true : undefined,

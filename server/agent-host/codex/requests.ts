@@ -1,4 +1,4 @@
-import { MAX_CHAT_QUESTIONS, type ChatAnswer, type ChatItem, type ChatQuestion, type ChatRequestAnswer } from '../../../shared/agent-chat.js'
+import { MAX_CHAT_OPTION_LABEL, MAX_CHAT_OPTIONS, MAX_CHAT_QUESTION_TEXT, MAX_CHAT_QUESTIONS, type ChatAnswer, type ChatItem, type ChatQuestion, type ChatRequestAnswer } from '../../../shared/agent-chat.js'
 import { list, parsePermissions, record, string, type RpcRequest } from './protocol.js'
 
 /**
@@ -89,6 +89,24 @@ type Elicitation =
   | { kind: 'url'; server: string; message: string; url: string }
   | { kind: 'form'; server: string; message: string; fields: FormField[] }
 
+/**
+ * Labels that fit a request card: at most `max` long and distinct, since answers are matched by
+ * label. A repeat gets its key added (then a number), never a label another entry has as its own.
+ */
+function distinctLabels(entries: readonly { label: string; key: string }[], max: number): string[] {
+  const fit = (label: string, extra = '') => `${label.slice(0, max - extra.length)}${extra}`
+  const base = entries.map((entry) => fit(entry.label))
+  const taken = new Set(base)
+  const used = new Set<string>()
+  return base.map((label, index) => {
+    const { label: full, key } = entries[index]!
+    let result = label
+    for (let n = 1; used.has(result) || result !== label && taken.has(result); n++) result = fit(full, ` (${short(key, 40)}${n > 1 ? ` ${n}` : ''})`)
+    used.add(result)
+    return result
+  })
+}
+
 function enumValues(schema: Record<string, unknown>): { label: string; value: string }[] | undefined {
   if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
     const values = list(schema.oneOf ?? schema.anyOf).map(record).flatMap((option) => string(option.const) ? [{ value: option.const as string, label: string(option.title) || option.const as string }] : [])
@@ -123,6 +141,10 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   } else if (schema.type === 'number' || schema.type === 'integer') {
     kind = schema.type
   } else return undefined
+  // A card shows at most MAX_CHAT_OPTIONS options; a field with more couldn't be answered in full.
+  if (values.length > MAX_CHAT_OPTIONS) return undefined
+  const labels = distinctLabels(values.map(({ label, value }) => ({ label, key: value })), MAX_CHAT_OPTION_LABEL)
+  values = values.map((option, index) => ({ ...option, label: labels[index]! }))
   const numeric = kind === 'number' || kind === 'integer'
   const bound = (value: unknown) => numeric && typeof value === 'number' && Number.isFinite(value) ? value : undefined
   const minimum = bound(schema.minimum)
@@ -157,19 +179,9 @@ function elicitation(params: Record<string, unknown>): Elicitation | undefined {
   if (fields.length < properties.length) return undefined
   // A card carries at most MAX_CHAT_QUESTIONS questions; a longer form couldn't be completed, so it is cancelled as unshowable.
   if (fields.length > MAX_CHAT_QUESTIONS) return undefined
-  // Answers are keyed by question text, so each must be distinct. A repeat gets its field name
-  // added, and never a label another field already has or will use as its own.
-  const labels = new Set(fields.map((field) => field.question.question))
-  const used = new Set<string>()
-  for (const field of fields) {
-    const label = field.question.question
-    if (used.has(label)) {
-      let candidate = `${label} (${field.name})`
-      for (let n = 2; used.has(candidate) || labels.has(candidate); n++) candidate = `${label} (${field.name} ${n})`
-      field.question = { ...field.question, question: candidate }
-    }
-    used.add(field.question.question)
-  }
+  // Answers are keyed by question text, so each must fit the card and be distinct.
+  const questions = distinctLabels(fields.map((field) => ({ label: field.question.question, key: field.name })), MAX_CHAT_QUESTION_TEXT)
+  fields.forEach((field, index) => { field.question = { ...field.question, question: questions[index]! } })
   const meta = record(params._meta)
   if (fields.length || typeof meta.codex_approval_kind !== 'string') return { kind: 'form', server, message, fields }
   // Codex asks for its own approvals (an MCP tool call) this way, with what it can remember.
