@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
 import type { CodexTransport } from './client.js'
-import { CodexChatSession, codexAsideContext, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
+import { CodexChatSession, codexAsideContext, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
+import { codexContextUsage } from './context.js'
 import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import type { AgentSessionSpec } from '../session.js'
 import { MAX_CHAT_ITEMS, parseChatSessionInfo, type ChatItem } from '../../../shared/agent-chat.js'
@@ -712,6 +713,155 @@ describe('Codex Commando context', () => {
     // The same text every turn: Codex records it once, from the aside's first turn.
     expect(turnStarts(client).map((start) => start.additionalContext)).toEqual([codexAsideContext(asideInstructions('read-only')), codexAsideContext(asideInstructions('read-only'))])
     expect(askNotices).not.toHaveBeenCalled()
+    session.close()
+  })
+})
+
+describe('Codex slash commands', () => {
+  const skillList = { data: [{ cwd: '/tmp', errors: [], skills: [{ name: 'pr-diagram', description: 'Draw a change', path: '/skills/pr-diagram/SKILL.md', scope: 'user', enabled: true, pluginId: null }] }] }
+  function commandHarness(spec: Partial<AgentSessionSpec> = {}) {
+    const result = harness(spec)
+    const original = result.client.request.getMockImplementation()!
+    let threads = 0
+    result.client.request.mockImplementation(async (method, params) => {
+      if (method === 'skills/list' || method === 'config/read') result.client.requests.push({ method, params })
+      if (method === 'skills/list') return skillList
+      if (method === 'config/read') return { config: { model_auto_compact_token_limit: 100_000, model_auto_compact_token_limit_scope: null }, origins: {}, layers: null }
+      if (method === 'thread/start' && threads++) {
+        const answer = await original(method, params) as { thread: typeof thread }
+        return { ...answer, thread: { ...answer.thread, id: 'thread-new', sessionId: 'thread-new' } }
+      }
+      return original(method, params)
+    })
+    return result
+  }
+
+  it('lists the built-ins at once and Codex skills when listed, and refreshes on skills/changed', async () => {
+    const { session, client } = commandHarness()
+    const lists: string[][] = []
+    session.on('commands', (commands) => lists.push(commands.map((command) => `${command.kind}:${command.name}`)))
+    expect(session.commands).toBeNull()
+    await session.start()
+    await tick()
+    expect(lists).toEqual([['command:compact', 'command:clear', 'command:rename'], ['command:compact', 'command:clear', 'command:rename', 'skill:pr-diagram']])
+    expect(client.requests.find((request) => request.method === 'skills/list')?.params).toEqual({ cwds: ['/tmp'] })
+    client.notify('skills/changed', {})
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'skills/list')).toHaveLength(2)
+    expect(session.commands?.map((command) => command.name)).toContain('pr-diagram')
+    session.close()
+  })
+
+  it('sends a named skill as a skill item beside the text, as the Codex TUI does', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    await tick()
+    session.send('/pr-diagram for this branch')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [
+      { type: 'text', text: '/pr-diagram for this branch' },
+      { type: 'skill', name: 'pr-diagram', path: '/skills/pr-diagram/SKILL.md' },
+    ] })
+    // The user's message shows as typed.
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'user_message', text: '/pr-diagram for this branch' }))
+    session.close()
+  })
+
+  it('/clear starts a new thread on the same settings and shows it from empty', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Hello')
+    await tick()
+    client.notify('thread/tokenUsage/updated', { turnId: 'turn-1', tokenUsage: { total: { totalTokens: 10 }, last: { totalTokens: 10, inputTokens: 8, outputTokens: 2 }, modelContextWindow: 1000 } })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    const batches: { items: ChatItem[]; replace?: true }[] = []
+    session.on('items', (items, replace) => batches.push({ items, ...(replace ? { replace } : {}) }))
+    expect(session.snapshot().session).toMatchObject({ sessionId: 'thread-123', title: 'Hello' })
+    session.send('/clear')
+    await tick()
+    const starts = client.requests.filter((request) => request.method === 'thread/start')
+    expect(starts).toHaveLength(2)
+    // The same settings, on the model the thread ran.
+    expect(starts[1]!.params).toEqual({ ...starts[0]!.params, model: 'test-model' })
+    expect(session.snapshot().session).toMatchObject({ sessionId: 'thread-new', status: 'idle' })
+    expect(session.snapshot().session.title).toBeUndefined()
+    expect(session.snapshot().session.contextUsage).toBeUndefined()
+    expect(batches.at(-1)).toMatchObject({ replace: true, items: [{ kind: 'notice', text: 'Context cleared: Codex starts a new conversation from here' }] })
+    expect(session.snapshot().items).toHaveLength(1)
+    expect(client.requests.find((request) => request.method === 'thread/unsubscribe')?.params).toEqual({ threadId: 'thread-123' })
+    expect(session.forkPoint()).toBeNull()
+    // The old thread's events no longer reach the chat; the next message goes to the new thread.
+    client.notify('item/completed', { turnId: 'turn-1', item: { type: 'agentMessage', id: 'late', text: 'Late' } })
+    expect(session.snapshot().items).toHaveLength(1)
+    session.send('Fresh start')
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ threadId: 'thread-new' })
+    session.close()
+  })
+
+  it('/compact compacts the thread, shows the notice and holds queued messages until the turn ends', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    await tick()
+    session.send('/compact')
+    expect(session.snapshot().session.status).toBe('idle')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'thread/compact/start')?.params).toEqual({ threadId: 'thread-123' })
+    expect(session.snapshot().session.status).toBe('running')
+    expect(session.busy).toBe(true)
+    // Codex names the compaction turn after it answered.
+    session.send('After', [], { delivery: 'queue' })
+    expect(session.queued).toHaveLength(1)
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('item/completed', { turnId: 'compact-1', item: { type: 'contextCompaction', id: 'cc' } })
+    client.notify('thread/tokenUsage/updated', { turnId: 'compact-1', tokenUsage: { total: { totalTokens: 50_000 }, last: { totalTokens: 4_000, inputTokens: 0, outputTokens: 0 }, modelContextWindow: 258_400 } })
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'Conversation compacted' }))
+    expect(session.snapshot().session.contextUsage).toMatchObject({ usedTokens: 4_000, autoCompactThreshold: 100_000 })
+    expect(client.requests.some((request) => request.method === 'turn/start')).toBe(false)
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: 'After' }] })
+    session.close()
+  })
+
+  it('refuses a command mid-turn, runs a queued one alone, and needs a name to rename', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Working')
+    await tick()
+    session.send('/clear')
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: 'Finish or stop the current turn before running /clear.' })
+    session.send('One', [], { delivery: 'queue' })
+    session.send('/rename Release notes', [], { delivery: 'queue' })
+    session.send('Two', [], { delivery: 'queue' })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'One' }] })
+    client.notify('turn/completed', { turn: turn('turn-2', 'completed') })
+    await tick()
+    await tick()
+    expect(client.requests.find((request) => request.method === 'thread/name/set')?.params).toEqual({ threadId: 'thread-123', name: 'Release notes' })
+    expect(session.snapshot().session.title).toBe('Release notes')
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'Two' }] })
+    client.notify('turn/completed', { turn: turn('turn-3', 'completed') })
+    await tick()
+    session.send('/rename')
+    await tick()
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: "Couldn't run /rename: Name the conversation, as in /rename Release notes" })
+    session.close()
+  })
+
+  it('goes back to idle when Codex refuses a compaction', async () => {
+    const { session, client } = commandHarness()
+    const original = client.request.getMockImplementation()!
+    client.request.mockImplementation(async (method, params) => method === 'thread/compact/start' ? Promise.reject(new Error('busy')) : original(method, params))
+    await session.start()
+    session.send('/compact')
+    await tick()
+    await tick()
+    expect(session.snapshot().session.status).toBe('idle')
+    expect(session.busy).toBe(false)
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: "Couldn't run /compact: busy" })
     session.close()
   })
 })
