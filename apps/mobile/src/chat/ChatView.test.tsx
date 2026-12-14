@@ -122,6 +122,24 @@ describe('the phone chat view', () => {
     expect(screen.getByText('Allow once')).toBeTruthy()
   })
 
+  it('opens a link request, then allows it', async () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const url = 'https://deploy.example/login'
+    const { client } = renderChat(chatState({
+      session: session({ status: 'waiting' }),
+      items: [item('request', { requestId: 'req-6', requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?', detail: `Sign in to deploy\n${url}`, url, noAlwaysAllow: true, status: 'running' })],
+    }))
+    await settle()
+    expect(screen.getByText('Sign in to deploy')).toBeTruthy()
+    expect(screen.getByText(url)).toBeTruthy()
+    expect(screen.queryByText('Allow once')).toBeNull()
+    expect(screen.queryByText('Always')).toBeNull()
+    fireEvent.press(screen.getByText('Open link'))
+    expect(openURL).toHaveBeenCalledWith(url)
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-6', answer: { kind: 'approval', decision: 'allow' } })
+    openURL.mockRestore()
+  })
+
   it('answers a question inline', async () => {
     const { client } = renderChat(chatState({
       session: session({ status: 'waiting' }),
