@@ -10,3 +10,8 @@ export function codexHomeOf(env: Readonly<Record<string, string | undefined>>): 
   const home = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(env.HOME || homedir(), '.codex')
   return isCodexHomePath(home) ? home : undefined
 }
+
+/** A terminal Codex's CODEX_HOME, from its process environment (`ps`): unset means `~/.codex`. */
+export function launchCodexHome(launch: { env: Readonly<Record<string, string>> } | undefined): string | undefined {
+  return launch ? codexHomeOf({ CODEX_HOME: launch.env.CODEX_HOME }) : undefined
+}

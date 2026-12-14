@@ -100,7 +100,7 @@ import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
 import { ScheduleStore } from './schedule-store.js'
 import { ScheduleService, scheduleRunBranch, scheduleSessionName } from './schedules.js'
-import { SchedulesApi } from './schedules-api.js'
+import { callerScheduleAgent, SchedulesApi } from './schedules-api.js'
 import { handlePrsApi } from './prs-api.js'
 import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
@@ -132,7 +132,7 @@ import { PaneManagementApi } from './pane-management-api.js'
 import { PortManagementApi } from './port-management-api.js'
 import { ProcessTracker } from './tracked-processes.js'
 import { TrackedProcessesApi } from './tracked-processes-api.js'
-import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator, validClaudeConfigDir } from './tmux-create.js'
+import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator } from './tmux-create.js'
 import { GitWorktreeService, stopRunningGit, worktreesParentFromEnv } from './git-worktree.js'
 import { prepareDirectoriesWorktreeDeletion, prepareSessionWorktreeDeletion, type SessionWorktreeDeletionDependencies } from './session-worktree-deletion.js'
 import { sessionRepo } from '../shared/session-repositories.js'
@@ -143,7 +143,7 @@ import { TypeScriptNavProvider } from './code-nav-tsserver.js'
 import { GitDiffInspector, defaultGitProcessExecutor } from './git-diff.js'
 import { handleTmuxCreateApi } from './tmux-create-api.js'
 import { SessionCreations } from './session-creations.js'
-import { chatLaunchPermission, chatLaunchProvider, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchPermission, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 import { ChatConversationsApi } from './chat-conversations-api.js'
 import { ChatHandoffApi, MAX_PANE_PROMPT_BYTES } from './chat-handoff-api.js'
@@ -2539,8 +2539,8 @@ async function main(): Promise<void> {
   const scheduleService = new ScheduleService({
     store: new ScheduleStore(),
     createChat: async ({ schedule, run, prompt, cwd }) => {
-      const { provider, configDir, model, permissionMode } = schedule.agent
-      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(model ? { model } : {}), prompt }
+      const { provider, configDir, codexHome, model, permissionMode } = schedule.agent
+      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(provider === 'codex-chat' && codexHome ? { codexHome } : {}), ...(model ? { model } : {}), prompt }
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await chatPlans.stash(prompt)
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
@@ -2601,16 +2601,11 @@ async function main(): Promise<void> {
     service: scheduleService,
     agentToken: agentHookToken,
     pane: (paneId) => paneForId(paneId),
-    callerAgent: async (pane) => {
-      const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
-      if (chat) return { provider: chatLaunchProvider(chat.provider), ...(chat.provider === 'claude' && chat.configDir ? { configDir: chat.configDir } : {}) }
-      const provider = agentStatuses.get(pane.id)?.provider
-      if (provider === 'codex' || provider === 'muse' || provider === 'cursor') return { provider: chatLaunchProvider(provider) }
-      if (provider !== 'claude') return undefined
-      const launch = pane.processId === undefined ? undefined : await readPaneAgentLaunch(pane.processId, 'claude').catch(() => undefined)
-      const configDir = launch?.env.CLAUDE_CONFIG_DIR
-      return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
-    },
+    callerAgent: (pane) => callerScheduleAgent({
+      chat: agentHosts.states().find((state) => state.paneId === pane.id)?.session,
+      provider: agentStatuses.get(pane.id)?.provider,
+      launch: (provider) => pane.processId === undefined ? Promise.resolve(undefined) : readPaneAgentLaunch(pane.processId, provider),
+    }),
     callerLabel: (pane) => {
       const status = agentStatuses.get(pane.id)
       const session = snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)

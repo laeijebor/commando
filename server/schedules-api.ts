@@ -1,8 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { TmuxPane } from '../shared/protocol.js'
+import type { ChatSessionInfo } from '../shared/agent-chat.js'
+import type { AgentProvider, TmuxPane } from '../shared/protocol.js'
 import { isScheduleId, isScheduleRunId, SCHEDULE_ROUTES, ScheduleInputError, type ScheduleAgent, type ScheduleInput } from '../shared/schedules.js'
+import { chatLaunchProvider } from '../shared/tmux-create.js'
+import type { AgentLaunch } from './agent-resume-command.js'
+import { launchCodexHome } from './codex-home.js'
 import { ScheduleStoreError } from './schedule-store.js'
+import { validClaudeConfigDir } from './tmux-create.js'
 import { ScheduleConflictError, ScheduleNotFoundError, type ScheduleService } from './schedules.js'
 
 const MAX_BODY_BYTES = 128 * 1024
@@ -57,6 +62,27 @@ function failure(response: ServerResponse, error: unknown): void {
           : error instanceof ScheduleStoreError ? 503 : 500
   if (status >= 500) console.error('[commando] Schedules API failed', error)
   json(response, status, { ok: false, error: status === 500 ? 'Schedules are unavailable' : error instanceof Error ? error.message : String(error) })
+}
+
+/**
+ * The agent an agent-made schedule defaults to: the caller's own provider and login, a chat's
+ * from its session and a terminal's from its process environment.
+ */
+export async function callerScheduleAgent(caller: {
+  chat?: ChatSessionInfo
+  provider?: AgentProvider
+  launch: (provider: 'claude' | 'codex') => Promise<AgentLaunch | undefined>
+}): Promise<Omit<ScheduleAgent, 'permissionMode'> | undefined> {
+  const { chat, provider } = caller
+  if (chat) return { provider: chatLaunchProvider(chat.provider), ...(chat.provider === 'claude' && chat.configDir ? { configDir: chat.configDir } : {}), ...(chat.provider === 'codex' && chat.codexHome ? { codexHome: chat.codexHome } : {}) }
+  if (provider === 'codex') {
+    const codexHome = launchCodexHome(await caller.launch('codex').catch(() => undefined))
+    return { provider: 'codex-chat', ...(codexHome ? { codexHome } : {}) }
+  }
+  if (provider === 'muse' || provider === 'cursor') return { provider: chatLaunchProvider(provider) }
+  if (provider !== 'claude') return undefined
+  const configDir = (await caller.launch('claude').catch(() => undefined))?.env.CLAUDE_CONFIG_DIR
+  return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
 }
 
 type Dependencies = {
