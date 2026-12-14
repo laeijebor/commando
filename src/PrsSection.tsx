@@ -16,6 +16,7 @@ import { markPrMerged, useRepoPrs } from './prStore'
 import { PrBadges } from './PrBadges'
 import { PrStackComposer } from './PrStackComposer'
 import { prMergeDisabledReason } from '../shared/pr-merge'
+import { MergeScopeNotice } from './MergeScopeNotice'
 import './prs-section.css'
 
 const PrQuickLook = lazy(() => import('./PrQuickLook').then((module) => ({ default: module.PrQuickLook })))
@@ -58,8 +59,9 @@ function fileName(path: string): string {
   return path.split('/').pop() ?? path
 }
 
-function PrPopover({ pr, position, threads, threadsFailed, onEnter, onLeave, targetIsLive, onJumpToTarget, merging, mergeError, onMerge }: {
+function PrPopover({ pr, api, position, threads, threadsFailed, onEnter, onLeave, targetIsLive, onJumpToTarget, merging, mergeError, onMerge }: {
   pr: PrSummary
+  api: Pick<PrsApiClient, 'missingMergeScopes'>
   position: { top: number; left: number }
   threads: PrThreads | null
   threadsFailed: boolean
@@ -181,7 +183,7 @@ function PrPopover({ pr, position, threads, threadsFailed, onEnter, onLeave, tar
           >{merging ? 'Merging…' : 'Merge PR'}</button>
         ) : null}
       </div>
-      {mergeError ? <p className="pr-pop-merge-error" role="alert">{mergeError}</p> : null}
+      {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
     </div>,
     document.body,
   )
@@ -378,7 +380,7 @@ export function PrCard({ pr: sourcePr, viewer, repo, api, liveTargetIds, targetS
                   onClick={() => { void merge() }}
                 >{merging ? 'Merging…' : 'Merge PR'}</button>
               ) : null}
-              {mergeError ? <span className="pr-pop-merge-error" role="alert">{mergeError}</span> : null}
+              {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} as="span" errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
             </>}
           />
         </Suspense>
@@ -386,6 +388,7 @@ export function PrCard({ pr: sourcePr, viewer, repo, api, liveTargetIds, targetS
       {popover && !quickLook ? (
         <PrPopover
           pr={pr}
+          api={api}
           position={popover}
           threads={threads}
           threadsFailed={threadsFailed}
