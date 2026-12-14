@@ -1047,6 +1047,24 @@ describe('CodexChatSession sub-agents', () => {
     expect(await session.subagentTranscript('child-1')).toEqual({ items: [], error: "Couldn't read the sub-agent's turns: no rollout" })
     session.close()
   })
+  it('shows how replayed sub-agents ended, from their own threads', async () => {
+    const { session, client } = harness({ resume: thread.id })
+    const original = client.request.getMockImplementation()!
+    const spawn = (id: string, agent: string) => ({ type: 'subAgentActivity', id, kind: 'started', agentThreadId: agent, agentPath: `/root/${agent}`, model: null, reasoningEffort: null })
+    client.request.mockImplementation(async (method, params) => {
+      if (method === 'thread/read') return { thread: { ...thread, turns: [turn('history', 'completed', [spawn('s1', 'stopped-one'), spawn('s2', 'done-one')])] } }
+      if (method === 'thread/turns/list') {
+        const child = (params as ClientMethods['thread/turns/list']).threadId
+        return { data: [child === 'stopped-one' ? turn('c1', 'interrupted') : turn('c2', 'completed', [{ type: 'agentMessage', id: 'm', text: 'Found 3 files' }])], nextCursor: null }
+      }
+      return original(method, params)
+    })
+    await session.start()
+    await tick()
+    const cards = session.snapshot().items.filter((item) => item.kind === 'subagent')
+    expect(cards).toMatchObject([{ agentId: 'stopped-one', state: 'stopped', status: 'interrupted' }, { agentId: 'done-one', state: 'completed', summary: 'Found 3 files' }])
+    session.close()
+  })
   it('keeps a sub-agent\'s request open past the end of main\'s turn, until its own turn ends', async () => {
     const { session, client } = await spawned()
     client.server('item/commandExecution/requestApproval', 'child-ask', { threadId: 'child-1', turnId: 'child-turn' })

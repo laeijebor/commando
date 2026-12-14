@@ -40,7 +40,7 @@ import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs,
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper, inputQuestions } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
-import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, readSubagentTranscript } from './subagents.js'
+import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import {
   list,
   parseThread,
@@ -320,6 +320,7 @@ export class CodexChatSession implements ChatProviderSession {
         }
       }
       if (this.closing) return
+      if (this.spec.resume || this.spec.fork) void this.refreshReplayedSubagents()
       this.setCommands(codexCommands(this.skills))
       void this.loadSkills()
       this.update({ status: this.activeTurn ? 'running' : 'idle' })
@@ -779,6 +780,20 @@ export class CodexChatSession implements ChatProviderSession {
     const text = codexStopNote(this.subagents.card(agentId)?.description ?? 'sub-agent', agentId)
     await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
       .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
+  }
+  /** Corrects how the replayed sub-agents (the latest 20) ended, from their own threads. */
+  private async refreshReplayedSubagents(): Promise<void> {
+    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
+    for (const { id, agentId } of cards) {
+      try {
+        const change = await lastTurnChange((method, params) => this.client.request(method, params), agentId)
+        // A relay may have started it again meanwhile; its live events win.
+        if (this.closing || !change || this.subagents.activeTurn(agentId) || this.subagents.card(agentId)?.state === 'running') continue
+        this.emitItems(this.mapper.patch(id, change))
+      } catch (error) {
+        if (!this.closing) this.spec.log?.(`Couldn't read how Codex sub-agent ${agentId} ended: ${errorText(error)}`)
+      }
+    }
   }
   /** A sub-agent's own turns, read from its thread (after a resume, or from before this pane opened). */
   async subagentTranscript(agentId: string): Promise<ChatSubagentTranscript> {
