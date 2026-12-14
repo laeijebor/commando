@@ -24,6 +24,9 @@ describe('Codex / menu', () => {
     expect(codexBuiltinCommand('  /compact keep the API notes ')).toEqual({ name: 'compact', args: 'keep the API notes' })
     expect(codexBuiltinCommand('/rename Release\nnotes')).toEqual({ name: 'rename', args: 'Release\nnotes' })
     expect(codexBuiltinCommand('/clearly')).toBeUndefined()
+    // /clear takes nothing: with text after it, it is a message, not a wipe.
+    expect(codexBuiltinCommand('  /clear  ')).toEqual({ name: 'clear', args: '' })
+    expect(codexBuiltinCommand('/clear the cache and rebuild')).toBeUndefined()
     expect(codexBuiltinCommand('please /clear')).toBeUndefined()
   })
   it('sends a skill item for each skill named with / or $, wherever it is', () => {

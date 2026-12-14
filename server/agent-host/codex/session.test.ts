@@ -857,6 +857,70 @@ describe('Codex slash commands', () => {
     session.close()
   })
 
+  it('sends /clear with text after it as a message, keeping the conversation', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/clear the build cache, then rerun')
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'thread/start')).toHaveLength(1)
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: '/clear the build cache, then rerun' }] })
+    session.close()
+  })
+
+  it('never steers a queued command into the running turn', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Working')
+    await tick()
+    session.send('One', [], { delivery: 'queue' })
+    session.send('/compact', [], { delivery: 'queue' })
+    session.send('Two', [], { delivery: 'queue' })
+    // Steer all takes what is ahead of the command.
+    session.updateQueue({ action: 'steer_all' })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/steer').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'One' }] })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['/compact', 'Two'])
+    // With the command first, Steer all and a single steer leave it queued, and say why.
+    session.updateQueue({ action: 'steer_all' })
+    session.updateQueue({ action: 'steer', id: session.queued[0]!.id })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['/compact', 'Two'])
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: "/compact can't join the running turn; it stays queued and runs when the turn ends." })
+    expect(client.requests.some((request) => request.method === 'thread/compact/start')).toBe(false)
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.some((request) => request.method === 'thread/compact/start')).toBe(true)
+    session.close()
+  })
+
+  it.each([
+    ['thread/compacted', {}],
+    ['item/completed', { item: { type: 'contextCompaction', id: 'cc' } }],
+  ] as const)('ends a compaction Codex announces only with %s', async (method, params) => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    expect(session.busy).toBe(true)
+    session.send('After', [], { delivery: 'queue' })
+    client.notify(method, params)
+    await tick()
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'Conversation compacted' }))
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: 'After' }] })
+    session.close()
+  })
+
+  it('stops waiting for an unnamed compaction turn on interrupt', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    await session.interrupt()
+    expect(session.busy).toBe(false)
+    expect(session.snapshot().session.status).toBe('idle')
+    expect(client.requests.some((request) => request.method === 'turn/interrupt')).toBe(false)
+    session.close()
+  })
+
   it('goes back to idle when Codex refuses a compaction', async () => {
     const { session, client } = commandHarness()
     const original = client.request.getMockImplementation()!
