@@ -1321,6 +1321,12 @@ describe('Cursor cloud creation', () => {
     } finally { pushed.mockRestore() }
   })
 
+  it('launches Codex chats in auto-review, but not Claude chats or Codex in acceptEdits', () => {
+    expect(validatedAgent({ provider: 'codex-chat', permissionMode: 'auto' })).toEqual({ provider: 'codex-chat', permissionMode: 'auto' })
+    expect(() => validatedAgent({ provider: 'claude-chat', permissionMode: 'auto' })).toThrow('Unsupported Claude permission mode')
+    expect(() => validatedAgent({ provider: 'codex-chat', permissionMode: 'acceptEdits' })).toThrow('Unsupported Codex permission mode')
+  })
+
   const cursorCloud = { repoUrl: 'https://github.com/acme/app', ref: 'feature/cloud' }
   it.each(['bypassPermissions', 'plan', undefined] as const)('accepts cloud mode %s and whitelists its fields', (permissionMode) => {
     expect(validatedAgent({ provider: 'cursor-chat', permissionMode, cursorCloud: { ...cursorCloud, extra: 'ignored' } })).toMatchObject({ provider: 'cursor-chat', cursorCloud })

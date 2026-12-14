@@ -16,6 +16,7 @@ import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
 import { claudeCodeSwitchCommand as providerSwitchCommand, type AgentSessionSpec } from './session.js'
 import { AsideStore } from './asides.js'
+import { dismissedAskNotices } from './commando-context.js'
 import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove } from './claude-profile-move.js'
 
 export { claudeCodeFlags } from './session.js'
@@ -356,6 +357,7 @@ async function main(): Promise<void> {
       ...(parsed.prompt ? { initialPrompt: parsed.prompt } : {}),
       ...(parsed.images ? { initialImages: parsed.images } : {}),
       ...(resumeCommand ? { resumeCommand } : {}),
+      askNotices: () => dismissedAskNotices({ port, paneId, token: async () => (await readFile(tokenPath, 'utf8')).trim() }),
       ...(hostBuild ? { hostBuild } : {}),
       images: new ChatImageStore(undefined, (message) => write(dim(message))),
       ...(readableDir ? { readableDirectories: [readableDir] } : {}),

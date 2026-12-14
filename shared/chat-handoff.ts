@@ -107,12 +107,14 @@ export function effectivePermissionRank(provider: string, mode: ChatPermissionMo
     return ranks[mode] ?? PERMISSION_RANK[mode]
   }
   if (provider === 'muse-chat' && mode === 'acceptEdits') return PERMISSION_RANK.bypassPermissions
+  // Codex's auto-review approves escalations (network, writes outside the workspace) with nobody asked.
+  if (provider === 'codex-chat' && mode === 'auto') return PERMISSION_RANK.bypassPermissions
   return (provider === 'codex-chat' || provider === 'muse-chat') && mode === 'default'
     ? PERMISSION_RANK.acceptEdits
     : PERMISSION_RANK[mode]
 }
 
-/** Claude auto and unrecognized modes retain their existing asking-first fallback. */
+/** Auto (but Cursor's) and unrecognized modes hand on their asking-first fallback; Codex's auto grants what its workspace access does. */
 export function launchPermissionModeFor(chat: Pick<ChatSessionInfo, 'provider' | 'permissionMode'> | undefined): ChatPermissionMode {
   if (chat?.permissionMode === 'auto' && chat.provider !== 'cursor') return 'default'
   return chat?.permissionMode && Object.hasOwn(PERMISSION_RANK, chat.permissionMode)

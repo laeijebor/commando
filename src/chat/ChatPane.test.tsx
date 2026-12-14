@@ -272,6 +272,13 @@ describe('context meter', () => {
     expect(handlers.onSend).toHaveBeenCalledWith('/compact')
   })
 
+  it('compacts a Codex chat on demand too', () => {
+    const handlers = renderPane(pickerChat({ provider: 'codex', contextUsage: usage }))
+    fireEvent.click(screen.getByRole('button', { name: 'Context window 42% used' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Compact now' }))
+    expect(handlers.onSend).toHaveBeenCalledWith('/compact')
+  })
+
   it('turns red above 90% and cannot compact mid-turn', () => {
     renderPane(pickerChat({ status: 'running', contextUsage: { ...usage, usedTokens: 190_000 } }))
     const ring = screen.getByRole('button', { name: 'Context window 95% used' })

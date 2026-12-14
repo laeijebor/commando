@@ -206,7 +206,7 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (configDir !== undefined && (typeof configDir !== 'string' || !validClaudeConfigDir(configDir))) {
     throw new Error('Claude profile must be a ~/.claude… folder')
   }
-  if (provider !== 'cursor-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
+  if (provider !== 'cursor-chat' && provider !== 'codex-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
     throw new Error('Unsupported permission mode')
   }
   return {
