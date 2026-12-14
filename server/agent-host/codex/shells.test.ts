@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../../../shared/agent-chat.js'
-import { findShell, lastOutputLine, outlivedTurn, shellCommand, shellEndState, shellProcess } from './shells.js'
+import { findShell, lastOutputLine, runningShells, outlivedTurn, shellCommand, shellEndState, shellProcess } from './shells.js'
 
 const exec = { type: 'commandExecution', id: 'exec-1', command: "/bin/zsh -lc 'npm run dev'", processId: '84128', source: 'unifiedExecStartup', status: 'inProgress', commandActions: [] }
 
@@ -52,5 +52,7 @@ describe('Codex background shells', () => {
     expect(findShell(items, '22', 'exec-2', 'main')).toMatchObject({ card: { id: 'child-shell' }, threadId: 'child-1' })
     expect(findShell(items, 'child-1', 'spawn', 'main')).toBeUndefined()
     expect(findShell(items, '11', 'exec-2', 'main')).toBeUndefined()
+    expect(runningShells(items, 'main').map(({ card, threadId }) => [card.id, threadId])).toEqual([['main-shell', 'main'], ['child-shell', 'child-1']])
+    expect(runningShells(items.map((item) => item.id === 'child-shell' ? { ...item, state: 'stopped' } as ChatItem : item), 'main')).toHaveLength(1)
   })
 })

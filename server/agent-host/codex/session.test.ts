@@ -1360,6 +1360,36 @@ describe('CodexChatSession background shells', () => {
     session.close()
     expect(card(session)).toMatchObject({ state: 'stopped' })
   })
+  it('terminates running shells before a restart and before closing, so Codex records how they ended', async () => {
+    const { session, client } = await backgrounded()
+    await session.stopBackgroundWork()
+    expect(client.requests.at(-1)).toEqual({ method: 'thread/backgroundTerminals/terminate', params: { threadId: thread.id, processId: '4242' } })
+    let finish!: (value: unknown) => void
+    client.request.mockImplementationOnce(async (method, params) => { client.requests.push({ method, params }); return new Promise((resolve) => { finish = resolve }) })
+    const closed = vi.fn()
+    session.on('closed', closed)
+    session.close()
+    expect(client.requests.at(-1)?.method).toBe('thread/backgroundTerminals/terminate')
+    expect(card(session)).toMatchObject({ state: 'stopped' })
+    // The app-server stays up until Codex has terminated it.
+    await tick()
+    expect(closed).not.toHaveBeenCalled()
+    finish({ terminated: true })
+    await tick()
+    expect(closed).toHaveBeenCalled()
+    // Nothing left to stop once closed.
+    const sent = client.requests.length
+    await session.stopBackgroundWork()
+    expect(client.requests).toHaveLength(sent)
+  })
+  it('closes at once when no shell is running', async () => {
+    const { session, client } = await running()
+    const closed = vi.fn()
+    session.on('closed', closed)
+    session.close()
+    expect(closed).toHaveBeenCalled()
+    expect(client.requests.some((request) => request.method === 'thread/backgroundTerminals/terminate')).toBe(false)
+  })
   it('replays a shell that outlived its turn without reading it as a sub-agent thread', async () => {
     const { session, client } = harness({ resume: thread.id })
     const original = client.request.getMockImplementation()!

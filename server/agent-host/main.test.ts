@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   listeners: new Map<string, ((info: ChatSessionInfo) => void)[]>(),
   execFile: vi.fn(),
   hostNotice: vi.fn(),
+  stopBackgroundWork: undefined as (() => Promise<void>) | undefined,
 }))
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: state.execFile }))
 vi.mock('node:readline', () => ({ createInterface: () => ({ on: (event: string, listener: () => void) => state.promptListeners.set(event, listener) }) }))
@@ -38,6 +39,7 @@ vi.mock('./factory.js', () => ({ createChatProviderSession: vi.fn(async () => ({
   interrupt: state.interrupt,
   close: state.close,
   start: async () => {},
+  ...(state.stopBackgroundWork ? { stopBackgroundWork: state.stopBackgroundWork } : {}),
 })) }))
 
 const originalArgv = process.argv
@@ -52,6 +54,7 @@ beforeEach(() => {
   state.stop.mockReset()
   state.execFile.mockReset()
   state.hostNotice.mockReset()
+  state.stopBackgroundWork = undefined
   state.busy = false
   state.asidesBusy = false
   state.hostEvents = {}
@@ -139,6 +142,17 @@ describe('provider restart requests', () => {
     expect(args.at(-1)).toContain('--permission-mode plan')
     expect(args.at(-1)).toContain('--pre-plan-permission-mode default')
     expect(args.at(-1)).toContain('--resume agent-123')
+  })
+  it('stops background work (Codex shells) before respawning', async () => {
+    let stopped!: () => void
+    state.stopBackgroundWork = vi.fn(() => new Promise<void>((resolve) => { stopped = resolve }))
+    await import('./main.js')
+    await vi.waitFor(() => expect(state.listeners.has('restart')).toBe(true))
+    emit('restart')
+    expect(state.stopBackgroundWork).toHaveBeenCalledTimes(1)
+    expect(state.execFile).not.toHaveBeenCalled()
+    stopped()
+    await vi.waitFor(() => expect(state.execFile).toHaveBeenCalledTimes(1))
   })
   it('waits for a busy Cursor chat to become idle before respawning', async () => {
     state.busy = true

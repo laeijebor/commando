@@ -70,6 +70,11 @@ export interface ChatProviderSession {
   startProfileSwitch?(): void
   /** Withdraws a waiting profile switch the host couldn't carry out, saying why. Claude chats only. */
   cancelProfileSwitch?(notice: string): void
+  /**
+   * Ends background processes a restart would kill, before the host is respawned, so the
+   * provider's history records how they ended. Codex chats only (background shells).
+   */
+  stopBackgroundWork?(): Promise<void>
   /** Shows a host-level problem (a failed restart, say) in the chat as well as the pane. */
   hostNotice?(level: 'info' | 'error', text: string): void
   snapshot(): { session: ChatSessionInfo; items: ChatItem[] }
