@@ -314,6 +314,7 @@ describe('agent hook installer', () => {
     }
     expect(await run('SessionStart')).toContain(`Resume command for this conversation: ${launcher} --resume d227943a-841a-4dfa-94c7-afe2e0774487`)
     expect(await run('UserPromptSubmit')).not.toContain('Resume command')
+    expect(await run('UserPromptSubmit')).toContain('Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
     // A terminal pane doesn't draw Markdown images.
     expect(await run('SessionStart')).not.toContain(CHAT_IMAGE_INSTRUCTIONS)
   })

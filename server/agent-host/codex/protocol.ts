@@ -4,33 +4,44 @@
  * Incoming payloads remain unknown until checked: the experimental protocol can grow.
  */
 import { record } from '../rpc-client.js'
+import type { CodexMcpMethods } from './mcp.js'
 export { record, requestKey, rpcId, type RpcId, type RpcNotification, type RpcRequest } from '../rpc-client.js'
 export type ApprovalPolicy = 'on-request' | 'never'
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+/** Who reviews approval requests: the user, or Codex's auto-review subagent. */
+export type ApprovalsReviewer = 'user' | 'auto_review'
+/** Codex's (experimental) collaboration mode; null instructions take the mode's built-in ones. */
+export interface CollaborationMode { mode: 'plan' | 'default'; settings: { model: string; reasoning_effort: string | null; developer_instructions: null } }
 export type SandboxPolicy =
   | { type: 'readOnly'; networkAccess: boolean }
   | { type: 'dangerFullAccess' }
   | { type: 'workspaceWrite'; writableRoots: string[]; networkAccess: boolean; excludeTmpdirEnvVar: boolean; excludeSlashTmp: boolean }
-export type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string }
+/** Context Codex keeps per thread under each key; it records a fragment again only when it changes. */
+export type AdditionalContext = Record<string, { value: string; kind: 'application' | 'untrusted' }>
+export type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string } | { type: 'skill'; name: string; path: string }
 export interface ThreadSettings {
   cwd: string
   approvalPolicy: ApprovalPolicy
-  approvalsReviewer: 'user'
+  approvalsReviewer: ApprovalsReviewer
   sandbox: SandboxMode
   model?: string
 }
-export interface ClientMethods {
+export interface ClientMethods extends CodexMcpMethods {
   initialize: { clientInfo: { name: string; title: string; version: string }; capabilities: { experimentalApi: boolean; requestAttestation: boolean } }
   'model/list': { cursor?: string; limit?: number }
   'thread/start': ThreadSettings
-  'thread/fork': ThreadSettings & { threadId: string; lastTurnId?: string; developerInstructions?: string }
+  'thread/fork': ThreadSettings & { threadId: string; lastTurnId?: string }
   'thread/resume': ThreadSettings & { threadId: string }
   'thread/read': { threadId: string; includeTurns: boolean }
   'thread/turns/list': { threadId: string; cursor?: string; limit: number; sortDirection: 'asc' | 'desc'; itemsView: 'full' }
-  'turn/start': { threadId: string; input: UserInput[]; model?: string; effort?: string | null; serviceTier?: string | null; approvalPolicy: ApprovalPolicy; approvalsReviewer: 'user'; sandboxPolicy: SandboxPolicy }
+  'turn/start': { threadId: string; input: UserInput[]; model?: string; effort?: string | null; serviceTier?: string | null; approvalPolicy: ApprovalPolicy; approvalsReviewer: ApprovalsReviewer; sandboxPolicy: SandboxPolicy; additionalContext?: AdditionalContext; collaborationMode?: CollaborationMode }
   'turn/steer': { threadId: string; expectedTurnId: string; input: UserInput[] }
   'turn/interrupt': { threadId: string; turnId: string }
   'account/rateLimits/read': Record<string, never>
+  'skills/list': { cwds?: string[]; forceReload?: boolean }
+  'thread/compact/start': { threadId: string }
+  'thread/name/set': { threadId: string; name: string }
+  'thread/unsubscribe': { threadId: string }
 }
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface InputQuestion {

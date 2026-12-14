@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
 import type { CodexTransport } from './client.js'
-import { CodexChatSession, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand } from './session.js'
+import { CodexChatSession, codexAsideContext, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
+import { codexContextUsage } from './context.js'
+import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import type { AgentSessionSpec } from '../session.js'
 import { MAX_CHAT_ITEMS, parseChatSessionInfo, type ChatItem } from '../../../shared/agent-chat.js'
 import { asideInstructions, asideCardText } from '../aside-brief.js'
@@ -62,6 +64,13 @@ async function running(spec: Partial<AgentSessionSpec> = {}) {
 }
 
 describe('CodexChatSession', () => {
+  it('reports a resumed chat as still starting to the MCP panel until Codex has loaded its thread', async () => {
+    const { session, client } = harness({ resume: 'thread-123' })
+    // Before start, the saved id is known but the app-server has not loaded it.
+    expect(await session.mcp({ action: 'status' })).toEqual({ servers: [], error: 'Codex is still starting' })
+    expect(client.requests.some((request) => request.method === 'mcpServerStatus/list')).toBe(false)
+    session.close()
+  })
   it('reads the account rate limits at start and merges pushed updates', async () => {
     const { session, client } = harness()
     await session.start()
@@ -141,6 +150,48 @@ describe('CodexChatSession', () => {
     await session.configure({ effort: 'high' })
     expect(session.snapshot().session.effort).toBe('low')
     expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error' })
+    session.close()
+  })
+  it('plans in Codex plan mode, then implements in the pre-plan mode with the default collaboration mode', async () => {
+    const { session, client } = harness({ permissionMode: 'auto' })
+    await session.start()
+    await session.configure({ permissionMode: 'plan' })
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'plan', prePlanPermissionMode: 'auto' })
+    session.send('Plan a README section')
+    await tick()
+    const turns = () => client.requests.filter((request) => request.method === 'turn/start').map((request) => request.params as ClientMethods['turn/start'])
+    expect(turns()[0]).toMatchObject({
+      approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      collaborationMode: { mode: 'plan', settings: { model: 'test-model', reasoning_effort: 'medium', developer_instructions: null } },
+    })
+    client.notify('item/completed', { turnId: 'turn-1', item: { type: 'plan', id: 'p1', text: '# Add Usage\n\n- Write it' } })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'plan', toolUseId: 'p1', text: '# Add Usage\n\n- Write it' })
+    // Implement: the chat leaves plan mode for the mode it had before, and Codex leaves plan mode too.
+    session.send('PLEASE IMPLEMENT THIS PLAN:\n# Add Usage', [], { permissionMode: 'auto' })
+    await tick()
+    expect(turns()[1]).toMatchObject({ approvalsReviewer: 'auto_review', sandboxPolicy: { type: 'workspaceWrite' }, collaborationMode: { mode: 'default' } })
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'auto', prePlanPermissionMode: undefined })
+    session.close()
+  })
+  it('starts an auto-review thread and turns, and never plans in an aside', async () => {
+    const { session, client } = await running({ permissionMode: 'auto' })
+    expect(client.requests.find((request) => request.method === 'thread/start')).toMatchObject({ params: { approvalsReviewer: 'auto_review', sandbox: 'workspace-write', approvalPolicy: 'on-request' } })
+    expect(client.requests.find((request) => request.method === 'turn/start')).toMatchObject({ params: { approvalsReviewer: 'auto_review', collaborationMode: { mode: 'default' } } })
+    session.close()
+    const aside = await running({ permissionMode: 'plan', readOnly: true, aside: { parentPaneId: '%3', id: 'abcd1234', title: 'Quick', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1, ephemeral: true } })
+    expect(aside.client.requests.find((request) => request.method === 'turn/start')).toMatchObject({ params: { sandboxPolicy: { type: 'readOnly' }, collaborationMode: { mode: 'default' } } })
+    aside.session.close()
+  })
+  it('shows auto-review outcomes as compact notices', async () => {
+    const { session, client } = await running({ permissionMode: 'auto' })
+    const action = { type: 'command', source: 'unifiedExec', command: "/bin/zsh -lc 'curl -sI https://example.com'", cwd: '/tmp' }
+    client.notify('item/autoApprovalReview/started', { turnId: 'turn-1', reviewId: 'r1', targetItemId: 'c1', startedAtMs: 1, review: { status: 'inProgress', riskLevel: null, userAuthorization: null, rationale: null }, action })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'info', status: 'running', text: 'Auto-review is checking curl -sI https://example.com' })
+    client.notify('item/autoApprovalReview/completed', { turnId: 'turn-1', reviewId: 'r1', targetItemId: 'c1', startedAtMs: 1, completedAtMs: 2, decisionSource: 'agent', review: { status: 'denied', riskLevel: 'critical', userAuthorization: 'high', rationale: 'Sends credentials off the machine.' }, action })
+    const notices = session.snapshot().items.filter((item) => item.kind === 'notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ level: 'error', status: 'completed', text: 'Auto-review blocked curl -sI https://example.com (critical risk): Sends credentials off the machine.' })
     session.close()
   })
   it('runs turns on the fast tier while fast mode is on, and back on standard once it is off', async () => {
@@ -229,7 +280,7 @@ describe('CodexChatSession', () => {
     })
     session.send('Keep this text', [{ id: 'image' }], { delivery: 'steer' })
     await tick()
-    expect(client.requests.slice(-2)).toMatchObject([
+    expect(client.requests.filter((request) => request.method.startsWith('turn/')).slice(-2)).toMatchObject([
       { method: 'turn/steer', params: { expectedTurnId: 'turn-1' } },
       { method: 'turn/start', params: { input: [
         { type: 'text', text: 'Keep this text', text_elements: [] },
@@ -375,10 +426,11 @@ describe('Codex controls', () => {
     expect(codexPermissions('default', '/tmp')).toMatchObject({ approvalPolicy: 'on-request', sandbox: 'workspace-write' })
     expect(codexPermissions('acceptEdits', '/tmp')).toEqual(codexPermissions('default', '/tmp'))
     expect(codexPermissions('bypassPermissions', '/tmp')).toMatchObject({ approvalPolicy: 'never', sandbox: 'danger-full-access' })
-    expect(() => codexPermissions('auto', '/tmp')).toThrow('does not support')
+    expect(codexPermissions('auto', '/tmp')).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write' })
+    expect(() => codexPermissions('dontAsk', '/tmp')).toThrow('does not support')
     expect(codexContextUsage({ modelContextWindow: 10000, total: { totalTokens: 999999 }, last: { inputTokens: 200, outputTokens: 50 } })).toMatchObject({ usedTokens: 250, maxTokens: 10000 })
     expect(codexContextUsage({ modelContextWindow: null })).toBeUndefined()
-    expect(codexModels([model('a', ['none', 'high', 'xhigh', 'unrecognized']), { id: 'bad' }])[0]?.efforts).toEqual(['high', 'xhigh'])
+    expect(codexModels([model('a', ['none', 'high', 'xhigh', 'unrecognized']), { id: 'bad' }])[0]).toMatchObject({ efforts: ['high', 'xhigh'], supportsAutoMode: true })
   })
   it('quotes TUI commands and returns to Codex chat on the exact thread', () => {
     const command = codexTuiSwitchCommand({ cwd: '/tmp', model: 'test-model', effort: 'high', permissionMode: 'plan' }, '/bin/codex', '/c/commando-agent', 'thread-123', ['--permission-mode', 'plan'])
@@ -388,6 +440,10 @@ describe('Codex controls', () => {
     expect(command).not.toContain('service_tier')
     expect(codexTuiSwitchCommand({ cwd: '/tmp', permissionMode: 'default', serviceTier: 'priority' }, '/bin/codex', '/c/commando-agent', 'thread-123', ['--fast']))
       .toContain(`--no-daemon -c '"'"'service_tier="priority"'"'"' --ask-for-approval`)
+    // The TUI's auto-review flag replaces the approval and sandbox flags, which it can't be combined with.
+    const auto = codexTuiSwitchCommand({ cwd: '/tmp', permissionMode: 'auto' }, '/bin/codex', '/c/commando-agent', 'thread-123', [])
+    expect(auto).toContain('--no-daemon --approve-for-me thread-123')
+    expect(auto).not.toMatch(/--ask-for-approval|--sandbox/)
   })
 })
 
@@ -513,7 +569,11 @@ describe('Codex aside forks', () => {
   it('uses a read-only sandbox and quick-answer guidance for ephemeral forks', async () => {
     const { session, client } = harness({ readOnly: true, aside: { parentPaneId: '%3', id: 'abcd1234', title: 'Quick', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1, ephemeral: true } })
     await session.start()
-    expect(client.request.mock.calls.find(([method]) => method === 'thread/start')?.[1]).toMatchObject({ sandbox: 'read-only', developerInstructions: expect.stringContaining('Do not use tools unless strictly necessary') })
+    expect(client.request.mock.calls.find(([method]) => method === 'thread/start')?.[1]).toMatchObject({ sandbox: 'read-only' })
+    session.send('Quick?')
+    await tick()
+    const start = client.requests.find((request) => request.method === 'turn/start')?.params as ClientMethods['turn/start']
+    expect(start.additionalContext?.commando_aside?.value).toContain('Do not use tools unless strictly necessary')
     session.close()
   })
   const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished' }, createdAt: 1 }
@@ -609,15 +669,20 @@ describe('Codex aside forks', () => {
     const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1 }
     const { session, client } = harness({ paneId: '%3~abcd1234', aside, resume: 'saved-aside', readOnly: mode === 'read-only' })
     await session.start()
-    expect(client.requests.find((request) => request.method === 'thread/resume')?.params).toMatchObject({ threadId: 'saved-aside', developerInstructions: asideInstructions(mode), sandbox: mode === 'read-only' ? 'read-only' : 'workspace-write' })
+    const resume = client.requests.find((request) => request.method === 'thread/resume')?.params
+    expect(resume).toMatchObject({ threadId: 'saved-aside', sandbox: mode === 'read-only' ? 'read-only' : 'workspace-write' })
+    expect(resume).not.toHaveProperty('developerInstructions')
     expect(client.requests.some((request) => request.method === 'thread/fork')).toBe(false)
+    session.send('Again?')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ additionalContext: codexAsideContext(asideInstructions(mode)) })
     session.close()
   })
   it('uses thread/fork through a completed turn and keeps read-only on subsequent turns', async () => {
     const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished-turn' }, createdAt: 1 }
     const { session, client } = harness({ paneId: '%3~abcd1234', aside, fork: aside.forkedFrom, readOnly: true })
     await session.start()
-    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ threadId: 'main', lastTurnId: 'finished-turn', sandbox: 'read-only', developerInstructions: expect.stringContaining('aside') })
+    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ threadId: 'main', lastTurnId: 'finished-turn', sandbox: 'read-only' })
     expect(client.requests.some((request) => request.method === 'thread/start')).toBe(false)
     expect(session.snapshot().session.aside).toEqual(aside)
     session.send('Why?')
@@ -637,5 +702,491 @@ describe('Codex aside forks', () => {
     client.notify('turn/completed', { turn: turn('aborted', 'interrupted') })
     expect(session.forkPoint()?.at).toBe('new')
     session.close()
+  })
+})
+
+describe('Codex Commando context', () => {
+  const turnStarts = (client: FakeClient) => client.requests.filter((request) => request.method === 'turn/start').map((request) => request.params as ClientMethods['turn/start'])
+  const finish = (client: FakeClient, id: string) => client.notify('turn/completed', { turn: turn(id, 'completed') })
+  it('keys the pane instructions, the resume line and any dismissed asks', () => {
+    expect(codexTurnContext({ instructions: 'Rules', resume: 'Resume line' })).toEqual({
+      commando: { kind: 'application', value: 'Rules' },
+      commando_resume: { kind: 'application', value: 'Resume line' },
+    })
+    expect(codexTurnContext({ instructions: 'Rules', resume: 'Resume line', notices: ['One', 'Two'] }).commando_dismissed_asks).toEqual({ kind: 'application', value: 'One\nTwo' })
+  })
+  it('sends the Commando context with every turn instead of replacing the thread instructions', async () => {
+    const notices = vi.fn(async (): Promise<string[]> => [])
+    const { session, client } = harness({ env: { HOME: '/Users/someone' }, resumeCommand: '/c/commando-agent codex', askNotices: notices })
+    await session.start()
+    // developerInstructions would replace the user's own developer_instructions from config.toml.
+    expect(client.requests.find((request) => request.method === 'thread/start')?.params).not.toHaveProperty('developerInstructions')
+    session.send('Hello')
+    await tick()
+    const instructions = commandoChatInstructions('/Users/someone')
+    expect(turnStarts(client)[0]?.additionalContext).toEqual(codexTurnContext({ instructions, resume: chatResumeInstruction('/c/commando-agent codex', thread.id) }))
+    finish(client, 'turn-1')
+    notices.mockResolvedValueOnce(['The user dismissed "Deploy now?" without answering.'])
+    session.setResumeCommand("/c/commando-agent codex --model 'other-model'")
+    session.send('Again')
+    await tick()
+    expect(turnStarts(client)[1]?.additionalContext).toEqual(codexTurnContext({
+      instructions, resume: chatResumeInstruction("/c/commando-agent codex --model 'other-model'", thread.id),
+      notices: ['The user dismissed "Deploy now?" without answering.'],
+    }))
+    finish(client, 'turn-2')
+    session.send('Third')
+    await tick()
+    expect(turnStarts(client)[2]?.additionalContext).not.toHaveProperty('commando_dismissed_asks')
+    expect(notices).toHaveBeenCalledTimes(3)
+    // The context reaches Codex as developer messages, never as chat items.
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').map((item) => item.kind === 'user_message' && item.text)).toEqual(['Hello', 'Again', 'Third'])
+    session.close()
+  })
+  it('names the plain Codex resume command when the pane has none', async () => {
+    const { session, client } = await running({ resume: 'saved-thread' })
+    expect(client.requests.find((request) => request.method === 'thread/resume')?.params).not.toHaveProperty('developerInstructions')
+    expect(turnStarts(client)[0]?.additionalContext?.commando_resume?.value).toBe(`Resume command for this conversation: codex resume ${thread.id} (pin it once with the --session flag)`)
+    session.close()
+  })
+  it('a dismissed-ask lookup that fails still sends the turn', async () => {
+    const { session, client } = await running({ askNotices: async () => { throw new Error('daemon down') } })
+    expect(turnStarts(client)).toHaveLength(1)
+    expect(turnStarts(client)[0]?.additionalContext).not.toHaveProperty('commando_dismissed_asks')
+    session.close()
+  })
+  it('gives asides their own instructions on every turn, never as thread instructions', async () => {
+    const askNotices = vi.fn(async () => ['Dismissed'])
+    const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished-turn' }, createdAt: 1 }
+    const { session, client } = await running({ paneId: '%3~abcd1234', aside, fork: aside.forkedFrom, readOnly: true, askNotices })
+    // developerInstructions would replace the user's own developer_instructions from config.toml.
+    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).not.toHaveProperty('developerInstructions')
+    finish(client, 'turn-1')
+    session.send('And then?')
+    await tick()
+    // The same text every turn: Codex records it once, from the aside's first turn.
+    expect(turnStarts(client).map((start) => start.additionalContext)).toEqual([codexAsideContext(asideInstructions('read-only')), codexAsideContext(asideInstructions('read-only'))])
+    expect(askNotices).not.toHaveBeenCalled()
+    session.close()
+  })
+})
+
+describe('Codex slash commands', () => {
+  const skillList = { data: [{ cwd: '/tmp', errors: [], skills: [{ name: 'pr-diagram', description: 'Draw a change', path: '/skills/pr-diagram/SKILL.md', scope: 'user', enabled: true, pluginId: null }] }] }
+  function commandHarness(spec: Partial<AgentSessionSpec> = {}) {
+    const result = harness(spec)
+    const original = result.client.request.getMockImplementation()!
+    let threads = 0
+    result.client.request.mockImplementation(async (method, params) => {
+      if (method === 'skills/list' || method === 'config/read') result.client.requests.push({ method, params })
+      if (method === 'skills/list') return skillList
+      if (method === 'config/read') return { config: { model_auto_compact_token_limit: 100_000, model_auto_compact_token_limit_scope: null }, origins: {}, layers: null }
+      if (method === 'thread/start' && threads++) {
+        const answer = await original(method, params) as { thread: typeof thread }
+        return { ...answer, thread: { ...answer.thread, id: 'thread-new', sessionId: 'thread-new' } }
+      }
+      return original(method, params)
+    })
+    return result
+  }
+
+  it('lists the built-ins at once and Codex skills when listed, and refreshes on skills/changed', async () => {
+    const { session, client } = commandHarness()
+    const lists: string[][] = []
+    session.on('commands', (commands) => lists.push(commands.map((command) => `${command.kind}:${command.name}`)))
+    expect(session.commands).toBeNull()
+    await session.start()
+    await tick()
+    expect(lists).toEqual([['command:compact', 'command:clear', 'command:rename'], ['command:compact', 'command:clear', 'command:rename', 'skill:pr-diagram']])
+    expect(client.requests.find((request) => request.method === 'skills/list')?.params).toEqual({ cwds: ['/tmp'] })
+    client.notify('skills/changed', {})
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'skills/list')).toHaveLength(2)
+    expect(session.commands?.map((command) => command.name)).toContain('pr-diagram')
+    // Codex misses some new skill folders, so a finished turn rescans past its cache.
+    session.send('Hello')
+    await tick()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'skills/list').at(-1)?.params).toEqual({ cwds: ['/tmp'], forceReload: true })
+    session.close()
+  })
+
+  it('sends a named skill as a skill item beside the text, as the Codex TUI does', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    await tick()
+    session.send('/pr-diagram for this branch')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [
+      { type: 'text', text: '/pr-diagram for this branch' },
+      { type: 'skill', name: 'pr-diagram', path: '/skills/pr-diagram/SKILL.md' },
+    ] })
+    // The user's message shows as typed.
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'user_message', text: '/pr-diagram for this branch' }))
+    session.close()
+  })
+
+  it('/clear starts a new thread on the same settings and shows it from empty', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Hello')
+    await tick()
+    client.notify('thread/tokenUsage/updated', { turnId: 'turn-1', tokenUsage: { total: { totalTokens: 10 }, last: { totalTokens: 10, inputTokens: 8, outputTokens: 2 }, modelContextWindow: 1000 } })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    const batches: { items: ChatItem[]; replace?: true }[] = []
+    session.on('items', (items, replace) => batches.push({ items, ...(replace ? { replace } : {}) }))
+    expect(session.snapshot().session).toMatchObject({ sessionId: 'thread-123', title: 'Hello' })
+    session.send('/clear')
+    await tick()
+    const starts = client.requests.filter((request) => request.method === 'thread/start')
+    expect(starts).toHaveLength(2)
+    // The same settings, on the model the thread ran.
+    expect(starts[1]!.params).toEqual({ ...starts[0]!.params, model: 'test-model' })
+    expect(session.snapshot().session).toMatchObject({ sessionId: 'thread-new', status: 'idle' })
+    expect(session.snapshot().session.title).toBeUndefined()
+    expect(session.snapshot().session.contextUsage).toBeUndefined()
+    expect(batches.at(-1)).toMatchObject({ replace: true, items: [{ kind: 'notice', text: 'Context cleared: Codex starts a new conversation from here' }] })
+    expect(session.snapshot().items).toHaveLength(1)
+    expect(client.requests.find((request) => request.method === 'thread/unsubscribe')?.params).toEqual({ threadId: 'thread-123' })
+    expect(session.forkPoint()).toBeNull()
+    // The old thread's events no longer reach the chat; the next message goes to the new thread.
+    client.notify('item/completed', { turnId: 'turn-1', item: { type: 'agentMessage', id: 'late', text: 'Late' } })
+    expect(session.snapshot().items).toHaveLength(1)
+    session.send('Fresh start')
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ threadId: 'thread-new' })
+    session.close()
+  })
+
+  it('/compact compacts the thread, shows the notice and holds queued messages until the turn ends', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    await tick()
+    session.send('/compact')
+    expect(session.snapshot().session.status).toBe('idle')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'thread/compact/start')?.params).toEqual({ threadId: 'thread-123' })
+    expect(session.snapshot().session.status).toBe('running')
+    expect(session.busy).toBe(true)
+    // Codex names the compaction turn after it answered.
+    session.send('After', [], { delivery: 'queue' })
+    expect(session.queued).toHaveLength(1)
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('item/completed', { turnId: 'compact-1', item: { type: 'contextCompaction', id: 'cc' } })
+    client.notify('thread/tokenUsage/updated', { turnId: 'compact-1', tokenUsage: { total: { totalTokens: 50_000 }, last: { totalTokens: 4_000, inputTokens: 0, outputTokens: 0 }, modelContextWindow: 258_400 } })
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'Conversation compacted' }))
+    expect(session.snapshot().session.contextUsage).toMatchObject({ usedTokens: 4_000, autoCompactThreshold: 100_000 })
+    expect(client.requests.some((request) => request.method === 'turn/start')).toBe(false)
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: 'After' }] })
+    session.close()
+  })
+
+  it('refuses a command mid-turn, runs a queued one alone, and needs a name to rename', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Working')
+    await tick()
+    session.send('/clear')
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: 'Finish or stop the current turn before running /clear.' })
+    session.send('One', [], { delivery: 'queue' })
+    session.send('/rename Release notes', [], { delivery: 'queue' })
+    session.send('Two', [], { delivery: 'queue' })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'One' }] })
+    client.notify('turn/completed', { turn: turn('turn-2', 'completed') })
+    await tick()
+    await tick()
+    expect(client.requests.find((request) => request.method === 'thread/name/set')?.params).toEqual({ threadId: 'thread-123', name: 'Release notes' })
+    expect(session.snapshot().session.title).toBe('Release notes')
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'Two' }] })
+    client.notify('turn/completed', { turn: turn('turn-3', 'completed') })
+    await tick()
+    session.send('/rename')
+    await tick()
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: "Couldn't run /rename: Name the conversation, as in /rename Release notes" })
+    session.close()
+  })
+
+  it('sends /clear with text after it as a message, keeping the conversation', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/clear the build cache, then rerun')
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'thread/start')).toHaveLength(1)
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: '/clear the build cache, then rerun' }] })
+    session.close()
+  })
+
+  it('never steers a queued command into the running turn', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('Working')
+    await tick()
+    session.send('One', [], { delivery: 'queue' })
+    session.send('/compact', [], { delivery: 'queue' })
+    session.send('Two', [], { delivery: 'queue' })
+    // Steer all takes what is ahead of the command.
+    session.updateQueue({ action: 'steer_all' })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/steer').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'One' }] })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['/compact', 'Two'])
+    // With the command first, Steer all and a single steer leave it queued, and say why.
+    session.updateQueue({ action: 'steer_all' })
+    session.updateQueue({ action: 'steer', id: session.queued[0]!.id })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['/compact', 'Two'])
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: "/compact can't join the running turn; it stays queued and runs when the turn ends." })
+    expect(client.requests.some((request) => request.method === 'thread/compact/start')).toBe(false)
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.some((request) => request.method === 'thread/compact/start')).toBe(true)
+    session.close()
+  })
+
+  it.each([
+    ['thread/compacted', {}],
+    ['item/completed', { item: { type: 'contextCompaction', id: 'cc' } }],
+  ] as const)('ends a compaction Codex announces only with %s', async (method, params) => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    expect(session.busy).toBe(true)
+    session.send('After', [], { delivery: 'queue' })
+    client.notify(method, params)
+    await tick()
+    expect(session.snapshot().items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'Conversation compacted' }))
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ input: [{ type: 'text', text: 'After' }] })
+    session.close()
+  })
+
+  it('keeps steers off a compaction Codex has not named a turn for', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    expect(session.busy).toBe(true)
+    // A steer, or a plain send, waits for the next turn instead of steering the placeholder.
+    session.send('Steered', [], { delivery: 'steer' })
+    session.send('Plain')
+    await tick()
+    expect(session.queued.map((entry) => entry.text)).toEqual(['Steered', 'Plain'])
+    // Steer clicks on queued messages are refused and leave them queued.
+    session.updateQueue({ action: 'steer', id: session.queued[0]!.id })
+    session.updateQueue({ action: 'steer_all' })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['Steered', 'Plain'])
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: "Codex is compacting the conversation; queued messages go out when it's done." })
+    expect(client.requests.some((request) => request.method === 'turn/steer')).toBe(false)
+    // Once Codex names the turn and it ends, the queue goes out as the next turn.
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'Steered\n\nPlain' }] })
+    expect(client.requests.some((request) => request.method === 'turn/steer' && (request.params as { expectedTurnId: string }).expectedTurnId === 'codex-compacting')).toBe(false)
+    session.close()
+  })
+
+  it('stops waiting for an unnamed compaction turn on interrupt', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    await session.interrupt()
+    expect(session.busy).toBe(false)
+    expect(session.snapshot().session.status).toBe('idle')
+    expect(client.requests.some((request) => request.method === 'turn/interrupt')).toBe(false)
+    session.close()
+  })
+
+  it('goes back to idle when Codex refuses a compaction', async () => {
+    const { session, client } = commandHarness()
+    const original = client.request.getMockImplementation()!
+    client.request.mockImplementation(async (method, params) => method === 'thread/compact/start' ? Promise.reject(new Error('busy')) : original(method, params))
+    await session.start()
+    session.send('/compact')
+    await tick()
+    await tick()
+    expect(session.snapshot().session.status).toBe('idle')
+    expect(session.busy).toBe(false)
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: "Couldn't run /compact: busy" })
+    session.close()
+  })
+})
+
+describe('CodexChatSession sub-agents', () => {
+  /** Main Codex spawns `/root/worker` on thread `child-1`, which starts its first turn. */
+  async function spawned() {
+    const result = await running()
+    const { client } = result
+    client.notify('item/started', { turnId: 'turn-1', item: { type: 'subAgentActivity', id: 'spawn-1', kind: 'started', agentThreadId: 'child-1', agentPath: '/root/worker', model: 'test-model', reasoningEffort: 'low' } })
+    client.notify('turn/started', { threadId: 'child-1', turn: turn('child-turn') })
+    client.notify('item/started', { threadId: 'child-1', turnId: 'child-turn', item: { type: 'commandExecution', id: 'cmd', command: 'ls', cwd: '/tmp', status: 'inProgress', aggregatedOutput: null } })
+    return result
+  }
+  const card = (session: CodexChatSession) => session.snapshot().items.find((item) => item.kind === 'subagent')
+  it('shows a card with the sub-agent\'s own items nested under it', async () => {
+    const { session } = await spawned()
+    const agent = card(session)
+    expect(agent).toMatchObject({ kind: 'subagent', description: 'worker', agentId: 'child-1', background: true, state: 'running', lastToolName: 'shell' })
+    expect(session.snapshot().items.find((item) => item.kind === 'command')).toMatchObject({ parentToolUseId: agent!.id, turnId: 'child-turn' })
+    // The child's token use goes on its card, not the chat's context meter.
+    const contextUsage = session.snapshot().session.contextUsage
+    session['notification']({ method: 'thread/tokenUsage/updated', params: { threadId: 'child-1', tokenUsage: { total: { totalTokens: 1234 }, last: { totalTokens: 1234 }, modelContextWindow: 100_000 } } })
+    expect(card(session)).toMatchObject({ totalTokens: 1234 })
+    expect(session.snapshot().session.contextUsage).toEqual(contextUsage)
+    session.close()
+    expect(card(session)).toMatchObject({ state: 'stopped', status: 'interrupted' })
+    expect(session.snapshot().items.find((item) => item.kind === 'command')).toMatchObject({ status: 'interrupted' })
+  })
+  it('stops a sub-agent by interrupting its turn and tells a waiting main Codex', async () => {
+    const { session, client } = await spawned()
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests.slice(-2)).toMatchObject([
+      { method: 'turn/interrupt', params: { threadId: 'child-1', turnId: 'child-turn' } },
+      { method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: 'turn-1', input: [{ type: 'text', text: expect.stringContaining('The user stopped your sub-agent "worker" (thread child-1)') }] } },
+    ])
+    client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'interrupted') })
+    expect(card(session)).toMatchObject({ state: 'stopped', status: 'interrupted' })
+    // Once it has ended there is nothing to stop.
+    const sent = client.requests.length
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests).toHaveLength(sent)
+    const notice = () => session.snapshot().items.filter((item) => item.kind === 'notice').at(-1)
+    expect(notice()).toMatchObject({ text: 'That sub-agent has already finished.' })
+    await session.controlTask('background', 'child-1', 'spawn-1')
+    expect(notice()).toMatchObject({ text: 'Codex sub-agents already run in the background.' })
+    session.close()
+  })
+  it('stops a sub-agent without a note when main Codex is idle', async () => {
+    const { session, client } = await spawned()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(card(session)).toMatchObject({ state: 'running' })
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests.at(-1)?.method).not.toBe('turn/steer')
+    expect(client.requests.some((request) => request.method === 'turn/interrupt')).toBe(true)
+    session.close()
+  })
+  it('relays a message through main Codex and shows it as the user typed it', async () => {
+    const { session, client } = await spawned()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    session.send('/clear the cache first', [], { relayTo: { agentId: 'child-1', label: 'worker' } })
+    await tick()
+    const start = client.requests.at(-1)
+    expect(start).toMatchObject({ method: 'turn/start', params: { threadId: thread.id } })
+    expect((start!.params as ClientMethods['turn/start']).input).toEqual([{ type: 'text', text: expect.stringMatching(/^The user wants this message relayed to your sub-agent "worker" \(thread child-1\)\.\n.*followup_task.*\n\n\/clear the cache first$/), text_elements: [] }])
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').at(-1)).toMatchObject({ text: '/clear the cache first', relayTo: { agentId: 'child-1', label: 'worker' } })
+    session.close()
+  })
+  it('reads a sub-agent\'s transcript from its thread', async () => {
+    const { session, client } = await spawned()
+    const original = client.request.getMockImplementation()!
+    client.request.mockImplementation(async (method, params) => method === 'thread/turns/list'
+      ? { data: [turn('child-turn', 'completed', [{ type: 'agentMessage', id: 'm', text: 'All done' }])], nextCursor: null }
+      : original(method, params))
+    const transcript = await session.subagentTranscript('child-1')
+    expect(client.request.mock.calls.at(-1)).toMatchObject(['thread/turns/list', { threadId: 'child-1', sortDirection: 'desc', itemsView: 'full' }])
+    expect(transcript.items).toMatchObject([{ kind: 'assistant_message', text: 'All done' }])
+    expect(transcript.items[0]!.parentToolUseId).toBeUndefined()
+    client.request.mockImplementation(async (method, params) => method === 'thread/turns/list' ? Promise.reject(new Error('no rollout')) : original(method, params))
+    expect(await session.subagentTranscript('child-1')).toEqual({ items: [], error: "Couldn't read the sub-agent's turns: no rollout" })
+    session.close()
+  })
+  it('shows how replayed sub-agents ended, from their own threads', async () => {
+    const { session, client } = harness({ resume: thread.id })
+    const original = client.request.getMockImplementation()!
+    const spawn = (id: string, agent: string) => ({ type: 'subAgentActivity', id, kind: 'started', agentThreadId: agent, agentPath: `/root/${agent}`, model: null, reasoningEffort: null })
+    client.request.mockImplementation(async (method, params) => {
+      if (method === 'thread/read') return { thread: { ...thread, turns: [turn('history', 'completed', [spawn('s1', 'stopped-one'), spawn('s2', 'done-one')])] } }
+      if (method === 'thread/turns/list') {
+        const child = (params as ClientMethods['thread/turns/list']).threadId
+        return { data: [child === 'stopped-one' ? turn('c1', 'interrupted') : turn('c2', 'completed', [{ type: 'agentMessage', id: 'm', text: 'Found 3 files' }])], nextCursor: null }
+      }
+      return original(method, params)
+    })
+    await session.start()
+    await tick()
+    const cards = session.snapshot().items.filter((item) => item.kind === 'subagent')
+    expect(cards).toMatchObject([{ agentId: 'stopped-one', state: 'stopped', status: 'interrupted' }, { agentId: 'done-one', state: 'completed', summary: 'Found 3 files' }])
+    session.close()
+  })
+  it('keeps a sub-agent\'s request open past the end of main\'s turn, until its own turn ends', async () => {
+    const { session, client } = await spawned()
+    client.server('item/commandExecution/requestApproval', 'child-ask', { threadId: 'child-1', turnId: 'child-turn' })
+    client.server('item/commandExecution/requestApproval', 'main-ask', {})
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(client.replies).toEqual([{ id: 'main-ask', result: { decision: 'cancel' } }])
+    expect(session.snapshot().session.status).toBe('waiting')
+    client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'completed') })
+    expect(client.replies.at(-1)).toEqual({ id: 'child-ask', result: { decision: 'cancel' } })
+    expect(session.snapshot().session.status).toBe('idle')
+    session.close()
+  })
+  it('sends queued messages once a sub-agent\'s request that outlived main\'s turn is settled', async () => {
+    for (const settle of ['answer', 'resolved', 'child turn ends'] as const) {
+      const { session, client } = await spawned()
+      client.server('item/commandExecution/requestApproval', 'child-ask', { threadId: 'child-1', turnId: 'child-turn' })
+      session.send('Next', [], { delivery: 'queue' })
+      client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+      await tick()
+      expect(session.queued).toHaveLength(1)
+      if (settle === 'answer') session.answer(requestKey('child-ask'), { kind: 'approval', decision: 'allow' })
+      else if (settle === 'resolved') client.notify('serverRequest/resolved', { threadId: 'child-1', requestId: 'child-ask' })
+      else client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'completed') })
+      await tick()
+      expect(session.queued, settle).toHaveLength(0)
+      expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params, settle).toMatchObject({ input: [{ type: 'text', text: 'Next' }] })
+      session.close()
+    }
+  })
+  it('keeps a queued relay a relay, sent on its own', async () => {
+    const { session, client } = await running()
+    const relayTo = { agentId: 'child-1', label: 'worker' }
+    session.send('One', [], { delivery: 'queue' })
+    // A relay that reads like a command is still a relay.
+    session.send('/clear the cache', [], { delivery: 'queue', relayTo })
+    session.send('Two', [], { delivery: 'queue' })
+    expect(session.queued.map((entry) => entry.relayTo)).toEqual([undefined, relayTo, undefined])
+    const lastStart = () => (client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params as ClientMethods['turn/start']).input
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: 'One' }])
+    client.notify('turn/completed', { turn: turn('turn-2', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: expect.stringMatching(/^The user wants this message relayed to your sub-agent "worker" \(thread child-1\)\.\n[\s\S]*\n\n\/clear the cache$/) }])
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').at(-1)).toMatchObject({ text: '/clear the cache', relayTo })
+    client.notify('turn/completed', { turn: turn('turn-3', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: 'Two' }])
+    session.close()
+  })
+  it('holds a relay sent during a compaction as a relay', async () => {
+    const { session, client } = await running()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    session.send('/compact')
+    await tick()
+    session.send('Check the logs', [], { relayTo: { agentId: 'child-1', label: 'worker' } })
+    await tick()
+    expect(session.queued).toMatchObject([{ text: 'Check the logs', relayTo: { agentId: 'child-1', label: 'worker' } }])
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    const input = (client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params as ClientMethods['turn/start']).input
+    expect(input).toMatchObject([{ type: 'text', text: expect.stringContaining('relayed to your sub-agent "worker"') }])
+    session.close()
+  })
+  it('orders the snapshot by time, so main\'s newest items stay at the end', async () => {
+    let now = 1_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now++)
+    try {
+      const { session, client } = await spawned()
+      client.notify('item/completed', { turnId: 'turn-1', item: { type: 'agentMessage', id: 'latest', text: 'Main carries on' } })
+      const items = session.snapshot().items
+      expect(items.at(-1)).toMatchObject({ kind: 'assistant_message', text: 'Main carries on' })
+      expect(items.findIndex((item) => item.kind === 'subagent')).toBeLessThan(items.findIndex((item) => item.kind === 'command'))
+      session.close()
+    } finally { spy.mockRestore() }
   })
 })

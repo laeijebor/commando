@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from './agent-chat.js'
 import type { SubagentItem } from './chat-timeline.js'
-import { subagentControls, subagentMetrics } from './chat-subagents.js'
+import { relayAvailability, relaysToSubagents, subagentControls, subagentMetrics } from './chat-subagents.js'
 
 const base = { turnId: 't1', status: 'completed' as const, createdAt: 1_000, updatedAt: 1_000 }
 const agent = (overrides: Partial<SubagentItem> = {}): SubagentItem => ({
@@ -15,6 +15,10 @@ describe('subagentMetrics', () => {
     ]
     expect(subagentMetrics(agent({ state: 'running', background: true }), own, 66_000)).toEqual({ line: 'background · 1 tool · 1m 05s', lastAction: '$ npm test' })
     expect(subagentMetrics(agent({ toolUses: 4, durationMs: 12_000, summary: 'Found it' }), [], 0)).toEqual({ line: 'done · 4 tools · 12s', lastAction: 'Found it' })
+  })
+
+  it('adds the tokens a subagent used when its runtime reports them', () => {
+    expect(subagentMetrics(agent({ toolUses: 2, durationMs: 5_000, totalTokens: 41_980 }), [], 0).line).toBe('done · 2 tools · 5s · 42k tok')
   })
 
   it('reports how long an external run has been quiet, and its running command', () => {
@@ -32,5 +36,12 @@ describe('subagentControls', () => {
     expect(subagentControls(agent({ state: 'running' }))).toEqual({ stop: false, background: false })
     expect(subagentControls(agent({ state: 'quiet', runtime: 'codex' }))).toEqual({ stop: true, background: false })
     expect(subagentControls(agent({ state: 'completed', agentId: 'x' }))).toEqual({ stop: false, background: false })
+  })
+})
+
+describe('relaysToSubagents', () => {
+  it('relays through main Claude or main Codex, which run their subagents in the background', () => {
+    expect(['claude', 'codex', 'cursor', 'muse', 'deepseek'].filter((provider) => relaysToSubagents(provider as never))).toEqual(['claude', 'codex'])
+    expect(relayAvailability(agent({ state: 'running', agentId: 'thread-1', background: true }))).toEqual({ ok: true })
   })
 })

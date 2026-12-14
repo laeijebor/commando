@@ -76,6 +76,8 @@ export interface AgentSessionSpec {
   initialImages?: ChatImageRef[]
   /** Resumes this conversation as a chat pane, without the session id (hooks append it). */
   resumeCommand?: string
+  /** Reads the asks the user dismissed since the agent last heard, for providers without Commando's prompt hook. */
+  askNotices?: () => Promise<string[]>
   hostBuild?: string
   /** Where uploaded images are read from and tool-result images are kept. */
   images?: SessionImageStore

@@ -11,7 +11,6 @@ import {
   isModelValue,
   type ChatAnswer,
   type ChatCommand,
-  type ChatContextUsage,
   type ChatFileSearchResult,
   type ChatImageRef,
   type ChatItem,
@@ -27,13 +26,22 @@ import {
   type ChatSwitchAction,
   type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
+import { homedir } from 'node:os'
+import { resumeInstruction } from '../../agent-instructions.js'
+import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { shellQuote } from '../../agent-resume-command.js'
+import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import { WorkspaceFileIndex } from '../file-index.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from '../provider.js'
 import { applyCodexRateLimits } from '../plan-usage.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
+import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
+import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper, inputQuestions } from './items.js'
+import { CodexMcp, codexMcpCli } from './mcp.js'
+import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
+import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
 import {
   list,
   parseThread,
@@ -42,37 +50,17 @@ import {
   requestKey,
   rpcId,
   string,
-  type ApprovalPolicy,
+  type AdditionalContext,
   type CodexTurn,
   type RpcNotification,
   type RpcRequest,
-  type SandboxMode,
-  type SandboxPolicy,
   type UserInput,
 } from './protocol.js'
 
 /** Codex's id for the standard (not fast) service tier. */
 export const STANDARD_TIER = 'default'
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
-/**
- * Codex has no separate "ask before edits" policy. Both default and acceptEdits
- * mean on-request/workspace-write: workspace edits and sandboxed commands are
- * allowed, escalation asks. Only default is offered in the Codex picker.
- * Read-only is the plan approximation; it can still request escalation.
- */
-export function codexPermissions(mode: ChatSessionPermissionMode, cwd: string): { approvalPolicy: ApprovalPolicy; sandbox: SandboxMode; sandboxPolicy: SandboxPolicy } {
-  if (mode === 'bypassPermissions') return { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
-  if (mode === 'plan') return { approvalPolicy: 'on-request', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
-  if (mode !== 'default' && mode !== 'acceptEdits') throw new Error(`Codex does not support permission mode ${mode}`)
-  return {
-    approvalPolicy: 'on-request',
-    sandbox: 'workspace-write',
-    sandboxPolicy: {
-      type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false,
-      excludeTmpdirEnvVar: false, excludeSlashTmp: false,
-    },
-  }
-}
+export { codexPermissions } from './modes.js'
 export function codexTuiSwitchCommand(
   spec: Pick<AgentSessionSpec, 'model' | 'effort' | 'permissionMode' | 'cwd'> & { serviceTier?: string },
   executable: string,
@@ -80,35 +68,23 @@ export function codexTuiSwitchCommand(
   threadId: string,
   returnFlags: readonly string[],
 ): string {
-  const permissions = codexPermissions(spec.permissionMode, spec.cwd)
   const tui = [
     executable, 'resume', '--no-daemon',
     ...(spec.model ? ['--model', spec.model] : []),
     ...(spec.effort ? ['-c', `model_reasoning_effort=${JSON.stringify(spec.effort)}`] : []),
     ...(spec.serviceTier ? ['-c', `service_tier=${JSON.stringify(spec.serviceTier)}`] : []),
-    '--ask-for-approval', permissions.approvalPolicy, '--sandbox', permissions.sandbox, threadId,
+    ...codexTuiPermissionFlags(spec.permissionMode, spec.cwd), threadId,
   ].map(shellQuote).join(' ')
   // The existing return flag is a backwards-compatible host flag, shared by both providers.
   const back = ['exec', ...[launcher, 'codex', ...returnFlags, '--resume', threadId, '--from-claude-code'].map(shellQuote)].join(' ')
   return `exec /bin/bash -c ${shellQuote(`set -m; ${tui}; ${back}`)}`
-}
-export function codexContextUsage(value: unknown): ChatContextUsage | undefined {
-  const usage = record(value)
-  const last = record(usage.last)
-  const max = usage.modelContextWindow
-  const input = last.inputTokens
-  const output = last.outputTokens
-  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0
-    || typeof input !== 'number' || !Number.isFinite(input) || input < 0
-    || typeof output !== 'number' || !Number.isFinite(output) || output < 0) return undefined
-  // Totals are cumulative billing usage, not the size of the current context.
-  return { usedTokens: input + output, maxTokens: max, autoCompact: true, categories: [{ name: 'Input', tokens: input }, { name: 'Output', tokens: output }] }
 }
 /** The service tier a model lists as "Fast" (`priority` today), which fast mode runs on. */
 export function codexFastTier(value: unknown): string | undefined {
   const tiers = list(record(value).serviceTiers).map(record)
   return string(tiers.find((tier) => string(tier.id) && /^fast$/i.test(string(tier.name) ?? ''))?.id)
 }
+/** Every Codex model offers auto mode: the auto-review subagent judges requests, whatever model does the work. */
 export function codexModels(value: unknown): ChatModelOption[] {
   return list(value).flatMap((value) => {
     const model = record(value)
@@ -118,16 +94,40 @@ export function codexModels(value: unknown): ChatModelOption[] {
       return isChatEffort(effort) ? [effort] : []
     })
     return [{ value: model.model, resolvedModel: model.model, displayName: model.displayName as string, description: string(model.description), efforts,
-      ...(codexFastTier(model) ? { supportsFast: true } : {}) }]
+      supportsAutoMode: true, ...(codexFastTier(model) ? { supportsFast: true } : {}) }]
   })
 }
 
+/**
+ * The Commando context a Codex chat sends with every turn: what the Claude hooks add at session
+ * start and on each prompt. Codex keeps the set per thread, across resume, fork and compaction,
+ * and records a fragment again only when its text changes, so sending it each turn costs nothing.
+ * Omitting a key drops it from later turns; what was already said stays in the history.
+ */
+export function codexTurnContext({ instructions, resume, notices = [] }: { instructions: string; resume: string; notices?: readonly string[] }): AdditionalContext {
+  return {
+    commando: { kind: 'application', value: instructions },
+    commando_resume: { kind: 'application', value: resume },
+    ...(notices.length ? { commando_dismissed_asks: { kind: 'application', value: notices.join('\n') } } : {}),
+  }
+}
+/**
+ * An aside's own instructions, in the same per-thread set, so the user's developer_instructions
+ * from config.toml stay in place (thread developerInstructions would replace them). Replacing the
+ * set drops the main conversation's keys for later turns; what it already said stays in the history.
+ */
+export function codexAsideContext(instructions: string): AdditionalContext {
+  return { commando_aside: { kind: 'application', value: instructions } }
+}
+
 export class CodexChatSession implements ChatProviderSession {
-  readonly commands: ChatCommand[] = []
   readonly tui: ChatProviderTui
   private readonly client: CodexTransport
   private readonly mapper: CodexItemMapper
   private readonly files: WorkspaceFileIndex
+  private readonly mcpServers: CodexMcp
+  /** Sub-agents' threads: their items nest under their cards. */
+  private readonly subagents: CodexSubagentThreads
   private readonly listeners: { [K in keyof ChatProviderSessionEvents]: ChatProviderSessionEvents[K][] } = { items: [], session: [], commands: [], closed: [], restart: [] }
   private readonly readyListeners: (() => void)[] = []
   private readonly pending = new Map<string, RpcRequest>()
@@ -151,15 +151,25 @@ export class CodexChatSession implements ChatProviderSession {
   private readonly pushedDuringReads = new Set<unknown[]>()
   private closed = false
   private interrupting = false
+  /** The pane instructions for a main chat; an aside gets its aside instructions instead. */
+  private readonly instructions: string
+  /** The `/` menu, once Codex has started; skills come from `skills/list`. */
+  private commandList: ChatCommand[] | null = null
+  private skills: CodexSkill[] = []
+  private skillsRead = 0
+  private compactConfig: CodexCompactConfig = {}
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
+    this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
     this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
-    this.mapper = new CodexItemMapper(Date.now, (path) => {
+    const imageForPath = (path: string) => {
       const image = spec.images?.stagedImage(path)
       return image ? { id: image.id } : undefined
-    })
+    }
+    this.mapper = new CodexItemMapper(Date.now, imageForPath)
+    this.subagents = new CodexSubagentThreads(this.mapper, (parent) => new CodexItemMapper(Date.now, imageForPath, parent))
     this.files = new WorkspaceFileIndex(spec.cwd)
     this.info = {
       ...(spec.aside ? { aside: spec.aside } : {}),
@@ -182,6 +192,8 @@ export class CodexChatSession implements ChatProviderSession {
     this.client.onNotification((message) => this.notification(message))
     this.client.onRequest((request) => this.serverRequest(request))
     this.client.onClose((error) => this.finish(error))
+    this.mcpServers = new CodexMcp({ client: this.client, cwd: spec.cwd, threadId: () => this.info.status === 'starting' ? undefined : this.info.sessionId, cli: codexMcpCli(executable, spec.cwd, spec.env), log: spec.log })
+    this.client.onNotification((message) => this.mcpServers.notification(message))
     this.tui = {
       label: 'Codex TUI',
       env: {
@@ -202,12 +214,17 @@ export class CodexChatSession implements ChatProviderSession {
     }
   }
   get paneId(): string { return this.spec.paneId }
+  get commands(): ChatCommand[] | null { return this.commandList }
   get busy(): boolean { return Boolean(this.activeTurn || this.sending || this.pending.size || this.queue.length || this.info.status === 'starting') }
   get queued(): ChatQueuedMessage[] { return [...this.queue] }
   on<K extends keyof ChatProviderSessionEvents>(event: K, listener: ChatProviderSessionEvents[K]): void { this.listeners[event].push(listener) }
-  private emitItems(items: ChatItem[]): void { items = this.asideTimeline.updates(items); if (items.length) this.listeners.items.forEach((listener) => listener(items)) }
+  private emitItems(items: ChatItem[], replace?: true): void {
+    this.subagents.track(items)
+    items = this.asideTimeline.updates(items, replace)
+    if (items.length || replace) this.listeners.items.forEach((listener) => listener(items, replace))
+  }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) } }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(interleaveSubagentItems(this.mapper.list(), this.subagents.list())) } }
   setResumeCommand(command: string): void { this.tui.env.COMMANDO_CHAT_RESUME = command; if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
   forkPoint(itemId?: string) {
     const items = this.mapper.list()
@@ -222,6 +239,7 @@ export class CodexChatSession implements ChatProviderSession {
     try {
       await this.client.start()
       void this.readPlanUsage()
+      void this.readCompactConfig()
       const models: ChatModelOption[] = []
       let cursor: string | undefined
       const cursors = new Set<string>()
@@ -237,8 +255,7 @@ export class CodexChatSession implements ChatProviderSession {
         if (cursor) cursors.add(cursor)
       } while (cursor)
       this.update({ models })
-      const { sandbox, approvalPolicy } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
-      const settings = { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer: 'user' as const, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}), ...(this.spec.aside ? { developerInstructions: asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral) } : {}) }
+      const settings = this.threadSettings()
       const response = record(await (this.spec.fork ? this.client.request('thread/fork', { threadId: this.spec.fork.sessionId, ...(this.spec.fork.at ? { lastTurnId: this.spec.fork.at } : {}), ...settings }) : this.spec.resume ? this.client.request('thread/resume', { threadId: this.spec.resume, ...settings }) : this.client.request('thread/start', settings)))
       const thread = parseThread(response.thread)
       if (this.closing) return
@@ -283,7 +300,9 @@ export class CodexChatSession implements ChatProviderSession {
         }
       }
       if (this.closing) return
-      this.listeners.commands.forEach((listener) => listener([]))
+      if (this.spec.resume || this.spec.fork) void this.refreshReplayedSubagents()
+      this.setCommands(codexCommands(this.skills))
+      void this.loadSkills()
       this.update({ status: this.activeTurn ? 'running' : 'idle' })
       if (this.spec.returnedFromClaudeCode) this.emitItems(this.mapper.notice('info', 'Returned from Codex TUI'))
       this.switchReady()
@@ -291,6 +310,38 @@ export class CodexChatSession implements ChatProviderSession {
     } catch (error) {
       if (!this.closing) { this.emitItems(this.mapper.notice('error', `Couldn't start Codex: ${errorText(error)}`)); this.update({ status: 'error', error: errorText(error) }) }
       this.close()
+    }
+  }
+  /** What a new thread starts with: at launch, and again on /clear. */
+  private threadSettings() {
+    const { sandbox, approvalPolicy, approvalsReviewer } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
+    return { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}) }
+  }
+  private setCommands(commands: ChatCommand[]): void {
+    this.commandList = commands
+    this.listeners.commands.forEach((listener) => listener(commands))
+  }
+  /**
+   * Lists Codex's skills for the `/` menu; `skills/changed` asks for a fresh list. Codex
+   * caches the list and doesn't see every new skill folder, so each finished turn rescans.
+   */
+  private async loadSkills(forceReload = false): Promise<void> {
+    const read = ++this.skillsRead
+    try {
+      const skills = codexSkills(await this.client.request('skills/list', { cwds: [this.spec.cwd], ...(forceReload ? { forceReload } : {}) }))
+      if (this.closing || read !== this.skillsRead) return
+      this.skills = skills
+      this.setCommands(codexCommands(skills))
+    } catch (error) {
+      if (!this.closing) this.spec.log?.(`Couldn't list Codex skills: ${errorText(error)}`)
+    }
+  }
+  /** Codex's auto-compact limit settings, for the context meter's threshold. */
+  private async readCompactConfig(): Promise<void> {
+    try {
+      this.compactConfig = codexCompactConfig(await this.client.request('config/read', { cwd: this.spec.cwd }))
+    } catch (error) {
+      if (!this.closing) this.spec.log?.(`Couldn't read Codex's config: ${errorText(error)}`)
     }
   }
   private replay(history: CodexTurn[]): void {
@@ -306,12 +357,11 @@ export class CodexChatSession implements ChatProviderSession {
     const trimmed = text.trim()
     if (!trimmed && !images.length) return
     if (this.closing || this.info.claudeCodeSwitch) { this.emitItems(this.mapper.notice('error', 'The chat is closed or switching to Codex TUI; this message was not sent.')); return }
-    if (options.relayTo) { this.emitItems(this.mapper.notice('error', 'Codex subagent relay is not available in this chat.')); return }
-    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) {
-      if (this.queue.length >= MAX_QUEUED_MESSAGES) { this.emitItems(this.mapper.notice('error', 'The message queue is full.')); return }
-      this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text: trimmed, ...(images.length ? { images } : {}) }])
-      return
-    }
+    const relay = options.relayTo
+    const command = images.length || relay ? undefined : codexBuiltinCommand(trimmed)
+    // A queued command waits its turn like any message, then runs on its own.
+    if (command && !(options.delivery === 'queue' && (this.activeTurn || this.sending))) { this.runCommand(command); return }
+    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) { this.enqueue(trimmed, images, relay); return }
     this.sending++
     this.operations = this.operations.then(async () => {
       await this.start()
@@ -328,9 +378,13 @@ export class CodexChatSession implements ChatProviderSession {
         if (isChatVideoId(image.id)) notes.push(attachmentNote(image.name ?? image.id, path, 'video'))
         else files.push({ type: 'localImage', path })
       }
-      const prompt = [trimmed, ...notes].filter(Boolean).join('\n\n')
-      const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...files]
+      // A relay goes to main Codex, which forwards it: Codex takes no user turns on a sub-agent's thread.
+      const prompt = [relay ? codexRelayPrompt(trimmed, relay) : trimmed, ...notes].filter(Boolean).join('\n\n')
+      // Named skills go beside the text, as the Codex TUI sends them.
+      const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...(relay ? [] : codexSkillInputs(trimmed, this.skills)), ...files]
       const active = this.activeTurn
+      // A compaction Codex hasn't named a turn for can't be steered: the message waits for the next turn.
+      if (active === CODEX_COMPACTING) { this.enqueue(trimmed, images, relay); return }
       if (active && options.permissionMode) throw new Error('Permission changes apply to the next turn; wait for this turn to finish')
       if (options.permissionMode) this.applySettings({ permissionMode: options.permissionMode })
       this.mapper.expectUser(trimmed, images, Boolean(active))
@@ -353,12 +407,17 @@ export class CodexChatSession implements ChatProviderSession {
     }).finally(() => { this.sending--; this.switchReady(); this.flushQueue() })
   }
   private async startTurn(threadId: string, input: UserInput[]): Promise<void> {
-    const { sandboxPolicy, approvalPolicy } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
+    const { sandboxPolicy, approvalPolicy, approvalsReviewer } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
     const model = this.info.selectedModel
     const effort = this.info.effort ?? null
+    // Asides answer questions, so only the main chat plans.
+    const modeModel = model ?? this.info.model
+    const collaborationMode = modeModel ? codexCollaborationMode(!this.spec.aside && this.info.permissionMode === 'plan', modeModel, effort) : undefined
     this.update({ status: 'running' })
+    const additionalContext = await this.turnContext(threadId)
     const result = record(await this.client.request('turn/start', {
-      threadId, input, approvalPolicy, approvalsReviewer: 'user', sandboxPolicy,
+      threadId, input, approvalPolicy, approvalsReviewer, sandboxPolicy,
+      additionalContext, ...(collaborationMode ? { collaborationMode } : {}),
       // Null puts a thread that ran fast back on the standard tier.
       ...(model ? { model } : {}), effort, serviceTier: this.serviceTier() ?? null,
     }))
@@ -367,18 +426,105 @@ export class CodexChatSession implements ChatProviderSession {
     if (!this.endedTurns.has(turnId)) this.activeTurn = turnId
     this.update({ model })
   }
+  private async turnContext(threadId: string): Promise<AdditionalContext> {
+    // Asides get no pane context of their own, as Claude asides skip Commando's hooks.
+    if (this.spec.aside) return codexAsideContext(this.instructions)
+    const notices = await this.spec.askNotices?.().catch(() => []) ?? []
+    const resume = this.info.resumeCommand ? chatResumeInstruction(this.info.resumeCommand, threadId) : resumeInstruction(`codex resume ${threadId}`)
+    return codexTurnContext({ instructions: this.instructions, resume, notices })
+  }
+  /** /clear, /compact and /rename, which Codex's app-server runs as methods rather than prompts. */
+  private runCommand({ name, args }: CodexBuiltinCommand): void {
+    if (this.activeTurn || this.sending || this.pending.size) {
+      this.emitItems(this.mapper.notice('error', `Finish or stop the current turn before running /${name}.`))
+      return
+    }
+    this.sending++
+    this.operations = this.operations.then(async () => {
+      await this.start()
+      if (this.closing) return
+      const threadId = this.info.sessionId
+      if (!threadId) throw new Error('Codex has no thread id')
+      if (name === 'clear') await this.clearThread(threadId)
+      else if (name === 'compact') await this.compactThread(threadId, args)
+      else {
+        if (!args) throw new Error('Name the conversation, as in /rename Release notes')
+        await this.client.request('thread/name/set', { threadId, name: args.slice(0, 200) })
+        this.update({ title: args.slice(0, 200) })
+      }
+    }).catch((error) => {
+      if (this.closing) return
+      this.emitItems(this.mapper.notice('error', `Couldn't run /${name}: ${errorText(error)}`))
+      if (this.activeTurn === CODEX_COMPACTING) this.activeTurn = undefined
+      if (!this.activeTurn) this.update({ status: 'idle' })
+    }).finally(() => { this.sending--; this.switchReady(); this.flushQueue() })
+  }
+  /** Starts a new thread on the same settings; the chat shows it from empty, as Claude's /clear does. */
+  private async clearThread(previous: string): Promise<void> {
+    const response = record(await this.client.request('thread/start', this.threadSettings()))
+    const thread = parseThread(response.thread)
+    if (this.closing) return
+    this.mapper.clear()
+    this.subagents.clear()
+    this.lastCompletedTurn = undefined
+    this.completedForkTurns.clear()
+    this.endedTurns.clear()
+    this.update({ sessionId: thread.id, title: undefined, contextUsage: undefined, ...(string(response.model) ? { model: string(response.model) } : {}) })
+    this.emitItems(this.mapper.notice('info', 'Context cleared: Codex starts a new conversation from here'), true)
+    // The old thread's events are ignored from here; stop Codex sending them.
+    this.client.request('thread/unsubscribe', { threadId: previous }).catch((error) => this.spec.log?.(`Couldn't unsubscribe from the cleared Codex thread: ${errorText(error)}`))
+  }
+  private compactionEnded(): void {
+    if (this.activeTurn !== CODEX_COMPACTING) return
+    this.activeTurn = undefined
+    this.update({ status: this.pending.size ? 'waiting' : 'idle' })
+    this.switchReady()
+    this.flushQueue()
+  }
+  /** The compaction runs as a turn of its own; until Codex names it, the chat counts as busy. */
+  private async compactThread(threadId: string, instructions: string): Promise<void> {
+    this.activeTurn ??= CODEX_COMPACTING
+    this.update({ status: 'running' })
+    await this.client.request('thread/compact/start', { threadId })
+    if (instructions) this.emitItems(this.mapper.notice('info', `Codex compacts without custom instructions, so "${instructions.slice(0, 200)}" was not used.`))
+  }
   updateQueue(change: ChatQueueAction): void {
+    // Nothing can be steered into a compaction Codex hasn't named a turn for; the queue goes out after it.
+    if (this.activeTurn === CODEX_COMPACTING && (change.action === 'steer_all' ? this.queue.length : change.action === 'steer' && this.queue.some((entry) => entry.id === change.id))) {
+      this.emitItems(this.mapper.notice('info', "Codex is compacting the conversation; queued messages go out when it's done."))
+      return
+    }
     if (change.action === 'steer_all') {
-      const { batch, rest } = takeQueueBatch(this.queue)
-      if (!batch.length) return
-      this.setQueue(rest)
+      // A queued command can't be steered into a turn: steer what is ahead of it, and it runs after.
+      const command = this.queue.findIndex((entry) => this.queuedCommand(entry))
+      // A relay goes alone, so main reads its forwarding instructions on their own.
+      const relay = this.queue.findIndex((entry) => entry.relayTo)
+      if (relay === 0) {
+        const [entry] = this.queue
+        this.setQueue(this.queue.slice(1))
+        this.send(entry!.text, entry!.images, { delivery: 'steer', relayTo: entry!.relayTo })
+        return
+      }
+      const end = Math.min(...[command, relay].filter((index) => index >= 0), this.queue.length)
+      const { batch } = takeQueueBatch(this.queue.slice(0, end))
+      if (!batch.length) { if (command === 0) this.refuseSteer(this.queue[0]!); return }
+      this.setQueue(this.queue.slice(batch.length))
       this.send(batch.map((entry) => entry.text).filter(Boolean).join('\n\n'), batch.flatMap((entry) => entry.images ?? []), { delivery: 'steer' })
       return
     }
     const entry = this.queue.find((entry) => entry.id === change.id)
     if (!entry) { this.emitItems(this.mapper.notice('info', 'That queued message has already been sent.')); return }
     if (change.action === 'edit') this.setQueue(this.queue.map((value) => value === entry ? { ...value, text: change.text.trim() || value.text } : value))
-    else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer' }) }
+    else if (change.action === 'steer' && this.queuedCommand(entry) && (this.activeTurn || this.sending)) this.refuseSteer(entry)
+    else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer', ...(entry.relayTo ? { relayTo: entry.relayTo } : {}) }) }
+  }
+  private enqueue(text: string, images: ChatImageRef[], relayTo?: ChatSendOptions['relayTo']): void {
+    if (this.queue.length >= MAX_QUEUED_MESSAGES) { this.emitItems(this.mapper.notice('error', 'The message queue is full.')); return }
+    this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text, ...(images.length ? { images } : {}), ...(relayTo ? { relayTo } : {}) }])
+  }
+  private queuedCommand(entry: ChatQueuedMessage): boolean { return !entry.relayTo && !entry.images?.length && Boolean(codexBuiltinCommand(entry.text)) }
+  private refuseSteer(entry: ChatQueuedMessage): void {
+    this.emitItems(this.mapper.notice('info', `${entry.text.split(/\s/)[0]} can't join the running turn; it stays queued and runs when the turn ends.`))
   }
   private setQueue(queue: ChatQueuedMessage[]): void { this.queue = queue; this.update({ queue: queue.length ? [...queue] : undefined }) }
   private flushQueue(): void {
@@ -386,13 +532,18 @@ export class CodexChatSession implements ChatProviderSession {
     const batch: ChatQueuedMessage[] = []
     let images = 0
     for (const entry of this.queue) {
+      // A command or a relay never joins a batch: it goes alone, after the messages ahead of it.
+      const alone = Boolean(entry.relayTo) || this.queuedCommand(entry)
+      if (alone && batch.length) break
       if (images + (entry.images?.length ?? 0) > MAX_CHAT_IMAGES) break
       images += entry.images?.length ?? 0
       batch.push(entry)
+      if (alone) break
     }
     if (!batch.length) { this.emitItems(this.mapper.notice('error', 'Queued message has too many images. Remove it to continue.')); return }
     this.setQueue(this.queue.slice(batch.length))
-    this.send(batch.map((entry) => entry.text).join('\n\n'), batch.flatMap((entry) => entry.images ?? []))
+    const relayTo = batch[0]!.relayTo
+    this.send(batch.map((entry) => entry.text).join('\n\n'), batch.flatMap((entry) => entry.images ?? []), relayTo ? { relayTo } : {})
   }
   async interrupt(dropQueued: readonly string[] = []): Promise<void> {
     if (dropQueued.length) this.setQueue(this.queue.filter((entry) => !dropQueued.includes(entry.id)))
@@ -402,7 +553,9 @@ export class CodexChatSession implements ChatProviderSession {
       await this.operations
       this.cancelRequests('Interrupted')
       const turnId = this.activeTurn
-      if (turnId && this.info.sessionId) {
+      // Codex hasn't named the compaction's turn yet, so there is nothing to interrupt.
+      if (turnId === CODEX_COMPACTING) this.compactionEnded()
+      else if (turnId && this.info.sessionId) {
         await this.client.request('turn/interrupt', { threadId: this.info.sessionId, turnId })
         this.emitItems(this.mapper.settle(turnId, 'interrupted'))
         // turn/completed owns the transition to idle, so no queued work starts too soon.
@@ -437,6 +590,8 @@ export class CodexChatSession implements ChatProviderSession {
     this.emitItems(this.mapper.resolveRequest(key, dismissed ? { kind: 'cancelled', reason: 'Dismissed' } : answer))
     this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
     this.switchReady()
+    // A sub-agent's request can outlast main's turn and hold the queue.
+    this.flushQueue()
     return true
   }
   private serverRequest(request: RpcRequest): boolean {
@@ -465,8 +620,10 @@ export class CodexChatSession implements ChatProviderSession {
     this.update({ status: 'waiting' })
     return true
   }
-  private cancelRequests(reason: string): void {
+  /** Cancels open requests: all of them, or those of one thread. */
+  private cancelRequests(reason: string, threadId?: string): void {
     for (const [key, request] of this.pending) {
+      if (threadId && record(request.params).threadId !== threadId) continue
       try {
         this.client.respond(request.id, request.method === 'item/tool/requestUserInput'
           ? { answers: {} }
@@ -475,13 +632,22 @@ export class CodexChatSession implements ChatProviderSession {
             : { decision: 'cancel' })
       } catch { /* The child may already have exited. */ }
       this.emitItems(this.mapper.resolveRequest(key, { kind: 'cancelled', reason }))
+      this.pending.delete(key)
     }
-    this.pending.clear()
   }
   private notification(message: RpcNotification): void {
     const params = record(message.params)
-    // Child threads have their own turns, but their requests still resolve in this chat.
-    if (string(params.threadId) && this.info.sessionId && params.threadId !== this.info.sessionId && message.method !== 'serverRequest/resolved') return
+    // Sub-agents' threads have their own turns and items, nested under their cards; their requests resolve in this chat.
+    if (string(params.threadId) && this.info.sessionId && params.threadId !== this.info.sessionId && message.method !== 'serverRequest/resolved') {
+      this.emitItems(this.subagents.notification(message))
+      if (message.method === 'turn/completed' && this.pending.size) {
+        this.cancelRequests("The sub-agent's turn ended", params.threadId as string)
+        this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+        this.switchReady()
+        this.flushQueue()
+      }
+      return
+    }
     if (message.method === 'thread/started' && !this.info.sessionId) {
       const id = string(record(params.thread).id)
       if (id) this.update({ sessionId: id })
@@ -491,8 +657,9 @@ export class CodexChatSession implements ChatProviderSession {
       this.update({ status: this.pending.size ? 'waiting' : 'running' })
     }
     if (message.method === 'thread/name/updated' && string(params.threadName)) this.update({ title: params.threadName as string })
+    if (message.method === 'skills/changed') void this.loadSkills()
     if (message.method === 'thread/tokenUsage/updated') {
-      const usage = codexContextUsage(params.tokenUsage)
+      const usage = codexContextUsage(params.tokenUsage, this.compactConfig)
       if (usage) this.update({ contextUsage: usage })
     }
     if (message.method === 'model/rerouted' && string(params.toModel)) {
@@ -506,7 +673,13 @@ export class CodexChatSession implements ChatProviderSession {
       return
     }
     this.emitItems(this.mapper.notification(message))
-    if (message.method === 'serverRequest/resolved') this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+    // A compaction announced without a turn of its own still ends the wait for one.
+    if (this.activeTurn === CODEX_COMPACTING && (message.method === 'thread/compacted'
+      || message.method === 'item/completed' && record(params.item).type === 'contextCompaction')) this.compactionEnded()
+    if (message.method === 'serverRequest/resolved') {
+      this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+      this.flushQueue()
+    }
     if (message.method === 'turn/completed') {
       const turnId = string(record(params.turn).id)
       if (turnId && record(params.turn).status === 'completed') { this.lastCompletedTurn = turnId; this.completedForkTurns.add(turnId) }
@@ -514,14 +687,16 @@ export class CodexChatSession implements ChatProviderSession {
         this.endedTurns.add(turnId)
         if (this.endedTurns.size > 100) this.endedTurns.delete(this.endedTurns.values().next().value!)
       }
-      if (!this.activeTurn || this.activeTurn === turnId) {
+      if (!this.activeTurn || this.activeTurn === turnId || this.activeTurn === CODEX_COMPACTING) {
         this.activeTurn = undefined
-        this.cancelRequests('The turn ended')
-        this.update({ status: 'idle' })
+        // Sub-agents run on after the turn that spawned them, and so do their requests.
+        this.cancelRequests('The turn ended', this.info.sessionId)
+        this.update({ status: this.pending.size ? 'waiting' : 'idle' })
         this.switchReady()
         this.flushQueue()
       }
       if (Date.now() - this.planUsageReadAt >= 60_000) void this.readPlanUsage()
+      void this.loadSkills(true)
     }
   }
   /** The account's rate limits, for the composer's usage meter; a failed read keeps the last one. */
@@ -580,8 +755,57 @@ export class CodexChatSession implements ChatProviderSession {
     return this.info.fast && model ? this.fastTiers.get(model) : undefined
   }
   searchFiles(query: string): Promise<ChatFileSearchResult> { return this.files.search(query) }
-  async controlTask(_action: ChatTaskAction, _agentId: string, _toolUseId: string): Promise<void> { throw new Error('Codex subagent controls are not available in this chat') }
-  async subagentTranscript(_agentId: string): Promise<ChatSubagentTranscript> { return { items: [], error: 'Codex subagent transcripts are not available in this chat' } }
+  /** The thread's MCP servers, as Claude Code's `/mcp` shows them, after acting on one when asked. */
+  mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.closing ? Promise.resolve({ servers: [], error: "This session isn't running" }) : this.mcpServers.handle(request) }
+  /**
+   * Stops a sub-agent by interrupting its thread's turn. Codex has no foreground sub-agents to
+   * background: spawning returns at once, so they all run in the background already.
+   */
+  async controlTask(action: ChatTaskAction, agentId: string, _toolUseId: string): Promise<void> {
+    if (this.closing) { this.emitItems(this.mapper.notice('error', "This session isn't running, so its sub-agents can't be changed.")); return }
+    if (action === 'background') { this.emitItems(this.mapper.notice('info', 'Codex sub-agents already run in the background.')); return }
+    const turnId = this.subagents.activeTurn(agentId)
+    if (!turnId) { this.emitItems(this.mapper.notice('info', 'That sub-agent has already finished.')); return }
+    try {
+      await this.client.request('turn/interrupt', { threadId: agentId, turnId })
+    } catch (error) {
+      if (!this.closing) this.emitItems(this.mapper.notice('error', `Couldn't stop the sub-agent: ${errorText(error)}`))
+      return
+    }
+    // Codex doesn't tell main Codex; a steered note ends its wait for the stopped sub-agent.
+    const active = this.activeTurn
+    const threadId = this.info.sessionId
+    if (!active || active === CODEX_COMPACTING || !threadId) return
+    const text = codexStopNote(this.subagents.card(agentId)?.description ?? 'sub-agent', agentId)
+    await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
+      .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
+  }
+  /** Corrects how the replayed sub-agents (the latest 20) ended, from their own threads. */
+  private async refreshReplayedSubagents(): Promise<void> {
+    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
+    for (const { id, agentId } of cards) {
+      try {
+        const change = await lastTurnChange((method, params) => this.client.request(method, params), agentId)
+        // A relay may have started it again meanwhile; its live events win.
+        if (this.closing || !change || this.subagents.activeTurn(agentId) || this.subagents.card(agentId)?.state === 'running') continue
+        this.emitItems(this.mapper.patch(id, change))
+      } catch (error) {
+        if (!this.closing) this.spec.log?.(`Couldn't read how Codex sub-agent ${agentId} ended: ${errorText(error)}`)
+      }
+    }
+  }
+  /** A sub-agent's own turns, read from its thread (after a resume, or from before this pane opened). */
+  async subagentTranscript(agentId: string): Promise<ChatSubagentTranscript> {
+    if (this.closing) return { items: [], error: "This session isn't running" }
+    try {
+      return await readSubagentTranscript((method, params) => this.client.request(method, params), agentId, (turns) => {
+        const mapper = new CodexItemMapper()
+        return turns.flatMap((turn) => mapper.replay(turn))
+      }, MAX_CHAT_ITEMS)
+    } catch (error) {
+      return { items: [], error: `Couldn't read the sub-agent's turns: ${errorText(error)}` }
+    }
+  }
   private async requestSwitch(action: ChatSwitchAction): Promise<void> {
     if (action === 'cancel') { this.endSwitch(); return }
     if (this.closing || this.info.claudeCodeSwitch === 'switching') return
@@ -603,7 +827,7 @@ export class CodexChatSession implements ChatProviderSession {
     if (this.closing) return
     this.closing = true
     this.cancelRequests('Chat closed')
-    this.emitItems(this.mapper.settle(undefined, 'interrupted'))
+    this.emitItems([...this.mapper.settle(undefined, 'interrupted'), ...this.subagents.settle('interrupted')])
     if (this.queue.length) this.emitItems(this.mapper.notice('error', `Chat closed with ${this.queue.length} unsent queued message(s).`))
     this.client.close()
   }
@@ -614,7 +838,7 @@ export class CodexChatSession implements ChatProviderSession {
     this.closing = true
     this.cancelRequests(failed ? 'Codex app-server exited' : 'Chat closed')
     if (failed) this.emitItems(this.mapper.notice('error', `Codex app-server stopped: ${errorText(error)}${this.queue.length ? ` (${this.queue.length} queued messages were not sent)` : ''}`))
-    this.emitItems(this.mapper.settle(undefined, failed ? 'failed' : 'interrupted'))
+    this.emitItems([...this.mapper.settle(undefined, failed ? 'failed' : 'interrupted'), ...this.subagents.settle(failed ? 'failed' : 'interrupted')])
     this.update({ status: failed || this.info.status === 'error' ? 'error' : 'closed', ...(failed ? { error: errorText(error) } : {}) })
     this.listeners.closed.forEach((listener) => listener())
   }

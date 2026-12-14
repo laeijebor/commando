@@ -60,6 +60,7 @@ function StatusDot({ status }: { status: ChatMcpServer['status'] }) {
 }
 
 function emptyMcpMessage(agentLabel: string, provider?: string): string {
+  if (provider === 'codex') return `${agentLabel} has no MCP servers. Add them with \`codex mcp add\` or in ~/.codex/config.toml.`
   if (provider === 'cursor') return `${agentLabel} has no MCP servers. Add them in .cursor/mcp.json or ~/.cursor/mcp.json.`
   return `${agentLabel} has no MCP servers. Add them with \`claude mcp add\` or a .mcp.json file.`
 }

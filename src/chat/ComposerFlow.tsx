@@ -168,7 +168,7 @@ export function RelayChip({ provider = 'Claude', label, onClear }: { provider?: 
   return (
     <div className="flex min-w-0 items-center gap-1.5 border-b border-border bg-secondary px-3 py-1.5 text-xs text-secondary-label" data-testid="relay-chip">
       <MessageSquareShare className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate">To <span className="font-medium text-foreground">@{label}</span>, relayed through main {provider}'s SendMessage</span>
+      <span className="min-w-0 flex-1 truncate">To <span className="font-medium text-foreground">@{label}</span>, relayed through main {provider}</span>
       <Button size="icon-xs" variant="ghost-muted" aria-label="Stop messaging this subagent" onClick={onClear}>
         <X aria-hidden="true" />
       </Button>

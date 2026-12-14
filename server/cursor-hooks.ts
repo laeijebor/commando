@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { resumeInstruction } from './agent-instructions.js'
 import { discoverCursorAssociation } from './cursor-hook-ownership.js'
 import { createdPullRequestsFor, pullRequestImpactsFor } from './pr-impact-hook.js'
 
@@ -187,6 +188,7 @@ import { delimiter, join } from 'node:path'
 // esbuild/tsx keepNames wraps nested functions in this helper.
 const __name = (target, name) => Object.defineProperty(target, 'name', { value: name, configurable: true })
 ${cursorActivityId.toString()}
+${resumeInstruction.toString()}
 function sanitizeCursorActivityId(value) { return cursorActivityId(value, createHash) }
 ${createdPullRequestsFor.toString()}
 ${pullRequestImpactsFor.toString()}
@@ -259,8 +261,7 @@ try {
             const validId = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/.test(id)
             const hasChatResume = typeof chatResume === 'string' && chatResume.length > 0 && chatResume.length < 2000 && !/[\\x00-\\x1f]/.test(chatResume)
             const resume = !validId ? ''
-              : hasChatResume ? '\\nResume command for this conversation: ' + chatResume + ' --resume ' + id + ' (pin it once with the --session flag)'
-                : '\\nResume command for this conversation: agent --resume=' + id + ' (pin it once with the --session flag)'
+              : '\\n' + resumeInstruction(hasChatResume ? chatResume + ' --resume ' + id : 'agent --resume=' + id)
             const chatNote = (isChatHost || hasChatResume) && ${JSON.stringify(chatImages)} ? '\\n' + ${JSON.stringify(chatImages)} : ''
             output = { additional_context: ${JSON.stringify(instructions)} + chatNote + resume }
           }
