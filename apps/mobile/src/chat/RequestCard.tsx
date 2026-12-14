@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 
-import type { ChatAnswer, ChatItem } from '@commando/agent-chat'
+import type { ChatAnswer, ChatItem, ChatQuestion } from '@commando/agent-chat'
 import { shortPath } from '@commando/chat-timeline'
 
 import { providerPresentation } from '../ui/providerPresentation'
@@ -84,8 +84,12 @@ function Questions({ request, disabled, onAnswer }: { request: RequestItem; disa
       return { ...current, [question]: next }
     })
   }
-  const answerFor = (question: string) => other[question]?.trim() || (selected[question] ?? []).join(', ')
-  const complete = questions.length > 0 && questions.every((question) => answerFor(question.question))
+  const answerFor = ({ question, secret }: ChatQuestion) => {
+    // A secret is sent exactly as typed.
+    const typed = secret ? other[question] : other[question]?.trim()
+    return typed || (selected[question] ?? []).join(', ')
+  }
+  const complete = questions.length > 0 && questions.every((question) => question.optional || answerFor(question))
   return (
     <ScrollView style={styles.questions} contentContainerStyle={styles.questionsContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {questions.map((question) => {
@@ -118,22 +122,27 @@ function Questions({ request, disabled, onAnswer }: { request: RequestItem; disa
                 </Pressable>
               )
             })}
-            <TextInput
-              accessibilityLabel={`Or type an answer to: ${question.question}`}
-              editable={!disabled}
-              onChangeText={(value) => setOther((current) => ({ ...current, [question.question]: value }))}
-              placeholder="Or type an answer"
-              placeholderTextColor={theme.textDim}
-              style={[styles.input, { backgroundColor: theme.surfaceRaised, borderColor: theme.border, color: theme.text }]}
-              value={other[question.question] ?? ''}
-            />
+            {/* Only an option counts when Codex offers no free-form answer. */}
+            {question.optionsOnly ? null : (
+              <TextInput
+                accessibilityLabel={`${question.options.length ? 'Or type an answer' : 'Type an answer'} to: ${question.question}`}
+                editable={!disabled}
+                onChangeText={(value) => setOther((current) => ({ ...current, [question.question]: value }))}
+                placeholder={question.options.length ? 'Or type an answer' : question.optional ? 'Type an answer (optional)' : 'Type an answer'}
+                placeholderTextColor={theme.textDim}
+                style={[styles.input, { backgroundColor: theme.surfaceRaised, borderColor: theme.border, color: theme.text }]}
+                value={other[question.question] ?? ''}
+                // A secret is masked, kept out of autofill and the keyboard's memory, and kept only until it is sent.
+                {...(question.secret ? { secureTextEntry: true, autoComplete: 'off' as const, autoCorrect: false, autoCapitalize: 'none' as const, textContentType: 'none' as const } : {})}
+              />
+            )}
           </View>
         )
       })}
       <Button
         disabled={disabled || !complete}
         label="Answer"
-        onPress={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question.question)])) })}
+        onPress={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question)])) })}
         variant="primary"
       />
     </ScrollView>

@@ -837,6 +837,8 @@ export type HostToDaemonMessage =
   /** Upserts by item id, in order; `replace` drops the earlier items first (after /clear). */
   | { type: 'items'; paneId: string; items: ChatItem[]; replace?: true }
   | { type: 'session_closed'; paneId: string }
+  /** The session couldn't use an answer (it didn't fit the request), so the request still waits for one. */
+  | { type: 'answer_refused'; paneId: string; chatRequestId: string }
   /** The full command list; replaces the previous one. */
   | { type: 'commands'; paneId: string; commands: ChatCommand[] }
   | ({ type: 'file_search_result'; paneId: string; requestId: string } & ChatFileSearchResult)
@@ -1563,6 +1565,8 @@ export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
     }
     case 'session_closed':
       return isChatKey(value.paneId) ? { type: 'session_closed', paneId: value.paneId } : null
+    case 'answer_refused':
+      return isChatKey(value.paneId) && shortString(value.chatRequestId) ? { type: 'answer_refused', paneId: value.paneId, chatRequestId: value.chatRequestId } : null
     case 'commands': {
       const commands = parseChatCommands(value.commands)
       return isChatKey(value.paneId) && commands ? { type: 'commands', paneId: value.paneId, commands } : null

@@ -141,6 +141,42 @@ describe('the phone chat view', () => {
     expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-2', answer: { kind: 'question', answers: { 'Which layout?': 'Side by side' } } })
   })
 
+  it('masks a secret question and sends it exactly as typed', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-4', requestKind: 'question', toolName: 'request_user_input', title: '', status: 'running',
+        questions: [{ question: 'API key?', options: [], multiSelect: false, secret: true }],
+      })],
+    }))
+    await settle()
+    const input = screen.getByLabelText('Type an answer to: API key?')
+    expect(input.props.secureTextEntry).toBe(true)
+    expect(input.props.autoCorrect).toBe(false)
+    fireEvent.changeText(input, ' sk-1 ')
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-4', answer: { kind: 'question', answers: { 'API key?': ' sk-1 ' } } })
+  })
+
+  it('offers no typed answer for an option-only question, and lets an optional one stay blank', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-5', requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', status: 'running',
+        questions: [
+          { question: 'Environment?', options: [{ label: 'Staging' }, { label: 'Production' }], multiSelect: false, optionsOnly: true },
+          { question: 'Regions', options: [{ label: 'EU' }, { label: 'US' }], multiSelect: true, optionsOnly: true, optional: true },
+        ],
+      })],
+    }))
+    await settle()
+    expect(screen.queryByPlaceholderText('Or type an answer')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
+    fireEvent.press(screen.getByText('Staging'))
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-5', answer: { kind: 'question', answers: { 'Environment?': 'Staging', Regions: '' } } })
+  })
+
   it('opens the / menu and puts the picked command in the draft', async () => {
     renderChat(chatState({ commands: [{ name: 'compact', description: 'Compact the conversation', kind: 'command' }, { name: 'review', description: 'Review a PR', kind: 'skill' }] }))
     await settle()
