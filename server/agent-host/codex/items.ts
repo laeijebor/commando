@@ -3,6 +3,7 @@ import { notedVideos, stripAttachmentNotes, type ChatImageRef, type ChatItem, ty
 import { codexAutoReviewNotice } from './modes.js'
 import { list, record, requestKey, rpcId, string, type CodexTurn, type RpcNotification, type RpcRequest } from './protocol.js'
 import { codexCollabItems, parseCodexRelay, parseCodexStopNote, settledState, subagentStatus, type SubagentItem } from './subagents.js'
+import { codexRequestFields } from './requests.js'
 
 const MAX_TEXT = 200_000
 const COMPACTED = 'Conversation compacted'
@@ -22,22 +23,6 @@ function todos(value: unknown): ChatTodo[] {
     return content ? [{ content, status: entry.status === 'completed' ? 'completed' : entry.status === 'inProgress' || entry.status === 'in_progress' ? 'in_progress' : 'pending' }] : []
   })
 }
-export function inputQuestions(value: unknown): { id: string; question: ChatQuestion }[] {
-  return list(value).flatMap((value) => {
-    const entry = record(value)
-    if (!string(entry.id) || !string(entry.question)) return []
-    return [{ id: entry.id as string, question: {
-      question: entry.question as string,
-      ...(string(entry.header) ? { header: entry.header as string } : {}),
-      multiSelect: false,
-      options: list(entry.options).flatMap((value) => {
-        const option = record(value)
-        return string(option.label) ? [{ label: option.label as string, ...(string(option.description) ? { description: option.description as string } : {}) }] : []
-      }),
-    } }]
-  })
-}
-
 /** Upserts live and replayed items under the same turn/item ids. */
 export class CodexItemMapper {
   private readonly items = new Map<string, ChatItem>()
@@ -96,17 +81,18 @@ export class CodexItemMapper {
     return [this.put({ ...this.base(`${this.noticePrefix}${++this.counter}`, turnId, 'completed'), kind: 'notice', level, text: message.slice(0, MAX_TEXT) })]
   }
   request(request: RpcRequest): ChatItem[] {
+    const card = codexRequestFields(request)
+    if (!card) return []
+    const { detail: asked, ...fields } = card
     const params = record(request.params)
     const turnId = string(params.turnId) ?? this.turnId
     const key = requestKey(request.id)
-    const question = request.method === 'item/tool/requestUserInput'
-    const toolName = question ? 'request_user_input' : request.method.split('/')[1] ?? 'Codex'
-    return [this.put({ ...this.base(`request-${key}`, turnId, 'running'), kind: 'request', requestId: key,
-      requestKind: question ? 'question' : 'approval', toolName,
-      title: question ? 'Codex is asking' : `Allow ${toolName}?`,
-      detail: [string(params.reason), string(params.command), string(params.grantRoot), params.permissions ? detail(params.permissions) : undefined].filter(Boolean).join('\n'),
-      ...(question ? { questions: inputQuestions(params.questions).map((entry) => entry.question) } : {}),
-    })]
+    // A file-change approval names the files its patch, already shown above, touches.
+    const files = fields.toolName === 'apply_patch' && string(params.itemId)
+      ? this.list().flatMap((item) => item.kind === 'file_change' && item.turnId === turnId && item.toolUseId === params.itemId ? [item.path] : [])
+      : []
+    const shown = [...files, asked].filter(Boolean).join('\n')
+    return [this.put({ ...this.base(`request-${key}`, turnId, 'running'), kind: 'request', requestId: key, ...fields, ...(shown ? { detail: shown } : {}) } as ChatItem)]
   }
   resolveRequest(key: string, answer: ChatRequestAnswer): ChatItem[] {
     const existing = this.items.get(`request-${key}`)

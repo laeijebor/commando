@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest'
+import { codexDismissal, codexReply, codexRequestFields, inputQuestions } from './requests.js'
+
+const request = (method: string, params: Record<string, unknown>) => ({ id: 1, method, params: { threadId: 't', turnId: 'u', itemId: 'i', ...params } })
+const elicit = (params: Record<string, unknown>) => request('mcpServer/elicitation/request', { serverName: 'deploy', _meta: null, ...params })
+const form = (properties: Record<string, unknown>, required: string[] = Object.keys(properties)) => elicit({ mode: 'form', message: 'Deploy?', requestedSchema: { type: 'object', properties, required } })
+
+describe('Codex questions', () => {
+  it('maps options, Codex’s free-form Other and secret questions', () => {
+    expect(inputQuestions([
+      { id: 'a', header: 'Pick', question: 'Which?', isOther: true, isSecret: false, options: [{ label: 'A', description: 'First' }] },
+      { id: 'b', header: '', question: 'Strict?', isOther: false, isSecret: false, options: [{ label: 'Yes', description: '' }] },
+      { id: 'c', header: '', question: 'Token?', isOther: false, isSecret: true, options: [{ label: 'x', description: '' }] },
+      { id: 'd', header: '', question: 'Name?', isOther: false, isSecret: false, options: null },
+      { id: '', question: 'No id' },
+    ]).map((entry) => entry.question)).toEqual([
+      { question: 'Which?', header: 'Pick', multiSelect: false, options: [{ label: 'A', description: 'First' }] },
+      { question: 'Strict?', multiSelect: false, options: [{ label: 'Yes' }], optionsOnly: true },
+      { question: 'Token?', multiSelect: false, options: [], secret: true },
+      { question: 'Name?', multiSelect: false, options: [] },
+    ])
+  })
+  it('takes only a listed option where Codex offers no Other, and answers by question id', () => {
+    const asked = request('item/tool/requestUserInput', { questions: [{ id: 'mode', header: '', question: 'Mode?', isOther: false, isSecret: false, options: [{ label: 'Fast', description: '' }] }] })
+    expect(codexReply(asked, { kind: 'question', answers: { 'Mode?': 'Something else' } })).toBeUndefined()
+    expect(codexReply(asked, { kind: 'question', answers: { mode: 'Fast' } })).toMatchObject({ result: { answers: { mode: { answers: ['Fast'] } } }, stored: { kind: 'question', answers: { 'Mode?': 'Fast' } } })
+    expect(codexReply(asked, { kind: 'approval', decision: 'deny' })).toEqual({ result: { answers: { mode: { answers: [] } } }, stored: { kind: 'cancelled', reason: 'Dismissed' } })
+  })
+})
+
+describe('Codex approvals', () => {
+  it('sets the reason apart from the detail and names what each request asks', () => {
+    expect(codexRequestFields(request('item/commandExecution/requestApproval', {
+      kind: 'command', command: 'curl example.com', reason: 'Needs the network', networkApprovalContext: { host: 'example.com', protocol: 'https' },
+      additionalPermissions: { network: { enabled: true }, fileSystem: null },
+      availableDecisions: ['accept', 'acceptForSession', { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } }, 'cancel'],
+    }))).toEqual({ requestKind: 'approval', toolName: 'shell', title: 'Allow network access to example.com?', detail: 'curl example.com\nNetwork access', reason: 'Needs the network', alwaysAllowLabel: 'Always allow example.com' })
+    expect(codexRequestFields(request('item/commandExecution/requestApproval', { kind: 'writeStdin', command: 'y', availableDecisions: ['accept', 'acceptForSession', 'decline'] })))
+      .toMatchObject({ title: 'Allow input to a running command?', alwaysAllowLabel: 'Allow for this session' })
+    expect(codexRequestFields(request('item/fileChange/requestApproval', { reason: 'Outside the workspace', grantRoot: '/opt/app' })))
+      .toEqual({ requestKind: 'approval', toolName: 'apply_patch', title: 'Allow these file changes?', detail: 'Write access under /opt/app', reason: 'Outside the workspace', alwaysAllowLabel: 'Allow for this session' })
+    expect(codexRequestFields(request('item/permissions/requestApproval', { reason: 'Extra access', permissions: { network: { enabled: true }, fileSystem: { read: ['/a'], write: ['/b', '/c'] } } })))
+      .toEqual({ requestKind: 'approval', toolName: 'request_permissions', title: 'Allow more permissions?', detail: 'Network access\nRead: /a\nWrite: /b, /c', reason: 'Extra access', alwaysAllowLabel: 'Allow for this session' })
+  })
+  it('sends back the network amendment Codex offered', () => {
+    const amendment = { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } }
+    const asked = request('item/commandExecution/requestApproval', { command: 'curl example.com', availableDecisions: ['accept', amendment, { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'deny' } } }] })
+    expect(codexReply(asked, { kind: 'approval', decision: 'allow_always' })?.result).toEqual({ decision: amendment })
+    expect(codexReply(asked, { kind: 'approval', decision: 'deny' })?.result).toEqual({ decision: 'decline' })
+    expect(codexReply(asked, { kind: 'question', answers: {} })).toBeUndefined()
+  })
+})
+
+describe('MCP elicitations', () => {
+  it('maps every form field type to a question', () => {
+    const fields = codexRequestFields(form({
+      env: { type: 'string', enum: ['prod', 'dev'], enumNames: ['Production', 'Development'] },
+      regions: { type: 'array', title: 'Regions', description: 'Where to deploy', items: { anyOf: [{ const: 'eu', title: 'Europe, West' }, { const: 'us', title: 'US' }] } },
+      notify: { type: 'boolean', title: 'Notify?' },
+      share: { type: 'number', title: 'Share', minimum: 0, maximum: 1 },
+      email: { type: 'string', title: 'Email', format: 'email' },
+    }, ['env', 'regions']))
+    expect(fields).toMatchObject({ requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', detail: 'Deploy?' })
+    expect(fields?.questions).toEqual([
+      { question: 'env', options: [{ label: 'Production' }, { label: 'Development' }], multiSelect: false, optionsOnly: true },
+      { question: 'Where to deploy', header: 'Regions', options: [{ label: 'Europe, West' }, { label: 'US' }], multiSelect: true, optionsOnly: true },
+      { question: 'Notify?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false, optionsOnly: true, optional: true },
+      { question: 'Share (number, 0–1)', options: [], multiSelect: false, optional: true },
+      { question: 'Email', options: [], multiSelect: false, optional: true },
+    ])
+  })
+  it('builds typed content, sending every selected option', () => {
+    const asked = form({
+      env: { type: 'string', enum: ['prod', 'dev'], enumNames: ['Production', 'Development'] },
+      regions: { type: 'array', items: { anyOf: [{ const: 'eu', title: 'Europe, West' }, { const: 'us', title: 'US' }] } },
+      notify: { type: 'boolean' },
+      share: { type: 'number' },
+    })
+    expect(codexReply(asked, { kind: 'question', answers: { env: 'Development', regions: 'Europe, West, US', notify: 'No', 'share (number)': '0.5' } })?.result)
+      .toEqual({ action: 'accept', content: { env: 'dev', regions: ['eu', 'us'], notify: false, share: 0.5 }, _meta: null })
+    expect(codexReply(asked, { kind: 'question', answers: { env: 'Development', regions: 'Europe', notify: 'No', 'share (number)': '1' } }))
+      .toMatchObject({ result: { action: 'decline' }, stored: { kind: 'cancelled', reason: "regions isn't one of its options" } })
+    expect(codexReply(asked, { kind: 'approval', decision: 'deny' })).toEqual({ result: { action: 'decline', content: null, _meta: null }, stored: { kind: 'cancelled', reason: 'Declined' } })
+    expect(codexReply(asked, { kind: 'approval', decision: 'allow' })).toBeUndefined()
+  })
+  it('keeps question texts distinct and refuses forms it cannot show', () => {
+    expect(codexRequestFields(form({ a: { type: 'string', title: 'Name' }, b: { type: 'string', title: 'Name' } }))?.questions?.map((question) => question.question)).toEqual(['Name', 'Name (b)'])
+    expect(codexRequestFields(form({ nested: { type: 'object' } }))).toBeUndefined()
+    expect(codexRequestFields(elicit({ mode: 'url', message: 'Open', url: 'javascript:alert(1)' }))).toBeUndefined()
+    expect(codexRequestFields(elicit({ mode: 'openai/userVerification', title: 'Verify', description: '', challenge: 'c' }))).toBeUndefined()
+  })
+  it('confirms an empty form and remembers a tool approval for the session when that is all Codex keeps', () => {
+    expect(codexRequestFields(form({}))).toEqual({ requestKind: 'approval', toolName: 'deploy', title: 'deploy asks', detail: 'Deploy?', noAlwaysAllow: true })
+    expect(codexReply(form({}), { kind: 'approval', decision: 'allow' })?.result).toEqual({ action: 'accept', content: {}, _meta: null })
+    const tool = elicit({ mode: 'form', message: 'Allow?', requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_name: 'ship', tool_params: {} } })
+    expect(codexRequestFields(tool)).toEqual({ requestKind: 'approval', toolName: 'deploy', title: 'Allow deploy · ship?', detail: undefined, alwaysAllowLabel: 'Allow for this session' })
+    expect(codexReply(tool, { kind: 'approval', decision: 'allow_always' })?.result).toEqual({ action: 'accept', content: null, _meta: { persist: 'session' } })
+    const once = elicit({ ...tool.params, _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'ship' } })
+    expect(codexRequestFields(once)).toMatchObject({ noAlwaysAllow: true })
+    expect(codexReply(once, { kind: 'approval', decision: 'allow_always' })).toMatchObject({ result: { _meta: null }, stored: { decision: 'allow' } })
+  })
+})
+
+describe('Codex dismissals', () => {
+  it('cancels each request in its own shape, or declines it in a quick answer', () => {
+    const question = request('item/tool/requestUserInput', { questions: [{ id: 'q', question: 'Q?', options: null }] })
+    expect(codexDismissal(question, false)).toEqual({ answers: {} })
+    expect(codexDismissal(question, true)).toEqual({ answers: { q: { answers: [] } } })
+    expect(codexDismissal(request('item/permissions/requestApproval', {}), true)).toEqual({ permissions: {}, scope: 'turn' })
+    expect(codexDismissal(form({}), false)).toEqual({ action: 'cancel', content: null, _meta: null })
+    expect(codexDismissal(form({}), true)).toEqual({ action: 'decline', content: null, _meta: null })
+    expect(codexDismissal(request('item/fileChange/requestApproval', {}), false)).toEqual({ decision: 'cancel' })
+  })
+})
