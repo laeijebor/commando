@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '../shared/agent-chat.js'
 import type { AgentStatus, WebPane } from '../shared/protocol.js'
-import { chatTurnId, gatherTurnDetails, stableChatTurnId } from './turn-recap-details.js'
+import { chatTurnEnding, chatTurnId, gatherTurnDetails, stableChatTurnId } from './turn-recap-details.js'
 
 const status = (details?: Partial<AgentStatus['details']>): AgentStatus => ({
   paneId: '%4', provider: 'claude', status: 'done', summary: '', source: 'hook', confidence: 'high', reason: '', updatedAt: 100,
@@ -132,5 +132,33 @@ describe('chat turn ids', () => {
       item({ kind: 'command', toolUseId: 'b', command: 'npm run e2e' }, 81),
     ]
     expect(gatherTurnDetails({ since: 50, until: 70, status: status(), items })).toEqual({ prompt: 'Make the cards wrap', tools: 1 })
+  })
+})
+
+describe('chatTurnEnding', () => {
+  const at = (turnId: string, fields: Record<string, unknown>, createdAt: number) => item({ id: `${turnId}-${createdAt}`, turnId, ...fields }, createdAt)
+  const reply = (turnId: string, text: string, createdAt: number) => at(turnId, { kind: 'assistant_message', text }, createdAt)
+
+  it("gives the turn's last main-agent reply, never an earlier turn's", () => {
+    const first = [at('t1', { kind: 'user_message', text: 'One' }, 1), reply('t1', 'First answer', 2)]
+    expect(chatTurnEnding([...first, at('t2', { kind: 'user_message', text: 'Two' }, 3), reply('t2', 'Draft', 4), reply('t2', 'Second answer', 5),
+      at('t2', { kind: 'assistant_message', text: 'Subagent answer', parentToolUseId: 'agent-1' }, 6)])).toEqual({ reply: 'Second answer', compacted: false })
+    // A turn with no reply (an error, say) has none.
+    expect(chatTurnEnding([...first, at('t2', { kind: 'user_message', text: 'Two' }, 3), at('t2', { kind: 'notice', level: 'error', text: 'Model not supported' }, 4)])).toEqual({ compacted: false })
+    // A tile-event card borrows the previous turn's id, and doesn't make that turn current.
+    expect(chatTurnEnding([...first, at('t1', { kind: 'user_message', text: '', tileEvents: [{ id: '1' }] }, 3)]).reply).toBe('First answer')
+    expect(chatTurnEnding(undefined)).toEqual({ compacted: false })
+  })
+
+  it('names a turn that only compacted the conversation, but not one that compacted on the way to a reply', () => {
+    const before = [at('t1', { kind: 'user_message', text: 'One' }, 1), reply('t1', 'First answer', 2)]
+    // Claude's /compact, and Codex's compaction turn (which has no message of its own).
+    expect(chatTurnEnding([...before, at('t2', { kind: 'user_message', text: '/compact' }, 3), at('t2', { kind: 'notice', level: 'info', text: 'Conversation compacted' }, 4)]))
+      .toEqual({ compacted: true })
+    expect(chatTurnEnding([...before, at('t2', { kind: 'tool', toolUseId: 'c', toolName: 'contextCompaction', title: 'contextCompaction' }, 3)]).compacted).toBe(true)
+    // Compacting mid-turn, then answering or working, is a turn like any other.
+    expect(chatTurnEnding([...before, at('t2', { kind: 'user_message', text: 'Two' }, 3), at('t2', { kind: 'notice', level: 'info', text: 'Conversation compacted' }, 4), reply('t2', 'Second answer', 5)]))
+      .toEqual({ reply: 'Second answer', compacted: false })
+    expect(chatTurnEnding([...before, at('t2', { kind: 'notice', level: 'info', text: 'Conversation compacted' }, 3), at('t2', { kind: 'command', toolUseId: 'x', command: 'npm test' }, 4)]).compacted).toBe(false)
   })
 })

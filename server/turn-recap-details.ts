@@ -42,6 +42,32 @@ function mainItems(items: readonly ChatItem[] | undefined, until: number | undef
   return (items ?? []).filter((item) => !item.parentToolUseId && (until === undefined || item.createdAt <= until))
 }
 
+/** A card the timeline adds for tile events borrows its neighbour's turn id and is no part of a turn. */
+function tileEventCard(item: ChatItem): boolean {
+  return item.kind === 'user_message' && Boolean(item.tileEvents?.length) && !item.text
+}
+
+/** Compaction as the chat shows it: Claude's (and Muse's) notice, or Codex's own compaction item. */
+function compaction(item: ChatItem): boolean {
+  return (item.kind === 'notice' && item.level === 'info' && /\bcompacted\b/i.test(item.text))
+    || (item.kind === 'tool' && item.toolName === 'contextCompaction')
+}
+
+/**
+ * How the chat turn that just ended went, from the main-agent items of that turn only: the
+ * reply it gave (none when it gave none, rather than an earlier turn's), and whether all it
+ * did was compact the conversation (`/compact`), which has nothing of its own to recap.
+ */
+export function chatTurnEnding(items: readonly ChatItem[] | undefined): { reply?: string; compacted: boolean } {
+  const main = mainItems(items, undefined).filter((item) => !tileEventCard(item))
+  const turnId = main.at(-1)?.turnId
+  const own = main.filter((item) => item.turnId === turnId)
+  const reply = [...own].reverse().find((item) => item.kind === 'assistant_message' && item.text.trim())
+  const compacted = !reply && own.some(compaction)
+    && !own.some((item) => item.kind === 'command' || item.kind === 'file_change' || (item.kind === 'tool' && !compaction(item)))
+  return { ...(reply?.kind === 'assistant_message' ? { reply: reply.text } : {}), compacted }
+}
+
 /** The chat turn a finished turn's work ended in, when the provider's ids survive a resume. */
 export function chatTurnId(provider: string, items: readonly ChatItem[] | undefined, until: number | undefined): string | undefined {
   return stableChatTurnId(provider, mainItems(items, until).at(-1)?.turnId)
