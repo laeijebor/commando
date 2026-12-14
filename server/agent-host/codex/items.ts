@@ -3,6 +3,7 @@ import { notedVideos, stripAttachmentNotes, type ChatImageRef, type ChatItem, ty
 import { list, record, requestKey, rpcId, string, type CodexTurn, type RpcNotification, type RpcRequest } from './protocol.js'
 
 const MAX_TEXT = 200_000
+const COMPACTED = 'Conversation compacted'
 const text = (value: unknown) => (string(value) ?? '').slice(0, MAX_TEXT)
 function detail(value: unknown): string {
   try { return (JSON.stringify(value, null, 2) ?? '').slice(0, MAX_TEXT) } catch { return '' }
@@ -44,6 +45,13 @@ export class CodexItemMapper {
   private turnId = 'codex-start'
   constructor(private readonly now: () => number = Date.now, private readonly imageForPath?: (path: string) => ChatImageRef | undefined) {}
   list(): ChatItem[] { return [...this.items.values()] }
+  /** /clear: the new thread starts from an empty timeline. */
+  clear(): void {
+    this.items.clear()
+    this.summaries.clear()
+    this.expectedUsers.length = 0
+    this.turnId = 'codex-start'
+  }
   expectUser(text: string, images: ChatImageRef[], steered: boolean): void {
     this.expectedUsers.push({ text, images, steered })
     if (this.expectedUsers.length > 100) this.expectedUsers.shift()
@@ -118,6 +126,10 @@ export class CodexItemMapper {
     if (method === 'item/started' || method === 'item/completed') return this.item(turnId, params.item, method === 'item/completed')
     if (method === 'turn/plan/updated') return [this.put({ ...this.base(`codex:${turnId}:todos`, turnId, 'completed'), kind: 'todo_list', todos: todos(params.plan) })]
     if (method === 'serverRequest/resolved' && rpcId(params.requestId)) return this.resolveRequest(requestKey(params.requestId), { kind: 'cancelled', reason: 'Resolved by Codex' })
+    // Older servers announce a compaction only this way; the item, when it comes, takes over this notice.
+    if (method === 'thread/compacted') return this.list().some((item) => item.turnId === turnId && item.kind === 'notice' && item.id.startsWith(`codex:${turnId}:`))
+      ? []
+      : [this.put({ ...this.base(`codex:${turnId}:compacted`, turnId, 'completed'), kind: 'notice', level: 'info', text: COMPACTED })]
     if (method === 'error' || method === 'warning') return this.notice(method === 'error' ? 'error' : 'info', text(params.message ?? record(params.error).message) || `Codex ${method}`, turnId)
     const itemId = string(params.itemId)
     if (!itemId) return []
@@ -198,6 +210,11 @@ export class CodexItemMapper {
           additions: lines.filter((line) => line.startsWith('+') && !line.startsWith('+++')).length,
           deletions: lines.filter((line) => line.startsWith('-') && !line.startsWith('---')).length, ...(state === 'failed' ? { isError: true } : {}) })]
       })
+      // Shown as Claude shows its compact boundary.
+      case 'contextCompaction': {
+        const notice = this.items.has(`codex:${turnId}:compacted`) ? `codex:${turnId}:compacted` : id
+        return [this.put({ ...this.base(notice, turnId, state), kind: 'notice', level: 'info', text: complete ? COMPACTED : 'Compacting the conversation…' })]
+      }
       case 'todo': case 'todoList': return [this.put({ ...base, kind: 'todo_list', todos: todos(item.todos ?? item.plan) })]
       default: return [this.put({ ...base, kind: 'tool', toolUseId: itemId, toolName: string(item.tool) ?? type,
         title: type === 'mcpToolCall' ? `${text(item.server)} · ${text(item.tool)}` : type === 'webSearch' ? `Search: ${text(item.query)}` : string(item.tool) ?? type,

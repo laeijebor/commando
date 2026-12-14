@@ -13,7 +13,7 @@ export type SandboxPolicy =
   | { type: 'workspaceWrite'; writableRoots: string[]; networkAccess: boolean; excludeTmpdirEnvVar: boolean; excludeSlashTmp: boolean }
 /** Context Codex keeps per thread under each key; it records a fragment again only when it changes. */
 export type AdditionalContext = Record<string, { value: string; kind: 'application' | 'untrusted' }>
-export type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string }
+export type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string } | { type: 'skill'; name: string; path: string }
 export interface ThreadSettings {
   cwd: string
   approvalPolicy: ApprovalPolicy
@@ -33,6 +33,11 @@ export interface ClientMethods {
   'turn/steer': { threadId: string; expectedTurnId: string; input: UserInput[] }
   'turn/interrupt': { threadId: string; turnId: string }
   'account/rateLimits/read': Record<string, never>
+  'skills/list': { cwds?: string[]; forceReload?: boolean }
+  'config/read': { cwd?: string | null }
+  'thread/compact/start': { threadId: string }
+  'thread/name/set': { threadId: string; name: string }
+  'thread/unsubscribe': { threadId: string }
 }
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface InputQuestion {
