@@ -968,3 +968,95 @@ describe('Codex slash commands', () => {
     session.close()
   })
 })
+
+describe('CodexChatSession sub-agents', () => {
+  /** Main Codex spawns `/root/worker` on thread `child-1`, which starts its first turn. */
+  async function spawned() {
+    const result = await running()
+    const { client } = result
+    client.notify('item/started', { turnId: 'turn-1', item: { type: 'subAgentActivity', id: 'spawn-1', kind: 'started', agentThreadId: 'child-1', agentPath: '/root/worker', model: 'test-model', reasoningEffort: 'low' } })
+    client.notify('turn/started', { threadId: 'child-1', turn: turn('child-turn') })
+    client.notify('item/started', { threadId: 'child-1', turnId: 'child-turn', item: { type: 'commandExecution', id: 'cmd', command: 'ls', cwd: '/tmp', status: 'inProgress', aggregatedOutput: null } })
+    return result
+  }
+  const card = (session: CodexChatSession) => session.snapshot().items.find((item) => item.kind === 'subagent')
+  it('shows a card with the sub-agent\'s own items nested under it', async () => {
+    const { session } = await spawned()
+    const agent = card(session)
+    expect(agent).toMatchObject({ kind: 'subagent', description: 'worker', agentId: 'child-1', background: true, state: 'running', lastToolName: 'shell' })
+    expect(session.snapshot().items.find((item) => item.kind === 'command')).toMatchObject({ parentToolUseId: agent!.id, turnId: 'child-turn' })
+    // The child's token use goes on its card, not the chat's context meter.
+    const contextUsage = session.snapshot().session.contextUsage
+    session['notification']({ method: 'thread/tokenUsage/updated', params: { threadId: 'child-1', tokenUsage: { total: { totalTokens: 1234 }, last: { totalTokens: 1234 }, modelContextWindow: 100_000 } } })
+    expect(card(session)).toMatchObject({ totalTokens: 1234 })
+    expect(session.snapshot().session.contextUsage).toEqual(contextUsage)
+    session.close()
+    expect(card(session)).toMatchObject({ state: 'stopped', status: 'interrupted' })
+    expect(session.snapshot().items.find((item) => item.kind === 'command')).toMatchObject({ status: 'interrupted' })
+  })
+  it('stops a sub-agent by interrupting its turn and tells a waiting main Codex', async () => {
+    const { session, client } = await spawned()
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests.slice(-2)).toMatchObject([
+      { method: 'turn/interrupt', params: { threadId: 'child-1', turnId: 'child-turn' } },
+      { method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: 'turn-1', input: [{ type: 'text', text: expect.stringContaining('The user stopped your sub-agent "worker" (thread child-1)') }] } },
+    ])
+    client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'interrupted') })
+    expect(card(session)).toMatchObject({ state: 'stopped', status: 'interrupted' })
+    // Once it has ended there is nothing to stop.
+    const sent = client.requests.length
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests).toHaveLength(sent)
+    const notice = () => session.snapshot().items.filter((item) => item.kind === 'notice').at(-1)
+    expect(notice()).toMatchObject({ text: 'That sub-agent has already finished.' })
+    await session.controlTask('background', 'child-1', 'spawn-1')
+    expect(notice()).toMatchObject({ text: 'Codex sub-agents already run in the background.' })
+    session.close()
+  })
+  it('stops a sub-agent without a note when main Codex is idle', async () => {
+    const { session, client } = await spawned()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(card(session)).toMatchObject({ state: 'running' })
+    await session.controlTask('stop', 'child-1', 'spawn-1')
+    expect(client.requests.at(-1)?.method).not.toBe('turn/steer')
+    expect(client.requests.some((request) => request.method === 'turn/interrupt')).toBe(true)
+    session.close()
+  })
+  it('relays a message through main Codex and shows it as the user typed it', async () => {
+    const { session, client } = await spawned()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    session.send('/clear the cache first', [], { relayTo: { agentId: 'child-1', label: 'worker' } })
+    await tick()
+    const start = client.requests.at(-1)
+    expect(start).toMatchObject({ method: 'turn/start', params: { threadId: thread.id } })
+    expect((start!.params as ClientMethods['turn/start']).input).toEqual([{ type: 'text', text: expect.stringMatching(/^The user wants this message relayed to your sub-agent "worker" \(thread child-1\)\.\n.*followup_task.*\n\n\/clear the cache first$/), text_elements: [] }])
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').at(-1)).toMatchObject({ text: '/clear the cache first', relayTo: { agentId: 'child-1', label: 'worker' } })
+    session.close()
+  })
+  it('reads a sub-agent\'s transcript from its thread', async () => {
+    const { session, client } = await spawned()
+    const original = client.request.getMockImplementation()!
+    client.request.mockImplementation(async (method, params) => method === 'thread/turns/list'
+      ? { data: [turn('child-turn', 'completed', [{ type: 'agentMessage', id: 'm', text: 'All done' }])], nextCursor: null }
+      : original(method, params))
+    const transcript = await session.subagentTranscript('child-1')
+    expect(client.request.mock.calls.at(-1)).toMatchObject(['thread/turns/list', { threadId: 'child-1', sortDirection: 'asc', itemsView: 'full' }])
+    expect(transcript.items).toMatchObject([{ kind: 'assistant_message', text: 'All done' }])
+    expect(transcript.items[0]!.parentToolUseId).toBeUndefined()
+    client.request.mockImplementation(async (method, params) => method === 'thread/turns/list' ? Promise.reject(new Error('no rollout')) : original(method, params))
+    expect(await session.subagentTranscript('child-1')).toEqual({ items: [], error: "Couldn't read the sub-agent's turns: no rollout" })
+    session.close()
+  })
+  it('keeps a sub-agent\'s request open past the end of main\'s turn, until its own turn ends', async () => {
+    const { session, client } = await spawned()
+    client.server('item/commandExecution/requestApproval', 'child-ask', { threadId: 'child-1', turnId: 'child-turn' })
+    client.server('item/commandExecution/requestApproval', 'main-ask', {})
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(client.replies).toEqual([{ id: 'main-ask', result: { decision: 'cancel' } }])
+    expect(session.snapshot().session.status).toBe('waiting')
+    client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'completed') })
+    expect(client.replies.at(-1)).toEqual({ id: 'child-ask', result: { decision: 'cancel' } })
+    expect(session.snapshot().session.status).toBe('idle')
+    session.close()
+  })
+})
