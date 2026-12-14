@@ -1087,7 +1087,7 @@ describe('CodexChatSession sub-agents', () => {
       ? { data: [turn('child-turn', 'completed', [{ type: 'agentMessage', id: 'm', text: 'All done' }])], nextCursor: null }
       : original(method, params))
     const transcript = await session.subagentTranscript('child-1')
-    expect(client.request.mock.calls.at(-1)).toMatchObject(['thread/turns/list', { threadId: 'child-1', sortDirection: 'asc', itemsView: 'full' }])
+    expect(client.request.mock.calls.at(-1)).toMatchObject(['thread/turns/list', { threadId: 'child-1', sortDirection: 'desc', itemsView: 'full' }])
     expect(transcript.items).toMatchObject([{ kind: 'assistant_message', text: 'All done' }])
     expect(transcript.items[0]!.parentToolUseId).toBeUndefined()
     client.request.mockImplementation(async (method, params) => method === 'thread/turns/list' ? Promise.reject(new Error('no rollout')) : original(method, params))
