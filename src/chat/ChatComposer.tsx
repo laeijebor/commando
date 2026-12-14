@@ -1125,7 +1125,7 @@ export function ChatComposer({
           </span>
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
-            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek') && !disabled && !running} onCompact={compact} />
+            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'codex') && !disabled && !running} onCompact={compact} />
           ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
             <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}
