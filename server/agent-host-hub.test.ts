@@ -568,6 +568,34 @@ describe('AgentHostHub richer input', () => {
     expect(hub.claudeLogins().size).toBe(0)
   })
 
+  it('shares the newest Codex reading between the chats on one CODEX_HOME', async () => {
+    const reading = (updatedAt: number, percent = 20): ChatPlanUsage => ({ limits: [{ kind: 'session', title: 'Current session', percent, severity: 'normal' }], updatedAt })
+    const { connect } = setup({ panes: new Set(['%1', '%2', '%3', '%4']) })
+    const plan = (socket: FakeSocket) => socket.sent.filter((message) => (message as { type: string }).type === 'plan_usage')
+    const first = connect()
+    first.host({ type: 'session_snapshot', session: session('%1', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(5) }), items: [] })
+    const work = connect()
+    work.host({ type: 'session_snapshot', session: session('%3', { provider: 'codex', codexHome: '/h/.codex-work', planUsage: reading(2) }), items: [] })
+    const unnamed = connect()
+    unnamed.host({ type: 'session_snapshot', session: session('%4', { provider: 'codex' }), items: [] })
+    await settle()
+    // A chat joining without a reading gets its home's newest.
+    const second = connect()
+    second.host({ type: 'session_snapshot', session: session('%2', { provider: 'codex', codexHome: '/h/.codex' }), items: [] })
+    await settle()
+    expect(plan(second)).toEqual([{ type: 'plan_usage', paneId: '%2', usage: reading(5) }])
+    // A newer reading one chat makes goes to the others on its home, not back to it.
+    second.host({ type: 'session_update', session: session('%2', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(9, 60) }) })
+    await settle()
+    expect(plan(first)).toEqual([{ type: 'plan_usage', paneId: '%1', usage: reading(9, 60) }])
+    expect(plan(second)).toHaveLength(1)
+    // An older one is not passed on; other homes and chats without one hear nothing.
+    first.host({ type: 'session_update', session: session('%1', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(7) }) })
+    await settle()
+    expect(plan(second)).toHaveLength(1)
+    for (const socket of [work, unnamed]) expect(plan(socket)).toEqual([])
+  })
+
   it('forwards image refs only to hosts that take them', async () => {
     const { hub, connect } = setup()
     const socket = connect()
@@ -1052,6 +1080,55 @@ describe('aside hub routing', () => {
     expect(hub.states()).toEqual([])
     expect(broadcasts.filter((message) => message.type === 'chat_removed')).toEqual([{ type: 'chat_removed', paneId: '%1~abcd1234' }, { type: 'chat_removed', paneId: '%1' }])
     expect(requests).toEqual([])
+  })
+  it('keeps a request with a secret question out of the island, phone and HUD', async () => {
+    const opened: string[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: (paneId) => `target-${paneId}`, verifyHost: async () => true, broadcast: () => {},
+      interactions: { status: () => {}, open: (_paneId, request) => opened.push(request.requestId), close: () => {} },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [
+      { ...item('secret', ''), status: 'running', kind: 'request', requestId: 'secret', requestKind: 'question', toolName: 'request_user_input', title: 'Codex is asking', questions: [{ question: 'Token?', options: [], multiSelect: false, secret: true }] },
+      { ...item('plain', ''), status: 'running', kind: 'request', requestId: 'plain', requestKind: 'approval', toolName: 'shell', title: 'Allow this command?' },
+    ] })
+    await settle()
+    expect(opened).toEqual(['plain'])
+    expect(hub.answer('%1', 'secret', { kind: 'question', answers: { 'Token?': 'x' } }, 'a')).toBe(true)
+  })
+  it('takes another answer, and reopens the request on the island, when the host refuses one', async () => {
+    const opened: string[] = []
+    const closed: string[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: (paneId) => `target-${paneId}`, verifyHost: async () => true, broadcast: () => {},
+      interactions: { status: () => {}, open: (_paneId, request) => opened.push(request.requestId), close: (_paneId, requestId) => closed.push(requestId) },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [
+      { ...item('q', ''), status: 'running', kind: 'request', requestId: 'q', requestKind: 'question', toolName: 'request_user_input', title: 'Codex is asking', questions: [{ question: 'Which?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true }] },
+    ] })
+    await settle()
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'typed' } }, 'a1')).toBe(true)
+    expect(hub.answered('%1', 'q')).toBe(true)
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'A' } }, 'a2')).toBe(false)
+    // Another host can't reopen it.
+    const impostor = new FakeSocket()
+    hub.connect(impostor as unknown as WebSocket)
+    impostor.host({ type: 'answer_refused', paneId: '%1', chatRequestId: 'q' })
+    await settle()
+    expect(hub.answered('%1', 'q')).toBe(true)
+    socket.host({ type: 'answer_refused', paneId: '%1', chatRequestId: 'q' })
+    await settle()
+    expect(hub.answered('%1', 'q')).toBe(false)
+    expect(opened).toEqual(['q', 'q'])
+    expect(closed).toEqual(['q'])
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'A' } }, 'a3')).toBe(true)
   })
   it('matches lifecycle results by request, pane and socket, updates main state and rejects old hosts', async () => {
     const { hub, broadcasts, connect } = setup()

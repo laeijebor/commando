@@ -182,6 +182,28 @@ function codexIntent(value: unknown): string | null {
   return null
 }
 
+// Codex's TUI names a new task by running a hidden side thread, and that thread
+// fires `notify` like a real turn. It carries no rollout and its reply is the
+// title JSON, so treating it as the pane's turn would replace the pane's thread
+// and recap. Its prompt is the reliable sign; a title-only reply from another
+// thread than the pane's covers a reworded prompt in a later Codex release.
+function isCodexTitleTurn(
+  payload: Record<string, unknown>,
+  threadId: string,
+  paneThreadId: string | undefined,
+): boolean {
+  const prompt = codexIntent(payload['input-messages'] ?? payload.input_messages)
+  if (prompt?.startsWith('Generate a concise, single-line task title')) return true
+  const reply = payload['last-assistant-message'] ?? payload.last_assistant_message
+  if (!paneThreadId || paneThreadId === threadId || typeof reply !== 'string') return false
+  try {
+    const parsed: unknown = JSON.parse(reply)
+    return isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.title === 'string'
+  } catch {
+    return false
+  }
+}
+
 function openCodeSessionId(properties: Record<string, unknown>): string | null {
   const direct = stringProperty(properties, 'sessionID')
   if (direct) return direct
@@ -708,6 +730,11 @@ function explicitRecap(lines: string[]): Pick<AgentRecap, 'outcome' | 'summary'>
   const summary = boundedText(match[2], MAX_RECAP_SUMMARY_LENGTH)
   const outcome = outcomes[match[1]]
   return summary && outcome ? { outcome, summary } : null
+}
+
+/** The outcome a reply declares on its last line (🟢 done, 🟡 follow-up, 🔴 blocked), as a hook's recap reads it. */
+export function declaredOutcome(message: string): Pick<AgentRecap, 'outcome' | 'summary'> | null {
+  return explicitRecap(messageLines(message))
 }
 
 function recapFallback(
@@ -1711,6 +1738,9 @@ export class AgentStatusRegistry {
       'turn_id',
       'turnId',
     ]) ?? `codex:${paneId}`
+    const previous = this.records.get(paneId)?.status
+    const paneThreadId = previous?.provider === 'codex' ? previous.agentSessionId ?? undefined : undefined
+    if (isCodexTitleTurn(event.payload, agentSessionId, paneThreadId)) return null
     if (!this.acceptHookProcess(paneId, 'codex', processCommand, true)) return null
 
     // Every callback closes a turn, so the completed turn always starts from a

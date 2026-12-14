@@ -141,9 +141,39 @@ describe('ChatPane', () => {
     const answer = screen.getByRole('button', { name: 'Answer' })
     expect(answer).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Redis' }))
-    fireEvent.change(screen.getAllByPlaceholderText('Or type an answer')[1]!, { target: { value: 'sessions' } })
+    fireEvent.change(screen.getByPlaceholderText('Type an answer'), { target: { value: 'sessions' } })
     fireEvent.click(answer)
     expect(handlers.onAnswer).toHaveBeenCalledWith('q1', { kind: 'question', answers: { 'Which store?': 'Redis', 'Name?': 'sessions' } })
+  })
+
+  it('masks a secret answer, offers no typed answer where only options count, and lets optional questions stay blank', () => {
+    const request: ChatItem = {
+      ...base, id: 'request-q2', status: 'running', kind: 'request', requestId: 'q2', requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', detail: 'Where should it deploy?',
+      questions: [
+        { question: 'Environment', options: [{ label: 'Staging' }, { label: 'Production' }], multiSelect: false, optionsOnly: true },
+        { question: 'API token?', options: [], multiSelect: false, secret: true },
+        { question: 'Note', options: [], multiSelect: false, optional: true },
+      ],
+    }
+    const handlers = renderPane(chat({}, [request]))
+    expect(screen.getByText('Where should it deploy?')).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Or type an answer')).toBeNull()
+    const token = screen.getByLabelText('API token?')
+    expect(token).toHaveAttribute('type', 'password')
+    fireEvent.click(screen.getByRole('button', { name: 'Staging' }))
+    const answer = screen.getByRole('button', { name: 'Answer' })
+    expect(answer).toBeDisabled()
+    fireEvent.change(token, { target: { value: ' sk-1 ' } })
+    fireEvent.click(answer)
+    // A secret is sent exactly as typed.
+    expect(handlers.onAnswer).toHaveBeenCalledWith('q2', { kind: 'question', answers: { Environment: 'Staging', 'API token?': ' sk-1 ', Note: '' } })
+  })
+
+  it('names what Always allow keeps when the agent says so', () => {
+    const request: ChatItem = { ...base, id: 'request-r11', status: 'running', kind: 'request', requestId: 'r11', requestKind: 'approval', toolName: 'apply_patch', title: 'Allow these file changes?', alwaysAllowLabel: 'Allow for this session' }
+    const handlers = renderPane(chat({}, [request]))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this session' }))
+    expect(handlers.onAnswer).toHaveBeenCalledWith('r11', { kind: 'approval', decision: 'allow_always' })
   })
 
   it('disables answers while this browser is offline', () => {
@@ -269,6 +299,13 @@ describe('context meter', () => {
     // Native terminals and web tiles beside the chat take the clicks of anything they are not told is on top.
     expect(popup.closest('[data-native-terminal-occluder]')).not.toBeNull()
     fireEvent.click(within(popup).getByRole('button', { name: 'Compact now' }))
+    expect(handlers.onSend).toHaveBeenCalledWith('/compact')
+  })
+
+  it('compacts a Codex chat on demand too', () => {
+    const handlers = renderPane(pickerChat({ provider: 'codex', contextUsage: usage }))
+    fireEvent.click(screen.getByRole('button', { name: 'Context window 42% used' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Compact now' }))
     expect(handlers.onSend).toHaveBeenCalledWith('/compact')
   })
 

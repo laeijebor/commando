@@ -27,7 +27,7 @@ import {
   type SessionCreationProgress,
 } from '../shared/tmux-create.js'
 import { isChatConversationSessionId } from '../shared/chat-conversations.js'
-import { isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
+import { isCodexHomePath, isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
 import { SESSION_ADJECTIVES, SESSION_ANIMALS } from '../shared/session-identity.js'
 import { isChatPlanDir } from './chat-plans-dir.js'
 import { GitCursorCloud, normaliseGithubUrl } from './git-cursor-cloud.js'
@@ -171,7 +171,7 @@ function validateCloudRepoUrl(repoUrl: unknown): asserts repoUrl is string {
 export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agent must be an object')
-  const { provider, prompt, configDir, permissionMode, readableDir, resume, fullAccess, model, fast, images, cursorCloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown; cursorCloud?: unknown }
+  const { provider, prompt, configDir, codexHome, permissionMode, readableDir, resume, fullAccess, model, fast, images, cursorCloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; codexHome?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown; cursorCloud?: unknown }
   if (typeof provider !== 'string' || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) {
     throw new Error('Unsupported session agent provider')
   }
@@ -182,6 +182,8 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     throw new Error('Only a chat accepts a permission mode and readable folder')
   }
   if (configDir !== undefined && !isChatLaunchProvider(provider) && provider !== 'claude') throw new Error('Only Claude accepts a profile')
+  if (codexHome !== undefined && provider !== 'codex-chat' && provider !== 'codex') throw new Error('Only Codex accepts a CODEX_HOME')
+  if (codexHome !== undefined && !isCodexHomePath(codexHome)) throw new Error('CODEX_HOME must be an absolute folder')
   if (model !== undefined && (!isModelValue(model) || (!isChatLaunchProvider(provider) && provider !== 'claude' && provider !== 'codex'))) {
     throw new Error('Only a chat, Claude or Codex accepts a model id')
   }
@@ -214,7 +216,7 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (configDir !== undefined && (typeof configDir !== 'string' || !validClaudeConfigDir(configDir))) {
     throw new Error('Claude profile must be a ~/.claude… folder')
   }
-  if (provider !== 'cursor-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
+  if (provider !== 'cursor-chat' && provider !== 'codex-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
     throw new Error('Unsupported permission mode')
   }
   return {
@@ -222,6 +224,7 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     ...(cloud ? { cursorCloud: cloud } : {}),
     ...(typeof prompt === 'string' ? { prompt } : {}),
     ...(typeof configDir === 'string' ? { configDir } : {}),
+    ...(typeof codexHome === 'string' ? { codexHome } : {}),
     ...(typeof model === 'string' ? { model } : {}),
     ...(fast === true ? { fast: true as const } : {}),
     ...(imageRefs?.length ? { images: imageRefs } : {}),
@@ -660,6 +663,8 @@ export class TmuxCreator {
     // The bare ~/.claude profile is Claude's own default, so the variable is cleared rather than set.
     const profile = agent.provider === 'claude' ? agent.configDir ?? configDir : undefined
     if (profile) return profile === join(homedir(), '.claude') ? ['/usr/bin/env', '-u', 'CLAUDE_CONFIG_DIR', ...argv] : ['/usr/bin/env', `CLAUDE_CONFIG_DIR=${profile}`, ...argv]
+    // A Codex chat or terminal carries its caller's login; the host keeps it across restarts.
+    if (agent.codexHome) return ['/usr/bin/env', `CODEX_HOME=${agent.codexHome}`, ...argv]
     return argv
   }
 

@@ -206,6 +206,12 @@ export interface ChatQuestion {
   header?: string
   options: ChatQuestionOption[]
   multiSelect: boolean
+  /** Only a listed option answers it; no typed answer is offered. */
+  optionsOnly?: boolean
+  /** It may be left blank. */
+  optional?: boolean
+  /** A typed answer the chat masks and never keeps (a password or token); it has no options. */
+  secret?: boolean
 }
 
 /** What the user decided about a request; kept on the item once answered. */
@@ -470,6 +476,8 @@ export interface ChatQueuedMessage {
   id: string
   text: string
   images?: ChatImageRef[]
+  /** A message for a subagent, which the main agent forwards; it goes out on its own. */
+  relayTo?: { agentId: string; label: string }
 }
 
 /**
@@ -564,6 +572,10 @@ export type ChatItem = ChatItemBase & (
       reason?: string
       /** The agent won't keep an "always allow" for this request, so only once or deny are offered. */
       noAlwaysAllow?: boolean
+      /** What "Always allow" keeps, when the agent remembers something narrower than every such request (e.g. this session only). */
+      alwaysAllowLabel?: string
+      /** A link the user opens to answer, e.g. an MCP sign-in; the card's primary action opens it, then allows. */
+      url?: string
       questions?: ChatQuestion[]
       answer?: ChatRequestAnswer
     }
@@ -726,6 +738,11 @@ export interface ChatSessionInfo {
   planUsage?: ChatPlanUsage
   /** Claude config directory (`~/.claudep`, `~/.claudew`); decides the login used. */
   configDir?: string
+  /**
+   * Codex only: the chat's CODEX_HOME (`~/.codex` unless set), which decides its login.
+   * Kept apart from `configDir`, which callers read as a Claude profile.
+   */
+  codexHome?: string
   hostPid: number
   hostVersion: number
   /** Fingerprint of the host's source; the daemon compares it with the checkout. */
@@ -827,6 +844,8 @@ export type HostToDaemonMessage =
   /** Upserts by item id, in order; `replace` drops the earlier items first (after /clear). */
   | { type: 'items'; paneId: string; items: ChatItem[]; replace?: true }
   | { type: 'session_closed'; paneId: string }
+  /** The session couldn't use an answer (it didn't fit the request), so the request still waits for one. */
+  | { type: 'answer_refused'; paneId: string; chatRequestId: string }
   /** The full command list; replaces the previous one. */
   | { type: 'commands'; paneId: string; commands: ChatCommand[] }
   | ({ type: 'file_search_result'; paneId: string; requestId: string } & ChatFileSearchResult)
@@ -951,6 +970,12 @@ export function isModelValue(value: unknown): value is string {
 }
 
 /** An absolute folder path without control characters; the daemon checks it names a profile. */
+/** An absolute, normalised folder for CODEX_HOME: no `.`/`..` segments, trailing slash or control characters. */
+export function isCodexHomePath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 1 && value.length <= 1024 && value.startsWith('/') && !value.endsWith('/')
+    && !/[\u0000-\u001f\u007f]/u.test(value) && !value.split('/').some((segment, index) => index > 0 && (!segment || segment === '.' || segment === '..'))
+}
+
 function isConfigDirPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 1024 && value.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(value)
 }
@@ -1090,9 +1115,12 @@ function parseTodos(value: unknown): ChatTodo[] | null {
   })
 }
 
+/** The most questions one request card carries; the parser drops the rest. */
+export const MAX_CHAT_QUESTIONS = 16
+
 function parseQuestions(value: unknown): ChatQuestion[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.slice(0, 16).flatMap((question) => {
+  return value.slice(0, MAX_CHAT_QUESTIONS).flatMap((question) => {
     if (!isRecord(question) || typeof question.question !== 'string') return []
     const options = Array.isArray(question.options)
       ? question.options.slice(0, 32).flatMap((option) => (
@@ -1101,7 +1129,13 @@ function parseQuestions(value: unknown): ChatQuestion[] | undefined {
             : []
         ))
       : []
-    return [withOptional({ question: question.question.slice(0, 4096), options, multiSelect: question.multiSelect === true } as ChatQuestion, { header: optionalText(question.header, 200) })]
+    const secret = question.secret === true
+    return [withOptional({ question: question.question.slice(0, 4096), options: secret ? [] : options, multiSelect: question.multiSelect === true } as ChatQuestion, {
+      header: optionalText(question.header, 200),
+      optionsOnly: question.optionsOnly === true && options.length && !secret ? true : undefined,
+      optional: question.optional === true ? true : undefined,
+      secret: secret ? true : undefined,
+    })]
   })
 }
 
@@ -1323,7 +1357,7 @@ function parseQueue(value: unknown): ChatQueuedMessage[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.slice(0, MAX_QUEUED).flatMap((entry) => {
     if (!isRecord(entry) || !shortString(entry.id) || typeof entry.text !== 'string') return []
-    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images) })]
+    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images), relayTo: parseRelayTarget(entry.relayTo) ?? undefined })]
   })
 }
 
@@ -1398,7 +1432,8 @@ export function parseChatItem(value: unknown): ChatItem | null {
         ...base, kind: 'request' as const, requestId: value.requestId, requestKind: value.requestKind as 'approval' | 'question', toolName: value.toolName.slice(0, 200), title: value.title.slice(0, 1000),
       }, {
         detail: optionalText(value.detail, 16_384), reason: optionalText(value.reason, 1000), noAlwaysAllow: value.noAlwaysAllow === true ? true : undefined,
-        questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
+        alwaysAllowLabel: value.noAlwaysAllow === true ? undefined : optionalText(value.alwaysAllowLabel, 200),
+        url: optionalWebLink(value.url), questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
       })
     case 'notice':
       return (value.level === 'info' || value.level === 'error') && typeof value.text === 'string'
@@ -1427,6 +1462,12 @@ export function parseChatItem(value: unknown): ChatItem | null {
     default:
       return null
   }
+}
+
+/** An http(s) link of at most 2048 characters, else undefined. */
+function optionalWebLink(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try { return ['http:', 'https:'].includes(new URL(value).protocol) ? value : undefined } catch { return undefined }
 }
 
 function parseChatLogin(value: unknown): ChatLogin | undefined {
@@ -1462,6 +1503,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
   for (const key of ['sessionId', 'model', 'permissionMode', 'configDir', 'error', 'hostBuild', 'title', 'resumeCommand'] as const) {
     if (!optionalString(value[key], 4096)) return null
   }
+  if (value.codexHome !== undefined && !isCodexHomePath(value.codexHome)) return null
   if (value.selectedModel !== undefined && !isModelValue(value.selectedModel)) return null
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
   const aside = value.aside === undefined ? undefined : parseChatAsideInfo(value.aside)
@@ -1487,6 +1529,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(typeof value.model === 'string' ? { model: value.model } : {}),
     ...(typeof value.permissionMode === 'string' ? { permissionMode: value.permissionMode } : {}),
     ...(typeof value.configDir === 'string' ? { configDir: value.configDir } : {}),
+    ...(isCodexHomePath(value.codexHome) ? { codexHome: value.codexHome } : {}),
     ...(typeof value.error === 'string' ? { error: value.error } : {}),
     ...(typeof value.hostBuild === 'string' ? { hostBuild: value.hostBuild } : {}),
     ...(typeof value.title === 'string' ? { title: value.title } : {}),
@@ -1546,6 +1589,8 @@ export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
     }
     case 'session_closed':
       return isChatKey(value.paneId) ? { type: 'session_closed', paneId: value.paneId } : null
+    case 'answer_refused':
+      return isChatKey(value.paneId) && shortString(value.chatRequestId) ? { type: 'answer_refused', paneId: value.paneId, chatRequestId: value.chatRequestId } : null
     case 'commands': {
       const commands = parseChatCommands(value.commands)
       return isChatKey(value.paneId) && commands ? { type: 'commands', paneId: value.paneId, commands } : null

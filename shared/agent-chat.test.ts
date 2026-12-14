@@ -45,6 +45,31 @@ describe('parseChatItem', () => {
     const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'approval', toolName: 'Bash', title: 'Allow Bash?' }
     expect(parseChatItem({ ...request, reason: 'Safety check: rm', noAlwaysAllow: true })).toEqual({ ...request, reason: 'Safety check: rm', noAlwaysAllow: true })
     expect(parseChatItem({ ...request, reason: 5, noAlwaysAllow: 'yes' })).toEqual(request)
+    expect(parseChatItem({ ...request, alwaysAllowLabel: 'Allow for this session' })).toEqual({ ...request, alwaysAllowLabel: 'Allow for this session' })
+    expect(parseChatItem({ ...request, noAlwaysAllow: true, alwaysAllowLabel: 'Allow for this session' })).toEqual({ ...request, noAlwaysAllow: true })
+  })
+
+  it('keeps a request link only when it is a short http(s) URL', () => {
+    const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?' }
+    expect(parseChatItem({ ...request, url: 'https://deploy.example/login' })).toEqual({ ...request, url: 'https://deploy.example/login' })
+    expect(parseChatItem({ ...request, url: 'http://localhost:3000/cb' })).toEqual({ ...request, url: 'http://localhost:3000/cb' })
+    expect(parseChatItem({ ...request, url: 'javascript:alert(1)' })).toEqual(request)
+    expect(parseChatItem({ ...request, url: 'not a url' })).toEqual(request)
+    expect(parseChatItem({ ...request, url: `https://x.example/${'a'.repeat(2048)}` })).toEqual(request)
+    expect(parseChatItem({ ...request, url: 5 })).toEqual(request)
+  })
+
+  it('keeps question flags, and a secret question never has options', () => {
+    const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'question', toolName: 'request_user_input', title: 'Q' }
+    expect(parseChatItem({ ...request, questions: [
+      { question: 'Pick?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, optional: true },
+      { question: 'Token?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, secret: true },
+      { question: 'Name?', options: [], multiSelect: false, optionsOnly: true, secret: 'yes' },
+    ] })).toEqual({ ...request, questions: [
+      { question: 'Pick?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true, optional: true },
+      { question: 'Token?', options: [], multiSelect: false, secret: true },
+      { question: 'Name?', options: [], multiSelect: false },
+    ] })
   })
 
   it('rejects malformed items', () => {
@@ -76,6 +101,12 @@ describe('chat providers', () => {
     const info = { ...session, provider: 'muse', sandboxed: false }
     expect(parseChatSessionInfo(info)).toEqual(info)
     expect(parseChatSessionInfo({ ...info, sandboxed: 'no' })).toEqual({ ...session, provider: 'muse' })
+  })
+
+  it('keeps who a queued relay is for', () => {
+    const queue = [{ id: 'q1', text: 'Check the logs', relayTo: { agentId: 'child-1', label: 'worker' } }, { id: 'q2', text: 'Plain' }]
+    expect(parseChatSessionInfo({ ...session, queue })?.queue).toEqual(queue)
+    expect(parseChatSessionInfo({ ...session, queue: [{ id: 'q1', text: 'x', relayTo: { agentId: 'not an id!', label: 'w' } }] })?.queue).toEqual([{ id: 'q1', text: 'x' }])
   })
 
   it.each(['claude', 'codex', 'cursor'])('keeps %s on sessions, snapshots and updates', (provider) => {

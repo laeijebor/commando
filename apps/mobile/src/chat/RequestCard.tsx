@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 
-import type { ChatAnswer, ChatItem } from '@commando/agent-chat'
+import type { ChatAnswer, ChatItem, ChatQuestion } from '@commando/agent-chat'
 import { shortPath } from '@commando/chat-timeline'
 
 import { providerPresentation } from '../ui/providerPresentation'
@@ -33,6 +33,10 @@ export function RequestCard({ request, pendingCount, cwd, disabled, onAnswer, pr
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     onAnswer(value)
   }
+  const { url } = request
+  // A link request (an MCP sign-in) shows its link on its own, not again in the detail.
+  const detail = url ? request.detail?.split('\n').filter((line) => line !== url).join('\n') : request.detail
+  const openLink = (link: string) => { void Promise.resolve(Linking.openURL(link)).catch(() => undefined) }
   return (
     // A tap outside its buttons puts the keyboard away, since the card can cover the timeline.
     <Pressable
@@ -54,15 +58,22 @@ export function RequestCard({ request, pendingCount, cwd, disabled, onAnswer, pr
             <>
               <Text style={[styles.title, { color: theme.text }]}>{request.title}</Text>
               {request.reason ? <Text selectable style={[styles.reason, { color: theme.textSoft }]}>{shortPath(request.reason, cwd)}</Text> : null}
-              {request.detail ? (
+              {detail ? (
                 <ScrollView style={[styles.detail, { backgroundColor: theme.surfaceRaised, borderColor: theme.border }]} nestedScrollEnabled>
-                  <Text selectable style={[styles.detailText, { color: theme.textSoft }]}>{shortPath(request.detail, cwd)}</Text>
+                  <Text selectable style={[styles.detailText, { color: theme.textSoft }]}>{shortPath(detail, cwd)}</Text>
                 </ScrollView>
+              ) : null}
+              {url ? (
+                <Pressable accessibilityRole="link" hitSlop={6} onPress={() => openLink(url)}>
+                  <Text numberOfLines={2} selectable style={[styles.reason, { color: theme.accent }]}>{url}</Text>
+                </Pressable>
               ) : null}
               <View style={styles.row}>
                 <Button disabled={disabled} label="Deny" onPress={() => answer({ kind: 'approval', decision: 'deny' })} style={styles.choice} variant="danger" />
                 {request.noAlwaysAllow ? null : <Button disabled={disabled} label="Always" onPress={() => answer({ kind: 'approval', decision: 'allow_always' })} style={styles.choice} />}
-                <Button disabled={disabled} label="Allow once" onPress={() => answer({ kind: 'approval', decision: 'allow' })} style={styles.choice} variant="primary" />
+                {url
+                  ? <Button disabled={disabled} label="Open link" onPress={() => { openLink(url); answer({ kind: 'approval', decision: 'allow' }) }} style={styles.choice} variant="primary" />
+                  : <Button disabled={disabled} label="Allow once" onPress={() => answer({ kind: 'approval', decision: 'allow' })} style={styles.choice} variant="primary" />}
               </View>
             </>
           )}
@@ -84,8 +95,12 @@ function Questions({ request, disabled, onAnswer }: { request: RequestItem; disa
       return { ...current, [question]: next }
     })
   }
-  const answerFor = (question: string) => other[question]?.trim() || (selected[question] ?? []).join(', ')
-  const complete = questions.length > 0 && questions.every((question) => answerFor(question.question))
+  const answerFor = ({ question, secret }: ChatQuestion) => {
+    // A secret is sent exactly as typed.
+    const typed = secret ? other[question] : other[question]?.trim()
+    return typed || (selected[question] ?? []).join(', ')
+  }
+  const complete = questions.length > 0 && questions.every((question) => question.optional || answerFor(question))
   return (
     <ScrollView style={styles.questions} contentContainerStyle={styles.questionsContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {questions.map((question) => {
@@ -118,22 +133,27 @@ function Questions({ request, disabled, onAnswer }: { request: RequestItem; disa
                 </Pressable>
               )
             })}
-            <TextInput
-              accessibilityLabel={`Or type an answer to: ${question.question}`}
-              editable={!disabled}
-              onChangeText={(value) => setOther((current) => ({ ...current, [question.question]: value }))}
-              placeholder="Or type an answer"
-              placeholderTextColor={theme.textDim}
-              style={[styles.input, { backgroundColor: theme.surfaceRaised, borderColor: theme.border, color: theme.text }]}
-              value={other[question.question] ?? ''}
-            />
+            {/* Only an option counts when Codex offers no free-form answer. */}
+            {question.optionsOnly ? null : (
+              <TextInput
+                accessibilityLabel={`${question.options.length ? 'Or type an answer' : 'Type an answer'} to: ${question.question}`}
+                editable={!disabled}
+                onChangeText={(value) => setOther((current) => ({ ...current, [question.question]: value }))}
+                placeholder={question.options.length ? 'Or type an answer' : question.optional ? 'Type an answer (optional)' : 'Type an answer'}
+                placeholderTextColor={theme.textDim}
+                style={[styles.input, { backgroundColor: theme.surfaceRaised, borderColor: theme.border, color: theme.text }]}
+                value={other[question.question] ?? ''}
+                // A secret is masked, kept out of autofill and the keyboard's memory, and kept only until it is sent.
+                {...(question.secret ? { secureTextEntry: true, autoComplete: 'off' as const, autoCorrect: false, autoCapitalize: 'none' as const, textContentType: 'none' as const } : {})}
+              />
+            )}
           </View>
         )
       })}
       <Button
         disabled={disabled || !complete}
         label="Answer"
-        onPress={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question.question)])) })}
+        onPress={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question)])) })}
         variant="primary"
       />
     </ScrollView>

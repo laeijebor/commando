@@ -9,7 +9,7 @@ import { AgentInteractionBroker } from './agent-interaction-broker.js'
 import { answerAgentRequest } from './agent-request-answers.js'
 import { AgentStatusHookApi } from './agent-status-api.js'
 import { AgentStatusRegistry, type AgentStatusChange } from './agent-status-registry.js'
-import { brokerChatInteractions, chatAnswerFor, chatHostReport, chatInteraction, type ChatRequestItem } from './chat-interactions.js'
+import { brokerChatInteractions, chatAnswerFor, chatHostReport, chatInteraction, chatRequestRemote, type ChatRequestItem } from './chat-interactions.js'
 import { buildCompanionSnapshot } from './companion.js'
 
 class FakeSocket extends EventEmitter {
@@ -390,6 +390,13 @@ describe('chat request mapping', () => {
       attention: 'Allow Bash?',
     })
     expect(chatInteraction(approval('r', { detail: undefined })).request.prompt).toBe('Allow Bash?')
+  })
+
+  it('offers no typed answer where only options count, and keeps secret questions in the chat', () => {
+    const strict = question('q', { questions: [{ question: 'Mode?', multiSelect: false, optionsOnly: true, options: [{ label: 'Fast' }] }] })
+    expect(chatInteraction(strict).request.questions).toEqual([{ question: 'Mode?', options: [{ label: 'Fast' }], multiSelect: false, custom: false }])
+    expect(chatRequestRemote(strict)).toBe(true)
+    expect(chatRequestRemote(question('s', { questions: [{ question: 'Token?', multiSelect: false, secret: true, options: [] }] }))).toBe(false)
   })
 
   it('reports idle as done only after a turn, and nothing once closed', () => {

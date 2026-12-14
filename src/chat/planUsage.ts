@@ -8,14 +8,15 @@ import type { ChatPlanLimit, ChatPlanUsage, ChatSessionInfo } from '../../shared
  */
 export const PLAN_USAGE_STALE_MS = 15 * 60_000
 
-/** The newest plan reading per Claude login (config dir); chats on one login share a plan. */
+/** The newest plan reading per login (Claude config dir, CODEX_HOME); chats on one login share a plan. */
 export const PlanUsageContext = createContext<ReadonlyMap<string, ChatPlanUsage> | null>(null)
 
 /**
- * Only Claude chats name their login (the config dir). A Codex chat's
- * CODEX_HOME isn't in its session, so Codex chats keep their own reading.
+ * Claude chats name their login by config dir, Codex chats by CODEX_HOME. A Codex chat
+ * from a host that doesn't report its CODEX_HOME keeps its own reading.
  */
-const loginKey = (session: ChatSessionInfo) => session.provider === 'claude' ? `claude:${session.configDir ?? ''}` : undefined
+const loginKey = (session: ChatSessionInfo) => session.provider === 'claude' ? `claude:${session.configDir ?? ''}`
+  : session.provider === 'codex' && session.codexHome ? `codex:${session.codexHome}` : undefined
 
 export function newestPlanUsage(sessions: Iterable<ChatSessionInfo | undefined>): Map<string, ChatPlanUsage> {
   const newest = new Map<string, ChatPlanUsage>()

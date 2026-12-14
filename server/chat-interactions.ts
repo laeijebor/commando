@@ -17,10 +17,15 @@ export function chatRequestOpen(item: ChatRequestItem): boolean {
   return item.status === 'running' && !item.answer
 }
 
+/** A secret answer is typed only in the chat, so its request never reaches the island, phone, push or HUD. */
+export function chatRequestRemote(item: ChatRequestItem): boolean {
+  return !item.questions?.some((question) => question.secret)
+}
+
 /**
  * The request as an `AgentInteractionRequest` (before the registry bounds
- * it), plus the attention line the HUD shows. Every question takes a typed
- * answer, as in the chat.
+ * it), plus the attention line the HUD shows. A question takes a typed
+ * answer unless only its options count, as in the chat.
  */
 export function chatInteraction(item: ChatRequestItem): { request: Record<string, unknown>; attention: string } {
   const questions = item.questions?.map((question) => ({
@@ -28,7 +33,7 @@ export function chatInteraction(item: ChatRequestItem): { request: Record<string
     question: question.question,
     options: question.options,
     multiSelect: question.multiSelect,
-    custom: true,
+    custom: !question.optionsOnly,
   }))
   const prompt = item.requestKind === 'approval' ? item.detail ?? item.title : questions?.[0]?.question ?? item.title
   return {

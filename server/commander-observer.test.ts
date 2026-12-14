@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, ChatSessionInfo } from '../shared/agent-chat.js'
 import type { AgentStatus, TmuxPane } from '../shared/protocol.js'
+import { AgentStatusRegistry } from './agent-status-registry.js'
 import { createCommanderStatusObserver } from './commander-observer.js'
 import { TurnBriefs } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
@@ -55,4 +57,86 @@ it('passes restored changes through as baselines, then briefs a genuinely new tu
   s.observer({ type: 'upsert', status: s.status('done', 5) })
   expect(s.briefs.get('target')?.turnKey).toBe('5')
   await s.briefs.saved()
+})
+
+describe('a chat turn recaps its own reply', () => {
+  async function chat(provider: 'codex' | 'claude' = 'codex') {
+    const dir = await mkdtemp(join(tmpdir(), 'commander-observer-')); dirs.push(dir)
+    const items: ChatItem[] = []
+    const briefs = new TurnBriefs({ statePath: join(dir, 'briefs.json'), port: 4400, env: {}, commanderTarget: () => null, changed: vi.fn(), spawn: vi.fn(), chatItems: () => items,
+      details: (turn, window) => gatherTurnDetails({ status: turn.status, ...window }) })
+    const registry = new AgentStatusRegistry()
+    const observer = createCommanderStatusObserver({ pane: () => ({ id: '%1', targetId: 'target', title: 'Pane' } as TmuxPane),
+      owns: () => true, items: () => items, finalMessage: (id) => registry.finalMessage(id), sessionBrief: () => undefined,
+      chatSession: () => undefined, briefs, stalls: { observe: vi.fn(async () => {}), check: vi.fn(async () => {}) }, relays: { flush: vi.fn(async () => {}) }, error: vi.fn() })
+    const host = (status: 'working' | 'done', at: number) => observer(registry.applyChatHost('%1', { provider, status, sessionId: 'thread-aaaaaaaa' }, at))
+    const add = (item: Partial<ChatItem> & Pick<ChatItem, 'id' | 'turnId' | 'kind'>, at: number) => items.push({ status: 'completed', createdAt: at, updatedAt: at, ...item } as ChatItem)
+    const turn = (n: number, at: number, reply?: string) => {
+      host('working', at)
+      add({ id: `u${n}`, turnId: `t${n}`, kind: 'user_message', text: `Ask ${n}` } as ChatItem, at + 1)
+      if (reply) add({ id: `a${n}`, turnId: `t${n}`, kind: 'assistant_message', text: reply } as ChatItem, at + 2)
+      host('done', at + 5)
+    }
+    // Codex's notify bridge reports the turn after the chat host has ended it.
+    const notify = (reply: string, at: number) => observer(registry.applyCodexEvent('%1', { type: 'agent-turn-complete', 'thread-id': 'thread-aaaaaaaa', 'last-assistant-message': reply }, at, 'node'))
+    const outcomes = async () => { await briefs.saved(); return briefs.recordsFor(['target']).map((record) => record.outcome).reverse() }
+    return { briefs, items, add, host, turn, notify, outcomes }
+  }
+
+  it("isn't the previous turn's answer when Codex's notify lands after the chat host ends the turn", async () => {
+    const s = await chat()
+    s.turn(1, 10, 'Answer one is alpha.'); s.notify('Answer one is alpha.', 16)
+    s.turn(2, 20, 'Answer two is bravo.'); s.notify('Answer two is bravo.', 26)
+    s.turn(3, 30, 'Answer three is charlie.')
+    expect(await s.outcomes()).toEqual(['Answer one is alpha.', 'Answer two is bravo.', 'Answer three is charlie.'])
+    expect(s.briefs.get('target')?.text).toBe('Answer three is charlie.')
+  })
+
+  it("doesn't borrow an earlier reply for a turn that gave none", async () => {
+    const s = await chat()
+    s.turn(1, 10, 'Answer one is alpha.'); s.notify('Answer one is alpha.', 16)
+    s.turn(2, 20)
+    expect((await s.outcomes())[1]).not.toContain('alpha')
+  })
+
+  it.each([
+    ['a reply of its own', 'Answer two is bravo.', { outcome: 'Answer two is bravo.', kind: 'done' }],
+    ['no reply', undefined, { kind: 'done' }],
+  ])("doesn't let turn 1's late notify recap a queued follow-up with %s", async (_name, reply, expected) => {
+    const s = await chat()
+    s.turn(1, 10, 'Two ways to do this.\n🟡 Pick the plan or the quick fix.')
+    // The queued message starts turn 2 at once; turn 1's notify lands after it started.
+    s.host('working', 16)
+    s.notify('Two ways to do this.\n🟡 Pick the plan or the quick fix.', 17)
+    s.add({ id: 'u2', turnId: 't2', kind: 'user_message', text: 'Ask 2' } as ChatItem, 18)
+    if (reply) s.add({ id: 'a2', turnId: 't2', kind: 'assistant_message', text: reply } as ChatItem, 19)
+    s.host('done', 25)
+    await s.briefs.saved()
+    const second = s.briefs.recordsFor(['target'])[0]!
+    expect(second).toMatchObject({ turnKey: '25', ...expected })
+    expect(second.outcome).not.toContain('Pick the plan')
+  })
+
+  it('reads a 🟡 last line of the reply as the outcome and a question for the user', async () => {
+    const s = await chat('claude')
+    s.turn(1, 10, 'Two ways to do this.\n🟡 Pick the plan or the quick fix.')
+    await s.briefs.saved()
+    expect(s.briefs.recordsFor(['target'])[0]).toMatchObject({ outcome: 'Pick the plan or the quick fix.', kind: 'needs_you' })
+  })
+
+  it.each(['codex', 'claude'] as const)('gives a %s turn that only compacted the conversation no recap, and keeps it out of the next one', async (provider) => {
+    const s = await chat(provider)
+    s.turn(1, 10, 'Answer one is alpha.')
+    s.host('working', 20)
+    s.add({ id: 'compact', turnId: 't2', kind: 'user_message', text: '/compact' } as ChatItem, 21)
+    s.add({ id: 'compacted', turnId: 't2', kind: 'notice', level: 'info', text: 'Conversation compacted' } as ChatItem, 22)
+    s.host('done', 25)
+    expect(s.briefs.get('target')?.text).toBe('Answer one is alpha.')
+    s.turn(3, 30, 'Answer three is charlie.')
+    await s.briefs.saved()
+    expect(s.briefs.recordsFor(['target']).map(({ outcome, prompt }) => ({ outcome, prompt })).reverse()).toEqual([
+      { outcome: 'Answer one is alpha.', prompt: 'Ask 1' },
+      { outcome: 'Answer three is charlie.', prompt: 'Ask 3' },
+    ])
+  })
 })

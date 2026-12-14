@@ -88,6 +88,11 @@ describe('McpSettings', () => {
     renderSettings(() => ({ servers: [] }), { agentLabel: 'Cursor', provider: 'cursor' })
     expect(await screen.findByText(/\.cursor\/mcp\.json/)).toBeInTheDocument()
   })
+
+  it('shows Codex config instructions when a Codex chat has no MCP servers', async () => {
+    renderSettings(() => ({ servers: [] }), { agentLabel: 'Codex', provider: 'codex' })
+    expect(await screen.findByText(/codex mcp add/)).toBeInTheDocument()
+  })
 })
 
 describe('McpSettings action errors', () => {

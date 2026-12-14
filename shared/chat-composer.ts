@@ -135,7 +135,8 @@ const CODEX_WORKSPACE_ACCESS = { label: 'Workspace access', description: 'Worksp
 const CODEX_PERMISSION_MODES: Partial<typeof PERMISSION_MODES> = {
   default: CODEX_WORKSPACE_ACCESS,
   acceptEdits: CODEX_WORKSPACE_ACCESS,
-  plan: { label: 'Read only', description: 'Read-only sandbox; Codex asks before escalating access.' },
+  plan: { label: 'Plan mode', description: 'Codex researches read-only, then proposes a plan to implement.' },
+  auto: { label: 'Auto-review', description: "Codex's reviewer approves or blocks escalations; nothing asks you." },
   bypassPermissions: { label: 'Full access', description: 'Full filesystem access without approval prompts.' },
 }
 
@@ -223,7 +224,8 @@ export function permissionModeOptions(session: ChatSessionInfo): ChatSessionPerm
   return (Object.keys(PERMISSION_MODES) as ChatSessionPermissionMode[]).filter((mode) => (
     mode === current
     || mode === 'default' || (mode === 'plan' && session.provider !== 'muse')
-    || ((session.provider === 'claude' || session.provider === 'deepseek') && (mode === 'acceptEdits' || (mode === 'auto' && supportsAuto)))
+    || ((session.provider === 'claude' || session.provider === 'deepseek') && mode === 'acceptEdits')
+    || ((session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'codex') && mode === 'auto' && supportsAuto)
     || (mode === 'bypassPermissions' && session.bypassAllowed)
   ))
 }

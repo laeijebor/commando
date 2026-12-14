@@ -11,7 +11,7 @@ export type AgentChatInput = {
   permissionMode?: ChatPermissionMode
 }
 
-export type AgentChatLaunch = { provider: SessionAgentProvider; configDir?: string; permissionMode?: ChatPermissionMode }
+export type AgentChatLaunch = { provider: SessionAgentProvider; configDir?: string; codexHome?: string; permissionMode?: ChatPermissionMode }
 
 export type AgentChatResult = {
   ok: true

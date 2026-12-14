@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isChatProvider, parseAsideKey, type ChatSessionInfo } from '../shared/agent-chat.js'
+import { isChatProvider, isCodexHomePath, parseAsideKey, type ChatSessionInfo } from '../shared/agent-chat.js'
 import {
   CHAT_CONVERSATION_ROUTES,
   chatConversationKey,
@@ -213,9 +213,12 @@ export class ChatConversationsApi {
       const found = mainDir ? await this.claudeConversationDir(sessionId, mainDir).catch(() => undefined) : undefined
       const elsewhere = found && found !== mainDir ? found : undefined
       const configDir = elsewhere ?? main.configDir
+      // A Codex thread's rollout lives under its chat's CODEX_HOME, so it resumes there.
+      const codexHome = provider === 'codex-chat' && isCodexHomePath(main.codexHome) ? main.codexHome : undefined
       const agent: SessionAgentLaunch = {
         provider, permissionMode, resume: sessionId,
         ...(configDir ? { configDir } : {}),
+        ...(codexHome ? { codexHome } : {}),
         ...(main.selectedModel ? { model: main.selectedModel } : {}),
         ...(main.fast ? { fast: true } : {}),
         ...(provider === 'muse-chat' && permissionMode === 'bypassPermissions' ? { fullAccess: true } : {}),
@@ -224,6 +227,7 @@ export class ChatConversationsApi {
         permissionMode, model: main.selectedModel, effort: main.effort, fast: main.fast,
         bypassAllowed: main.bypassAllowed, prePlanPermissionMode: main.prePlanPermissionMode,
         ...(elsewhere ? { configDir: elsewhere } : {}),
+        ...(codexHome ? { codexHome } : {}),
       }) ?? undefined : undefined
       return await this.launch(main.paneId, main.cwd, command ? undefined : agent, command, 'split', undefined, () => { launched = true })
     } finally {

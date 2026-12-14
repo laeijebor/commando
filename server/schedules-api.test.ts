@@ -1,12 +1,13 @@
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ChatSessionInfo } from '../shared/agent-chat.js'
 import type { TmuxPane } from '../shared/protocol.js'
 import { ScheduleStore } from './schedule-store.js'
-import { SchedulesApi } from './schedules-api.js'
+import { callerScheduleAgent, SchedulesApi } from './schedules-api.js'
 import { ScheduleService } from './schedules.js'
 
 const TOKEN = 'a'.repeat(40)
@@ -130,5 +131,26 @@ describe('SchedulesApi', () => {
     expect((await post('run-000000000000/seen')).status).toBe(404)
     expect((await post('nope/seen')).status).toBe(404)
     expect((await agent(`/runs/${run.id}/seen`, { method: 'POST' })).status).toBe(404)
+  })
+})
+
+describe('callerScheduleAgent', () => {
+  const chat = (overrides: Partial<ChatSessionInfo>) => ({ paneId: '%1', provider: 'codex', cwd: '/', status: 'idle', hostPid: 1, hostVersion: 12, ...overrides }) as ChatSessionInfo
+  const never = async () => { throw new Error('a chat is not read from ps') }
+
+  it("takes a chat's own login: a Claude profile or a CODEX_HOME", async () => {
+    expect(await callerScheduleAgent({ chat: chat({ codexHome: '/h/.codex-work' }), launch: never })).toEqual({ provider: 'codex-chat', codexHome: '/h/.codex-work' })
+    expect(await callerScheduleAgent({ chat: chat({ provider: 'claude', configDir: '/h/.claudep', codexHome: '/h/.codex' }), launch: never })).toEqual({ provider: 'claude-chat', configDir: '/h/.claudep' })
+    expect(await callerScheduleAgent({ chat: chat({}), launch: never })).toEqual({ provider: 'codex-chat' })
+  })
+
+  it("reads a terminal Codex's CODEX_HOME from its process, and names ~/.codex when it has none", async () => {
+    const launch = (env: Record<string, string>) => async () => ({ args: ['codex'], env })
+    expect(await callerScheduleAgent({ provider: 'codex', launch: launch({ CODEX_HOME: '/h/.codex-work' }) })).toEqual({ provider: 'codex-chat', codexHome: '/h/.codex-work' })
+    expect(await callerScheduleAgent({ provider: 'codex', launch: launch({}) })).toEqual({ provider: 'codex-chat', codexHome: join(homedir(), '.codex') })
+    // An unreadable process leaves the daemon's own CODEX_HOME.
+    expect(await callerScheduleAgent({ provider: 'codex', launch: never })).toEqual({ provider: 'codex-chat' })
+    expect(await callerScheduleAgent({ provider: 'claude', launch: launch({ CLAUDE_CONFIG_DIR: join(homedir(), '.claudew') }) })).toEqual({ provider: 'claude-chat', configDir: join(homedir(), '.claudew') })
+    expect(await callerScheduleAgent({ provider: 'opencode', launch: never })).toBeUndefined()
   })
 })

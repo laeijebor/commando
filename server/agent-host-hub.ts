@@ -43,7 +43,7 @@ import type { ChatHandoffStore } from './chat-handoffs.js'
 import type { ChatHostReport } from './agent-status-registry.js'
 import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
 import { blockAskId } from '../shared/session-asks.js'
-import { chatAnswerFor, chatHostReport, chatRequestOpen, type ChatRequestItem } from './chat-interactions.js'
+import { chatAnswerFor, chatHostReport, chatRequestOpen, chatRequestRemote, type ChatRequestItem } from './chat-interactions.js'
 import { extractChatItemPullRequests, seedSeenPullRequestItems } from './chat-pr-tracker.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
 import type { PanePrRef } from './pane-pr-records.js'
@@ -212,6 +212,11 @@ type PendingHostRequest<T> = {
 export class AgentHostHub {
   private readonly chats = new Map<string, ChatEntry>()
   private readonly snapshotWaiters = new Set<() => void>()
+  /**
+   * The newest Codex plan reading per CODEX_HOME. Codex chats read their own limits from
+   * their app-server; the daemon passes the newest on, so chats on one login show one reading.
+   */
+  private readonly codexPlanUsage = new Map<string, ChatPlanUsage>()
   private readonly fileSearches = new Map<string, PendingHostRequest<ChatFileSearchResult>>()
   private readonly transcripts = new Map<string, PendingHostRequest<ChatSubagentTranscript>>()
   private readonly asideRequests = new Map<string, PendingHostRequest<ChatAsideResult>>()
@@ -474,6 +479,10 @@ export class AgentHostHub {
           const usage = this.dependencies.planUsage?.joined(message.session.configDir, message.session.planUsage)
           if (usage && usage !== message.session.planUsage) this.sendTo(socket, { type: 'plan_usage', paneId, usage })
         }
+        if (sharesCodexPlanUsage(paneId, message.session)) {
+          const newest = this.shareCodexPlanUsage(paneId, message.session)
+          if (newest && newest !== message.session.planUsage) this.sendTo(socket, { type: 'plan_usage', paneId, usage: newest })
+        }
         if (known) {
           this.dependencies.broadcast({ type: 'chat_state', chat: state })
           this.syncInteractions(paneId, entry, state.items, true)
@@ -500,6 +509,7 @@ export class AgentHostHub {
           else this.dropCarriedPrefix(message.session.paneId, entry)
         }
         if (!parseAsideKey(message.session.paneId)) this.dependencies.onSessionInfo?.(message.session)
+        if (sharesCodexPlanUsage(message.session.paneId, message.session)) this.shareCodexPlanUsage(message.session.paneId, message.session)
         if (entry.visible) {
           this.dependencies.broadcast({ type: 'chat_session', paneId: message.session.paneId, session: message.session, hostConnected: true })
           this.reportStatus(message.session.paneId, entry)
@@ -536,6 +546,14 @@ export class AgentHostHub {
           if (startsTurn || items.some((item) => item.kind === 'user_message' && !item.parentToolUseId)) this.reportStatus(message.paneId, entry)
           if (message.replace || items.some((item) => item.kind === 'user_message' || item.kind === 'assistant_message')) this.refreshBlockAsks(message.paneId, entry)
         }
+        return
+      }
+      case 'answer_refused': {
+        const entry = this.owned(socket, message.paneId)
+        if (!entry?.answered.delete(message.chatRequestId)) return
+        // Open again wherever it can be answered.
+        const request = entry.state.items.find((item) => item.kind === 'request' && item.requestId === message.chatRequestId)
+        if (request && entry.visible) this.syncInteractions(message.paneId, entry, [request])
         return
       }
       case 'session_closed':
@@ -632,6 +650,23 @@ export class AgentHostHub {
         this.sendTo(entry.socket, { type: 'plan_usage', paneId, usage })
       }
     }
+  }
+
+  /**
+   * Keeps a Codex chat's reading when it is the newest for its CODEX_HOME and sends it to the
+   * other chats there; answers with the home's newest reading.
+   */
+  private shareCodexPlanUsage(paneId: string, session: ChatSessionInfo & { codexHome: string }): ChatPlanUsage | undefined {
+    const newest = this.codexPlanUsage.get(session.codexHome)
+    const held = session.planUsage
+    if (!held || (newest && newest.updatedAt >= held.updatedAt)) return newest
+    this.codexPlanUsage.set(session.codexHome, held)
+    for (const [otherId, other] of this.chats) {
+      const sibling = other.state.session
+      if (otherId === paneId || !other.socket || !sharesCodexPlanUsage(otherId, sibling) || sibling.codexHome !== session.codexHome) continue
+      if (!sibling.planUsage || sibling.planUsage.updatedAt < held.updatedAt) this.sendTo(other.socket, { type: 'plan_usage', paneId: otherId, usage: held })
+    }
+    return held
   }
 
   states(): ChatState[] {
@@ -1111,7 +1146,7 @@ export class AgentHostHub {
     for (const item of items) {
       if (item.kind !== 'request') continue
       if (chatRequestOpen(item)) {
-        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId)) continue
+        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId) || !chatRequestRemote(item)) continue
         entry.openRequests.add(item.requestId)
         interactions.open(paneId, item, all)
       } else {
@@ -1142,6 +1177,11 @@ export class AgentHostHub {
     socket.send(JSON.stringify(message))
     return true
   }
+}
+
+/** Main Codex chats that name their CODEX_HOME; asides show their parent's reading. */
+function sharesCodexPlanUsage(paneId: string, session: ChatSessionInfo): session is ChatSessionInfo & { codexHome: string } {
+  return session.provider === 'codex' && !parseAsideKey(paneId) && Boolean(session.codexHome)
 }
 
 /** Claude chats (not asides, which share their parent's host) on hosts that take `plan_usage`. */

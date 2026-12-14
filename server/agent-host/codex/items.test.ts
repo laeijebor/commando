@@ -107,3 +107,47 @@ it('keeps long file paths within the existing wire id limit', () => {
   notify('item/completed', { item: { ...file, status: 'completed', changes: [{ path, kind: { type: 'add' }, diff: '+content' }] } })
   expect(parseChatItem(mapper.list()[0])).toMatchObject({ kind: 'file_change', path })
 })
+
+describe('Codex function call outputs', () => {
+  it("never keeps request_user_input's answers, and shows other outputs without the raw item", () => {
+    const { mapper, notify } = harness()
+    notify('item/completed', { item: { type: 'functionCallOutput', id: 'answers', name: 'request_user_input', namespace: null, output: { answers: { token: { answers: ['sk-live-123'] } } } } })
+    notify('item/completed', { item: { type: 'functionCallOutput', id: 'other', name: 'lookup', namespace: null, output: 'found it' } })
+    expect(JSON.stringify(mapper.list())).not.toContain('sk-live-123')
+    expect(mapper.list()).toMatchObject([
+      { kind: 'tool', toolName: 'request_user_input', title: 'request_user_input', status: 'completed' },
+      { kind: 'tool', toolName: 'lookup', output: '"found it"' },
+    ])
+    expect(mapper.list()[0]).not.toHaveProperty('output')
+    expect(mapper.list()[0]).not.toHaveProperty('detail')
+  })
+})
+
+describe('Codex compaction', () => {
+  it('shows a contextCompaction item as the notice Claude shows for its compact boundary', () => {
+    const { mapper, notify } = harness()
+    const item = { type: 'contextCompaction', id: 'cc' }
+    expect(notify('item/started', { item })).toMatchObject([{ kind: 'notice', level: 'info', text: 'Compacting the conversation…', status: 'running' }])
+    expect(notify('item/completed', { item })).toMatchObject([{ kind: 'notice', level: 'info', text: 'Conversation compacted', status: 'completed' }])
+    expect(mapper.list()).toHaveLength(1)
+    expect(parseChatItem(mapper.list()[0])).not.toBeNull()
+    // The deprecated notification adds nothing once the item is there.
+    expect(notify('thread/compacted', {})).toEqual([])
+  })
+  it('falls back to thread/compacted, which a later item updates rather than repeats', () => {
+    const { mapper, notify } = harness()
+    expect(notify('thread/compacted', {})).toMatchObject([{ kind: 'notice', text: 'Conversation compacted' }])
+    notify('item/completed', { item: { type: 'contextCompaction', id: 'cc' } })
+    expect(mapper.list()).toHaveLength(1)
+  })
+  it('replays a compaction turn with its notice', () => {
+    const mapper = new CodexItemMapper()
+    expect(mapper.replay({ id: 't', status: 'completed', items: [{ type: 'contextCompaction', id: 'cc' }] })).toMatchObject([{ kind: 'notice', text: 'Conversation compacted', status: 'completed' }])
+  })
+  it('forgets everything on clear', () => {
+    const { mapper, notify } = harness()
+    notify('item/completed', { item: { ...agent, text: 'Old' } })
+    mapper.clear()
+    expect(mapper.list()).toEqual([])
+  })
+})

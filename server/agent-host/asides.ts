@@ -218,6 +218,8 @@ export class ChatAsides {
       bypassAllowed: !readOnly && main.bypassAllowed,
       fullAccess: !readOnly && this.spec.fullAccess,
       prePlanPermissionMode: undefined, resumeCommand: undefined, returnedFromClaudeCode: undefined,
+      // The main pane's dismissed asks are told once, to the main conversation.
+      askNotices: undefined,
       initialPrompt: undefined, initialImages: undefined,
     }
     const session = await this.create(main.provider, spec)

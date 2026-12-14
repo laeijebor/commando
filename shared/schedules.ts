@@ -27,6 +27,8 @@ export type ScheduleAgent = {
   provider: ChatLaunchProvider
   /** Claude profile folder (`~/.claude…`); only for claude-chat. */
   configDir?: string
+  /** The CODEX_HOME of the Codex chat or terminal that made it; only for codex-chat. */
+  codexHome?: string
   model?: string
   permissionMode: ChatPermissionMode
 }

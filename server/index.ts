@@ -48,7 +48,8 @@ import {
   type ServerResponse,
 } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
-import { findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { codexTurnPolicy, findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { tailJsonLines } from './commander-transcript.js'
 import { homedir } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -100,7 +101,7 @@ import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
 import { ScheduleStore } from './schedule-store.js'
 import { ScheduleService, scheduleRunBranch, scheduleSessionName } from './schedules.js'
-import { SchedulesApi } from './schedules-api.js'
+import { callerScheduleAgent, SchedulesApi } from './schedules-api.js'
 import { handlePrsApi } from './prs-api.js'
 import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
@@ -123,6 +124,7 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
+import { codexHomeOf, launchCodexHome } from './codex-home.js'
 import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
@@ -132,7 +134,7 @@ import { PaneManagementApi } from './pane-management-api.js'
 import { PortManagementApi } from './port-management-api.js'
 import { ProcessTracker } from './tracked-processes.js'
 import { TrackedProcessesApi } from './tracked-processes-api.js'
-import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator, validClaudeConfigDir } from './tmux-create.js'
+import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator } from './tmux-create.js'
 import { GitWorktreeService, stopRunningGit, worktreesParentFromEnv } from './git-worktree.js'
 import { prepareDirectoriesWorktreeDeletion, prepareSessionWorktreeDeletion, type SessionWorktreeDeletionDependencies } from './session-worktree-deletion.js'
 import { sessionRepo } from '../shared/session-repositories.js'
@@ -143,7 +145,7 @@ import { TypeScriptNavProvider } from './code-nav-tsserver.js'
 import { GitDiffInspector, defaultGitProcessExecutor } from './git-diff.js'
 import { handleTmuxCreateApi } from './tmux-create-api.js'
 import { SessionCreations } from './session-creations.js'
-import { chatLaunchPermission, chatLaunchProvider, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchPermission, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 import { ChatConversationsApi } from './chat-conversations-api.js'
 import { ChatHandoffApi, MAX_PANE_PROMPT_BYTES } from './chat-handoff-api.js'
@@ -2478,6 +2480,21 @@ async function main(): Promise<void> {
   const claudeProfileCache = new ClaudeProfileCache()
   const agentProfilePreferences = new AgentProfilePreferences(undefined, undefined, () => claudeProfileCache.list(), () => claudeProfileCache.refresh())
   const agentLoginProber = new AgentLoginProber()
+  /** Codex rollouts by conversation id, looked up under the CODEX_HOME the conversation ran on. */
+  const codexRolloutLookups = new Map<string, Map<string, ResumeRolloutLookup>>()
+  const codexRolloutPath = async (sessionId: string, codexHome = codexHomeOf(process.env)): Promise<string | undefined> => {
+    if (!codexHome) return undefined
+    let lookups = codexRolloutLookups.get(codexHome)
+    if (!lookups) codexRolloutLookups.set(codexHome, lookups = new Map())
+    return (await findResumeRollout(join(codexHome, 'sessions'), sessionId, Date.now(), lookups))?.path
+  }
+  /** The CODEX_HOME a pane's Codex chat or terminal Codex runs on, when it can be read. */
+  const paneCodexHome = async (pane: TmuxPane): Promise<string | undefined> => {
+    const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
+    if (chat) return chat.provider === 'codex' ? chat.codexHome : undefined
+    if (agentStatuses.get(pane.id)?.provider !== 'codex' || pane.processId === undefined) return undefined
+    return launchCodexHome(await readPaneAgentLaunch(pane.processId, 'codex').catch(() => undefined))
+  }
   const agentChatsApi = new AgentChatsApi({
     agentToken: agentHookToken,
     ownerAuthorized: requestIsAuthorized,
@@ -2497,6 +2514,10 @@ async function main(): Promise<void> {
     prepareCommands: repoPrepareCommands,
     requests: agentChatRequests,
     agentLaunch: readPaneAgentLaunch,
+    codexPolicy: async (sessionId, codexHome) => {
+      const file = await codexRolloutPath(sessionId, codexHome)
+      return file ? codexTurnPolicy((await tailJsonLines(file)).lines) : undefined
+    },
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
@@ -2504,8 +2525,8 @@ async function main(): Promise<void> {
   const scheduleService = new ScheduleService({
     store: new ScheduleStore(),
     createChat: async ({ schedule, run, prompt, cwd }) => {
-      const { provider, configDir, model, permissionMode } = schedule.agent
-      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(model ? { model } : {}), prompt }
+      const { provider, configDir, codexHome, model, permissionMode } = schedule.agent
+      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(provider === 'codex-chat' && codexHome ? { codexHome } : {}), ...(model ? { model } : {}), prompt }
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await chatPlans.stash(prompt)
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
@@ -2566,16 +2587,11 @@ async function main(): Promise<void> {
     service: scheduleService,
     agentToken: agentHookToken,
     pane: (paneId) => paneForId(paneId),
-    callerAgent: async (pane) => {
-      const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
-      if (chat) return { provider: chatLaunchProvider(chat.provider), ...(chat.provider === 'claude' && chat.configDir ? { configDir: chat.configDir } : {}) }
-      const provider = agentStatuses.get(pane.id)?.provider
-      if (provider === 'codex' || provider === 'muse' || provider === 'cursor') return { provider: chatLaunchProvider(provider) }
-      if (provider !== 'claude') return undefined
-      const launch = pane.processId === undefined ? undefined : await readPaneAgentLaunch(pane.processId, 'claude').catch(() => undefined)
-      const configDir = launch?.env.CLAUDE_CONFIG_DIR
-      return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
-    },
+    callerAgent: (pane) => callerScheduleAgent({
+      chat: agentHosts.states().find((state) => state.paneId === pane.id)?.session,
+      provider: agentStatuses.get(pane.id)?.provider,
+      launch: (provider) => pane.processId === undefined ? Promise.resolve(undefined) : readPaneAgentLaunch(pane.processId, provider),
+    }),
     callerLabel: (pane) => {
       const status = agentStatuses.get(pane.id)
       const session = snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -2659,7 +2675,6 @@ async function main(): Promise<void> {
     status: (id) => agentStatuses.get(id),
     commander: () => commander.state(), relays: commanderRelays,
   })
-  const codexRolloutLookups = new Map<string, ResumeRolloutLookup>()
   const commanderApi: CommanderApi = new CommanderApi({
     agentToken: agentHookToken, ownerAuthorized: requestIsAuthorized, snapshot: () => snapshot,
     claudeProfiles: () => agentProfilePreferences.claudeProfiles({ includeHidden: true }),
@@ -2669,7 +2684,7 @@ async function main(): Promise<void> {
     owns: (id) => agentHosts.owns(id), items: (id) => agentHosts.items(id), seen: () => paneSeen.snapshot(),
     configDir: commanderConfigDir,
     screen: async (pane) => (await captureRenderedCompanionOutput(tmux, pane.sessionId, pane.id)).output,
-    codexRollout: async (sessionId) => (await findResumeRollout(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'), sessionId, Date.now(), codexRolloutLookups))?.path,
+    codexRollout: async (sessionId, pane) => codexRolloutPath(sessionId, await paneCodexHome(pane)),
   })
   // Backfills panes with no recorded activity (first run, or work done before this
   // daemon tracked it) from when their transcript was last written.

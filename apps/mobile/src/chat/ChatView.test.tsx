@@ -122,6 +122,24 @@ describe('the phone chat view', () => {
     expect(screen.getByText('Allow once')).toBeTruthy()
   })
 
+  it('opens a link request, then allows it', async () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const url = 'https://deploy.example/login'
+    const { client } = renderChat(chatState({
+      session: session({ status: 'waiting' }),
+      items: [item('request', { requestId: 'req-6', requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?', detail: `Sign in to deploy\n${url}`, url, noAlwaysAllow: true, status: 'running' })],
+    }))
+    await settle()
+    expect(screen.getByText('Sign in to deploy')).toBeTruthy()
+    expect(screen.getByText(url)).toBeTruthy()
+    expect(screen.queryByText('Allow once')).toBeNull()
+    expect(screen.queryByText('Always')).toBeNull()
+    fireEvent.press(screen.getByText('Open link'))
+    expect(openURL).toHaveBeenCalledWith(url)
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-6', answer: { kind: 'approval', decision: 'allow' } })
+    openURL.mockRestore()
+  })
+
   it('answers a question inline', async () => {
     const { client } = renderChat(chatState({
       session: session({ status: 'waiting' }),
@@ -139,6 +157,42 @@ describe('the phone chat view', () => {
     fireEvent.press(screen.getByText('Side by side'))
     fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
     expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-2', answer: { kind: 'question', answers: { 'Which layout?': 'Side by side' } } })
+  })
+
+  it('masks a secret question and sends it exactly as typed', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-4', requestKind: 'question', toolName: 'request_user_input', title: '', status: 'running',
+        questions: [{ question: 'API key?', options: [], multiSelect: false, secret: true }],
+      })],
+    }))
+    await settle()
+    const input = screen.getByLabelText('Type an answer to: API key?')
+    expect(input.props.secureTextEntry).toBe(true)
+    expect(input.props.autoCorrect).toBe(false)
+    fireEvent.changeText(input, ' sk-1 ')
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-4', answer: { kind: 'question', answers: { 'API key?': ' sk-1 ' } } })
+  })
+
+  it('offers no typed answer for an option-only question, and lets an optional one stay blank', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-5', requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', status: 'running',
+        questions: [
+          { question: 'Environment?', options: [{ label: 'Staging' }, { label: 'Production' }], multiSelect: false, optionsOnly: true },
+          { question: 'Regions', options: [{ label: 'EU' }, { label: 'US' }], multiSelect: true, optionsOnly: true, optional: true },
+        ],
+      })],
+    }))
+    await settle()
+    expect(screen.queryByPlaceholderText('Or type an answer')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
+    fireEvent.press(screen.getByText('Staging'))
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-5', answer: { kind: 'question', answers: { 'Environment?': 'Staging', Regions: '' } } })
   })
 
   it('opens the / menu and puts the picked command in the draft', async () => {

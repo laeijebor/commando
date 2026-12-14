@@ -193,11 +193,13 @@ export class ScheduleService {
     const provider: ChatLaunchProvider = input.provider !== undefined ? validScheduleProvider(input.provider) : base.provider
     const providerChanged = provider !== base.provider
     const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
+    // Set only from the agent that made it: no one picks a CODEX_HOME yet.
+    const codexHome = provider !== 'codex-chat' || providerChanged ? undefined : base.codexHome
     const model = input.model === null ? undefined : input.model ?? (providerChanged ? undefined : base.model)
     if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 100 || /[\s\u0000-\u001f]/u.test(model))) throw new ScheduleInputError('Invalid model')
     const permissionMode = input.permissionMode ?? (providerChanged ? undefined : base.permissionMode) ?? defaultSchedulePermissionMode(provider)
     if (!schedulePermissionModes(provider).includes(permissionMode)) throw new ScheduleInputError(`${provider} does not support permission mode ${permissionMode}`)
-    return { provider, ...(configDir ? { configDir } : {}), ...(model ? { model } : {}), permissionMode }
+    return { provider, ...(configDir ? { configDir } : {}), ...(codexHome ? { codexHome } : {}), ...(model ? { model } : {}), permissionMode }
   }
 
   private cwd(value: ScheduleInput['cwd']): string | undefined {
