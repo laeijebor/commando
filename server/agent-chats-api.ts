@@ -66,8 +66,10 @@ export function inheritedChatPermissionMode(chat: Pick<ChatSessionInfo, 'provide
 }
 
 type TerminalCaller = { provider: ChatLaunchProvider; rank: number; configDir?: string; codexHome?: string; warning?: string }
+type CallerDependencies = Pick<Dependencies, 'status' | 'agentLaunch' | 'codexPolicy'>
 
-const modeOfRank = (rank: number): ChatPermissionMode =>
+/** The Claude-named mode a permission rank stands for. */
+export const modeOfRank = (rank: number): ChatPermissionMode =>
   (Object.keys(PERMISSION_RANK) as ChatPermissionMode[]).find((mode) => PERMISSION_RANK[mode] === rank) ?? 'default'
 
 function flagValue(flags: readonly string[], ...names: string[]): string | undefined {
@@ -121,6 +123,45 @@ export function codexPolicyRank(policy: CodexTurnPolicy): number | undefined {
   if (sandbox === 'dangerfullaccess' && policy.approval === 'never') return PERMISSION_RANK.bypassPermissions
   if (sandbox === 'dangerfullaccess' || sandbox === 'workspacewrite' || sandbox === 'externalsandbox') return effectiveRank('codex-chat', 'default')
   return undefined
+}
+
+/**
+ * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
+ * own Claude profile or CODEX_HOME and no more permissive than the flags it was launched
+ * with. A Codex caller's newest turn, when its rollout records one, can only lower that, as
+ * a TUI switch to read-only does: the rollout is found through a thread id the hook reports,
+ * so it cannot grant more than the process itself was started with.
+ */
+export async function readTerminalCaller(caller: TmuxPane, dependencies: CallerDependencies): Promise<TerminalCaller | undefined> {
+  const status = dependencies.status(caller.id)
+  const provider = status?.provider
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'muse') return undefined
+  const hosted = chatLaunchProvider(provider)
+  const launch = caller.processId === undefined ? undefined
+    : await dependencies.agentLaunch?.(caller.processId, provider).catch(() => undefined)
+  if (!launch) return { provider: hosted, rank: PERMISSION_RANK.default, warning: `Could not read the caller's ${provider} process; the chat uses the default profile and asks before edits.` }
+  const rank = terminalLaunchRank(provider, launch.args)
+  if (provider === 'codex') {
+    const codexHome = launchCodexHome(launch)
+    const sessionId = status?.agentSessionId
+    const policy = sessionId && /^[A-Za-z0-9_-]+$/u.test(sessionId) ? await dependencies.codexPolicy?.(sessionId, codexHome).catch(() => undefined) : undefined
+    const policyRank = policy && codexPolicyRank(policy)
+    return { provider: hosted, rank: policyRank === undefined ? rank : Math.min(policyRank, rank), ...(codexHome ? { codexHome } : {}) }
+  }
+  const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
+  if (!configDir) return { provider: hosted, rank }
+  return validClaudeConfigDir(configDir) ? { provider: hosted, rank, configDir }
+    : { provider: hosted, rank, warning: `The caller's CLAUDE_CONFIG_DIR ${JSON.stringify(configDir)} is not a ~/.claude… folder; the chat uses the default profile.` }
+}
+
+/**
+ * How permissive the agent in `caller` is, by the rank that also caps the chats it opens: a
+ * chat's from its session, a terminal's from its launch flags (and a Codex's newest turn).
+ * A caller that can't be read counts as asking before edits.
+ */
+export async function callerPermissionRank(caller: TmuxPane, dependencies: CallerDependencies & Pick<Dependencies, 'chatSession'>): Promise<number> {
+  const chat = dependencies.chatSession(caller.id)
+  return chat ? chatRank(chat) : (await readTerminalCaller(caller, dependencies))?.rank ?? PERMISSION_RANK.default
 }
 
 class HttpError extends Error {
@@ -212,38 +253,9 @@ export class AgentChatsApi {
     return pane
   }
 
-  /**
-   * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
-   * own Claude profile or CODEX_HOME and no more permissive than the flags it was launched
-   * with. A Codex caller's newest turn, when its rollout records one, can only lower that, as
-   * a TUI switch to read-only does: the rollout is found through a thread id the hook reports,
-   * so it cannot grant more than the process itself was started with.
-   */
-  private async terminalCaller(caller: TmuxPane): Promise<TerminalCaller | undefined> {
-    const status = this.dependencies.status(caller.id)
-    const provider = status?.provider
-    if (provider !== 'claude' && provider !== 'codex' && provider !== 'muse') return undefined
-    const hosted = chatLaunchProvider(provider)
-    const launch = caller.processId === undefined ? undefined
-      : await this.dependencies.agentLaunch?.(caller.processId, provider).catch(() => undefined)
-    if (!launch) return { provider: hosted, rank: PERMISSION_RANK.default, warning: `Could not read the caller's ${provider} process; the chat uses the default profile and asks before edits.` }
-    const rank = terminalLaunchRank(provider, launch.args)
-    if (provider === 'codex') {
-      const codexHome = launchCodexHome(launch)
-      const sessionId = status?.agentSessionId
-      const policy = sessionId && /^[A-Za-z0-9_-]+$/u.test(sessionId) ? await this.dependencies.codexPolicy?.(sessionId, codexHome).catch(() => undefined) : undefined
-      const policyRank = policy && codexPolicyRank(policy)
-      return { provider: hosted, rank: policyRank === undefined ? rank : Math.min(policyRank, rank), ...(codexHome ? { codexHome } : {}) }
-    }
-    const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
-    if (!configDir) return { provider: hosted, rank }
-    return validClaudeConfigDir(configDir) ? { provider: hosted, rank, configDir }
-      : { provider: hosted, rank, warning: `The caller's CLAUDE_CONFIG_DIR ${JSON.stringify(configDir)} is not a ~/.claude… folder; the chat uses the default profile.` }
-  }
-
   private async launch(input: AgentChatInput, caller: TmuxPane): Promise<{ launch: AgentChatLaunch; warning?: string }> {
     const chat = this.dependencies.chatSession(caller.id)
-    const terminal = chat ? undefined : await this.terminalCaller(caller)
+    const terminal = chat ? undefined : await readTerminalCaller(caller, this.dependencies)
     const provider = input.agent ?? (chat ? chatLaunchProvider(chat.provider) : terminal?.provider ?? this.dependencies.status(caller.id)?.provider)
     if (!provider || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) throw new HttpError(400, 'Unknown caller agent provider; specify --agent')
     const hosted = isChatLaunchProvider(provider)
