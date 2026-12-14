@@ -15,7 +15,7 @@ export interface CodexMcpMethods {
   'mcpServerStatus/list': { threadId?: string; serverName?: string; cursor?: string; limit?: number; detail?: 'full' | 'toolsAndAuthOnly' }
   'config/mcpServer/reload': Record<string, never>
   'mcpServer/oauth/login': { name: string; threadId?: string }
-  'config/read': { cwd?: string; includeLayers?: boolean }
+  'config/read': { cwd?: string | null; includeLayers?: boolean }
   'config/batchWrite': { edits: { keyPath: string; value: unknown; mergeStrategy: 'replace' | 'upsert' }[]; filePath?: string; reloadUserConfig?: boolean }
 }
 

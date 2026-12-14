@@ -35,7 +35,6 @@ export interface ClientMethods extends CodexMcpMethods {
   'turn/interrupt': { threadId: string; turnId: string }
   'account/rateLimits/read': Record<string, never>
   'skills/list': { cwds?: string[]; forceReload?: boolean }
-  'config/read': { cwd?: string | null }
   'thread/compact/start': { threadId: string }
   'thread/name/set': { threadId: string; name: string }
   'thread/unsubscribe': { threadId: string }
