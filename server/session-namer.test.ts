@@ -150,6 +150,10 @@ describe('SessionNamer', () => {
     expect(run.mock.calls.map(([model]) => model)).toEqual([{ provider: 'codex' }])
     await subject.suggest({ prompt: 'Go', chat: { provider: 'muse' } }, signal())
     expect(run).toHaveBeenCalledOnce()
+    // A Codex chat names it on its own login; a CODEX_HOME means nothing to Claude.
+    await subject.suggest({ prompt: 'Go', chat: { provider: 'codex', codexHome: '/h/.codex-work' } }, signal())
+    await subject.suggest({ prompt: 'Go', chat: { provider: 'claude', codexHome: '/h/.codex-work' } }, signal())
+    expect(run.mock.calls.slice(1).map(([model]) => model)).toEqual([{ provider: 'codex', codexHome: '/h/.codex-work' }, { provider: 'claude' }])
   })
 
   it('validates settings changes and keeps them across restarts', async () => {
@@ -181,6 +185,10 @@ describe('telling a failure that lasts from one that passes', () => {
     const runner = defaultNameRunner({ PATH: dir }, async () => codex)
     await expect(runner({ provider: 'codex', model: 'gpt-6-luna' }, 'Task: fix login $(touch /tmp/pwned)', [], new AbortController().signal)).rejects.toMatchObject({ kind: 'soft' })
     await expect(runner({ provider: 'codex', model: 'gpt-6-luna' }, 'Task: secret', [], new AbortController().signal)).rejects.toMatchObject({ kind: 'hard', message: 'Not logged in' })
+    // The chat's own CODEX_HOME, over the daemon's.
+    await writeFile(codex, '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\nprintf "%s" "$CODEX_HOME" > "$2"\n')
+    expect(await runner({ provider: 'codex', codexHome: '/h/.codex-work' }, 'x', [], new AbortController().signal)).toBe('/h/.codex-work')
+    expect(await defaultNameRunner({ PATH: dir, CODEX_HOME: '/daemon/.codex' }, async () => codex)({ provider: 'codex' }, 'x', [], new AbortController().signal)).toBe('/daemon/.codex')
     await expect(defaultNameRunner({ PATH: dir }, async () => { throw new Error('missing') })({ provider: 'claude' }, 'x', [], new AbortController().signal)).rejects.toMatchObject({ kind: 'hard', message: "Claude isn't installed on this machine" })
   })
 })
@@ -198,5 +206,8 @@ describe('naming text', () => {
     expect(() => parseSuggestRequest({ images: [{ id: '../x' }] })).toThrow(/images/)
     expect(() => parseSuggestRequest({ chat: { provider: 'claude', configDir: '/etc' } })).toThrow(/configDir/)
     expect(() => parseSuggestRequest({ chat: { provider: 'claude', model: '--yolo' } })).toThrow(/model/)
+    expect(parseSuggestRequest({ chat: { provider: 'codex', codexHome: '/h/.codex-work' } })).toEqual({ chat: { provider: 'codex', codexHome: '/h/.codex-work' } })
+    expect(() => parseSuggestRequest({ chat: { provider: 'claude', codexHome: '/h/.codex' } })).toThrow(/codexHome/)
+    expect(() => parseSuggestRequest({ chat: { provider: 'codex', codexHome: 'relative' } })).toThrow(/codexHome/)
   })
 })
