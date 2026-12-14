@@ -191,9 +191,11 @@ describe('CodexItemMapper background shells', () => {
   it('keeps a shell running when its turn is settled twice (interrupt, then turn/completed)', () => {
     const { mapper, notify } = harness()
     notify('item/started', { item: exec })
+    // turn/interrupt leaves the process running (codex-cli 0.177.4): its output goes on under the old turn.
     mapper.settle(turnId, 'interrupted')
     notify('turn/completed', { turn: { id: turnId, status: 'interrupted', items: [] } })
-    expect(card(mapper)).toMatchObject({ state: 'running' })
+    notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'tick 8\n' })
+    expect(card(mapper)).toMatchObject({ state: 'running', summary: 'tick 8' })
     expect(output(mapper)).toMatchObject({ status: 'running' })
     // Closing the chat ends it with the app-server.
     mapper.settle(undefined, 'interrupted')
