@@ -15,6 +15,7 @@ describe('commandoChatInstructions', () => {
     expect(text).toMatch(/^Commando pane integration/)
     expect(text).toContain(`node ${JSON.stringify(installed.sessionBriefCliPath)} --ask`)
     expect(text).toContain(`node ${JSON.stringify(installed.prMarkerCliPath)}`)
+    expect(text).toContain('not only in prose. Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
     expect(text.endsWith(`\n${CHAT_IMAGE_INSTRUCTIONS}`)).toBe(true)
   })
   it('appends the conversation id to the pane resume command', () => {
