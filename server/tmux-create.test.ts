@@ -1063,6 +1063,24 @@ describe('Claude chat launches', () => {
     ], undefined, { PATH: '/bin' }))
   })
 
+  it("starts a Codex chat or terminal on the caller's CODEX_HOME, and refuses one anywhere else", async () => {
+    const run = runner()
+    await new TmuxCreator(run, [], undefined, async () => '/bin/codex', { PATH: '/bin', CODEX_HOME: '/daemon/.codex' }).createSession({
+      name: 'chat', cwd: '/tmp', agent: { provider: 'codex-chat', codexHome: `${home}/.codex-work`, permissionMode: 'default', prompt: 'Hi' },
+    })
+    expect(run.mock.calls[0][0].at(-1)).toBe(agentLaunchPaneCommand([
+      '/usr/bin/env', `CODEX_HOME=${home}/.codex-work`, COMMANDO_AGENT_LAUNCHER, 'codex', '--permission-mode', 'default', '--prompt', 'Hi',
+    ], undefined, { PATH: '/bin', CODEX_HOME: '/daemon/.codex' }))
+    const terminal = runner()
+    await new TmuxCreator(terminal, [], undefined, async () => '/bin/codex', { PATH: '/bin' }).createSession({ name: 'term', cwd: '/tmp', agent: { provider: 'codex', codexHome: `${home}/.codex-work` } })
+    expect(terminal.mock.calls[0][0].at(-1)).toBe(agentLaunchPaneCommand(['/usr/bin/env', `CODEX_HOME=${home}/.codex-work`, '/bin/codex'], undefined, { PATH: '/bin' }))
+    const creator = new TmuxCreator(runner(), [], undefined, async () => '/bin/claude', {})
+    await expect(creator.createSession({ name: 'x', agent: { provider: 'claude-chat', codexHome: `${home}/.codex` } })).rejects.toThrow(/Only Codex accepts a CODEX_HOME/)
+    for (const codexHome of ['relative/.codex', `${home}/../.codex`, `${home}/.codex/`, '/']) {
+      await expect(creator.createSession({ name: 'x', agent: { provider: 'codex-chat', codexHome } })).rejects.toThrow(/CODEX_HOME must be an absolute folder/)
+    }
+  })
+
   it('refuses images outside chats, malformed images and bad model ids', async () => {
     const creator = new TmuxCreator(runner(), [], undefined, async () => '/bin/claude', {})
     const image = { id: `${'b'.repeat(64)}.png` }
