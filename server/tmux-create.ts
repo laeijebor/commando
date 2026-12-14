@@ -114,7 +114,6 @@ async function lastClaudeActivity(projectsDir: string): Promise<number | undefin
   return latest
 }
 
-/** Claude config dirs in the home folder that have been used (they hold settings or sessions). */
 /** The model a profile's settings.json picks; undefined when it sets none or can't be read. */
 async function settingsModel(configDir: string): Promise<string | undefined> {
   try {
@@ -124,6 +123,7 @@ async function settingsModel(configDir: string): Promise<string | undefined> {
   } catch { return undefined }
 }
 
+/** Claude config dirs in the home folder that have been used (they hold settings or sessions). */
 export async function listClaudeProfiles(home = homedir()): Promise<ClaudeProfile[]> {
   const entries = await readdir(home, { withFileTypes: true }).catch(() => [])
   const profiles: ClaudeProfile[] = []
