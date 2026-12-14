@@ -55,17 +55,17 @@ export function inputQuestions(value: unknown): { id: string; question: ChatQues
 function permissionLines(value: unknown): string | undefined {
   const profile = parsePermissions(value)
   if (!profile) return undefined
-  const entries = list(profile.fileSystem?.entries).map((value) => {
-    const entry = record(value)
-    const path = record(entry.path)
-    return `${String(entry.access)}: ${string(path.path) ?? string(path.pattern) ?? string(record(path.value).kind) ?? ''}`
-  })
-  return lines(
-    profile.network?.enabled ? 'Network access' : undefined,
-    profile.fileSystem?.read?.length ? `Read: ${profile.fileSystem.read.join(', ')}` : undefined,
-    profile.fileSystem?.write?.length ? `Write: ${profile.fileSystem.write.join(', ')}` : undefined,
-    ...entries,
-  )
+  const files = profile.fileSystem
+  // Entries replace the older read and write lists, which Codex still sends alongside them.
+  const access = files?.entries?.length
+    ? files.entries.map((value) => {
+        const entry = record(value)
+        const path = record(entry.path)
+        const access = String(entry.access)
+        return `${access.charAt(0).toUpperCase()}${access.slice(1)}: ${string(path.path) ?? string(path.pattern) ?? string(record(path.value).kind) ?? ''}`
+      })
+    : [files?.read?.length ? `Read: ${files.read.join(', ')}` : undefined, files?.write?.length ? `Write: ${files.write.join(', ')}` : undefined]
+  return lines(profile.network?.enabled ? 'Network access' : undefined, ...access)
 }
 
 /** The decision Codex keeps for later requests, when it offers one: a persistent rule first (as Claude's "Always allow"), then this session. */
