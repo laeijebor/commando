@@ -9,6 +9,7 @@ import {
 } from '../shared/turn-recap.js'
 import type { ChatItem } from '../shared/agent-chat.js'
 import { chatTurnId, stableChatTurnId } from './turn-recap-details.js'
+import { declaredOutcome } from './agent-status-registry.js'
 import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn } from './model-print.js'
 
 /**
@@ -16,7 +17,11 @@ import { modelPrintEnv, resolveModelExecutable, spawnPrint, type ModelPrintSpawn
  * `previousTurnId` is the chat turn the previous record ended in.
  */
 export type TurnWindow = { since: number | undefined; until: number; previousTurnId: string | undefined; items: readonly ChatItem[] | undefined }
-type Turn = { status: AgentStatus; targetId: string; title: string; chat: boolean; restored?: boolean; finalMessage?: string; configDir?: string }
+/**
+ * `finalMessage` is the turn's reply; a chat's comes from its timeline and is absent when the
+ * turn gave none. `compacted`: a chat turn that only compacted the conversation.
+ */
+type Turn = { status: AgentStatus; targetId: string; title: string; chat: boolean; restored?: boolean; finalMessage?: string; compacted?: boolean; configDir?: string }
 type Options = {
   statePath: string; port: number; commanderTarget: () => string | null
   /** Turn records live apart from the briefs, so a turn end rewrites the small briefs file only. */
@@ -138,8 +143,11 @@ export class TurnBriefs {
     const turnKey = String(endedAt), existing = this.briefs.get(targetId)
     if (existing && (existing.endedAt >= endedAt || (turn.chat && workingAt! <= existing.endedAt))) return
     if (chatEnded) this.workingAt.delete(targetId)
-    const text = firstSentence(recap?.summary || turn.finalMessage || status.summary || '') || 'Turn finished'
-    const kind = status.status === 'needs_input' || recap?.outcome === 'follow_up' || recap?.outcome === 'blocked'
+    // A compaction ends a turn with nothing of its own to recap, so it leaves the last brief and gets no card.
+    if (turn.compacted) { this.close(turn, endedAt); return }
+    const outcome = turn.chat ? this.chatOutcome(turn, workingAt!) : { summary: recap?.summary || turn.finalMessage || status.summary, outcome: recap?.outcome }
+    const text = firstSentence(outcome.summary || '') || 'Turn finished'
+    const kind = status.status === 'needs_input' || outcome.outcome === 'follow_up' || outcome.outcome === 'blocked'
       ? 'needs_you' : status.status === 'failed' ? 'stalled' : 'done'
     const brief: TurnBrief = { paneId: status.paneId, targetId, turnKey, endedAt, text, kind, source: 'fallback', createdAt: this.now() }
     this.put(brief)
@@ -147,9 +155,22 @@ export class TurnBriefs {
     this.record(turn, brief)
     void this.tick()
   }
-  /** Adds the turn to its target's history once what it touched is gathered. */
-  private record(turn: Turn, brief: TurnBrief): void {
-    const { targetId, endedAt, turnKey } = brief
+  /**
+   * A chat turn's outcome. Its own reply leads, read as a hook reads one (a 🟢/🟡/🔴 last line).
+   * The pane's hook recap counts only when it is this turn's: Codex's notify bridge reports a
+   * turn after the chat host has already ended it, so at that point the recap is the previous turn's
+   * (and so is the status summary a done status takes from it).
+   */
+  private chatOutcome({ status, targetId, finalMessage }: Turn, workingAt: number): { summary?: string; outcome?: string } {
+    const recap = status.details?.recap
+    const own = recap && recap.completedAt >= (this.startedAt.get(targetId) ?? workingAt) ? recap : undefined
+    const declared = finalMessage ? declaredOutcome(finalMessage) : null
+    const summary = recap && !own && status.summary === recap.summary ? undefined : status.summary
+    return { summary: declared?.summary || finalMessage || own?.summary || summary, outcome: declared?.outcome ?? own?.outcome }
+  }
+  /** Ends the turn's window without a record, so the next turn's starts after it. */
+  private close(turn: Turn, endedAt: number) {
+    const { targetId } = turn
     const startedAt = this.startedAt.get(targetId)
     const since = this.endedAt.get(targetId) ?? this.records.get(targetId)?.[0]?.endedAt ?? startedAt
     // Everything that bounds the record is read now: gathering is async, and the next turn may already be running.
@@ -160,6 +181,12 @@ export class TurnBriefs {
     this.turnIds.set(targetId, turnId)
     this.startedAt.delete(targetId)
     this.endedAt.set(targetId, endedAt)
+    return { since, startedAt, items, turnId, previousTurnId }
+  }
+  /** Adds the turn to its target's history once what it touched is gathered. */
+  private record(turn: Turn, brief: TurnBrief): void {
+    const { targetId, endedAt, turnKey } = brief
+    const { since, startedAt, items, turnId, previousTurnId } = this.close(turn, endedAt)
     // A chat's details name the full message; a terminal hook only has the intent line.
     const prompt = turn.status.details?.intent
     const agentSession = turnAgentSession(turn.status.provider, turn.status.agentSessionId)
