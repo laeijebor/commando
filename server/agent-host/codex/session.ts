@@ -828,7 +828,7 @@ export class CodexChatSession implements ChatProviderSession {
     try {
       return await readSubagentTranscript((method, params) => this.client.request(method, params), agentId, (turns) => {
         const mapper = new CodexItemMapper()
-        return turns.flatMap((turn) => mapper.replay(turn))
+        return turns.flatMap((turn) => mapper.replay(turn, { shells: false }))
       }, MAX_CHAT_ITEMS)
     } catch (error) {
       return { items: [], error: `Couldn't read the sub-agent's turns: ${errorText(error)}` }

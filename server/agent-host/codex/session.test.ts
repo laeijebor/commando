@@ -1213,6 +1213,15 @@ describe('CodexChatSession sub-agents', () => {
     expect(client.request.mock.calls.at(-1)).toMatchObject(['thread/turns/list', { threadId: 'child-1', sortDirection: 'desc', itemsView: 'full' }])
     expect(transcript.items).toMatchObject([{ kind: 'assistant_message', text: 'All done' }])
     expect(transcript.items[0]!.parentToolUseId).toBeUndefined()
+    // A shell the sub-agent left running past its turn stays an inline command: the saved
+    // transcript is shown on its own, where a shell card could not be opened.
+    const exec = { type: 'commandExecution', id: 'exec-1', command: 'npm run dev', cwd: '/w', processId: '4242', source: 'unifiedExecStartup', commandActions: [], status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\ntick 2\n', completedAtMs: 108_000 }
+    client.request.mockImplementation(async (method, params) => method === 'thread/turns/list'
+      ? { data: [{ ...turn('child-turn', 'completed', [exec]), completedAt: 100 }], nextCursor: null }
+      : original(method, params))
+    const shells = await session.subagentTranscript('child-1')
+    expect(shells.items).toMatchObject([{ id: 'codex:child-turn:exec-1', kind: 'command', output: 'tick 1\ntick 2\n' }])
+    expect(shells.items.some((item) => item.kind === 'subagent' || item.parentToolUseId)).toBe(false)
     client.request.mockImplementation(async (method, params) => method === 'thread/turns/list' ? Promise.reject(new Error('no rollout')) : original(method, params))
     expect(await session.subagentTranscript('child-1')).toEqual({ items: [], error: "Couldn't read the sub-agent's turns: no rollout" })
     session.close()
