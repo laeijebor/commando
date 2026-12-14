@@ -1053,6 +1053,24 @@ describe('aside hub routing', () => {
     expect(broadcasts.filter((message) => message.type === 'chat_removed')).toEqual([{ type: 'chat_removed', paneId: '%1~abcd1234' }, { type: 'chat_removed', paneId: '%1' }])
     expect(requests).toEqual([])
   })
+  it('keeps a request with a secret question out of the island, phone and HUD', async () => {
+    const opened: string[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: (paneId) => `target-${paneId}`, verifyHost: async () => true, broadcast: () => {},
+      interactions: { status: () => {}, open: (_paneId, request) => opened.push(request.requestId), close: () => {} },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [
+      { ...item('secret', ''), status: 'running', kind: 'request', requestId: 'secret', requestKind: 'question', toolName: 'request_user_input', title: 'Codex is asking', questions: [{ question: 'Token?', options: [], multiSelect: false, secret: true }] },
+      { ...item('plain', ''), status: 'running', kind: 'request', requestId: 'plain', requestKind: 'approval', toolName: 'shell', title: 'Allow this command?' },
+    ] })
+    await settle()
+    expect(opened).toEqual(['plain'])
+    expect(hub.answer('%1', 'secret', { kind: 'question', answers: { 'Token?': 'x' } }, 'a')).toBe(true)
+  })
   it('matches lifecycle results by request, pane and socket, updates main state and rejects old hosts', async () => {
     const { hub, broadcasts, connect } = setup()
     const socket = connect()

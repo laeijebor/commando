@@ -43,7 +43,7 @@ import type { ChatHandoffStore } from './chat-handoffs.js'
 import type { ChatHostReport } from './agent-status-registry.js'
 import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
 import { blockAskId } from '../shared/session-asks.js'
-import { chatAnswerFor, chatHostReport, chatRequestOpen, type ChatRequestItem } from './chat-interactions.js'
+import { chatAnswerFor, chatHostReport, chatRequestOpen, chatRequestRemote, type ChatRequestItem } from './chat-interactions.js'
 import { extractChatItemPullRequests, seedSeenPullRequestItems } from './chat-pr-tracker.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
 import type { PanePrRef } from './pane-pr-records.js'
@@ -1111,7 +1111,7 @@ export class AgentHostHub {
     for (const item of items) {
       if (item.kind !== 'request') continue
       if (chatRequestOpen(item)) {
-        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId)) continue
+        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId) || !chatRequestRemote(item)) continue
         entry.openRequests.add(item.requestId)
         interactions.open(paneId, item, all)
       } else {
