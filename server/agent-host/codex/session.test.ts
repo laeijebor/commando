@@ -160,6 +160,22 @@ describe('CodexChatSession', () => {
     expect(client.replies.at(-1)).toEqual({ id: 'secret', result: { answers: { token: { answers: ['sk-live-123'] } } } })
     expect(session.snapshot().items.at(-1)).toMatchObject({ answer: { kind: 'question', answers: { 'API token?': '••••••' } } })
     expect(JSON.stringify([items, session.snapshot()])).not.toContain('sk-live-123')
+    // A secret is sent exactly as typed, spaces and all.
+    client.server('item/tool/requestUserInput', 'spaced', { questions: [{ id: 'token', question: 'API token?', header: '', isSecret: true, isOther: true, options: null }], isBlocking: true, autoResolutionMs: null })
+    session.answer(requestKey('spaced'), { kind: 'question', answers: { 'API token?': ' pass phrase ' } })
+    expect(client.replies.at(-1)).toEqual({ id: 'spaced', result: { answers: { token: { answers: [' pass phrase '] } } } })
+    session.close()
+  })
+  it("keeps a sub-agent's turnless elicitation open when the main turn ends", async () => {
+    const { session, client } = await running()
+    client.server('mcpServer/elicitation/request', 'child-form', { threadId: 'child-thread', turnId: null, itemId: undefined, serverName: 'p4test', mode: 'form', message: 'Run it?', requestedSchema: { type: 'object', properties: {} }, _meta: null })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(session.snapshot().items.find((item) => item.kind === 'request')).toMatchObject({ status: 'running', turnId: 'subagent:child-thread' })
+    expect(session.snapshot().items.find((item) => item.kind === 'request')).not.toHaveProperty('answer')
+    expect(session.snapshot().session.status).toBe('waiting')
+    expect(session.answer(requestKey('child-form'), { kind: 'approval', decision: 'allow' })).toBe(true)
+    expect(client.replies.at(-1)).toEqual({ id: 'child-form', result: { action: 'accept', content: {}, _meta: null } })
+    expect(session.snapshot().session.status).toBe('idle')
     session.close()
   })
   it('answers MCP elicitations: tool approvals, forms and links', async () => {

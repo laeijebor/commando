@@ -163,9 +163,10 @@ describe('ChatPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Staging' }))
     const answer = screen.getByRole('button', { name: 'Answer' })
     expect(answer).toBeDisabled()
-    fireEvent.change(token, { target: { value: 'sk-1' } })
+    fireEvent.change(token, { target: { value: ' sk-1 ' } })
     fireEvent.click(answer)
-    expect(handlers.onAnswer).toHaveBeenCalledWith('q2', { kind: 'question', answers: { Environment: 'Staging', 'API token?': 'sk-1', Note: '' } })
+    // A secret is sent exactly as typed.
+    expect(handlers.onAnswer).toHaveBeenCalledWith('q2', { kind: 'question', answers: { Environment: 'Staging', 'API token?': ' sk-1 ', Note: '' } })
   })
 
   it('names what Always allow keeps when the agent says so', () => {

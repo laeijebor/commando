@@ -260,7 +260,9 @@ export function codexReply(request: RpcRequest, answer: ChatAnswer): CodexReply 
       ? { result: { answers: Object.fromEntries(questions.map(({ id }) => [id, { answers: [] }])) }, stored: { kind: 'cancelled', reason: 'Dismissed' } }
       : undefined
     const values = questions.map(({ id, question }) => {
-      const value = (answer.answers[question.question] ?? answer.answers[id])?.trim()
+      const raw = answer.answers[question.question] ?? answer.answers[id]
+      // A secret is sent exactly as typed.
+      const value = question.secret ? raw || undefined : raw?.trim()
       return value && (!question.optionsOnly || question.options.some((option) => option.label === value)) ? value : undefined
     })
     if (values.some((value) => value === undefined)) return undefined

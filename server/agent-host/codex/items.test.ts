@@ -108,6 +108,21 @@ it('keeps long file paths within the existing wire id limit', () => {
   expect(parseChatItem(mapper.list()[0])).toMatchObject({ kind: 'file_change', path })
 })
 
+describe('Codex function call outputs', () => {
+  it("never keeps request_user_input's answers, and shows other outputs without the raw item", () => {
+    const { mapper, notify } = harness()
+    notify('item/completed', { item: { type: 'functionCallOutput', id: 'answers', name: 'request_user_input', namespace: null, output: { answers: { token: { answers: ['sk-live-123'] } } } } })
+    notify('item/completed', { item: { type: 'functionCallOutput', id: 'other', name: 'lookup', namespace: null, output: 'found it' } })
+    expect(JSON.stringify(mapper.list())).not.toContain('sk-live-123')
+    expect(mapper.list()).toMatchObject([
+      { kind: 'tool', toolName: 'request_user_input', title: 'request_user_input', status: 'completed' },
+      { kind: 'tool', toolName: 'lookup', output: '"found it"' },
+    ])
+    expect(mapper.list()[0]).not.toHaveProperty('output')
+    expect(mapper.list()[0]).not.toHaveProperty('detail')
+  })
+})
+
 describe('Codex compaction', () => {
   it('shows a contextCompaction item as the notice Claude shows for its compact boundary', () => {
     const { mapper, notify } = harness()
