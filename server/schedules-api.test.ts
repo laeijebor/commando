@@ -80,6 +80,12 @@ describe('SchedulesApi', () => {
     const { schedule } = await (await agent('', { method: 'POST', body: JSON.stringify({ name: 'Brief', prompt: 'p', at: '2026-12-02T15:00:00Z' }) })).json() as { schedule: { id: string } }
     const paused = await agent(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: false }) })
     expect(await paused.json()).toMatchObject({ schedule: { enabled: false, nextRunAt: null } })
+    // The form sends model null for "profile default"; a number is still refused.
+    const pinned = await agent(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ model: 'sonnet' }) })
+    expect(await pinned.json()).toMatchObject({ schedule: { agent: { model: 'sonnet' } } })
+    const cleared = await (await agent(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ model: null }) })).json() as { schedule: { agent: object } }
+    expect(cleared.schedule.agent).not.toHaveProperty('model')
+    expect((await agent(`/${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ model: 5 }) })).status).toBe(400)
     const run = await agent(`/${schedule.id}/run`, { method: 'POST' })
     expect(await run.json()).toMatchObject({ run: { status: 'running', reason: 'manual' } })
     expect((await agent(`/${schedule.id}/run`, { method: 'POST' })).status).toBe(409)

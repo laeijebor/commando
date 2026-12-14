@@ -417,7 +417,7 @@ function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
         </select></label> : null}
         {pickable ? <label>Model<select value={model} onChange={(event) => setModel(event.target.value)}>
           <option value="">{provider === 'claude-chat' ? `Profile default${inherited ? ` (${inherited})` : ''}` : 'Default'}</option>
-          {models.map((option) => <option key={option.value} value={option.value}>{option.displayName}{option.description ? ` · ${option.description}` : ''}</option>)}
+          {models.map((option) => <option key={option.value} value={option.value} title={option.description}>{option.displayName}</option>)}
         </select></label> : null}
         <label>Permissions<select value={mode} onChange={(event) => setMode(event.target.value as ChatPermissionMode)}>
           {modes.map((value) => <option key={value} value={value}>{modeLabel(value)}</option>)}
