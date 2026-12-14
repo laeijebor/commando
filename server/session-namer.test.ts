@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelCatalogs } from '../shared/tmux-create.js'
 import { chmod, writeFile } from 'node:fs/promises'
+import { codexHomeOf } from './codex-home.js'
 import { defaultNameRunner, hardFailureReason, nameFromReply, namingPrompt, NamingFailure, parseSuggestRequest, SessionNamer, type NameRunner, type SessionNamerOptions } from './session-namer.js'
 
 const catalogs: ModelCatalogs = {
@@ -154,6 +155,9 @@ describe('SessionNamer', () => {
     await subject.suggest({ prompt: 'Go', chat: { provider: 'codex', codexHome: '/h/.codex-work' } }, signal())
     await subject.suggest({ prompt: 'Go', chat: { provider: 'claude', codexHome: '/h/.codex-work' } }, signal())
     expect(run.mock.calls.slice(1).map(([model]) => model)).toEqual([{ provider: 'codex', codexHome: '/h/.codex-work' }, { provider: 'claude' }])
+    // The daemon's own CODEX_HOME is the naming model's login, so it isn't named separately.
+    await subject.suggest({ prompt: 'Go', chat: { provider: 'codex', codexHome: codexHomeOf(process.env) } }, signal())
+    expect(run.mock.calls.at(-1)?.[0]).toEqual({ provider: 'codex' })
   })
 
   it('validates settings changes and keeps them across restarts', async () => {
