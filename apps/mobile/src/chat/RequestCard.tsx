@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 
 import type { ChatAnswer, ChatItem, ChatQuestion } from '@commando/agent-chat'
@@ -33,6 +33,10 @@ export function RequestCard({ request, pendingCount, cwd, disabled, onAnswer, pr
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     onAnswer(value)
   }
+  const { url } = request
+  // A link request (an MCP sign-in) shows its link on its own, not again in the detail.
+  const detail = url ? request.detail?.split('\n').filter((line) => line !== url).join('\n') : request.detail
+  const openLink = (link: string) => { void Promise.resolve(Linking.openURL(link)).catch(() => undefined) }
   return (
     // A tap outside its buttons puts the keyboard away, since the card can cover the timeline.
     <Pressable
@@ -54,15 +58,22 @@ export function RequestCard({ request, pendingCount, cwd, disabled, onAnswer, pr
             <>
               <Text style={[styles.title, { color: theme.text }]}>{request.title}</Text>
               {request.reason ? <Text selectable style={[styles.reason, { color: theme.textSoft }]}>{shortPath(request.reason, cwd)}</Text> : null}
-              {request.detail ? (
+              {detail ? (
                 <ScrollView style={[styles.detail, { backgroundColor: theme.surfaceRaised, borderColor: theme.border }]} nestedScrollEnabled>
-                  <Text selectable style={[styles.detailText, { color: theme.textSoft }]}>{shortPath(request.detail, cwd)}</Text>
+                  <Text selectable style={[styles.detailText, { color: theme.textSoft }]}>{shortPath(detail, cwd)}</Text>
                 </ScrollView>
+              ) : null}
+              {url ? (
+                <Pressable accessibilityRole="link" hitSlop={6} onPress={() => openLink(url)}>
+                  <Text numberOfLines={2} selectable style={[styles.reason, { color: theme.accent }]}>{url}</Text>
+                </Pressable>
               ) : null}
               <View style={styles.row}>
                 <Button disabled={disabled} label="Deny" onPress={() => answer({ kind: 'approval', decision: 'deny' })} style={styles.choice} variant="danger" />
                 {request.noAlwaysAllow ? null : <Button disabled={disabled} label="Always" onPress={() => answer({ kind: 'approval', decision: 'allow_always' })} style={styles.choice} />}
-                <Button disabled={disabled} label="Allow once" onPress={() => answer({ kind: 'approval', decision: 'allow' })} style={styles.choice} variant="primary" />
+                {url
+                  ? <Button disabled={disabled} label="Open link" onPress={() => { openLink(url); answer({ kind: 'approval', decision: 'allow' }) }} style={styles.choice} variant="primary" />
+                  : <Button disabled={disabled} label="Allow once" onPress={() => answer({ kind: 'approval', decision: 'allow' })} style={styles.choice} variant="primary" />}
               </View>
             </>
           )}
