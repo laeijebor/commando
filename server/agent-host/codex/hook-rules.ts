@@ -53,7 +53,7 @@ export function codexHookRules(hooksDir: string, scripts: readonly string[]): st
   })
   return [
     `${MARKER} Lets Commando's pane CLIs reach the local Commando daemon from a sandboxed Codex chat.`,
-    '# Commando rewrites this file when a Codex chat starts; edits are lost. Delete it to opt out until then.',
+    '# Commando rewrites this file whenever a Codex chat starts, so edits here are lost.',
     ...rules,
     // Codex otherwise matches any absolute program named `node` (say /tmp/x/node, which the sandbox
     // can write) against a `node` rule. No paths: only the bare word `node` matches.
