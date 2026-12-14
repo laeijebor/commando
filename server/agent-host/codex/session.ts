@@ -26,7 +26,7 @@ import {
   type ChatSwitchAction,
   type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { resumeInstruction } from '../../agent-instructions.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { shellQuote } from '../../agent-resume-command.js'
@@ -37,6 +37,7 @@ import { applyCodexRateLimits } from '../plan-usage.js'
 import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
+import { syncCodexHookRules } from './hook-rules.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
@@ -160,12 +161,15 @@ export class CodexChatSession implements ChatProviderSession {
   private skills: CodexSkill[] = []
   private skillsRead = 0
   private compactConfig: CodexCompactConfig = {}
+  /** The app-server's environment, when this session spawns it (rather than a test's transport). */
+  private readonly serverEnv?: Record<string, string | undefined>
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
     this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
-    this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
+    if (!client) this.serverEnv = { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }
+    this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: this.serverEnv, executable, log: spec.log })
     const imageForPath = (path: string) => {
       const image = spec.images?.stagedImage(path)
       return image ? { id: image.id } : undefined
@@ -238,9 +242,25 @@ export class CodexChatSession implements ChatProviderSession {
     return this.info.sessionId && at ? { sessionId: this.info.sessionId, at, ...(anchor ? { itemId: anchor } : {}) } : null
   }
   start(): Promise<void> { return this.startPromise ??= this.initialize() }
+  /**
+   * Before Codex loads its rules: let the pane CLIs the instructions name (same HOME) reach the
+   * daemon from a workspace-write sandbox. A failure only costs those CLIs their sandbox exemption.
+   */
+  private async syncHookRules(): Promise<void> {
+    const env = this.serverEnv
+    const codexHome = env && codexHomeOf(env)
+    if (!codexHome) return
+    try {
+      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), writableDirs: ['/tmp', env.TMPDIR || tmpdir()] })
+      if (result.action === 'skipped') this.spec.log?.(`Commando's Codex rules not written: ${result.reason}`)
+    } catch (error) {
+      this.spec.log?.(`Couldn't update Commando's Codex rules: ${errorText(error)}`)
+    }
+  }
   private async initialize(): Promise<void> {
     this.emitItems([])
     try {
+      await this.syncHookRules()
       await this.client.start()
       void this.readPlanUsage()
       void this.readCompactConfig()

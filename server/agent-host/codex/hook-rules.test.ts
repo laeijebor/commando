@@ -1,0 +1,156 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CODEX_HOOK_CLI_FILENAMES, CODEX_HOOK_RULES_FILENAME, codexHookRules, syncCodexHookRules } from './hook-rules.js'
+
+const HOOKS = '/Users/me/.commando/hooks'
+
+describe('codexHookRules', () => {
+  it('allows exactly `node <hooks>/<script>` for each script, and pins `node` to the bare word', () => {
+    const rules = codexHookRules(HOOKS, ['commando-session-update.mjs', 'commando-board.mjs'])
+    const patterns = [...rules.matchAll(/prefix_rule\(pattern = (\[[^\]]*\]), decision = "allow"/gu)].map((match) => JSON.parse(match[1]!))
+    expect(patterns).toEqual([
+      ['node', `${HOOKS}/commando-session-update.mjs`],
+      ['node', `${HOOKS}/commando-board.mjs`],
+    ])
+    expect(rules).toContain('host_executable(name = "node", paths = [])')
+    expect(rules.startsWith('# Managed by Commando.')).toBe(true)
+    expect(rules).not.toMatch(/decision = "(?!allow)/u)
+  })
+
+  it('refuses paths that would need escaping or carry `..`', () => {
+    expect(() => codexHookRules('/Users/me/.commando/../x/hooks', ['a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules('/Users/"me"/.commando/hooks', ['a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules('/Users/me\\/hooks', ['a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules('/Users/me\n/hooks', ['a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules('relative/hooks', ['a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules(HOOKS, ['../a.mjs'])).toThrow(/plain/)
+    expect(() => codexHookRules(HOOKS, ['a.sh'])).toThrow(/plain/)
+  })
+
+  it('lists only the pane CLIs agents run, not the harness bridges', () => {
+    expect(CODEX_HOOK_CLI_FILENAMES).toContain('commando-session-update.mjs')
+    expect(CODEX_HOOK_CLI_FILENAMES).toContain('commando-pr-marker.mjs')
+    expect(CODEX_HOOK_CLI_FILENAMES.some((name) => /status|notify/u.test(name))).toBe(false)
+  })
+})
+
+/** Codex's own matcher, when the CLI is installed: the rules file is what Codex will load. */
+const codex = (() => {
+  try { execFileSync('codex', ['execpolicy', '--help'], { stdio: 'ignore' }); return true } catch { return false }
+})()
+
+describe.skipIf(!codex)('codexHookRules under `codex execpolicy check`', () => {
+  let dir: string
+  let rulesFile: string
+  const decision = (...command: string[]) => {
+    const output = execFileSync('codex', ['execpolicy', 'check', '--resolve-host-executables', '--rules', rulesFile, '--', ...command], { encoding: 'utf8' })
+    return (JSON.parse(output) as { decision?: string }).decision ?? 'unmatched'
+  }
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'codex-hook-rules-'))
+    rulesFile = join(dir, 'commando.rules')
+    await writeFile(rulesFile, codexHookRules(HOOKS, ['commando-session-update.mjs']))
+  })
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
+
+  it('allows the hook script with any arguments', () => {
+    expect(decision('node', `${HOOKS}/commando-session-update.mjs`)).toBe('allow')
+    expect(decision('node', `${HOOKS}/commando-session-update.mjs`, '--title', 'Two words')).toBe('allow')
+  })
+
+  it('matches nothing else', () => {
+    expect(decision('node', '-e', 'fetch("http://127.0.0.1:4400")', `${HOOKS}/commando-session-update.mjs`)).toBe('unmatched')
+    expect(decision('node', `${HOOKS}/../hooks/commando-session-update.mjs`)).toBe('unmatched')
+    expect(decision('node', `${HOOKS}/commando-session-update.mjs.bak`)).toBe('unmatched')
+    expect(decision('node', `${HOOKS}/commando-codex-notify.mjs`)).toBe('unmatched')
+    expect(decision('node', '/tmp/.commando/hooks/commando-session-update.mjs')).toBe('unmatched')
+    expect(decision('node', '~/.commando/hooks/commando-session-update.mjs')).toBe('unmatched')
+    expect(decision('bash', `${HOOKS}/commando-session-update.mjs`)).toBe('unmatched')
+    // Codex would resolve an absolute `.../node` to the `node` rule, so a planted /tmp/x/node would match.
+    expect(decision('/tmp/x/node', `${HOOKS}/commando-session-update.mjs`)).toBe('unmatched')
+    expect(decision(process.execPath, `${HOOKS}/commando-session-update.mjs`)).toBe('unmatched')
+  })
+})
+
+describe('syncCodexHookRules', () => {
+  let root: string
+  let home: string
+  let codexHome: string
+  let hooks: string
+  let rulesPath: string
+  let writable: string
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'codex-hook-sync-'))
+    home = join(root, 'home')
+    codexHome = join(home, '.codex')
+    hooks = join(home, '.commando', 'hooks')
+    rulesPath = join(codexHome, 'rules', CODEX_HOOK_RULES_FILENAME)
+    writable = join(root, 'writable')
+    await mkdir(codexHome, { recursive: true })
+    await mkdir(hooks, { recursive: true })
+    await mkdir(writable)
+  })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+  // The test home lives under the OS temp folder, which a real chat's sandbox could write.
+  const sync = (overrides: Partial<Parameters<typeof syncCodexHookRules>[0]> = {}) =>
+    syncCodexHookRules({ codexHome, home, writableDirs: [writable], ...overrides })
+
+  it('writes a rule for each pane CLI that exists, then leaves an up-to-date file alone', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    await writeFile(join(hooks, 'commando-board.mjs'), '')
+    await writeFile(join(hooks, 'commando-claude-agent-status.mjs'), '')
+    await symlink(join(hooks, 'commando-board.mjs'), join(hooks, 'commando-chat.mjs'))
+    expect(await sync()).toEqual({ action: 'written', path: rulesPath })
+    const content = await readFile(rulesPath, 'utf8')
+    expect(content).toBe(codexHookRules(hooks, ['commando-session-update.mjs', 'commando-board.mjs']))
+    expect(await sync()).toEqual({ action: 'unchanged', path: rulesPath })
+  })
+
+  it('follows the scripts on disk and removes its file when none is left', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    await sync()
+    await writeFile(join(hooks, 'commando-pr-marker.mjs'), '')
+    expect(await sync()).toMatchObject({ action: 'written' })
+    expect(await readFile(rulesPath, 'utf8')).toContain('commando-pr-marker.mjs')
+    await rm(hooks, { recursive: true })
+    expect(await sync()).toEqual({ action: 'removed', path: rulesPath })
+    expect(await readdir(join(codexHome, 'rules'))).toEqual([])
+  })
+
+  it('never touches the user\'s rules, nor a commando.rules it did not write', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    await mkdir(join(codexHome, 'rules'))
+    await writeFile(join(codexHome, 'rules', 'default.rules'), 'prefix_rule(pattern = ["git"], decision = "allow")\n')
+    await sync()
+    expect(await readFile(join(codexHome, 'rules', 'default.rules'), 'utf8')).toBe('prefix_rule(pattern = ["git"], decision = "allow")\n')
+    await writeFile(rulesPath, '# mine\n')
+    expect(await sync()).toMatchObject({ action: 'skipped' })
+    expect(await readFile(rulesPath, 'utf8')).toBe('# mine\n')
+  })
+
+  it('writes no rule for a hooks folder the sandbox can write, and drops an old one', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    await sync()
+    expect(await sync({ writableDirs: [root] })).toEqual({ action: 'removed', path: rulesPath })
+    expect(await sync({ writableDirs: [root] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+  })
+
+  it('treats a hooks folder linked into a writable folder as writable', async () => {
+    const linkedHome = join(root, 'linked-home')
+    await mkdir(join(linkedHome, '.commando'), { recursive: true })
+    await mkdir(join(writable, 'hooks'))
+    await writeFile(join(writable, 'hooks', 'commando-session-update.mjs'), '')
+    await symlink(join(writable, 'hooks'), join(linkedHome, '.commando', 'hooks'))
+    expect(await sync({ home: linkedHome })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+  })
+
+  it('leaves a Codex home that does not exist yet alone', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    const missing = join(root, 'no-codex')
+    expect(await sync({ codexHome: missing })).toMatchObject({ action: 'skipped' })
+    await expect(readdir(missing)).rejects.toThrow()
+  })
+})
