@@ -26,15 +26,18 @@
   Local `main` is checked out in the main checkout and is never pushed. Integrate through a short-lived worktree so conflicts are resolved away from `main` and your feature branch stays clean for its PR:
 
   ```sh
-  MAIN=<main-checkout>
-  git -C "$MAIN" worktree add ../commando-integrate-<feature> -b integrate-<feature> main
-  cd ../commando-integrate-<feature>
-  git merge <feature>                                       # resolve any conflicts here
-  # If the merge needed conflict resolution, run typecheck and tests in this worktree.
+  MAIN=$(git worktree list | head -1 | cut -d' ' -f1)      # the main checkout
+  INT="$(dirname "$MAIN")/commando-integrate-<feature>"
+  git -C "$MAIN" worktree add "$INT" -b integrate-<feature> main
+  cd "$INT"
+  git cherry-pick $(git rev-list --reverse --no-merges $(git merge-base origin/main <feature>)..<feature>)   # the branch's own commits; resolve conflicts here
+  # If the cherry-pick needed conflict resolution, run typecheck and tests in this worktree.
   git -C "$MAIN" merge --ff-only integrate-<feature>        # if main moved, merge main here and retry
-  cd - && git -C "$MAIN" worktree remove ../commando-integrate-<feature>
+  cd - && git -C "$MAIN" worktree remove "$INT"
   git -C "$MAIN" branch -D integrate-<feature>
   ```
+
+  Cherry-pick rather than merge: feature branches start from `origin/main`, which has diverged from local `main`, so merging one drags in unrelated `origin/main` history and conflicts in files the branch never touched. A branch cut from local `main` can be merged with `git merge <feature>` instead.
 
   The fast-forward updates the main checkout's files, so it needs that checkout clean. If it has uncommitted changes, stop and report them; never stash, reset or commit them.
 

@@ -44,11 +44,9 @@ cherry-pick keeps its subject). An empty list means it's on `main`.
 If commits are missing, integrate the PR into `main` first, exactly as
 CLAUDE.md's "Integrate into local `main`" describes: a short-lived integration
 worktree, `npm run typecheck` and `npm test`, then
-`git -C "$MAIN" merge --ff-only integrate-<branch>`. When the branch has
-fallen behind `origin/main`, cherry-pick only its own commits
-(`git log --no-merges $(git merge-base origin/main <head>)..<head>`) rather
-than merging the branch, so commits that reached `main` another way don't
-conflict. If the checks fail, don't merge that PR; report it. Rerun the
+`git -C "$MAIN" merge --ff-only integrate-<branch>`. Cherry-pick only the
+commits `missingFromMain` names, so commits that reached `main` another way
+don't conflict. If the checks fail, don't merge that PR; report it. Rerun the
 script afterwards and check `missingFromMain` is empty.
 
 ## 3. Merge the ready PRs on GitHub
