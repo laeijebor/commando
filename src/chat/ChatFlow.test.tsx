@@ -309,6 +309,27 @@ describe('subagents', () => {
     expect(within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' })).toBeEnabled()
   })
 
+  it('lists a Codex background shell with Stop and its output, but no Message', () => {
+    const shell: ChatItem[] = [
+      { ...base, id: 'u1', kind: 'user_message', text: 'Start the dev server' },
+      { ...base, id: 'sh1', kind: 'subagent', toolUseId: 'exec-1', description: 'npm run dev', subagentType: 'shell', agentId: '4242', background: true, shell: true, state: 'running', status: 'running', summary: 'ready on :5173' },
+      { ...base, id: 'sh1:output', parentToolUseId: 'sh1', kind: 'command', toolUseId: 'exec-1', command: 'npm run dev', output: 'ready on :5173\n', status: 'running' },
+    ]
+    const { flow } = renderPane(shell, { provider: 'codex', status: 'idle' })
+    const switcher = screen.getByTestId('agent-switcher')
+    expect(switcher).toHaveTextContent(/npm run dev\s*shell.*background · [^·]+ · ready on :5173/)
+    expect(within(switcher).queryByRole('button', { name: 'Background npm run dev' })).not.toBeInTheDocument()
+    const stop = within(switcher).getByRole('button', { name: 'Stop npm run dev' })
+    expect(stop).toHaveAttribute('title', 'Stop this shell')
+    fireEvent.click(stop)
+    expect(flow!.task).toHaveBeenCalledWith('stop', '4242', 'exec-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Open subagent npm run dev' }))
+    const header = screen.getByTestId('subagent-header')
+    expect(header).toHaveTextContent('npm run dev')
+    expect(within(header).queryByRole('button', { name: 'Message' })).not.toBeInTheDocument()
+    expect(flow!.subagentTranscript).not.toHaveBeenCalled()
+  })
+
   it('labels relayed and steered messages in the timeline', () => {
     renderPane([
       { ...base, id: 'u1', kind: 'user_message', text: 'MANGO', relayTo: { agentId: 'at1', label: 'fruit waiter' } },
