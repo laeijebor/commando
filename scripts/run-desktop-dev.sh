@@ -13,8 +13,23 @@ if [[ -z "${COMMANDO_TAILSCALE:-}" ]] && ifconfig 2>/dev/null | grep -qE 'inet 1
   export COMMANDO_TAILSCALE=true
 fi
 
+# The daemon records here whether it started. If its first boot fails, it writes the reason and
+# stops `tsx watch`, so `concurrently -k` takes Vite and the desktop app down with it.
+startup_file="$(mktemp -t commando-dev-startup)"
+trap 'rm -f "$startup_file"' EXIT
+export COMMANDO_DEV_STARTUP_FILE="$startup_file"
+
 cd "$root"
-exec npx concurrently -k -n daemon,web,swift -c green,cyan,magenta \
+status=0
+npx concurrently -k -n daemon,web,swift -c green,cyan,magenta \
     "tsx watch server/index.ts" \
     "vite" \
-    "bash scripts/run-desktop-dev-app.sh"
+    "bash scripts/run-desktop-dev-app.sh" || status=$?
+
+startup="$(cat "$startup_file" 2>/dev/null || true)"
+if [[ -n "$startup" && "$startup" != listening ]]; then
+  printf '\n\033[1;31mCommando did not start:\033[0m %s\n' "$startup" >&2
+  printf 'Stopped the dev services. See the [daemon] output above for details.\n' >&2
+  exit 1
+fi
+exit "$status"
