@@ -2,7 +2,7 @@ import { AskBriefer } from './ask-briefer.js'
 import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
 import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
 import { isReadOnlyWebPane } from '../shared/protocol.js'
-import { AgentChatsApi } from './agent-chats-api.js'
+import { AgentChatsApi, callerPermissionRank } from './agent-chats-api.js'
 import { HostRegistry } from './hosts.js'
 import { HostsApi } from './hosts-api.js'
 import { HostsHealthMonitor } from './hosts-health.js'
@@ -2530,12 +2530,20 @@ async function main(): Promise<void> {
     if (agentStatuses.get(pane.id)?.provider !== 'codex' || pane.processId === undefined) return undefined
     return launchCodexHome(await readPaneAgentLaunch(pane.processId, 'codex').catch(() => undefined))
   }
+  // What a calling pane's agent is and may do: shared by the chats and schedules agents open.
+  const callerReaders = {
+    status: (paneId: string) => agentStatuses.get(paneId),
+    chatSession: (paneId: string) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
+    agentLaunch: readPaneAgentLaunch,
+    codexPolicy: async (sessionId: string, codexHome: string | undefined) => {
+      const file = await codexRolloutPath(sessionId, codexHome)
+      return file ? codexTurnPolicy((await tailJsonLines(file)).lines) : undefined
+    },
+  }
   const agentChatsApi = new AgentChatsApi({
     agentToken: agentHookToken,
     ownerAuthorized: requestIsAuthorized,
     snapshot: () => snapshot,
-    status: (paneId) => agentStatuses.get(paneId),
-    chatSession: (paneId) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
     chatOwns: (paneId) => agentHosts.owns(paneId),
     sendChat: (paneId, text, requestId) => agentHosts.send(paneId, text, requestId, [], { delivery: 'queue' }),
     sendTerminal: sendAgentTerminal,
@@ -2548,11 +2556,7 @@ async function main(): Promise<void> {
     plans: chatPlans,
     prepareCommands: repoPrepareCommands,
     requests: agentChatRequests,
-    agentLaunch: readPaneAgentLaunch,
-    codexPolicy: async (sessionId, codexHome) => {
-      const file = await codexRolloutPath(sessionId, codexHome)
-      return file ? codexTurnPolicy((await tailJsonLines(file)).lines) : undefined
-    },
+    ...callerReaders,
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
@@ -2632,6 +2636,7 @@ async function main(): Promise<void> {
       const session = snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
       return [status && status.provider !== 'unknown' ? status.provider : 'agent', session?.name].filter(Boolean).join(' · ')
     },
+    callerRank: (pane) => callerPermissionRank(pane, callerReaders),
   })
   // Its own resolver: the panes' one forgets every folder a request doesn't name.
   const conversationRepos = new PaneRepoResolver((directory) => gitWorktrees.probe(directory), { ttlMs: 5 * 60_000 })
