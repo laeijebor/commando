@@ -538,6 +538,14 @@ export class AgentHostHub {
         }
         return
       }
+      case 'answer_refused': {
+        const entry = this.owned(socket, message.paneId)
+        if (!entry?.answered.delete(message.chatRequestId)) return
+        // Open again wherever it can be answered.
+        const request = entry.state.items.find((item) => item.kind === 'request' && item.requestId === message.chatRequestId)
+        if (request && entry.visible) this.syncInteractions(message.paneId, entry, [request])
+        return
+      }
       case 'session_closed':
         if (!this.owned(socket, message.paneId)) return
         this.remove(message.paneId)
