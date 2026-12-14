@@ -24,6 +24,7 @@ import {
   type ChatItem,
   type ChatModelOption,
   type ChatProvider,
+  type ChatQuestion,
   type ChatQueueAction,
   type ChatSendOptions,
   type ChatSessionInfo,
@@ -95,6 +96,9 @@ type TodoItem = Extract<ChatItem, { kind: 'todo_list' }>
 
 // Approval panel, after t3code's ComposerPendingApprovalPanel/Actions.
 function ApprovalPanel({ request, pendingCount, cwd, disabled, onAnswer }: { request: RequestItem; pendingCount: number; cwd: string; disabled: boolean; onAnswer: (answer: ChatAnswer) => void }) {
+  const { url } = request
+  // A link request (an MCP sign-in) shows its link on its own, not again in the detail.
+  const detail = url ? request.detail?.split('\n').filter((line) => line !== url).join('\n') : request.detail
   return (
     <div className="flex flex-col gap-2 border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={request.title}>
       <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground">
@@ -102,14 +106,17 @@ function ApprovalPanel({ request, pendingCount, cwd, disabled, onAnswer }: { req
         {pendingCount > 1 ? <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span> : null}
       </div>
       {request.reason ? <p className="text-xs text-foreground">{shortPath(request.reason, cwd)}</p> : null}
-      {request.detail ? (
+      {detail ? (
         <code className="block max-h-24 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs text-foreground">
-          {shortPath(request.detail, cwd)}
+          {shortPath(detail, cwd)}
         </code>
       ) : null}
+      {url ? <a className="block min-w-0 truncate text-xs text-primary underline" href={url} target="_blank" rel="noopener noreferrer" title={url}>{url}</a> : null}
       <div className="flex flex-wrap gap-1.5">
-        <Button size="xs" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow' })}>Allow once</Button>
-        {request.noAlwaysAllow ? null : <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow_always' })}>Always allow</Button>}
+        {url
+          ? <Button size="xs" disabled={disabled} onClick={() => { window.open(url, '_blank', 'noopener,noreferrer'); onAnswer({ kind: 'approval', decision: 'allow' }) }}>Open link</Button>
+          : <Button size="xs" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow' })}>Allow once</Button>}
+        {request.noAlwaysAllow ? null : <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'allow_always' })}>{request.alwaysAllowLabel ?? 'Always allow'}</Button>}
         <Button size="xs" variant="destructive-outline" disabled={disabled} onClick={() => onAnswer({ kind: 'approval', decision: 'deny' })}>Deny</Button>
       </div>
     </div>
@@ -128,14 +135,17 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
       return { ...current, [question]: next }
     })
   }
-  const answerFor = (question: string) => {
-    const typed = other[question]?.trim()
+  const answerFor = ({ question, secret }: ChatQuestion) => {
+    // A secret is sent exactly as typed.
+    const typed = secret ? other[question] : other[question]?.trim()
     return typed || (selected[question] ?? []).join(', ')
   }
-  const complete = questions.every((question) => answerFor(question.question))
+  const complete = questions.every((question) => question.optional || answerFor(question))
   return (
     <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={`${provider} is asking`}>
-      <span className="text-2xs font-semibold uppercase tracking-wide text-warning">{provider} is asking</span>
+      {/* An MCP server's form names the server. */}
+      <span className="text-2xs font-semibold uppercase tracking-wide text-warning">{request.title || `${provider} is asking`}</span>
+      {request.detail ? <p className="whitespace-pre-wrap break-words text-sm text-foreground">{request.detail}</p> : null}
       {questions.map((question) => {
         const chosen = selected[question.question] ?? []
         return (
@@ -166,17 +176,21 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
                 </button>
               )
             })}
-            <input
-              className="h-7 rounded-md border border-input bg-background px-2 text-sm text-foreground placeholder:text-muted-foreground"
-              placeholder="Or type an answer"
-              value={other[question.question] ?? ''}
-              onChange={(event) => setOther((current) => ({ ...current, [question.question]: event.target.value }))}
-            />
+            {question.optionsOnly ? null : (
+              <input
+                className="h-7 rounded-md border border-input bg-background px-2 text-sm text-foreground placeholder:text-muted-foreground"
+                // A secret is masked and kept only until it is sent.
+                {...(question.secret ? { type: 'password', autoComplete: 'off', 'aria-label': question.question } : {})}
+                placeholder={question.options.length ? 'Or type an answer' : question.optional ? 'Type an answer (optional)' : 'Type an answer'}
+                value={other[question.question] ?? ''}
+                onChange={(event) => setOther((current) => ({ ...current, [question.question]: event.target.value }))}
+              />
+            )}
           </fieldset>
         )
       })}
       <div className="flex gap-1.5">
-        <Button size="xs" disabled={disabled || !complete} onClick={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question.question)])) })}>
+        <Button size="xs" disabled={disabled || !complete} onClick={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question)])) })}>
           Answer
         </Button>
       </div>

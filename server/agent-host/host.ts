@@ -300,7 +300,10 @@ export class AgentHost {
     }
     else if (message.type === 'task') await session.controlTask(message.action, message.agentId, message.toolUseId)
     else if (message.type === 'interrupt') await session.interrupt(message.dropQueued)
-    else if (message.type === 'answer') session.answer(message.chatRequestId, message.answer)
+    else if (message.type === 'answer') {
+      // The daemon counts a request answered once it sends one; let it take another.
+      if (!session.answer(message.chatRequestId, message.answer)) this.link.send({ type: 'answer_refused', paneId: message.paneId, chatRequestId: message.chatRequestId })
+    }
     else if (message.type === 'restart') this.events.restart?.(message.paneId)
     else if (message.type === 'configure') {
       const settings = { ...message.settings }

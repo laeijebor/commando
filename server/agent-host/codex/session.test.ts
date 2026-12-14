@@ -168,8 +168,95 @@ describe('CodexChatSession', () => {
     expect(session.answer(requestKey('q'), { kind: 'question', answers: {} })).toBe(false)
     session.answer(requestKey('q'), { kind: 'question', answers: { 'Choose?': 'A' } })
     expect(client.replies.at(-1)).toEqual({ id: 'q', result: { answers: { choice: { answers: ['A'] } } } })
-    expect(client.server('mcpServer/elicitation/request')).toBe(false)
+    expect(client.server('item/tool/call')).toBe(false)
     session.close()
+  })
+  it('lists command decisions Codex offers and sends back the one it remembers', async () => {
+    const { session, client } = await running()
+    const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['touch', '/tmp/marker'] } }
+    client.server('item/commandExecution/requestApproval', 'rule', { kind: 'command', command: 'touch /tmp/marker', reason: 'Needs write access', availableDecisions: ['accept', amendment, 'cancel'] })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', title: 'Allow this command?', detail: 'touch /tmp/marker', reason: 'Needs write access', alwaysAllowLabel: 'Always allow “touch /tmp/marker”' })
+    session.answer(requestKey('rule'), { kind: 'approval', decision: 'allow_always' })
+    expect(client.replies.at(-1)).toEqual({ id: 'rule', result: { decision: amendment } })
+    client.server('item/commandExecution/requestApproval', 'once', { kind: 'command', command: 'ls', availableDecisions: ['accept', 'cancel'] })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', noAlwaysAllow: true })
+    // An "always" from the island, which Codex doesn't offer here, runs once.
+    session.answer(requestKey('once'), { kind: 'approval', decision: 'allow_always' })
+    expect(client.replies.at(-1)).toEqual({ id: 'once', result: { decision: 'accept' } })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ answer: { kind: 'approval', decision: 'allow' } })
+    session.close()
+  })
+  it('sends a secret answer to Codex but keeps it out of the chat', async () => {
+    const { session, client } = await running()
+    const items: ChatItem[] = []
+    session.on('items', (changed) => items.push(...changed))
+    client.server('item/tool/requestUserInput', 'secret', { questions: [{ id: 'token', question: 'API token?', header: 'Token', isSecret: true, isOther: true, options: [{ label: 'ignored', description: '' }] }], isBlocking: true, autoResolutionMs: null })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', questions: [{ question: 'API token?', secret: true, options: [] }] })
+    expect(session.answer(requestKey('secret'), { kind: 'question', answers: { 'API token?': 'sk-live-123' } })).toBe(true)
+    expect(client.replies.at(-1)).toEqual({ id: 'secret', result: { answers: { token: { answers: ['sk-live-123'] } } } })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ answer: { kind: 'question', answers: { 'API token?': '••••••' } } })
+    expect(JSON.stringify([items, session.snapshot()])).not.toContain('sk-live-123')
+    // A secret is sent exactly as typed, spaces and all.
+    client.server('item/tool/requestUserInput', 'spaced', { questions: [{ id: 'token', question: 'API token?', header: '', isSecret: true, isOther: true, options: null }], isBlocking: true, autoResolutionMs: null })
+    session.answer(requestKey('spaced'), { kind: 'question', answers: { 'API token?': ' pass phrase ' } })
+    expect(client.replies.at(-1)).toEqual({ id: 'spaced', result: { answers: { token: { answers: [' pass phrase '] } } } })
+    session.close()
+  })
+  it("keeps a sub-agent's turnless elicitation open when the main turn ends", async () => {
+    const { session, client } = await running()
+    client.server('mcpServer/elicitation/request', 'child-form', { threadId: 'child-thread', turnId: null, itemId: undefined, serverName: 'p4test', mode: 'form', message: 'Run it?', requestedSchema: { type: 'object', properties: {} }, _meta: null })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    expect(session.snapshot().items.find((item) => item.kind === 'request')).toMatchObject({ status: 'running', turnId: 'subagent:child-thread' })
+    expect(session.snapshot().items.find((item) => item.kind === 'request')).not.toHaveProperty('answer')
+    expect(session.snapshot().session.status).toBe('waiting')
+    expect(session.answer(requestKey('child-form'), { kind: 'approval', decision: 'allow' })).toBe(true)
+    expect(client.replies.at(-1)).toEqual({ id: 'child-form', result: { action: 'accept', content: {}, _meta: null } })
+    expect(session.snapshot().session.status).toBe('idle')
+    session.close()
+  })
+  it('answers MCP elicitations: tool approvals, forms and links', async () => {
+    const { session, client } = await running()
+    const tool = { serverName: 'p4test', mode: 'form', message: 'Allow the p4test MCP server to run tool "echo"?', requestedSchema: { type: 'object', properties: {} },
+      _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'echo', tool_params: { text: 'hi' } } }
+    // Elicitations name no item, and the turn only when Codex can tell.
+    expect(client.server('mcpServer/elicitation/request', 'tool', { ...tool, itemId: undefined, turnId: null })).toBe(true)
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', requestKind: 'approval', toolName: 'p4test', title: 'Allow p4test · echo?', detail: '{\n  "text": "hi"\n}' })
+    expect(session.snapshot().items.at(-1)).not.toHaveProperty('noAlwaysAllow')
+    session.answer(requestKey('tool'), { kind: 'approval', decision: 'allow_always' })
+    expect(client.replies.at(-1)).toEqual({ id: 'tool', result: { action: 'accept', content: null, _meta: { persist: 'always' } } })
+
+    const form = { serverName: 'p4test', mode: 'form', message: 'Where should it deploy?', _meta: null, requestedSchema: { type: 'object', required: ['environment', 'replicas'], properties: {
+      environment: { type: 'string', title: 'Environment', oneOf: [{ const: 'prod', title: 'Production' }, { const: 'staging', title: 'Staging' }] },
+      replicas: { type: 'integer', title: 'Replicas' },
+      note: { type: 'string', title: 'Note' },
+    } } }
+    client.server('mcpServer/elicitation/request', 'form', { ...form, itemId: undefined })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', requestKind: 'question', detail: 'Where should it deploy?', questions: [
+      { question: 'Environment', options: [{ label: 'Production' }, { label: 'Staging' }], optionsOnly: true },
+      { question: 'Replicas (whole number)', options: [] },
+      { question: 'Note', optional: true },
+    ] })
+    session.answer(requestKey('form'), { kind: 'question', answers: { Environment: 'Staging', 'Replicas (whole number)': '3', Note: '' } })
+    expect(client.replies.at(-1)).toEqual({ id: 'form', result: { action: 'accept', content: { environment: 'staging', replicas: 3 }, _meta: null } })
+
+    // A bad answer declines the form rather than leaving Codex waiting.
+    client.server('mcpServer/elicitation/request', 'bad', { ...form, itemId: undefined })
+    expect(session.answer(requestKey('bad'), { kind: 'question', answers: { Environment: 'Staging', 'Replicas (whole number)': 'three' } })).toBe(true)
+    expect(client.replies.at(-1)).toEqual({ id: 'bad', result: { action: 'decline', content: null, _meta: null } })
+    expect(session.snapshot().items.slice(-2)).toMatchObject([{ answer: { kind: 'cancelled', reason: "Replicas isn't a whole number" } }, { kind: 'notice', level: 'error' }])
+
+    client.server('mcpServer/elicitation/request', 'link', { serverName: 'p4test', mode: 'url', message: 'Sign in', url: 'https://example.com/login', elicitationId: 'e1', _meta: null, itemId: undefined })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'request', requestKind: 'approval', detail: 'Sign in\nhttps://example.com/login', noAlwaysAllow: true })
+    session.answer(requestKey('link'), { kind: 'approval', decision: 'deny' })
+    expect(client.replies.at(-1)).toEqual({ id: 'link', result: { action: 'decline', content: null, _meta: null } })
+
+    client.server('mcpServer/elicitation/request', 'verify', { serverName: 'p4test', mode: 'openai/userVerification', title: 'Verify', description: '', challenge: 'x', _meta: null, itemId: undefined })
+    expect(client.replies.at(-1)).toEqual({ id: 'verify', result: { action: 'cancel', content: null, _meta: null } })
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error' })
+
+    client.server('mcpServer/elicitation/request', 'pending', { ...tool, itemId: undefined })
+    session.close()
+    expect(client.replies.at(-1)).toEqual({ id: 'pending', result: { action: 'cancel', content: null, _meta: null } })
   })
   it('applies sticky model/effort/settings per turn, never mutating a running turn', async () => {
     const { session, client } = await running()
@@ -575,12 +662,12 @@ describe('Codex paginated history and request validation', () => {
     expect(session.snapshot().items).toEqual([])
     expect(session.snapshot().session.status).toBe('closed')
   })
-  it('rejects malformed permission profiles and secret questions instead of hanging', async () => {
+  it('rejects malformed permission profiles and empty questions instead of hanging', async () => {
     const { session, client } = await running()
     client.server('item/permissions/requestApproval', 'bad', { permissions: { network: { enabled: 'yes' } } })
     expect(client.errors.at(-1)).toMatchObject({ id: 'bad', code: -32602 })
-    client.server('item/tool/requestUserInput', 'secret', { questions: [{ id: 'secret', question: 'Password?', header: '', isSecret: true, isOther: true, options: null }], isBlocking: true, autoResolutionMs: null })
-    expect(client.errors.at(-1)).toMatchObject({ id: 'secret', code: -32602 })
+    client.server('item/tool/requestUserInput', 'empty', { questions: [{ id: 'q', question: '', header: '', isSecret: false, isOther: true, options: null }], isBlocking: true, autoResolutionMs: null })
+    expect(client.errors.at(-1)).toMatchObject({ id: 'empty', code: -32602 })
     expect(session.snapshot().session.status).toBe('running')
     session.close()
   })
@@ -622,6 +709,7 @@ describe('Codex aside forks', () => {
       { method: 'item/fileChange/requestApproval', params: {}, result: { decision: 'decline' } },
       { method: 'item/permissions/requestApproval', params: { permissions: { network: { enabled: true } } }, result: { permissions: {}, scope: 'turn' } },
       { method: 'item/tool/requestUserInput', params: { questions: [{ id: 'q', question: 'Which?', options: [{ label: 'A' }] }] }, result: { answers: { q: { answers: [] } } } },
+      { method: 'mcpServer/elicitation/request', params: { serverName: 'p4test', mode: 'form', message: 'Run?', requestedSchema: { type: 'object', properties: {} }, _meta: null }, result: { action: 'decline', content: null, _meta: null } },
     ]
     for (const { method, params, result } of requests) {
       expect(client.server(method, method, params)).toBe(true)

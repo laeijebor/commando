@@ -74,6 +74,36 @@ describe('aside permission controls', () => {
   })
 })
 
+describe('approval panel', () => {
+  const approval = (fields: Partial<Extract<ChatItem, { kind: 'request' }>> = {}): Extract<ChatItem, { kind: 'request' }> => ({
+    id: 'request-1', turnId: 't', status: 'running', createdAt: 1, updatedAt: 1,
+    kind: 'request', requestId: 'r1', requestKind: 'approval', toolName: 'deploy', title: 'Allow deploy?', ...fields,
+  })
+
+  it('opens a link request in a new tab, then allows it', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const url = 'https://deploy.example/login'
+    const onAnswer = vi.fn()
+    render(<ChatComposer session={session} hostConnected requests={[approval({ title: 'Open a deploy link?', detail: `Sign in to deploy\n${url}`, url, noAlwaysAllow: true })]} commands={commands} services={services()} onSend={vi.fn()} onInterrupt={vi.fn()} onAnswer={onAnswer} onConfigure={vi.fn()} />)
+    expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url)
+    expect(screen.getByText('Sign in to deploy')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Always/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open link' }))
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer')
+    expect(onAnswer).toHaveBeenCalledWith('r1', { kind: 'approval', decision: 'allow' })
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(onAnswer).toHaveBeenLastCalledWith('r1', { kind: 'approval', decision: 'deny' })
+    open.mockRestore()
+  })
+
+  it('keeps Allow once for an ordinary approval', () => {
+    render(<ChatComposer session={session} hostConnected requests={[approval({ detail: 'npm test' })]} commands={commands} services={services()} onSend={vi.fn()} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open link' })).toBeNull()
+  })
+})
+
 describe('profile picker', () => {
   it('stays usable when Claude has stopped, so the chat can move to a working login', async () => {
     const claudeProfiles = vi.fn(async () => [{ name: 'p', configDir: '/Users/me/.claudep' }, { name: 'w', configDir: '/Users/me/.claudew' }])

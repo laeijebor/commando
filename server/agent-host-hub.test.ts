@@ -1081,6 +1081,55 @@ describe('aside hub routing', () => {
     expect(broadcasts.filter((message) => message.type === 'chat_removed')).toEqual([{ type: 'chat_removed', paneId: '%1~abcd1234' }, { type: 'chat_removed', paneId: '%1' }])
     expect(requests).toEqual([])
   })
+  it('keeps a request with a secret question out of the island, phone and HUD', async () => {
+    const opened: string[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: (paneId) => `target-${paneId}`, verifyHost: async () => true, broadcast: () => {},
+      interactions: { status: () => {}, open: (_paneId, request) => opened.push(request.requestId), close: () => {} },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [
+      { ...item('secret', ''), status: 'running', kind: 'request', requestId: 'secret', requestKind: 'question', toolName: 'request_user_input', title: 'Codex is asking', questions: [{ question: 'Token?', options: [], multiSelect: false, secret: true }] },
+      { ...item('plain', ''), status: 'running', kind: 'request', requestId: 'plain', requestKind: 'approval', toolName: 'shell', title: 'Allow this command?' },
+    ] })
+    await settle()
+    expect(opened).toEqual(['plain'])
+    expect(hub.answer('%1', 'secret', { kind: 'question', answers: { 'Token?': 'x' } }, 'a')).toBe(true)
+  })
+  it('takes another answer, and reopens the request on the island, when the host refuses one', async () => {
+    const opened: string[] = []
+    const closed: string[] = []
+    const hub = new AgentHostHub({
+      paneExists: () => true, targetIdFor: (paneId) => `target-${paneId}`, verifyHost: async () => true, broadcast: () => {},
+      interactions: { status: () => {}, open: (_paneId, request) => opened.push(request.requestId), close: (_paneId, requestId) => closed.push(requestId) },
+    })
+    const socket = new FakeSocket()
+    hub.connect(socket as unknown as WebSocket)
+    socket.host({ type: 'session_snapshot', session: session('%1', { hostVersion: 10, sessionId: 'main' }), items: [] })
+    await settle()
+    socket.host({ type: 'items', paneId: '%1', items: [
+      { ...item('q', ''), status: 'running', kind: 'request', requestId: 'q', requestKind: 'question', toolName: 'request_user_input', title: 'Codex is asking', questions: [{ question: 'Which?', options: [{ label: 'A' }], multiSelect: false, optionsOnly: true }] },
+    ] })
+    await settle()
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'typed' } }, 'a1')).toBe(true)
+    expect(hub.answered('%1', 'q')).toBe(true)
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'A' } }, 'a2')).toBe(false)
+    // Another host can't reopen it.
+    const impostor = new FakeSocket()
+    hub.connect(impostor as unknown as WebSocket)
+    impostor.host({ type: 'answer_refused', paneId: '%1', chatRequestId: 'q' })
+    await settle()
+    expect(hub.answered('%1', 'q')).toBe(true)
+    socket.host({ type: 'answer_refused', paneId: '%1', chatRequestId: 'q' })
+    await settle()
+    expect(hub.answered('%1', 'q')).toBe(false)
+    expect(opened).toEqual(['q', 'q'])
+    expect(closed).toEqual(['q'])
+    expect(hub.answer('%1', 'q', { kind: 'question', answers: { 'Which?': 'A' } }, 'a3')).toBe(true)
+  })
   it('matches lifecycle results by request, pane and socket, updates main state and rejects old hosts', async () => {
     const { hub, broadcasts, connect } = setup()
     const socket = connect()

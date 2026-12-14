@@ -92,6 +92,21 @@ describe('AgentHost input relays', () => {
       expect(session.send).toHaveBeenCalledWith('Try edits', undefined, { permissionMode: 'default' })
     } finally { host.stop() }
   })
+  it('tells the daemon when the session refuses an answer, so the request stays answerable', async () => {
+    const host = new AgentHost('ws://unused', async () => 'token', 'pane', { info: vi.fn() })
+    const session = { paneId: '%4', on: vi.fn(), commands: [], close: vi.fn(), answer: vi.fn((key: string) => key === 'fits'), snapshot: () => ({ session: { paneId: '%4' }, items: [] }) }
+    try {
+      host.add(session as unknown as ChatProviderSession)
+      const relay = host as unknown as { onMessage(message: DaemonToHostMessage): Promise<void>; link: { send: (message: unknown) => void } }
+      const sent: unknown[] = []
+      relay.link.send = (message) => { sent.push(message) }
+      const answer = { kind: 'question' as const, answers: { 'Which?': 'typed' } }
+      await relay.onMessage({ type: 'answer', paneId: '%4', chatRequestId: 'fits', answer, requestId: 'a1' })
+      await relay.onMessage({ type: 'answer', paneId: '%4', chatRequestId: 'options-only', answer, requestId: 'a2' })
+      expect(session.answer).toHaveBeenCalledTimes(2)
+      expect(sent).toEqual([{ type: 'answer_refused', paneId: '%4', chatRequestId: 'options-only' }])
+    } finally { host.stop() }
+  })
   it("hands the daemon's plan reading to the session it names", async () => {
     const host = new AgentHost('ws://unused', async () => 'token', 'pane', { info: vi.fn() })
     const session = { paneId: '%4', on: vi.fn(), commands: [], close: vi.fn(), applyPlanUsage: vi.fn(), snapshot: () => ({ session: { paneId: '%4' }, items: [] }) }

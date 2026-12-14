@@ -43,7 +43,7 @@ import type { ChatHandoffStore } from './chat-handoffs.js'
 import type { ChatHostReport } from './agent-status-registry.js'
 import { blockAskSettledBy, chatBlockAsks } from './chat-block-asks.js'
 import { blockAskId } from '../shared/session-asks.js'
-import { chatAnswerFor, chatHostReport, chatRequestOpen, type ChatRequestItem } from './chat-interactions.js'
+import { chatAnswerFor, chatHostReport, chatRequestOpen, chatRequestRemote, type ChatRequestItem } from './chat-interactions.js'
 import { extractChatItemPullRequests, seedSeenPullRequestItems } from './chat-pr-tracker.js'
 import type { PrImpactReport } from './pane-pr-impacts.js'
 import type { PanePrRef } from './pane-pr-records.js'
@@ -546,6 +546,14 @@ export class AgentHostHub {
           if (startsTurn || items.some((item) => item.kind === 'user_message' && !item.parentToolUseId)) this.reportStatus(message.paneId, entry)
           if (message.replace || items.some((item) => item.kind === 'user_message' || item.kind === 'assistant_message')) this.refreshBlockAsks(message.paneId, entry)
         }
+        return
+      }
+      case 'answer_refused': {
+        const entry = this.owned(socket, message.paneId)
+        if (!entry?.answered.delete(message.chatRequestId)) return
+        // Open again wherever it can be answered.
+        const request = entry.state.items.find((item) => item.kind === 'request' && item.requestId === message.chatRequestId)
+        if (request && entry.visible) this.syncInteractions(message.paneId, entry, [request])
         return
       }
       case 'session_closed':
@@ -1138,7 +1146,7 @@ export class AgentHostHub {
     for (const item of items) {
       if (item.kind !== 'request') continue
       if (chatRequestOpen(item)) {
-        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId)) continue
+        if (entry.openRequests.has(item.requestId) || entry.answered.has(item.requestId) || !chatRequestRemote(item)) continue
         entry.openRequests.add(item.requestId)
         interactions.open(paneId, item, all)
       } else {

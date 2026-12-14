@@ -39,14 +39,14 @@ import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
-import { CodexItemMapper, inputQuestions } from './items.js'
+import { CodexItemMapper } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
 import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
+import { CODEX_REQUESTS, codexDismissal, codexReply, codexRequestFields, isElicitation } from './requests.js'
 import {
   list,
   parseThread,
-  parsePermissions,
   record,
   requestKey,
   rpcId,
@@ -568,29 +568,12 @@ export class CodexChatSession implements ChatProviderSession {
   }
   answer(key: string, answer: ChatAnswer): boolean {
     const request = this.pending.get(key)
-    if (!request) return false
-    const params = record(request.params)
-    const question = request.method === 'item/tool/requestUserInput'
-    const dismissed = question && answer.kind === 'approval' && answer.decision === 'deny'
-    if (question && answer.kind !== 'question' && !dismissed || !question && answer.kind !== 'approval') return false
-    let result: unknown
-    if (question) {
-      const questions = inputQuestions(params.questions)
-      if (answer.kind === 'question' && questions.some(({ id, question }) => !string(answer.answers[question.question] ?? answer.answers[id]))) return false
-      result = { answers: Object.fromEntries(questions.map(({ id, question }) => [id, { answers: answer.kind === 'question' ? [answer.answers[question.question] ?? answer.answers[id]!] : [] }])) }
-    } else if (request.method === 'item/permissions/requestApproval') {
-      const permissions = parsePermissions(params.permissions) ?? {}
-      result = {
-        permissions: answer.kind === 'approval' && answer.decision !== 'deny' ? {
-          ...(permissions.network ? { network: permissions.network } : {}),
-          ...(permissions.fileSystem ? { fileSystem: permissions.fileSystem } : {}),
-        } : {},
-        scope: answer.kind === 'approval' && answer.decision === 'allow_always' ? 'session' : 'turn',
-      }
-    } else result = { decision: answer.kind === 'approval' ? answer.decision === 'allow' ? 'accept' : answer.decision === 'allow_always' ? 'acceptForSession' : 'decline' : 'decline' }
-    try { this.client.respond(request.id, result) } catch { return false }
+    const reply = request && codexReply(request, answer)
+    if (!request || !reply) return false
+    try { this.client.respond(request.id, reply.result) } catch { return false }
     this.pending.delete(key)
-    this.emitItems(this.mapper.resolveRequest(key, dismissed ? { kind: 'cancelled', reason: 'Dismissed' } : answer))
+    // Only the reply carries a secret answer; the chat keeps it hidden.
+    this.emitItems([...this.mapper.resolveRequest(key, reply.stored), ...(reply.notice ? this.mapper.notice('error', reply.notice) : [])])
     this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
     this.switchReady()
     // A sub-agent's request can outlast main's turn and hold the queue.
@@ -598,28 +581,32 @@ export class CodexChatSession implements ChatProviderSession {
     return true
   }
   private serverRequest(request: RpcRequest): boolean {
-    if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput'].includes(request.method)) return false
+    if (!CODEX_REQUESTS.has(request.method)) return false
     const params = record(request.params)
-    if (this.closing || !this.info.sessionId || !string(params.threadId) || !string(params.turnId) || !string(params.itemId)) {
+    // An MCP elicitation belongs to the thread, and to a turn only when Codex can tell which.
+    if (this.closing || !this.info.sessionId || !string(params.threadId) || !isElicitation(request) && (!string(params.turnId) || !string(params.itemId))) {
       this.client.reject(request.id, -32602, 'Invalid or inactive thread request')
       return true
     }
+    // As Claude's quick answers deny every approval, question and elicitation.
     if (this.spec.aside?.ephemeral) {
-      this.client.respond(request.id, request.method === 'item/tool/requestUserInput'
-        ? { answers: Object.fromEntries(inputQuestions(params.questions).map(({ id }) => [id, { answers: [] }])) }
-        : request.method === 'item/permissions/requestApproval'
-          ? { permissions: {}, scope: 'turn' }
-          : { decision: 'decline' })
+      this.client.respond(request.id, codexDismissal(request, true))
       return true
     }
-    if (request.method === 'item/tool/requestUserInput' && (!inputQuestions(params.questions).length || list(params.questions).some((value) => record(value).isSecret === true))) {
-      this.client.reject(request.id, -32602, 'Empty or secret questions cannot be rendered by this chat')
-      this.emitItems(this.mapper.notice('error', 'Codex requested unsupported empty or secret user input.'))
+    if (!codexRequestFields(request)) {
+      if (isElicitation(request)) {
+        this.client.respond(request.id, codexDismissal(request, false))
+        this.emitItems(this.mapper.notice('error', `${string(params.serverName) ?? 'An MCP server'} asked for input this chat can't show (${string(params.mode) ?? 'unknown'} mode), so it was cancelled.`))
+      } else if (request.method === 'item/tool/requestUserInput') {
+        this.client.reject(request.id, -32602, 'Empty questions cannot be rendered by this chat')
+        this.emitItems(this.mapper.notice('error', 'Codex asked a question with nothing to answer.'))
+      } else this.client.reject(request.id, -32602, 'Invalid permissions')
       return true
     }
-    if (request.method === 'item/permissions/requestApproval' && !parsePermissions(params.permissions)) { this.client.reject(request.id, -32602, 'Invalid permissions'); return true }
     this.pending.set(requestKey(request.id), request)
-    this.emitItems(this.mapper.request(request))
+    // A sub-agent's request without a turn (an MCP elicitation) must not end with the main turn; its own turn's end cancels it.
+    const child = params.threadId !== this.info.sessionId
+    this.emitItems(child && !string(params.turnId) ? this.mapper.request(request, `subagent:${params.threadId as string}`) : this.mapper.request(request))
     this.update({ status: 'waiting' })
     return true
   }
@@ -627,13 +614,7 @@ export class CodexChatSession implements ChatProviderSession {
   private cancelRequests(reason: string, threadId?: string): void {
     for (const [key, request] of this.pending) {
       if (threadId && record(request.params).threadId !== threadId) continue
-      try {
-        this.client.respond(request.id, request.method === 'item/tool/requestUserInput'
-          ? { answers: {} }
-          : request.method === 'item/permissions/requestApproval'
-            ? { permissions: {}, scope: 'turn' }
-            : { decision: 'cancel' })
-      } catch { /* The child may already have exited. */ }
+      try { this.client.respond(request.id, codexDismissal(request, false)) } catch { /* The child may already have exited. */ }
       this.emitItems(this.mapper.resolveRequest(key, { kind: 'cancelled', reason }))
       this.pending.delete(key)
     }
