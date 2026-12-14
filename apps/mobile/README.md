@@ -242,7 +242,7 @@ goes to `~/.commando/logs/mobile-ota.log`. State lives in
 `~/.commando/mobile-ota.json`.
 
 ```sh
-node scripts/mobile-ota.mjs install    # once; re-run after moving the repo
+node scripts/mobile-ota.mjs install    # once; re-run after moving the repo or changing the watched branch
 node scripts/mobile-ota.mjs baseline <commit>   # the commit a new native build was made from
 node scripts/mobile-ota.mjs status
 node scripts/mobile-ota.mjs run --force   # publish now, even if main hasn't moved
