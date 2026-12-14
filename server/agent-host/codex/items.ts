@@ -142,12 +142,16 @@ export class CodexItemMapper {
       })]
     })
   }
-  replay(turn: CodexTurn): ChatItem[] {
+  /**
+   * `shells: false` leaves commands that outlived their turn inline, with their full output: a
+   * saved sub-agent transcript is shown on its own, where a shell card can't be opened.
+   */
+  replay(turn: CodexTurn, { shells = true }: { shells?: boolean } = {}): ChatItem[] {
     this.turnId = turn.id
     return [
       ...turn.items.flatMap((item) => this.item(turn.id, item, true)),
       // Commands that outlived their turn were background shells; Codex's history says how they ended.
-      ...turn.items.map(record).flatMap((item) => {
+      ...(shells ? turn.items.map(record) : []).flatMap((item) => {
         const id = `codex:${turn.id}:${string(item.id)}`
         return outlivedTurn(item, turn.completedAt) && string(item.id)
           ? [...this.toShell(id, shellProcess(item)!, shellCommand(item), 'running'), ...this.endShell(id, item)]

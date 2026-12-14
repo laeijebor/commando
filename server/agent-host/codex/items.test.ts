@@ -230,4 +230,12 @@ describe('CodexItemMapper background shells', () => {
     expect(card(mapper)).toMatchObject({ state: 'stopped', shell: true, summary: 'tick 2', agentId: '4242', durationMs: 8000 })
     expect(mapper.list().find((item) => item.id === 'codex:old:exec-1:output')).toMatchObject({ output: 'tick 1\r\ntick 2\r\n', status: 'interrupted' })
   })
+  it('leaves a command that outlived its turn inline, with its full output, when asked to', () => {
+    const mapper = new CodexItemMapper()
+    mapper.replay({ id: 'old', status: 'completed', completedAt: 100, items: [
+      { ...exec, status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\ntick 2\n', completedAtMs: 108_000, durationMs: 8000 },
+    ] }, { shells: false })
+    expect(mapper.list()).toMatchObject([{ id: 'codex:old:exec-1', kind: 'command', output: 'tick 1\ntick 2\n' }])
+    expect(mapper.list().some((item) => item.kind === 'subagent' || item.parentToolUseId)).toBe(false)
+  })
 })
