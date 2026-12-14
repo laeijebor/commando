@@ -6,7 +6,7 @@ import { CURSOR_CLOUD_LABEL } from './chatIdentity'
 import { ChatLocationIcon } from './ChatLocationIcon'
 import { Bot, Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, FolderGit2, FolderPlus, FolderX, ListTree, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Smartphone, SmartphoneCharging, Trash2, X } from 'lucide-react'
 import { type DragEvent, type KeyboardEvent, type Ref, memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import type { AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionAsk, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
+import type { AgentResume, AgentStatus, DeviceLockClaim, PaneMark, PaneRepo, SessionAsk, SessionIde, SimulatorClaim, TmuxPane, TmuxSession } from '../shared/protocol'
 import { requireSessionAgentLaunch, type CreateTmuxSessionRequest, type SessionCreation, type TmuxCreatedTarget, type TmuxCreatedWorktree } from '../shared/tmux-create'
 import { SessionCreationRow } from './SessionCreationRow'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
@@ -25,7 +25,7 @@ import type { AgentChatRequest } from '../shared/agent-chats'
 import './session-ide.css'
 import type { PrsApiClient } from './prsApi'
 import { SessionPrCount } from './SessionPrCount'
-import { compactAge, isQuiet, isUnread, needsYou, paneAttention, paneAttentionLabels, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
+import { compactAge, failedResumePane, isQuiet, isUnread, needsYou, paneAttention, paneAttentionLabels, sessionAttention, sessionIndicator, sessionIndicatorClass } from './sessionIndicator'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE } from './sessionProcesses'
 import type { TrackedProcess } from '../shared/tracked-processes'
 import { createTrackedProcessesApi, useTrackedProcesses } from './trackedProcessesApi'
@@ -63,6 +63,8 @@ type Props = {
   panes: TmuxPane[]
   displayedPaneIds: readonly string[]
   statuses: Record<string, AgentStatus>
+  /** Commando bringing panes' agents back, by pane target id. */
+  resumes?: Record<string, AgentResume>
   /** Questions each pane's agent is waiting on you to answer, by pane id. */
   asks?: Record<string, readonly SessionAsk[]>
   marks?: Record<string, PaneMark>
@@ -784,6 +786,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
           const devices = sessionPanes.flatMap((pane) => props.devices?.[pane.id] ?? [])
           const holding = devices.filter((device) => device.state === 'held')
           const attention = sessionAttention(sessionPanes, props.statuses, seen, activity, askCounts)
+          const resumeFailedPaneId = failedResumePane(sessionPanes, props.resumes)
           const attentionClass = `${needsYou(attention.attention) ? ` needs-you attention-${attention.attention}` : ''}${isUnread(attention.attention) || attention.asks ? ' unread' : ''}${!selected && isQuiet(attention, now) ? ' quiet' : ''}`
           return <article
             className={`managed-session${selected ? ' selected' : ''}${attentionClass}${draggedSessionId === session.id ? ' dragging' : ''}${dropMarkerClass(session.id)}`}
@@ -817,6 +820,7 @@ export const SessionTree = memo(function SessionTree(props: Props) {
                   onClick={() => props.onShowDevices?.()}><SmartphoneCharging /></button> : null}
                 {simulator && simulatorPane ? <button type="button" className={`session-sim-glyph${simulator.idle ? ' idle' : ''}`} aria-label={`Show leased simulator for ${session.name}`} title={`Simulator · ${simulator.label}${simulator.task ? ` · ${simulator.task}` : ''}`} onClick={() => props.onShowSimulator?.(simulator.udid, simulatorPane.id)}><Smartphone /></button> : null}
                 {location ? <span className={`session-location is-${location.kind}`} role="img" aria-label={`${session.name} runs on ${location.label}`} title={`Runs on ${location.label}`}><ChatLocationIcon kind={location.kind} /></span> : null}
+                {resumeFailedPaneId ? <button type="button" className="session-attention-pill attention-failed session-resume-failed" onClick={() => props.onSelectPane(resumeFailedPaneId)} title={`Commando couldn't resume the agent in ${session.name}. Show the pane to retry.`}>Resume failed</button> : null}
                 {attention.attention && attentionPill[attention.attention] ? <span className={`session-attention-pill attention-${attention.attention}`}>{attentionPill[attention.attention]}</span> : null}
                 {attention.lastActivityAt !== undefined ? <span className="session-row-age" title={`Last agent activity ${new Date(attention.lastActivityAt).toLocaleString()}`}>{compactAge(attention.lastActivityAt, now)}</span> : null}
               </span>
