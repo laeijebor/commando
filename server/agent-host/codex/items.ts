@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { notedVideos, stripAttachmentNotes, type ChatImageRef, type ChatItem, type ChatItemStatus, type ChatQuestion, type ChatRequestAnswer, type ChatTodo } from '../../../shared/agent-chat.js'
+import { codexAutoReviewNotice } from './modes.js'
 import { list, record, requestKey, rpcId, string, type CodexTurn, type RpcNotification, type RpcRequest } from './protocol.js'
 import { codexCollabItems, parseCodexRelay, parseCodexStopNote, settledState, subagentStatus, type SubagentItem } from './subagents.js'
 
@@ -154,6 +155,8 @@ export class CodexItemMapper {
     if (method === 'thread/compacted') return this.list().some((item) => item.turnId === turnId && item.kind === 'notice' && item.id.startsWith(`codex:${turnId}:`))
       ? []
       : [this.put({ ...this.base(`codex:${turnId}:compacted`, turnId, 'completed'), kind: 'notice', level: 'info', text: COMPACTED })]
+    const review = codexAutoReviewNotice(method, params)
+    if (review) return [this.put({ ...this.base(review.id, turnId, review.running ? 'running' : 'completed'), kind: 'notice', level: review.level, text: review.text })]
     if (method === 'error' || method === 'warning') return this.notice(method === 'error' ? 'error' : 'info', text(params.message ?? record(params.error).message) || `Codex ${method}`, turnId)
     const itemId = string(params.itemId)
     if (!itemId) return []

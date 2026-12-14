@@ -41,6 +41,7 @@ import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from '
 import { CodexItemMapper, inputQuestions } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
 import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
+import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
 import {
   list,
   parseThread,
@@ -50,37 +51,16 @@ import {
   rpcId,
   string,
   type AdditionalContext,
-  type ApprovalPolicy,
   type CodexTurn,
   type RpcNotification,
   type RpcRequest,
-  type SandboxMode,
-  type SandboxPolicy,
   type UserInput,
 } from './protocol.js'
 
 /** Codex's id for the standard (not fast) service tier. */
 export const STANDARD_TIER = 'default'
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
-/**
- * Codex has no separate "ask before edits" policy. Both default and acceptEdits
- * mean on-request/workspace-write: workspace edits and sandboxed commands are
- * allowed, escalation asks. Only default is offered in the Codex picker.
- * Read-only is the plan approximation; it can still request escalation.
- */
-export function codexPermissions(mode: ChatSessionPermissionMode, cwd: string): { approvalPolicy: ApprovalPolicy; sandbox: SandboxMode; sandboxPolicy: SandboxPolicy } {
-  if (mode === 'bypassPermissions') return { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
-  if (mode === 'plan') return { approvalPolicy: 'on-request', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
-  if (mode !== 'default' && mode !== 'acceptEdits') throw new Error(`Codex does not support permission mode ${mode}`)
-  return {
-    approvalPolicy: 'on-request',
-    sandbox: 'workspace-write',
-    sandboxPolicy: {
-      type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false,
-      excludeTmpdirEnvVar: false, excludeSlashTmp: false,
-    },
-  }
-}
+export { codexPermissions } from './modes.js'
 export function codexTuiSwitchCommand(
   spec: Pick<AgentSessionSpec, 'model' | 'effort' | 'permissionMode' | 'cwd'> & { serviceTier?: string },
   executable: string,
@@ -88,13 +68,12 @@ export function codexTuiSwitchCommand(
   threadId: string,
   returnFlags: readonly string[],
 ): string {
-  const permissions = codexPermissions(spec.permissionMode, spec.cwd)
   const tui = [
     executable, 'resume', '--no-daemon',
     ...(spec.model ? ['--model', spec.model] : []),
     ...(spec.effort ? ['-c', `model_reasoning_effort=${JSON.stringify(spec.effort)}`] : []),
     ...(spec.serviceTier ? ['-c', `service_tier=${JSON.stringify(spec.serviceTier)}`] : []),
-    '--ask-for-approval', permissions.approvalPolicy, '--sandbox', permissions.sandbox, threadId,
+    ...codexTuiPermissionFlags(spec.permissionMode, spec.cwd), threadId,
   ].map(shellQuote).join(' ')
   // The existing return flag is a backwards-compatible host flag, shared by both providers.
   const back = ['exec', ...[launcher, 'codex', ...returnFlags, '--resume', threadId, '--from-claude-code'].map(shellQuote)].join(' ')
@@ -105,6 +84,7 @@ export function codexFastTier(value: unknown): string | undefined {
   const tiers = list(record(value).serviceTiers).map(record)
   return string(tiers.find((tier) => string(tier.id) && /^fast$/i.test(string(tier.name) ?? ''))?.id)
 }
+/** Every Codex model offers auto mode: the auto-review subagent judges requests, whatever model does the work. */
 export function codexModels(value: unknown): ChatModelOption[] {
   return list(value).flatMap((value) => {
     const model = record(value)
@@ -114,7 +94,7 @@ export function codexModels(value: unknown): ChatModelOption[] {
       return isChatEffort(effort) ? [effort] : []
     })
     return [{ value: model.model, resolvedModel: model.model, displayName: model.displayName as string, description: string(model.description), efforts,
-      ...(codexFastTier(model) ? { supportsFast: true } : {}) }]
+      supportsAutoMode: true, ...(codexFastTier(model) ? { supportsFast: true } : {}) }]
   })
 }
 
@@ -334,8 +314,8 @@ export class CodexChatSession implements ChatProviderSession {
   }
   /** What a new thread starts with: at launch, and again on /clear. */
   private threadSettings() {
-    const { sandbox, approvalPolicy } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
-    return { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer: 'user' as const, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}) }
+    const { sandbox, approvalPolicy, approvalsReviewer } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
+    return { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}) }
   }
   private setCommands(commands: ChatCommand[]): void {
     this.commandList = commands
@@ -427,14 +407,17 @@ export class CodexChatSession implements ChatProviderSession {
     }).finally(() => { this.sending--; this.switchReady(); this.flushQueue() })
   }
   private async startTurn(threadId: string, input: UserInput[]): Promise<void> {
-    const { sandboxPolicy, approvalPolicy } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
+    const { sandboxPolicy, approvalPolicy, approvalsReviewer } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
     const model = this.info.selectedModel
     const effort = this.info.effort ?? null
+    // Asides answer questions, so only the main chat plans.
+    const modeModel = model ?? this.info.model
+    const collaborationMode = modeModel ? codexCollaborationMode(!this.spec.aside && this.info.permissionMode === 'plan', modeModel, effort) : undefined
     this.update({ status: 'running' })
     const additionalContext = await this.turnContext(threadId)
     const result = record(await this.client.request('turn/start', {
-      threadId, input, approvalPolicy, approvalsReviewer: 'user', sandboxPolicy,
-      additionalContext,
+      threadId, input, approvalPolicy, approvalsReviewer, sandboxPolicy,
+      additionalContext, ...(collaborationMode ? { collaborationMode } : {}),
       // Null puts a thread that ran fast back on the standard tier.
       ...(model ? { model } : {}), effort, serviceTier: this.serviceTier() ?? null,
     }))
