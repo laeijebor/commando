@@ -36,11 +36,15 @@ function modelName(choices: AgentChoices, provider: ChatLaunchProvider, configDi
   return modelCatalogFor(choices.catalogs, provider, configDir)?.models.find((model) => model.value === value)?.displayName ?? value
 }
 
+/** The profile a Claude run starts on: its own, else the default one (as the launcher picks). */
+const runProfile = (profiles: ClaudeProfile[], configDir: string | undefined) =>
+  configDir ? profiles.find((candidate) => candidate.configDir === configDir) : defaultClaudeProfile(profiles)
+
 /** The model an unpinned run gets: the Claude profile's own setting, or the provider's default. */
 function inheritedModel(choices: AgentChoices, provider: ChatLaunchProvider, configDir: string | undefined): string | undefined {
   if (provider !== 'claude-chat') return undefined
-  const profile = choices.profiles.find((candidate) => candidate.configDir === configDir)
-  return profile?.defaultModel ? modelName(choices, provider, configDir, profile.defaultModel) : undefined
+  const profile = runProfile(choices.profiles, configDir)
+  return profile?.defaultModel ? modelName(choices, provider, profile.configDir, profile.defaultModel) : undefined
 }
 
 /** "Sonnet 5.5" for a pinned model; "Profile default (Fable 5.2)" when it is inherited. */
@@ -362,8 +366,10 @@ function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
   const [cwd, setCwd] = useState(schedule?.cwd ?? '')
   const [worktree, setWorktree] = useState(schedule?.worktree ?? false)
   const profiles = choices.profiles
-  // A new schedule starts on the default profile, which may load after the dialog opens.
-  const configDir = chosenConfigDir || (schedule ? '' : defaultClaudeProfile(profiles)?.configDir ?? '')
+  // Without a chosen profile the run uses the default one (which may load after the dialog opens),
+  // so show it; a new schedule saves it, while an existing one keeps following the default.
+  const configDir = chosenConfigDir || defaultClaudeProfile(profiles)?.configDir || ''
+  const savedConfigDir = chosenConfigDir || (schedule ? '' : configDir)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const modes = schedulePermissionModes(provider)
@@ -380,7 +386,7 @@ function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
       await onSave({
         name, prompt, provider, permissionMode: mode, worktree, cwd: cwd.trim() || null,
         model: pickable && model ? model : null,
-        ...(provider === 'claude-chat' && configDir ? { configDir } : {}),
+        ...(provider === 'claude-chat' && savedConfigDir ? { configDir: savedConfigDir } : {}),
         // An unchanged one-off time is left out, so a one-off that already ran can still be edited.
         ...(kind === 'cron' ? { cron, timezone } : schedule?.trigger.kind === 'once' && at === initialAt ? {} : { at: new Date(at).toISOString() }),
       })

@@ -180,6 +180,20 @@ describe('SchedulesSection', () => {
     await waitFor(() => expect(client.update).toHaveBeenLastCalledWith(schedule.id, expect.objectContaining({ model: null })))
   })
 
+  it('names the default profile\'s model for a schedule saved without a profile, and keeps it unpinned on save', async () => {
+    const client = api()
+    const unprofiled: Schedule = { ...schedule, agent: { provider: 'claude-chat', permissionMode: 'acceptEdits' } }
+    render(<SchedulesSection api={client} data={{ schedules: [unprofiled], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
+      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={unprofiled.id} onSelect={vi.fn()} loadModels={async () => ({})}
+      loadClaudeProfiles={async () => [{ name: 'claudep', configDir: '/Users/me/.claudep' }, { name: 'claudew', configDir: '/Users/me/.claudew', defaultModel: 'fable', isDefault: true }]} />)
+    expect(await screen.findByText(/Claude · Profile default \(fable\)/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByLabelText('Profile')).toHaveValue('/Users/me/.claudew')
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    await waitFor(() => expect(client.update).toHaveBeenCalled())
+    expect(client.update.mock.calls[0][1]).not.toHaveProperty('configDir')
+  })
+
   it('closes the dialog on Escape', () => {
     render(<SchedulesSection api={api()} data={{ schedules: [], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
       runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()} loadModels={async () => ({})} loadClaudeProfiles={async () => []} />)
