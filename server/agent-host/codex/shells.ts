@@ -103,6 +103,13 @@ export function shellEnded(card: SubagentItem, output: CommandItem | undefined, 
   ]
 }
 
+/** Every running shell card, with the thread its process runs in. */
+export function runningShells(items: readonly ChatItem[], mainThread: string | undefined): { card: SubagentItem; threadId: string }[] {
+  return items.flatMap((item) => item.kind === 'subagent' && item.shell && item.state === 'running' && item.agentId
+    ? [findShell(items, item.agentId, item.toolUseId, mainThread)].filter((shell) => shell !== undefined)
+    : [])
+}
+
 /** The shell card a Stop names, and the thread its process runs in: a sub-agent's shell runs in the sub-agent's thread. */
 export function findShell(items: readonly ChatItem[], processId: string, toolUseId: string, mainThread: string | undefined): { card: SubagentItem; threadId: string } | undefined {
   const card = items.find((item): item is SubagentItem => item.kind === 'subagent' && item.shell === true && item.agentId === processId && item.toolUseId === toolUseId)

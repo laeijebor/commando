@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { notedVideos, stripAttachmentNotes, type ChatImageRef, type ChatItem, type ChatItemStatus, type ChatRequestAnswer, type ChatSubagentState, type ChatTodo } from '../../../shared/agent-chat.js'
 import { codexAutoReviewNotice } from './modes.js'
 import { list, record, requestKey, rpcId, string, type CodexTurn, type RpcNotification, type RpcRequest } from './protocol.js'
-import { outlivedTurn, shellCard, shellCommand, shellEnded, shellEndState, shellOutput, shellOutputId, shellProcess } from './shells.js'
+import { outlivedTurn, shellCard, shellCommand, shellEnded, shellOutput, shellOutputId, shellProcess } from './shells.js'
 import { codexCollabItems, parseCodexRelay, parseCodexStopNote, settledState, subagentStatus, type SubagentItem } from './subagents.js'
 import { codexRequestFields } from './requests.js'
 
@@ -53,11 +53,14 @@ export class CodexItemMapper {
     const state = change.state ?? existing.state
     return [this.put({ ...existing, ...change, status: subagentStatus(state), updatedAt: this.now() })]
   }
-  /** Ends a background shell whose process Codex no longer has (so it won't complete the item). */
-  endShell(id: string): ChatItem[] {
+  /**
+   * Ends a background shell: as Codex's completed item says, or as stopped for one whose process
+   * Codex no longer has (so it won't complete the item).
+   */
+  endShell(id: string, item: Record<string, unknown> = { exitCode: -1 }): ChatItem[] {
     const card = this.items.get(id)
     if (card?.kind !== 'subagent' || !card.shell || card.state !== 'running') return []
-    return shellEnded(card, this.shellOutputItem(id), { exitCode: -1 }, this.now()).map((item) => this.put(item))
+    return shellEnded(card, this.shellOutputItem(id), item, this.now()).map((entry) => this.put(entry))
   }
   /** /clear: the new thread starts from an empty timeline. */
   clear(): void {
@@ -136,9 +139,12 @@ export class CodexItemMapper {
     return [
       ...turn.items.flatMap((item) => this.item(turn.id, item, true)),
       // Commands that outlived their turn were background shells; Codex's history says how they ended.
-      ...turn.items.map(record).flatMap((item) => outlivedTurn(item, turn.completedAt) && string(item.id)
-        ? this.toShell(`codex:${turn.id}:${item.id as string}`, shellProcess(item)!, shellCommand(item), shellEndState(item))
-        : []),
+      ...turn.items.map(record).flatMap((item) => {
+        const id = `codex:${turn.id}:${string(item.id)}`
+        return outlivedTurn(item, turn.completedAt) && string(item.id)
+          ? [...this.toShell(id, shellProcess(item)!, shellCommand(item), 'running'), ...this.endShell(id, item)]
+          : []
+      }),
       ...this.settle(turn.id, status(turn.status, true), true),
       ...(turn.error ? this.notice('error', turn.error.message, turn.id) : []),
     ]
@@ -252,7 +258,7 @@ export class CodexItemMapper {
         return [this.put({ ...base, kind, text: value || (previous && 'text' in previous ? previous.text : ''), ...(kind === 'plan' ? { toolUseId: itemId } : {}) } as ChatItem)]
       }
       case 'commandExecution': {
-        if (previous?.kind === 'subagent' && previous.shell) return complete ? shellEnded(previous, this.shellOutputItem(id), item, this.now()).map((entry) => this.put(entry)) : []
+        if (previous?.kind === 'subagent' && previous.shell) return complete ? this.endShell(id, item) : []
         const processId = shellProcess(item)
         if (processId && !complete) this.rememberShell(id, processId, shellCommand(item))
         else this.shellStarts.delete(id)

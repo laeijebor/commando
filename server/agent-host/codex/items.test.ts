@@ -150,81 +150,82 @@ describe('Codex compaction', () => {
     mapper.clear()
     expect(mapper.list()).toEqual([])
   })
+})
 
-  describe('background shells', () => {
-    const exec = { ...command, id: 'exec-1', command: "/bin/zsh -lc 'npm run dev'", processId: '4242', source: 'unifiedExecStartup', commandActions: [{ type: 'unknown', command: 'npm run dev' }] }
-    const card = (mapper: CodexItemMapper) => mapper.list().find((item) => item.kind === 'subagent')
-    const output = (mapper: CodexItemMapper) => mapper.list().find((item) => item.kind === 'command')
-    function backgrounded() {
-      const result = harness()
-      result.notify('item/started', { item: exec })
-      result.notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'compiling\r\n' })
-      result.notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } })
-      return result
-    }
-    it('turns a unified-exec command still running at its turn\'s end into a background shell card in its place', () => {
-      const { mapper } = backgrounded()
-      expect(mapper.list().map((item) => item.id)).toEqual([`codex:${turnId}:exec-1`, `codex:${turnId}:exec-1:output`])
-      expect(parseChatItem(card(mapper))).toMatchObject({
-        kind: 'subagent', status: 'running', state: 'running', shell: true, background: true, subagentType: 'shell',
-        agentId: '4242', toolUseId: 'exec-1', description: 'npm run dev', summary: 'compiling',
-      })
-      expect(output(mapper)).toMatchObject({ status: 'running', parentToolUseId: `codex:${turnId}:exec-1`, command: "/bin/zsh -lc 'npm run dev'", output: 'compiling\r\n' })
+describe('CodexItemMapper background shells', () => {
+  const exec = { ...command, id: 'exec-1', command: "/bin/zsh -lc 'npm run dev'", processId: '4242', source: 'unifiedExecStartup', commandActions: [{ type: 'unknown', command: 'npm run dev' }] }
+  const card = (mapper: CodexItemMapper) => mapper.list().find((item) => item.kind === 'subagent')
+  const output = (mapper: CodexItemMapper) => mapper.list().find((item) => item.kind === 'command')
+  function backgrounded() {
+    const result = harness()
+    result.notify('item/started', { item: exec })
+    result.notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'compiling\r\n' })
+    result.notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } })
+    return result
+  }
+  it('turns a unified-exec command still running at its turn\'s end into a background shell card in its place', () => {
+    const { mapper } = backgrounded()
+    expect(mapper.list().map((item) => item.id)).toEqual([`codex:${turnId}:exec-1`, `codex:${turnId}:exec-1:output`])
+    expect(parseChatItem(card(mapper))).toMatchObject({
+      kind: 'subagent', status: 'running', state: 'running', shell: true, background: true, subagentType: 'shell',
+      agentId: '4242', toolUseId: 'exec-1', description: 'npm run dev', summary: 'compiling',
     })
-    it('streams output after the turn and ends the card when the process ends', () => {
-      const { mapper, notify } = backgrounded()
-      const updates = notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'ready on :5173\r\n' })
-      expect(updates.map((item) => item.kind)).toEqual(['command', 'subagent'])
-      expect(card(mapper)).toMatchObject({ summary: 'ready on :5173' })
-      expect(output(mapper)).toMatchObject({ output: 'compiling\r\nready on :5173\r\n' })
-      // A later turn ending leaves it running.
-      notify('turn/started', { turn: { id: 'turn-2' } })
-      notify('turn/completed', { turn: { id: 'turn-2', status: 'completed', items: [] } })
-      expect(card(mapper)).toMatchObject({ state: 'running' })
-      // Terminated: Codex fails the item with exit code -1.
-      notify('item/completed', { item: { ...exec, status: 'failed', exitCode: -1, durationMs: 9000, aggregatedOutput: 'compiling\r\nready on :5173\r\n' } })
-      expect(card(mapper)).toMatchObject({ kind: 'subagent', state: 'stopped', status: 'interrupted', durationMs: 9000, summary: 'ready on :5173' })
-      expect(output(mapper)).toMatchObject({ status: 'interrupted', output: 'compiling\r\nready on :5173\r\n' })
-      expect(notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'late\n' })).toEqual([])
-    })
-    it('keeps a shell running when its turn is settled twice (interrupt, then turn/completed)', () => {
-      const { mapper, notify } = harness()
-      notify('item/started', { item: exec })
-      mapper.settle(turnId, 'interrupted')
-      notify('turn/completed', { turn: { id: turnId, status: 'interrupted', items: [] } })
-      expect(card(mapper)).toMatchObject({ state: 'running' })
-      expect(output(mapper)).toMatchObject({ status: 'running' })
-      // Closing the chat ends it with the app-server.
-      mapper.settle(undefined, 'interrupted')
-      expect(card(mapper)).toMatchObject({ state: 'stopped' })
-      expect(output(mapper)).toMatchObject({ status: 'interrupted' })
-    })
-    it('leaves commands that end within their turn, or that are not unified-exec starts, as commands', () => {
-      const { mapper, notify } = harness()
-      notify('item/started', { item: exec })
-      notify('item/completed', { item: { ...exec, status: 'completed', exitCode: 0 } })
-      notify('item/started', { item: { ...command, id: 'plain', processId: '7' } })
-      notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } })
-      expect(mapper.list().map((item) => [item.kind, item.status])).toEqual([['command', 'completed'], ['command', 'completed']])
-    })
-    it('ends a shell Codex no longer has', () => {
-      const { mapper } = backgrounded()
-      expect(mapper.endShell(`codex:${turnId}:exec-1`).map((item) => item.status)).toEqual(['interrupted', 'interrupted'])
-      expect(card(mapper)).toMatchObject({ state: 'stopped' })
-      expect(mapper.endShell(`codex:${turnId}:exec-1`)).toEqual([])
-    })
-    it('replays a command that outlived its turn as an ended shell card', () => {
-      const mapper = new CodexItemMapper()
-      mapper.replay({ id: 'old', status: 'completed', completedAt: 100, items: [
-        { ...exec, status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\r\ntick 2\r\n', completedAtMs: 108_000 },
-        { ...exec, id: 'quick', status: 'completed', exitCode: 0, aggregatedOutput: 'ok', completedAtMs: 99_000 },
-      ] })
-      expect(mapper.list().map((item) => [item.id, item.kind, item.status])).toEqual([
-        ['codex:old:exec-1', 'subagent', 'interrupted'],
-        ['codex:old:quick', 'command', 'completed'],
-        ['codex:old:exec-1:output', 'command', 'interrupted'],
-      ])
-      expect(card(mapper)).toMatchObject({ state: 'stopped', shell: true, summary: 'tick 2', agentId: '4242' })
-    })
+    expect(output(mapper)).toMatchObject({ status: 'running', parentToolUseId: `codex:${turnId}:exec-1`, command: "/bin/zsh -lc 'npm run dev'", output: 'compiling\r\n' })
+  })
+  it('streams output after the turn and ends the card when the process ends', () => {
+    const { mapper, notify } = backgrounded()
+    const updates = notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'ready on :5173\r\n' })
+    expect(updates.map((item) => item.kind)).toEqual(['command', 'subagent'])
+    expect(card(mapper)).toMatchObject({ summary: 'ready on :5173' })
+    expect(output(mapper)).toMatchObject({ output: 'compiling\r\nready on :5173\r\n' })
+    // A later turn ending leaves it running.
+    notify('turn/started', { turn: { id: 'turn-2' } })
+    notify('turn/completed', { turn: { id: 'turn-2', status: 'completed', items: [] } })
+    expect(card(mapper)).toMatchObject({ state: 'running' })
+    // Terminated: Codex fails the item with exit code -1.
+    notify('item/completed', { item: { ...exec, status: 'failed', exitCode: -1, durationMs: 9000, aggregatedOutput: 'compiling\r\nready on :5173\r\n' } })
+    expect(card(mapper)).toMatchObject({ kind: 'subagent', state: 'stopped', status: 'interrupted', durationMs: 9000, summary: 'ready on :5173' })
+    expect(output(mapper)).toMatchObject({ status: 'interrupted', output: 'compiling\r\nready on :5173\r\n' })
+    expect(notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'late\n' })).toEqual([])
+  })
+  it('keeps a shell running when its turn is settled twice (interrupt, then turn/completed)', () => {
+    const { mapper, notify } = harness()
+    notify('item/started', { item: exec })
+    mapper.settle(turnId, 'interrupted')
+    notify('turn/completed', { turn: { id: turnId, status: 'interrupted', items: [] } })
+    expect(card(mapper)).toMatchObject({ state: 'running' })
+    expect(output(mapper)).toMatchObject({ status: 'running' })
+    // Closing the chat ends it with the app-server.
+    mapper.settle(undefined, 'interrupted')
+    expect(card(mapper)).toMatchObject({ state: 'stopped' })
+    expect(output(mapper)).toMatchObject({ status: 'interrupted' })
+  })
+  it('leaves commands that end within their turn, or that are not unified-exec starts, as commands', () => {
+    const { mapper, notify } = harness()
+    notify('item/started', { item: exec })
+    notify('item/completed', { item: { ...exec, status: 'completed', exitCode: 0 } })
+    notify('item/started', { item: { ...command, id: 'plain', processId: '7' } })
+    notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } })
+    expect(mapper.list().map((item) => [item.kind, item.status])).toEqual([['command', 'completed'], ['command', 'completed']])
+  })
+  it('ends a shell Codex no longer has', () => {
+    const { mapper } = backgrounded()
+    expect(mapper.endShell(`codex:${turnId}:exec-1`).map((item) => item.status)).toEqual(['interrupted', 'interrupted'])
+    expect(card(mapper)).toMatchObject({ state: 'stopped' })
+    expect(mapper.endShell(`codex:${turnId}:exec-1`)).toEqual([])
+  })
+  it('replays a command that outlived its turn as an ended shell card', () => {
+    const mapper = new CodexItemMapper()
+    mapper.replay({ id: 'old', status: 'completed', completedAt: 100, items: [
+      { ...exec, status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\r\ntick 2\r\n', completedAtMs: 108_000, durationMs: 8000 },
+      { ...exec, id: 'quick', status: 'completed', exitCode: 0, aggregatedOutput: 'ok', completedAtMs: 99_000 },
+    ] })
+    expect(mapper.list().map((item) => [item.id, item.kind, item.status])).toEqual([
+      ['codex:old:exec-1', 'subagent', 'interrupted'],
+      ['codex:old:quick', 'command', 'completed'],
+      ['codex:old:exec-1:output', 'command', 'interrupted'],
+    ])
+    expect(card(mapper)).toMatchObject({ state: 'stopped', shell: true, summary: 'tick 2', agentId: '4242', durationMs: 8000 })
+    expect(mapper.list().find((item) => item.id === 'codex:old:exec-1:output')).toMatchObject({ output: 'tick 1\r\ntick 2\r\n', status: 'interrupted' })
   })
 })

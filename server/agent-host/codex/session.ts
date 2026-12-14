@@ -40,7 +40,7 @@ import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs,
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
-import { findShell } from './shells.js'
+import { findShell, runningShells } from './shells.js'
 import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
 import { CODEX_REQUESTS, codexDismissal, codexReply, codexRequestFields, isElicitation } from './requests.js'
@@ -765,6 +765,22 @@ export class CodexChatSession implements ChatProviderSession {
     await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
       .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
   }
+  /**
+   * Terminates the running shells, waiting at most `timeoutMs`: Codex saves a command only once
+   * it completes, so a shell still running when the app-server dies is missing from the history.
+   */
+  private async terminateShells(shells: readonly { card: Extract<ChatItem, { kind: 'subagent' }>; threadId: string }[], timeoutMs = 1500): Promise<void> {
+    if (!shells.length) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.allSettled(shells.map(({ card, threadId }) => this.client.request('thread/backgroundTerminals/terminate', { threadId, processId: card.agentId! }))),
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs) }),
+    ])
+    clearTimeout(timer)
+  }
+  stopBackgroundWork(): Promise<void> {
+    return this.closing ? Promise.resolve() : this.terminateShells(runningShells([...this.mapper.list(), ...this.subagents.list()], this.info.sessionId))
+  }
   /** Terminates a background shell's process; Codex then completes its item, which ends the card. */
   private async stopShell(action: ChatTaskAction, card: Extract<ChatItem, { kind: 'subagent' }>, threadId: string): Promise<void> {
     if (action === 'background') { this.emitItems(this.mapper.notice('info', 'That shell already runs in the background.')); return }
@@ -823,11 +839,13 @@ export class CodexChatSession implements ChatProviderSession {
   }
   close(): void {
     if (this.closing) return
+    const shells = runningShells([...this.mapper.list(), ...this.subagents.list()], this.info.sessionId)
     this.closing = true
     this.cancelRequests('Chat closed')
     this.emitItems([...this.mapper.settle(undefined, 'interrupted'), ...this.subagents.settle('interrupted')])
     if (this.queue.length) this.emitItems(this.mapper.notice('error', `Chat closed with ${this.queue.length} unsent queued message(s).`))
-    this.client.close()
+    if (shells.length) void this.terminateShells(shells).finally(() => this.client.close())
+    else this.client.close()
   }
   private finish(error?: Error): void {
     if (this.closed) return
