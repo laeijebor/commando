@@ -1,4 +1,4 @@
-import type { ChatAnswer, ChatItem, ChatQuestion, ChatRequestAnswer } from '../../../shared/agent-chat.js'
+import { MAX_CHAT_QUESTIONS, type ChatAnswer, type ChatItem, type ChatQuestion, type ChatRequestAnswer } from '../../../shared/agent-chat.js'
 import { list, parsePermissions, record, string, type RpcRequest } from './protocol.js'
 
 /**
@@ -83,7 +83,7 @@ function commandAlways(params: Record<string, unknown>): { label: string; decisi
 }
 
 type FieldKind = 'string' | 'number' | 'integer' | 'boolean' | 'single' | 'multi'
-interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; required: boolean; minItems: number; minimum?: number; maximum?: number; question: ChatQuestion }
+interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; required: boolean; minItems: number; maxItems?: number; minimum?: number; maximum?: number; question: ChatQuestion }
 type Elicitation =
   | { kind: 'approval'; server: string; title: string; detail?: string; persist?: 'always' | 'session' }
   | { kind: 'url'; server: string; message: string; url: string }
@@ -107,6 +107,7 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   let kind: FieldKind
   let values: { label: string; value: string }[] = []
   const minItems = typeof schema.minItems === 'number' && schema.minItems > 0 ? schema.minItems : 0
+  const maxItems = typeof schema.maxItems === 'number' && Number.isFinite(schema.maxItems) && schema.maxItems >= 0 ? schema.maxItems : undefined
   if (schema.type === 'array') {
     const items = enumValues(record(schema.items))
     if (!items) return undefined
@@ -127,10 +128,10 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   const minimum = bound(schema.minimum)
   const maximum = bound(schema.maximum)
   const range = minimum !== undefined && maximum !== undefined ? `, ${minimum}–${maximum}` : minimum !== undefined ? `, at least ${minimum}` : maximum !== undefined ? `, at most ${maximum}` : ''
-  const hint = kind === 'integer' ? ` (whole number${range})` : kind === 'number' ? ` (number${range})` : ''
+  const hint = kind === 'integer' ? ` (whole number${range})` : kind === 'number' ? ` (number${range})` : kind === 'multi' && maxItems !== undefined ? ` (up to ${maxItems})` : ''
   // A required array may still be empty unless it sets a positive minItems.
   const optional = !required || kind === 'multi' && !minItems
-  return { name, title, kind, values, required, minItems, ...(minimum !== undefined ? { minimum } : {}), ...(maximum !== undefined ? { maximum } : {}), question: {
+  return { name, title, kind, values, required, minItems, ...(kind === 'multi' && maxItems !== undefined ? { maxItems } : {}), ...(minimum !== undefined ? { minimum } : {}), ...(maximum !== undefined ? { maximum } : {}), question: {
     question: `${description ?? title}${hint}`,
     ...(description ? { header: short(title, 40) } : {}),
     options: values.map(({ label }) => ({ label })),
@@ -154,6 +155,8 @@ function elicitation(params: Record<string, unknown>): Elicitation | undefined {
   const properties = Object.entries(record(schema.properties))
   const fields = properties.flatMap(([name, value]) => { const field = formField(name, value, required.has(name)); return field ? [field] : [] })
   if (fields.length < properties.length) return undefined
+  // A card carries at most MAX_CHAT_QUESTIONS questions; a longer form couldn't be completed, so it is cancelled as unshowable.
+  if (fields.length > MAX_CHAT_QUESTIONS) return undefined
   // Answers are keyed by question text, so each must be distinct. A repeat gets its field name
   // added, and never a label another field already has or will use as its own.
   const labels = new Set(fields.map((field) => field.question.question))
@@ -272,6 +275,7 @@ function formContent(fields: readonly FormField[], answers: Record<string, strin
       if (labels === 'ambiguous') return { error: `${field.title} could be read more than one way` }
       if (!labels) return { error: `${field.title} isn't one of its options` }
       if (labels.length < field.minItems) return { error: `${field.title} needs at least ${field.minItems} choices` }
+      if (field.maxItems !== undefined && labels.length > field.maxItems) return { error: `${field.title} takes at most ${field.maxItems} ${field.maxItems === 1 ? 'choice' : 'choices'}` }
       content[field.name] = labels.map((label) => value(label))
     } else content[field.name] = raw
   }
