@@ -613,9 +613,53 @@ describe('AgentResumeService', () => {
     expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
     lines.set('%2', '➜  repo ')
     await advance(1_000)
-    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: undefined }])
+    // Input was seen, so the line is cleared anyway before typing.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
     expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
     expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+  })
+
+  it('keeps waiting while the cursor sits before text the user typed', async () => {
+    const rows = new Map<string, { line: string; rest: string }>([['%1', { line: '➜  repo ', rest: '' }], ['%2', { line: '➜  repo ', rest: '' }]])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => rows.get(target.id)!, terminalAttached: async () => true }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    rows.set('%2', { line: '➜  repo git stat', rest: '' })
+    await advance(5_000)
+    // Ctrl-A: up to the cursor the line looks bare, but the text is still after it.
+    rows.set('%2', { line: '➜  repo ', rest: 'git stat' })
+    await advance(10_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    rows.set('%2', { line: '➜  repo ', rest: '' })
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('waits for the new prompt after a command the user sent changed it', async () => {
+    const lines = new Map([['%1', '➜  repo git:(feature)'], ['%2', '➜  repo git:(feature)']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo git:(feature) git checkout main')
+    await advance(3_000)
+    typedAt = now
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
+    await advance(2_000)
+    // The checkout changed the prompt: the new one is the bare prompt now.
+    lines.set('%2', '➜  repo git:(main)')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(3_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
   })
 
   it('resumes after the command the user typed through Commando has run', async () => {
