@@ -129,7 +129,7 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
   reportDraft?: { id: number; text: string }
   onReportDraftTaken?: () => void
   onSend?: () => void
-  /** Messages go to this subagent, relayed through main Claude's SendMessage. */
+  /** Messages go to this subagent, relayed through the main agent. */
   relayTarget?: { agentId: string; label: string } | undefined
   onClearRelay?: (() => void) | undefined
   host: Host
@@ -369,7 +369,7 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [carried?.id, attachments.length, switching])
 
-  /** While relaying, nothing queues or steers: main Claude forwards it now. */
+  /** While relaying, nothing queues or steers: the main agent forwards it now. */
   const queueing = running && turnFlow && !relayTarget && !sendAsAside
   /** Enter (the send button) queues while Claude works; Steer sends now. A relay always goes now. */
   const submit = async (steer = false) => {
