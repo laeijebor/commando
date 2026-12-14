@@ -1,4 +1,4 @@
-import { isAgentId, type ChatItem, type ChatItemStatus, type ChatSubagentState, type ChatSubagentTranscript } from '../../../shared/agent-chat.js'
+import { isAgentId, mergeChatItems, type ChatItem, type ChatItemStatus, type ChatSubagentState, type ChatSubagentTranscript } from '../../../shared/agent-chat.js'
 import { list, parseThread, record, string, type CodexTurn, type RpcNotification } from './protocol.js'
 
 /**
@@ -340,7 +340,9 @@ export async function readSubagentTranscript(
     if (cursor && seen.has(cursor)) throw new Error('Codex repeated a turn cursor')
     if (cursor) seen.add(cursor)
   } while (cursor && items < limit)
-  const replayed = replay(turns.reverse())
+  // Replay returns every update in turn (a background shell's running card, then its end), so
+  // merge them by id as live updates are, keeping each item's latest version.
+  const replayed = mergeChatItems([], replay(turns.reverse()), Number.POSITIVE_INFINITY)
   return replayed.length ? { items: replayed.slice(-limit) } : { items: [], error: "Codex hasn't saved any of this sub-agent's turns yet" }
 }
 

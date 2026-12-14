@@ -114,6 +114,18 @@ describe('Codex sub-agents', () => {
     expect(transcript.items.every((item) => !item.parentToolUseId)).toBe(true)
     expect(await readSubagentTranscript(async () => ({ data: [], nextCursor: null }), 'c1', replay, 100)).toMatchObject({ items: [], error: expect.stringContaining('any of this sub-agent') })
   })
+  it('lists each item of a transcript once, at its latest, when a shell outlived its turn', async () => {
+    const exec = { type: 'commandExecution', id: 'exec-1', command: 'npm run dev', cwd: '/w', processId: '4242', source: 'unifiedExecStartup', commandActions: [], status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\ntick 2\n', completedAtMs: 108_000, durationMs: 8000 }
+    const request = async () => ({ data: [{ id: 't1', status: 'completed', completedAt: 100, items: [exec, { type: 'agentMessage', id: 'm1', text: 'started it' }] }], nextCursor: null })
+    const replay = (turns: Parameters<CodexItemMapper['replay']>[0][]) => { const mapper = new CodexItemMapper(); return turns.flatMap((turn) => mapper.replay(turn)) }
+    const { items } = await readSubagentTranscript(request, 'c1', replay, 100)
+    expect(items.map((item) => [item.id, item.kind, item.status])).toEqual([
+      ['codex:t1:exec-1', 'subagent', 'interrupted'],
+      ['codex:t1:m1', 'assistant_message', 'completed'],
+      ['codex:t1:exec-1:output', 'command', 'interrupted'],
+    ])
+    expect(items[0]).toMatchObject({ shell: true, state: 'stopped', summary: 'tick 2' })
+  })
   it('keeps the newest turns and the final answer of a transcript longer than the limit', async () => {
     // 12 turns of 3 items each, served newest first in pages of 5 turns.
     const turn = (n: number) => ({ id: `t${n}`, status: 'completed', items: [
