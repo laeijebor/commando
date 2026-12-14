@@ -1,11 +1,12 @@
-import { boardItemKeyForPr, boardItemKeyForUrl, boardPrRefForUrl, normalizeBoardUrl } from '../shared/board.js'
+import { createHash } from 'node:crypto'
+import { boardItemKeyForPr, boardItemKeyForUrl, boardPrRefForUrl, normalizeBoardUrl, isBoardWorkUrl } from '../shared/board.js'
 import type { AgentSessionRef } from '../shared/protocol.js'
 import type { BoardStore } from './boards.js'
 import type { TurnBriefs } from './turn-briefs.js'
 
 type Turn = Parameters<TurnBriefs['observe']>[0]
 /** Markdown destinations and bare URLs, including inline code, excluding fenced code blocks. */
-export function extractBoardLinks(message: string, port: number): { url: string; title?: string; pr?: { repo: string; number: number } }[] {
+export function extractBoardLinks(message: string, port: number, workOnly = false): { url: string; title?: string; pr?: { repo: string; number: number } }[] {
   const bounded = Buffer.from(message.slice(0, 64 * 1024)).subarray(0, 64 * 1024).toString('utf8')
   const lines = bounded.split(/\r?\n/), visible: string[] = []
   let fence: { char: string; length: number } | undefined
@@ -48,6 +49,7 @@ export function extractBoardLinks(message: string, port: number): { url: string;
       if (['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname) && Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80)) === port) continue
       // Local file paths and file: image references are not http(s) candidates to begin with.
       if (url.length > 2048) continue
+      if (workOnly && !isBoardWorkUrl(url)) continue
       const pr = boardPrRefForUrl(url)
       const key = pr ? boardItemKeyForPr(pr.repo, pr.number) : boardItemKeyForUrl(url)
       if (seen.has(key)) continue
@@ -59,10 +61,24 @@ export function extractBoardLinks(message: string, port: number): { url: string;
 }
 
 export class BoardLinkHarvest {
+  private readonly prompts = new Set<string>()
   private readonly previous = new Map<string, { working: boolean; ended?: number; session?: string }>()
   constructor(private readonly store: BoardStore, private readonly port: number) {}
   remove(paneId: string): void { this.previous.delete(paneId) }
+  prompt(targetId: string, message: string, agentSession?: AgentSessionRef): void {
+    const fingerprint = createHash('sha256').update(JSON.stringify([targetId, agentSession, message])).digest('hex')
+    if (this.prompts.has(fingerprint)) return
+    this.prompts.add(fingerprint)
+    if (this.prompts.size > 2000) this.prompts.delete(this.prompts.values().next().value!)
+    for (const link of extractBoardLinks(message, this.port, true)) {
+      const key = boardItemKeyForUrl(link.url)
+      if (this.store.get(targetId).items.some((i) => i.key === key)) continue
+      this.store.capture(targetId, { key, kind: 'link', title: (link.title || link.url).slice(0, 500), ref: { url: link.url }, origin: { at: Date.now(), agentSession } }, JSON.stringify(['prompt', agentSession, link.url]))
+    }
+  }
   observe(turn: Turn, prompt?: string, agentSession?: AgentSessionRef): void {
+    agentSession ??= turn.status.agentSessionId ? { provider: turn.status.provider, id: turn.status.agentSessionId } : undefined
+    if (!turn.restored && prompt) this.prompt(turn.targetId, prompt, agentSession)
     const { status, targetId } = turn, prior = this.previous.get(status.paneId)
     const session = status.agentSessionId
     const ended = turn.chat ? status.settledAt : status.details?.recap?.completedAt ?? status.settledAt ?? status.updatedAt

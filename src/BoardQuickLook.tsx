@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, ExternalLink, FolderSearch, Pin, Trash2, X } from 'lucide-react'
 import { isBoardFile, isBoardTile, type BoardEntry } from './BoardGeometry'
-import { BoardClipText, BoardPreview, BoardStateChip, boardKindLabel, type BoardThumbUrl } from './BoardCards'
+import { BoardClipText, BoardPreview, BoardStateChip, boardKindLabel, boardWorkLink, WORK_SERVICE_NAMES, type BoardThumbUrl } from './BoardCards'
 
 export function boardPrimaryLabel(item: BoardEntry): string | null {
   if (item.kind === 'clip') return null
   if (item.kind === 'pr') return 'Open PR'
+  const work = boardWorkLink(item)
+  if (work) return `Open in ${WORK_SERVICE_NAMES[work.service]}`
   if (isBoardTile(item) && item.state === 'missing') return 'Gone'
   if (isBoardTile(item) && item.state === 'snapshot') return 'Open snapshot'
   if (item.kind === 'link' || item.kind === 'page') return 'Open link'

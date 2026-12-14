@@ -1,3 +1,4 @@
+import { isBoardSignInUrl } from '../shared/board.js'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { Readable } from 'node:stream'
@@ -138,6 +139,7 @@ export class BoardLinkPreviews {
       for (let redirects = 0; ; redirects++) {
         if (signal.aborted) throw new Error('Link preview timed out')
         const parsed = new URL(url)
+        if (isBoardSignInUrl(url)) throw new Error('Sign-in host has no preview')
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('Invalid preview URL')
         const address = await this.address(parsed, initial)
         if (signal.aborted) throw new Error('Link preview timed out')
@@ -172,7 +174,7 @@ export class BoardLinkPreviews {
     })(), abort])
   }
   async refresh(targetId: string, item: BoardItem): Promise<void> {
-    if (item.kind !== 'link' || !item.ref.url) return
+    if (item.kind !== 'link' || !item.ref.url || isBoardSignInUrl(item.ref.url)) return
     let url: string
     try { url = normalizeBoardUrl(item.ref.url) } catch { return }
     if (!this.options.thumbs.canCapture(url)) return

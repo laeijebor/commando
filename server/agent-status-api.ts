@@ -18,6 +18,7 @@ type AgentStatusApiDependencies = {
   registry: AgentStatusRegistry
   paneExists: (paneId: string) => boolean
   paneCommand: (paneId: string) => string | undefined
+  onUserPromptLinks?: (paneId: string, links: string[]) => void
   onChange: (change: AgentStatusChange) => void
   /** PRs the agent's own tool output shows it just created. */
   onPullRequestsCreated?: (paneId: string, refs: PanePrRef[]) => void
@@ -280,6 +281,10 @@ export class AgentStatusHookApi {
             )
       }
 
+      const properties = isRecord(body.event) && isRecord(body.event.properties) ? body.event.properties : undefined
+      const promptEvent = body.hook_event_name === 'UserPromptSubmit' || body.hook_event_name === 'beforeSubmitPrompt' || (isRecord(body.event) && ['commando.turn.started', 'agent-turn-complete'].includes(body.event.type as string))
+      const promptLinks = body.boardPromptLinks ?? properties?.boardPromptLinks ?? (isRecord(body.event) ? body.event.boardPromptLinks : undefined)
+      if (change?.type === 'upsert' && promptEvent && Array.isArray(promptLinks)) this.dependencies.onUserPromptLinks?.(targetPaneId, promptLinks.filter((v): v is string => typeof v === 'string' && v.length <= 2048).slice(0, 20))
       if (openCodeInteraction?.state === 'resolved') {
         this.dependencies.interactions?.cancel(targetPaneId, openCodeInteraction.requestId)
       }

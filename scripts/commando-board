@@ -4,11 +4,11 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 
 const usage = `usage: commando-board list [--json]
-       commando-board add <path|url> [--title T] [--caption C] [--group G] [--near G] [--pin]
+       commando-board add <path|url> [--title T] [--caption C] [--group G] [--near G] [--beside KEY|"#231"] [--pin]
        commando-board clip "text" [--tone decision|gotcha|note] [--group G]
        commando-board group <id> --title T [--tone green] [--near G]
        commando-board link <from> <to> [--label L]
-       commando-board place <key> --group G
+       commando-board place <key> (--group G | --beside KEY|"#231")
        commando-board remove <key>`
 const fail = (message, code = 2) => { console.error(`commando-board: ${message}`); process.exit(code) }
 const args = process.argv.slice(2)
@@ -16,11 +16,11 @@ if (args[0] === '--help' || args[0] === '-h') { console.log(usage); process.exit
 const command = args.shift()
 const config = {
   list: { count: 0, flags: ['json'] },
-  add: { count: 1, flags: ['title', 'caption', 'group', 'near', 'pin'] },
+  add: { count: 1, flags: ['title', 'caption', 'group', 'near', 'pin', 'beside'] },
   clip: { count: 1, flags: ['tone', 'group'] },
   group: { count: 1, flags: ['title', 'tone', 'near'] },
   link: { count: 2, flags: ['label'] },
-  place: { count: 1, flags: ['group'] },
+  place: { count: 1, flags: ['group', 'beside'] },
   remove: { count: 1, flags: [] },
 }[command]
 if (!config) fail(usage)
@@ -39,9 +39,10 @@ while (args.length) {
   } else positional.push(arg)
 }
 if (positional.length !== config.count) fail(usage)
+if (flags.beside && (flags.group || flags.near)) fail('--beside cannot be combined with --group or --near')
 if (flags.near && command === 'add' && !flags.group) fail('--near requires --group')
 if (command === 'group' && !flags.title) fail('--title is required')
-if (command === 'place' && !flags.group) fail('--group is required')
+if (command === 'place' && !flags.group && !flags.beside) fail('--group or --beside is required')
 if (command === 'clip' && flags.tone && !['decision', 'gotcha', 'note'].includes(flags.tone)) fail('invalid clip tone')
 if (command === 'group' && flags.tone && !['accent', 'blue', 'green', 'amber', 'pink', 'teal'].includes(flags.tone)) fail('invalid group tone')
 const pane = process.env.TMUX_PANE
@@ -58,13 +59,13 @@ switch (command) {
   case 'add': {
     const value = positional[0]
     const pr = /^https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?(?:[?#][^\s]*)?$/i.test(value)
-    payload = { kind: pr ? 'pr' : undefined, ...(/^https?:\/\//i.test(value) ? { url: value } : { path: resolve(value) }), title: flags.title, caption: flags.caption, group: flags.group, near: flags.near, pinned: flags.pin || undefined }
+    payload = { kind: pr ? 'pr' : undefined, ...(/^https?:\/\//i.test(value) ? { url: value } : { path: resolve(value) }), title: flags.title, caption: flags.caption, group: flags.group, near: flags.near, beside: flags.beside, pinned: flags.pin || undefined }
     path = '/items'; break
   }
   case 'clip': payload = { text: positional[0], tone: flags.tone, group: flags.group }; path = '/items'; break
   case 'group': payload = { id: positional[0], title: flags.title, tone: flags.tone, near: flags.near }; path = '/groups'; break
   case 'link': payload = { from: positional[0], to: positional[1], label: flags.label }; path = '/links'; break
-  case 'place': payload = { key: positional[0], group: flags.group }; path = '/place'; break
+  case 'place': payload = { key: positional[0], group: flags.group, beside: flags.beside }; path = '/place'; break
   case 'remove': method = 'DELETE'; path = `/items/${encodeURIComponent(positional[0])}`; break
 }
 try {

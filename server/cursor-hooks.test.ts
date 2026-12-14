@@ -383,9 +383,10 @@ it('drops documented background agents and emits process identities without argv
   const transport = await fakeTransport(join(paths.cursorBridgePath, '..'))
   expect((await run(paths.cursorBridgePath, { ...base, hook_event_name: 'sessionStart', is_background_agent: true }, transport.env)).stdout).toBe('{}\n')
   expect(await transport.received()).toEqual([])
-  await run(paths.cursorBridgePath, { ...base, hook_event_name: 'beforeSubmitPrompt', prompt: 'Safe intent' }, transport.env, 'beforeSubmitPrompt')
+  await run(paths.cursorBridgePath, { ...base, hook_event_name: 'beforeSubmitPrompt', prompt: 'Safe intent ' + 'x'.repeat(300) + '\nhttps://linear.app/team/issue/KEY-123/fix-profile https://example.com' }, transport.env, 'beforeSubmitPrompt')
   const received = await transport.received()
   expect(received[0].body).toMatchObject({ association: { version: 1, socketPath: '/fixture/cursor.sock', serverPid: 90, panePid: 100, producerPid: 100 }, emittedAt: expect.stringMatching(/^\d+$/) })
+  expect(received[0].body.boardPromptLinks).toEqual(['https://linear.app/team/issue/KEY-123/fix-profile'])
   expect(JSON.stringify(received[0].body)).not.toContain('index.js')
 })
 it('selects the final explicit recap marker and redacts it before emitting bounded metadata', () => {
@@ -546,3 +547,14 @@ it('supports Cursor chat host panes for sessionStart context and postToolUse PR 
   })
 })
 
+
+it.each([true, false])('omits empty work URLs from standalone Cursor prompt payloads (has links: %s)', async (hasLinks) => {
+  const paths = await new AgentHookInstaller({ home: await home() }).install()
+  const transport = await fakeTransport(join(paths.cursorBridgePath, '..'))
+  const result = await run(paths.cursorBridgePath, { ...base, hook_event_name: 'beforeSubmitPrompt', prompt: 'https://example.com' + (hasLinks ? ' https://linear.app/team/issue/KEY-123/fix-profile' : '') }, transport.env, 'beforeSubmitPrompt')
+  expect(result).toEqual({ code: 0, stdout: '{"continue":true}\n', stderr: '' })
+  const received = await transport.received()
+  expect(received).toHaveLength(1)
+  if (hasLinks) expect(received[0].body.boardPromptLinks).toEqual(['https://linear.app/team/issue/KEY-123/fix-profile'])
+  else expect(received[0].body).not.toHaveProperty('boardPromptLinks')
+})
