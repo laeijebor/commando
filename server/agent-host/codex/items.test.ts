@@ -202,6 +202,27 @@ describe('CodexItemMapper background shells', () => {
     expect(card(mapper)).toMatchObject({ state: 'stopped' })
     expect(output(mapper)).toMatchObject({ status: 'interrupted' })
   })
+  it('keeps a shell running when turn/completed lists it still in progress', () => {
+    const { mapper, notify } = harness()
+    notify('item/started', { item: exec })
+    notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [{ ...exec, status: 'inProgress', aggregatedOutput: null }] } })
+    expect(card(mapper)).toMatchObject({ state: 'running', shell: true })
+    notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'tick 2\n' })
+    expect(card(mapper)).toMatchObject({ state: 'running', summary: 'tick 2' })
+    expect(output(mapper)).toMatchObject({ status: 'running', output: 'tick 2\n' })
+  })
+  it('keeps a shell an interrupt already backgrounded running when turn/completed lists it in progress', () => {
+    const { mapper, notify } = harness()
+    notify('item/started', { item: exec })
+    mapper.settle(turnId, 'interrupted')
+    notify('turn/completed', { turn: { id: turnId, status: 'interrupted', items: [{ ...exec, status: 'inProgress', aggregatedOutput: null }] } })
+    expect(card(mapper)).toMatchObject({ state: 'running' })
+    notify('item/commandExecution/outputDelta', { itemId: 'exec-1', delta: 'tick 8\n' })
+    expect(output(mapper)).toMatchObject({ status: 'running', output: 'tick 8\n' })
+    // Its real completion still ends it.
+    notify('item/completed', { item: { ...exec, status: 'failed', exitCode: -1 } })
+    expect(card(mapper)).toMatchObject({ state: 'stopped' })
+  })
   it('leaves commands that end within their turn, or that are not unified-exec starts, as commands', () => {
     const { mapper, notify } = harness()
     notify('item/started', { item: exec })

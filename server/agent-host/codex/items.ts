@@ -168,8 +168,9 @@ export class CodexItemMapper {
     if (method === 'turn/completed') {
       const turn = record(params.turn)
       const id = string(turn.id) ?? turnId
-      // Completed notifications often omit items. Individual item events are authoritative.
-      return [...list(turn.items).flatMap((item) => this.item(id, item, true)), ...this.settle(id, status(turn.status, true)),
+      // Completed notifications often omit items. Individual item events are authoritative, and an
+      // item the snapshot still shows in progress (a background shell) has not completed.
+      return [...list(turn.items).flatMap((item) => this.item(id, item, record(item).status !== 'inProgress')), ...this.settle(id, status(turn.status, true)),
         ...(string(record(turn.error).message) ? this.notice('error', text(record(turn.error).message), id) : [])]
     }
     if (method === 'item/started' || method === 'item/completed') return this.item(turnId, params.item, method === 'item/completed')
