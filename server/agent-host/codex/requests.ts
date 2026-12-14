@@ -83,7 +83,7 @@ function commandAlways(params: Record<string, unknown>): { label: string; decisi
 }
 
 type FieldKind = 'string' | 'number' | 'integer' | 'boolean' | 'single' | 'multi'
-interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; required: boolean; minItems: number; question: ChatQuestion }
+interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; required: boolean; minItems: number; minimum?: number; maximum?: number; question: ChatQuestion }
 type Elicitation =
   | { kind: 'approval'; server: string; title: string; detail?: string; persist?: 'always' | 'session' }
   | { kind: 'url'; server: string; message: string; url: string }
@@ -122,11 +122,15 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   } else if (schema.type === 'number' || schema.type === 'integer') {
     kind = schema.type
   } else return undefined
-  const range = [schema.minimum, schema.maximum].every((bound) => typeof bound === 'number') ? `, ${schema.minimum}–${schema.maximum}` : ''
+  const numeric = kind === 'number' || kind === 'integer'
+  const bound = (value: unknown) => numeric && typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  const minimum = bound(schema.minimum)
+  const maximum = bound(schema.maximum)
+  const range = minimum !== undefined && maximum !== undefined ? `, ${minimum}–${maximum}` : minimum !== undefined ? `, at least ${minimum}` : maximum !== undefined ? `, at most ${maximum}` : ''
   const hint = kind === 'integer' ? ` (whole number${range})` : kind === 'number' ? ` (number${range})` : ''
   // A required array may still be empty unless it sets a positive minItems.
   const optional = !required || kind === 'multi' && !minItems
-  return { name, title, kind, values, required, minItems, question: {
+  return { name, title, kind, values, required, minItems, ...(minimum !== undefined ? { minimum } : {}), ...(maximum !== undefined ? { maximum } : {}), question: {
     question: `${description ?? title}${hint}`,
     ...(description ? { header: short(title, 40) } : {}),
     options: values.map(({ label }) => ({ label })),
@@ -254,6 +258,10 @@ function formContent(fields: readonly FormField[], answers: Record<string, strin
     if (field.kind === 'number' || field.kind === 'integer') {
       const number = Number(raw)
       if (!Number.isFinite(number) || field.kind === 'integer' && !Number.isInteger(number)) return { error: `${field.title} isn't a ${field.kind === 'integer' ? 'whole number' : 'number'}` }
+      const { minimum, maximum } = field
+      if (minimum !== undefined && number < minimum || maximum !== undefined && number > maximum) {
+        return { error: minimum !== undefined && maximum !== undefined ? `${field.title} must be between ${minimum} and ${maximum}` : minimum !== undefined ? `${field.title} must be at least ${minimum}` : `${field.title} must be at most ${maximum}` }
+      }
       content[field.name] = number
     } else if (field.kind === 'boolean' || field.kind === 'single') {
       const chosen = value(raw)
