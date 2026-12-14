@@ -146,6 +146,13 @@ describe('MCP elicitations', () => {
     const titled = form({ env: { type: 'string', oneOf: [{ const: 'prod', title: 'Env' }, { const: 'dev', title: 'Env' }] } })
     expect(codexReply(titled, { kind: 'question', answers: { env: 'Env (dev)' } })?.result).toEqual({ action: 'accept', content: { env: 'dev' }, _meta: null })
   })
+  it('keeps an option whose label is cut at a space answerable', () => {
+    const label = `${'a'.repeat(499)} tail`
+    const asked = form({ pick: { type: 'string', oneOf: [{ const: 'v', title: label }] } })
+    const shown = codexRequestFields(asked)!.questions![0]!.options[0]!.label
+    expect(shown).toBe('a'.repeat(499))
+    expect(codexReply(asked, { kind: 'question', answers: { pick: shown } })?.result).toEqual({ action: 'accept', content: { pick: 'v' }, _meta: null })
+  })
   it('keeps a long description answerable after the card trims it', () => {
     const long = 'x'.repeat(MAX_CHAT_QUESTION_TEXT + 100)
     const asked = form({ note: { type: 'string', description: long } })
