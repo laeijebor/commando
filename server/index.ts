@@ -48,7 +48,8 @@ import {
   type ServerResponse,
 } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
-import { findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { codexTurnPolicy, findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { tailJsonLines } from './commander-transcript.js'
 import { homedir } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -123,6 +124,7 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
+import { codexHomeOf } from './codex-home.js'
 import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
@@ -2478,6 +2480,14 @@ async function main(): Promise<void> {
   const claudeProfileCache = new ClaudeProfileCache()
   const agentProfilePreferences = new AgentProfilePreferences(undefined, undefined, () => claudeProfileCache.list(), () => claudeProfileCache.refresh())
   const agentLoginProber = new AgentLoginProber()
+  /** Codex rollouts by conversation id, looked up under the CODEX_HOME the conversation ran on. */
+  const codexRolloutLookups = new Map<string, Map<string, ResumeRolloutLookup>>()
+  const codexRolloutPath = async (sessionId: string, codexHome = codexHomeOf(process.env)): Promise<string | undefined> => {
+    if (!codexHome) return undefined
+    let lookups = codexRolloutLookups.get(codexHome)
+    if (!lookups) codexRolloutLookups.set(codexHome, lookups = new Map())
+    return (await findResumeRollout(join(codexHome, 'sessions'), sessionId, Date.now(), lookups))?.path
+  }
   const agentChatsApi = new AgentChatsApi({
     agentToken: agentHookToken,
     ownerAuthorized: requestIsAuthorized,
@@ -2497,6 +2507,10 @@ async function main(): Promise<void> {
     prepareCommands: repoPrepareCommands,
     requests: agentChatRequests,
     agentLaunch: readPaneAgentLaunch,
+    codexPolicy: async (sessionId, codexHome) => {
+      const file = await codexRolloutPath(sessionId, codexHome)
+      return file ? codexTurnPolicy((await tailJsonLines(file)).lines) : undefined
+    },
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
@@ -2654,7 +2668,6 @@ async function main(): Promise<void> {
     status: (id) => agentStatuses.get(id),
     commander: () => commander.state(), relays: commanderRelays,
   })
-  const codexRolloutLookups = new Map<string, ResumeRolloutLookup>()
   const commanderApi: CommanderApi = new CommanderApi({
     agentToken: agentHookToken, ownerAuthorized: requestIsAuthorized, snapshot: () => snapshot,
     claudeProfiles: () => agentProfilePreferences.claudeProfiles({ includeHidden: true }),
@@ -2664,7 +2677,7 @@ async function main(): Promise<void> {
     owns: (id) => agentHosts.owns(id), items: (id) => agentHosts.items(id), seen: () => paneSeen.snapshot(),
     configDir: commanderConfigDir,
     screen: async (pane) => (await captureRenderedCompanionOutput(tmux, pane.sessionId, pane.id)).output,
-    codexRollout: async (sessionId) => (await findResumeRollout(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'), sessionId, Date.now(), codexRolloutLookups))?.path,
+    codexRollout: async (sessionId) => codexRolloutPath(sessionId),
   })
   // Backfills panes with no recorded activity (first run, or work done before this
   // daemon tracked it) from when their transcript was last written.
