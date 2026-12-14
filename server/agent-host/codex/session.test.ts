@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
 import type { CodexTransport } from './client.js'
-import { CodexChatSession, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand } from './session.js'
+import { CodexChatSession, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
+import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import type { AgentSessionSpec } from '../session.js'
 import { MAX_CHAT_ITEMS, parseChatSessionInfo, type ChatItem } from '../../../shared/agent-chat.js'
 import { asideInstructions, asideCardText } from '../aside-brief.js'
@@ -636,6 +637,67 @@ describe('Codex aside forks', () => {
     client.notify('turn/started', { turn: turn('aborted') })
     client.notify('turn/completed', { turn: turn('aborted', 'interrupted') })
     expect(session.forkPoint()?.at).toBe('new')
+    session.close()
+  })
+})
+
+describe('Codex Commando context', () => {
+  const turnStarts = (client: FakeClient) => client.requests.filter((request) => request.method === 'turn/start').map((request) => request.params as ClientMethods['turn/start'])
+  const finish = (client: FakeClient, id: string) => client.notify('turn/completed', { turn: turn(id, 'completed') })
+  it('keys the pane instructions, the resume line and any dismissed asks', () => {
+    expect(codexTurnContext({ instructions: 'Rules', resume: 'Resume line' })).toEqual({
+      commando: { kind: 'application', value: 'Rules' },
+      commando_resume: { kind: 'application', value: 'Resume line' },
+    })
+    expect(codexTurnContext({ instructions: 'Rules', resume: 'Resume line', notices: ['One', 'Two'] }).commando_dismissed_asks).toEqual({ kind: 'application', value: 'One\nTwo' })
+  })
+  it('sends the Commando context with every turn instead of replacing the thread instructions', async () => {
+    const notices = vi.fn(async (): Promise<string[]> => [])
+    const { session, client } = harness({ env: { HOME: '/Users/someone' }, resumeCommand: '/c/commando-agent codex', askNotices: notices })
+    await session.start()
+    // developerInstructions would replace the user's own developer_instructions from config.toml.
+    expect(client.requests.find((request) => request.method === 'thread/start')?.params).not.toHaveProperty('developerInstructions')
+    session.send('Hello')
+    await tick()
+    const instructions = commandoChatInstructions('/Users/someone')
+    expect(turnStarts(client)[0]?.additionalContext).toEqual(codexTurnContext({ instructions, resume: chatResumeInstruction('/c/commando-agent codex', thread.id) }))
+    finish(client, 'turn-1')
+    notices.mockResolvedValueOnce(['The user dismissed "Deploy now?" without answering.'])
+    session.setResumeCommand("/c/commando-agent codex --model 'other-model'")
+    session.send('Again')
+    await tick()
+    expect(turnStarts(client)[1]?.additionalContext).toEqual(codexTurnContext({
+      instructions, resume: chatResumeInstruction("/c/commando-agent codex --model 'other-model'", thread.id),
+      notices: ['The user dismissed "Deploy now?" without answering.'],
+    }))
+    finish(client, 'turn-2')
+    session.send('Third')
+    await tick()
+    expect(turnStarts(client)[2]?.additionalContext).not.toHaveProperty('commando_dismissed_asks')
+    expect(notices).toHaveBeenCalledTimes(3)
+    // The context reaches Codex as developer messages, never as chat items.
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').map((item) => item.kind === 'user_message' && item.text)).toEqual(['Hello', 'Again', 'Third'])
+    session.close()
+  })
+  it('names the plain Codex resume command when the pane has none', async () => {
+    const { session, client } = await running({ resume: 'saved-thread' })
+    expect(client.requests.find((request) => request.method === 'thread/resume')?.params).not.toHaveProperty('developerInstructions')
+    expect(turnStarts(client)[0]?.additionalContext?.commando_resume?.value).toBe(`Resume command for this conversation: codex resume ${thread.id} (pin it once with the --session flag)`)
+    session.close()
+  })
+  it('a dismissed-ask lookup that fails still sends the turn', async () => {
+    const { session, client } = await running({ askNotices: async () => { throw new Error('daemon down') } })
+    expect(turnStarts(client)).toHaveLength(1)
+    expect(turnStarts(client)[0]?.additionalContext).not.toHaveProperty('commando_dismissed_asks')
+    session.close()
+  })
+  it('gives asides only their own instructions, keeping the context they forked', async () => {
+    const askNotices = vi.fn(async () => ['Dismissed'])
+    const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished-turn' }, createdAt: 1 }
+    const { session, client } = await running({ paneId: '%3~abcd1234', aside, fork: aside.forkedFrom, readOnly: true, askNotices })
+    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ developerInstructions: asideInstructions('read-only') })
+    expect(turnStarts(client)[0]).not.toHaveProperty('additionalContext')
+    expect(askNotices).not.toHaveBeenCalled()
     session.close()
   })
 })

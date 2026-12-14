@@ -27,7 +27,10 @@ import {
   type ChatSwitchAction,
   type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
+import { homedir } from 'node:os'
+import { resumeInstruction } from '../../agent-instructions.js'
 import { shellQuote } from '../../agent-resume-command.js'
+import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import { WorkspaceFileIndex } from '../file-index.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from '../provider.js'
 import { applyCodexRateLimits } from '../plan-usage.js'
@@ -42,6 +45,7 @@ import {
   requestKey,
   rpcId,
   string,
+  type AdditionalContext,
   type ApprovalPolicy,
   type CodexTurn,
   type RpcNotification,
@@ -122,6 +126,20 @@ export function codexModels(value: unknown): ChatModelOption[] {
   })
 }
 
+/**
+ * The Commando context a Codex chat sends with every turn: what the Claude hooks add at session
+ * start and on each prompt. Codex keeps the set per thread, across resume, fork and compaction,
+ * and records a fragment again only when its text changes, so sending it each turn costs nothing.
+ * Omitting a key drops it from later turns; what was already said stays in the history.
+ */
+export function codexTurnContext({ instructions, resume, notices = [] }: { instructions: string; resume: string; notices?: readonly string[] }): AdditionalContext {
+  return {
+    commando: { kind: 'application', value: instructions },
+    commando_resume: { kind: 'application', value: resume },
+    ...(notices.length ? { commando_dismissed_asks: { kind: 'application', value: notices.join('\n') } } : {}),
+  }
+}
+
 export class CodexChatSession implements ChatProviderSession {
   readonly commands: ChatCommand[] = []
   readonly tui: ChatProviderTui
@@ -151,10 +169,13 @@ export class CodexChatSession implements ChatProviderSession {
   private readonly pushedDuringReads = new Set<unknown[]>()
   private closed = false
   private interrupting = false
+  /** Asides get no pane context of their own: they keep what they forked, plus the aside instructions. */
+  private readonly commandoInstructions?: string
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
+    if (!spec.aside) this.commandoInstructions = commandoChatInstructions(spec.env.HOME || homedir())
     this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
     this.mapper = new CodexItemMapper(Date.now, (path) => {
       const image = spec.images?.stagedImage(path)
@@ -357,8 +378,10 @@ export class CodexChatSession implements ChatProviderSession {
     const model = this.info.selectedModel
     const effort = this.info.effort ?? null
     this.update({ status: 'running' })
+    const additionalContext = await this.turnContext(threadId)
     const result = record(await this.client.request('turn/start', {
       threadId, input, approvalPolicy, approvalsReviewer: 'user', sandboxPolicy,
+      ...(additionalContext ? { additionalContext } : {}),
       // Null puts a thread that ran fast back on the standard tier.
       ...(model ? { model } : {}), effort, serviceTier: this.serviceTier() ?? null,
     }))
@@ -366,6 +389,12 @@ export class CodexChatSession implements ChatProviderSession {
     if (!turnId) throw new Error('Codex returned a turn without an id')
     if (!this.endedTurns.has(turnId)) this.activeTurn = turnId
     this.update({ model })
+  }
+  private async turnContext(threadId: string): Promise<AdditionalContext | undefined> {
+    if (!this.commandoInstructions) return undefined
+    const notices = await this.spec.askNotices?.().catch(() => []) ?? []
+    const resume = this.info.resumeCommand ? chatResumeInstruction(this.info.resumeCommand, threadId) : resumeInstruction(`codex resume ${threadId}`)
+    return codexTurnContext({ instructions: this.commandoInstructions, resume, notices })
   }
   updateQueue(change: ChatQueueAction): void {
     if (change.action === 'steer_all') {

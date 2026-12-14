@@ -11,6 +11,8 @@ export type SandboxPolicy =
   | { type: 'readOnly'; networkAccess: boolean }
   | { type: 'dangerFullAccess' }
   | { type: 'workspaceWrite'; writableRoots: string[]; networkAccess: boolean; excludeTmpdirEnvVar: boolean; excludeSlashTmp: boolean }
+/** Context Codex keeps per thread under each key; it records a fragment again only when it changes. */
+export type AdditionalContext = Record<string, { value: string; kind: 'application' | 'untrusted' }>
 export type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string }
 export interface ThreadSettings {
   cwd: string
@@ -27,7 +29,7 @@ export interface ClientMethods {
   'thread/resume': ThreadSettings & { threadId: string }
   'thread/read': { threadId: string; includeTurns: boolean }
   'thread/turns/list': { threadId: string; cursor?: string; limit: number; sortDirection: 'asc' | 'desc'; itemsView: 'full' }
-  'turn/start': { threadId: string; input: UserInput[]; model?: string; effort?: string | null; serviceTier?: string | null; approvalPolicy: ApprovalPolicy; approvalsReviewer: 'user'; sandboxPolicy: SandboxPolicy }
+  'turn/start': { threadId: string; input: UserInput[]; model?: string; effort?: string | null; serviceTier?: string | null; approvalPolicy: ApprovalPolicy; approvalsReviewer: 'user'; sandboxPolicy: SandboxPolicy; additionalContext?: AdditionalContext }
   'turn/steer': { threadId: string; expectedTurnId: string; input: UserInput[] }
   'turn/interrupt': { threadId: string; turnId: string }
   'account/rateLimits/read': Record<string, never>
