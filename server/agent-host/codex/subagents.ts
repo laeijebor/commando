@@ -298,3 +298,20 @@ export async function readSubagentTranscript(
   const replayed = replay(turns)
   return replayed.length ? { items: replayed.slice(-limit) } : { items: [], error: "Codex hasn't saved any of this sub-agent's turns yet" }
 }
+
+/**
+ * How a replayed sub-agent ended, from its thread's last turn. Main's history doesn't record a
+ * sub-agent stopped from Commando, so a replayed card would otherwise read as done.
+ */
+export async function lastTurnChange(
+  request: (method: 'thread/turns/list', params: { threadId: string; limit: number; sortDirection: 'desc'; itemsView: 'full' }) => Promise<unknown>,
+  threadId: string,
+): Promise<Partial<SubagentItem> | undefined> {
+  const [turn] = parseThread({ id: threadId, turns: record(await request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'full' })).data }).turns
+  if (!turn || turn.status === 'inProgress') return undefined
+  const state: ChatSubagentState = turn.status === 'completed' ? 'completed' : turn.status === 'failed' ? 'failed' : 'stopped'
+  const reply = turn.items.map(record).reverse().find((item) => item.type === 'agentMessage' && string(item.text))
+  const report = string(reply?.text) ?? turn.error?.message
+  return { state, ...(report ? { summary: report.slice(0, MAX_SUMMARY), output: report.slice(0, MAX_TEXT) } : {}) }
+}
+
