@@ -150,11 +150,18 @@ function elicitation(params: Record<string, unknown>): Elicitation | undefined {
   const properties = Object.entries(record(schema.properties))
   const fields = properties.flatMap(([name, value]) => { const field = formField(name, value, required.has(name)); return field ? [field] : [] })
   if (fields.length < properties.length) return undefined
-  // Answers are keyed by question text, so each must be distinct.
-  const seen = new Set<string>()
+  // Answers are keyed by question text, so each must be distinct. A repeat gets its field name
+  // added, and never a label another field already has or will use as its own.
+  const labels = new Set(fields.map((field) => field.question.question))
+  const used = new Set<string>()
   for (const field of fields) {
-    if (seen.has(field.question.question)) field.question = { ...field.question, question: `${field.question.question} (${field.name})` }
-    seen.add(field.question.question)
+    const label = field.question.question
+    if (used.has(label)) {
+      let candidate = `${label} (${field.name})`
+      for (let n = 2; used.has(candidate) || labels.has(candidate); n++) candidate = `${label} (${field.name} ${n})`
+      field.question = { ...field.question, question: candidate }
+    }
+    used.add(field.question.question)
   }
   const meta = record(params._meta)
   if (fields.length || typeof meta.codex_approval_kind !== 'string') return { kind: 'form', server, message, fields }

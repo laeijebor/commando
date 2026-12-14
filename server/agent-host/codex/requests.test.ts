@@ -57,6 +57,16 @@ describe('Codex approvals', () => {
 })
 
 describe('MCP elicitations', () => {
+  it('gives every field a distinct question, even when a generated label is already a title', () => {
+    const fields = codexRequestFields(form({
+      x: { type: 'string', title: 'Name (b)' },
+      a: { type: 'string', title: 'Name' },
+      b: { type: 'string', title: 'Name' },
+    }, []))
+    const questions = fields?.questions?.map((question) => question.question) ?? []
+    expect(questions).toEqual(['Name (b)', 'Name', 'Name (b 2)'])
+    expect(new Set(questions).size).toBe(3)
+  })
   it('maps every form field type to a question', () => {
     const fields = codexRequestFields(form({
       env: { type: 'string', enum: ['prod', 'dev'], enumNames: ['Production', 'Development'] },
