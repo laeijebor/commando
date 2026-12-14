@@ -1,4 +1,4 @@
-import { isAgentId, type ChatItem, type ChatItemStatus, type ChatSubagentState, type ChatSubagentTranscript } from '../../../shared/agent-chat.js'
+import { isAgentId, mergeChatItems, type ChatItem, type ChatItemStatus, type ChatSubagentState, type ChatSubagentTranscript } from '../../../shared/agent-chat.js'
 import { list, parseThread, record, string, type CodexTurn, type RpcNotification } from './protocol.js'
 
 /**
@@ -206,6 +206,7 @@ export interface SubagentMapper {
   settle(turnId: string | undefined, state: Exclude<ChatItemStatus, 'running'>, includeSubagents?: boolean): ChatItem[]
   patch(id: string, change: Partial<SubagentItem>): ChatItem[]
   subagent(agentId: string): SubagentItem | undefined
+  endShell(id: string): ChatItem[]
 }
 
 /** The last tool a sub-agent used, in the words of its item. */
@@ -284,11 +285,20 @@ export class CodexSubagentThreads {
     return last ? { lastToolName: last } : undefined
   }
 
+  /** A mapper holding a running shell stays: the shell's output and end still go to its card. */
   private evictFinished(): void {
-    for (const threadId of this.mappers.keys()) {
+    for (const [threadId, mapper] of this.mappers) {
       if (this.mappers.size <= MAX_MAPPERS) return
-      if (!this.active.has(threadId)) this.mappers.delete(threadId)
+      if (!this.active.has(threadId) && !mapper.list().some((item) => item.kind === 'subagent' && item.shell && item.state === 'running')) this.mappers.delete(threadId)
     }
+  }
+  /** Ends a sub-agent's shell card in the mapper holding it (see CodexItemMapper.endShell). */
+  endShell(cardId: string): ChatItem[] {
+    for (const mapper of this.mappers.values()) {
+      const items = mapper.endShell(cardId)
+      if (items.length) return items
+    }
+    return []
   }
 
   /** Every sub-agent's items, oldest first. */
@@ -330,7 +340,9 @@ export async function readSubagentTranscript(
     if (cursor && seen.has(cursor)) throw new Error('Codex repeated a turn cursor')
     if (cursor) seen.add(cursor)
   } while (cursor && items < limit)
-  const replayed = replay(turns.reverse())
+  // Replay returns every update in turn (a background shell's running card, then its end), so
+  // merge them by id as live updates are, keeping each item's latest version.
+  const replayed = mergeChatItems([], replay(turns.reverse()), Number.POSITIVE_INFINITY)
   return replayed.length ? { items: replayed.slice(-limit) } : { items: [], error: "Codex hasn't saved any of this sub-agent's turns yet" }
 }
 

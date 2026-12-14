@@ -29,6 +29,20 @@ describe('subagentMetrics', () => {
   })
 })
 
+describe('background shells', () => {
+  const shell = (overrides: Partial<SubagentItem> = {}) => agent({ shell: true, background: true, agentId: '4242', subagentType: 'shell', description: 'npm run dev', ...overrides })
+  const output: ChatItem[] = [{ ...base, id: 'a1:output', kind: 'command', parentToolUseId: 'a1', command: 'npm run dev', output: 'ready\n' } as ChatItem]
+  it('shows elapsed time and the last output line, not a tool count', () => {
+    expect(subagentMetrics(shell({ state: 'running', summary: 'ready' }), output, 61_000)).toEqual({ line: 'background · 1m 00s', lastAction: 'ready' })
+    expect(subagentMetrics(shell({ state: 'running' }), output, 2_000)).toEqual({ line: 'background · 1s', lastAction: null })
+    expect(subagentMetrics(shell({ state: 'stopped', durationMs: 9_000, summary: 'ready' }), output, 0)).toEqual({ line: 'stopped · 9s', lastAction: 'ready' })
+  })
+  it('offers Stop but no Background or message relay', () => {
+    expect(subagentControls(shell({ state: 'running' }))).toEqual({ stop: true, background: false })
+    expect(relayAvailability(shell({ state: 'running' }))).toEqual({ ok: false, reason: 'A background shell takes no messages' })
+  })
+})
+
 describe('subagentControls', () => {
   it('offers Stop for live addressable agents and Background only for foreground SDK ones', () => {
     expect(subagentControls(agent({ state: 'running', agentId: 'x' }))).toEqual({ stop: true, background: true })

@@ -433,8 +433,19 @@ async function main(): Promise<void> {
     respawning = true
     if (profileSwitch) return switchProfile(profileSwitch, sessionId)
     // Same conversation: nothing is closed first. On success -k ends this
-    // process; on failure this host keeps going.
+    // process; on failure this host keeps going. Background shells would die
+    // unrecorded with it, so they are stopped first.
     write(dim('Restarting to update…'))
+    // Only Codex has any: other providers respawn at once.
+    if (session.stopBackgroundWork) {
+      await session.stopBackgroundWork()
+      // A message sent during the wait would be cut off mid-turn: the next idle update retries.
+      if (session.busy || host.asidesBusy(paneId)) {
+        respawning = false
+        write(dim('Will restart to update when this chat and its asides finish.'))
+        return
+      }
+    }
     respawn(settings, sessionId, (error) => {
       if (error) restartFailed(`Restart failed: ${error.message}. The chat keeps running; quit and start commando-agent again to restart it.`)
     })
