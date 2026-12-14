@@ -899,6 +899,7 @@ async function main(): Promise<void> {
     },
     readPromptLine: (pane) => tmux.promptLine(pane.id),
     readPaneTail: (pane) => tmux.paneTail(pane.id),
+    terminalAttached: (pane) => tmux.terminalAttached(pane.id),
     lastInputAt: (paneId) => lastPaneInputAt.get(paneId),
     pathExists: (path) => stat(path).then((value) => value.isDirectory(), () => false),
     onChange: (change) => {
