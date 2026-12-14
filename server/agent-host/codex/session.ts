@@ -366,11 +366,7 @@ export class CodexChatSession implements ChatProviderSession {
     // A queued command waits its turn like any message, then runs on its own.
     if (command && !(options.delivery === 'queue' && (this.activeTurn || this.sending))) { this.runCommand(command); return }
     if (options.relayTo) { this.emitItems(this.mapper.notice('error', 'Codex subagent relay is not available in this chat.')); return }
-    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) {
-      if (this.queue.length >= MAX_QUEUED_MESSAGES) { this.emitItems(this.mapper.notice('error', 'The message queue is full.')); return }
-      this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text: trimmed, ...(images.length ? { images } : {}) }])
-      return
-    }
+    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) { this.enqueue(trimmed, images); return }
     this.sending++
     this.operations = this.operations.then(async () => {
       await this.start()
@@ -391,6 +387,8 @@ export class CodexChatSession implements ChatProviderSession {
       // Named skills go beside the text, as the Codex TUI sends them.
       const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...codexSkillInputs(trimmed, this.skills), ...files]
       const active = this.activeTurn
+      // A compaction Codex hasn't named a turn for can't be steered: the message waits for the next turn.
+      if (active === CODEX_COMPACTING) { this.enqueue(trimmed, images); return }
       if (active && options.permissionMode) throw new Error('Permission changes apply to the next turn; wait for this turn to finish')
       if (options.permissionMode) this.applySettings({ permissionMode: options.permissionMode })
       this.mapper.expectUser(trimmed, images, Boolean(active))
@@ -491,6 +489,11 @@ export class CodexChatSession implements ChatProviderSession {
     if (instructions) this.emitItems(this.mapper.notice('info', `Codex compacts without custom instructions, so "${instructions.slice(0, 200)}" was not used.`))
   }
   updateQueue(change: ChatQueueAction): void {
+    // Nothing can be steered into a compaction Codex hasn't named a turn for; the queue goes out after it.
+    if (this.activeTurn === CODEX_COMPACTING && (change.action === 'steer_all' ? this.queue.length : change.action === 'steer' && this.queue.some((entry) => entry.id === change.id))) {
+      this.emitItems(this.mapper.notice('info', "Codex is compacting the conversation; queued messages go out when it's done."))
+      return
+    }
     if (change.action === 'steer_all') {
       // A queued command can't be steered into a turn: steer what is ahead of it, and it runs after.
       const command = this.queue.findIndex((entry) => this.queuedCommand(entry))
@@ -505,6 +508,10 @@ export class CodexChatSession implements ChatProviderSession {
     if (change.action === 'edit') this.setQueue(this.queue.map((value) => value === entry ? { ...value, text: change.text.trim() || value.text } : value))
     else if (change.action === 'steer' && this.queuedCommand(entry) && (this.activeTurn || this.sending)) this.refuseSteer(entry)
     else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer' }) }
+  }
+  private enqueue(text: string, images: ChatImageRef[]): void {
+    if (this.queue.length >= MAX_QUEUED_MESSAGES) { this.emitItems(this.mapper.notice('error', 'The message queue is full.')); return }
+    this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text, ...(images.length ? { images } : {}) }])
   }
   private queuedCommand(entry: ChatQueuedMessage): boolean { return !entry.images?.length && Boolean(codexBuiltinCommand(entry.text)) }
   private refuseSteer(entry: ChatQueuedMessage): void {

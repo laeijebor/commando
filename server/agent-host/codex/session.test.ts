@@ -909,6 +909,32 @@ describe('Codex slash commands', () => {
     session.close()
   })
 
+  it('keeps steers off a compaction Codex has not named a turn for', async () => {
+    const { session, client } = commandHarness()
+    await session.start()
+    session.send('/compact')
+    await tick()
+    expect(session.busy).toBe(true)
+    // A steer, or a plain send, waits for the next turn instead of steering the placeholder.
+    session.send('Steered', [], { delivery: 'steer' })
+    session.send('Plain')
+    await tick()
+    expect(session.queued.map((entry) => entry.text)).toEqual(['Steered', 'Plain'])
+    // Steer clicks on queued messages are refused and leave them queued.
+    session.updateQueue({ action: 'steer', id: session.queued[0]!.id })
+    session.updateQueue({ action: 'steer_all' })
+    expect(session.queued.map((entry) => entry.text)).toEqual(['Steered', 'Plain'])
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: "Codex is compacting the conversation; queued messages go out when it's done." })
+    expect(client.requests.some((request) => request.method === 'turn/steer')).toBe(false)
+    // Once Codex names the turn and it ends, the queue goes out as the next turn.
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'Steered\n\nPlain' }] })
+    expect(client.requests.some((request) => request.method === 'turn/steer' && (request.params as { expectedTurnId: string }).expectedTurnId === 'codex-compacting')).toBe(false)
+    session.close()
+  })
+
   it('stops waiting for an unnamed compaction turn on interrupt', async () => {
     const { session, client } = commandHarness()
     await session.start()
