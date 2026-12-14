@@ -4,6 +4,7 @@ import type { AgentStatusChange } from './agent-status-registry.js'
 import type { CommanderRelays } from './commander-relays.js'
 import type { CommanderStalls } from './commander-stalls.js'
 import type { TurnBriefs } from './turn-briefs.js'
+import { chatTurnEnding } from './turn-recap-details.js'
 
 type Options = {
   pane: (id: string) => TmuxPane | undefined
@@ -27,9 +28,10 @@ export function createCommanderStatusObserver(options: Options): (change: AgentS
       if (pane) {
         void options.stalls.observe(pane.targetId, status).catch(options.error)
         const chat = options.owns(pane.id), session = options.chatSession(pane.id)
-        const final = chat ? [...options.items(pane.id)].reverse().find((item) => item.kind === 'assistant_message' && !item.parentToolUseId) : undefined
-        const finalMessage = final?.kind === 'assistant_message' ? final.text : options.finalMessage(pane.id)
-        options.briefs.observe({ status, targetId: pane.targetId, chat, restored, finalMessage,
+        // A chat's own timeline names the turn's reply; the pane's hook message can be a turn behind.
+        const ending = chat ? chatTurnEnding(options.items(pane.id)) : undefined
+        const finalMessage = ending ? ending.reply : options.finalMessage(pane.id)
+        options.briefs.observe({ status, targetId: pane.targetId, chat, restored, finalMessage, ...(ending?.compacted ? { compacted: true } : {}),
           title: options.sessionBrief(pane.id)?.title ?? session?.title ?? pane.chatTitle ?? pane.title,
           configDir: session?.configDir })
       }

@@ -710,6 +710,11 @@ function explicitRecap(lines: string[]): Pick<AgentRecap, 'outcome' | 'summary'>
   return summary && outcome ? { outcome, summary } : null
 }
 
+/** The outcome a reply declares on its last line (🟢 done, 🟡 follow-up, 🔴 blocked), as a hook's recap reads it. */
+export function declaredOutcome(message: string): Pick<AgentRecap, 'outcome' | 'summary'> | null {
+  return explicitRecap(messageLines(message))
+}
+
 function recapFallback(
   provider: Exclude<AgentProvider, 'unknown'>,
   outcome: AgentRecap['outcome'],
