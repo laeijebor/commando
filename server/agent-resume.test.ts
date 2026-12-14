@@ -639,7 +639,7 @@ describe('AgentResumeService', () => {
     expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
   })
 
-  it('waits for the new prompt after a command the user sent changed it', async () => {
+  it('fails at once, saying why, when a command the user sent changed the prompt', async () => {
     const lines = new Map([['%1', '➜  repo git:(feature)'], ['%2', '➜  repo git:(feature)']])
     let typedAt: number | undefined
     const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
@@ -654,12 +654,12 @@ describe('AgentResumeService', () => {
     typedAt = now
     panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
     await advance(2_000)
-    // The checkout changed the prompt: the new one is the bare prompt now.
+    // The checkout changed the prompt: there is no bare prompt left to wait for.
     lines.set('%2', '➜  repo git:(main)')
     panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
     await advance(3_000)
-    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
-    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.' })
   })
 
   it('fails safely when the user typed ahead while their command ran', async () => {
@@ -686,7 +686,7 @@ describe('AgentResumeService', () => {
     expect(resumes.get(OTHER_TARGET)?.state).toBe('failed')
   })
 
-  it('keeps waiting through a second command sent after the first one finished', async () => {
+  it('keeps waiting through commands the user sends while it waits', async () => {
     const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
     let typedAt: number | undefined
     const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
@@ -697,22 +697,23 @@ describe('AgentResumeService', () => {
     await advance(4_500)
     typedAt = now
     lines.set('%2', '➜  repo make')
-    await advance(2_000)
+    await advance(4_000)
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
     const zsh = pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' })
     const running = pane({ id: '%2', targetId: OTHER_TARGET, command: 'make' })
     typedAt = now
+    lines.set('%2', '➜  repo')
     panes.set(OTHER_TARGET, running)
     await advance(2_000)
-    lines.set('%2', '➜  repo')
+    // Back at the shell for a moment, then the next command starts before the next look.
     panes.set(OTHER_TARGET, zsh)
     await advance(200)
-    // Back at the shell for a moment, then the next command starts before the resume's turn.
     panes.set(OTHER_TARGET, running)
     await advance(5_000)
     expect(resume.get(OTHER_TARGET)).toBeDefined()
     expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
     panes.set(OTHER_TARGET, zsh)
-    await advance(3_000)
+    await advance(2_000)
     expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
   })
 
