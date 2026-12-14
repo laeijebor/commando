@@ -157,13 +157,14 @@ export class TurnBriefs {
   }
   /**
    * A chat turn's outcome. Its own reply leads, read as a hook reads one (a 🟢/🟡/🔴 last line).
-   * The pane's hook recap counts only when it is this turn's: Codex's notify bridge reports a
-   * turn after the chat host has already ended it, so at that point the recap is the previous turn's
-   * (and so is the status summary a done status takes from it).
+   * The pane's hook recap counts only when it is this turn's. Codex's never is: its notify bridge
+   * reports a turn after the chat host has ended it (after a queued message has started the next
+   * one, even), and only repeats the reply. So at a Codex chat's turn end the recap, and the status
+   * summary a done status takes from it, are the previous turn's.
    */
   private chatOutcome({ status, targetId, finalMessage }: Turn, workingAt: number): { summary?: string; outcome?: string } {
     const recap = status.details?.recap
-    const own = recap && recap.completedAt >= (this.startedAt.get(targetId) ?? workingAt) ? recap : undefined
+    const own = recap && status.provider !== 'codex' && recap.completedAt >= (this.startedAt.get(targetId) ?? workingAt) ? recap : undefined
     const declared = finalMessage ? declaredOutcome(finalMessage) : null
     const summary = recap && !own && status.summary === recap.summary ? undefined : status.summary
     return { summary: declared?.summary || finalMessage || own?.summary || summary, outcome: declared?.outcome ?? own?.outcome }

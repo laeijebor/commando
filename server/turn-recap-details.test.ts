@@ -161,4 +161,15 @@ describe('chatTurnEnding', () => {
       .toEqual({ reply: 'Second answer', compacted: false })
     expect(chatTurnEnding([...before, at('t2', { kind: 'notice', level: 'info', text: 'Conversation compacted' }, 3), at('t2', { kind: 'command', toolUseId: 'x', command: 'npm test' }, 4)]).compacted).toBe(false)
   })
+
+  it.each([
+    ['a subagent', { kind: 'subagent', toolUseId: 's', agentId: 'agent-1', description: 'Explore', status: 'completed' }],
+    ['a plan', { kind: 'plan', toolUseId: 'p', text: 'Plan: do it' }],
+    ['an error notice', { kind: 'notice', level: 'error', text: 'Codex stopped: rate limited' }],
+    ['a request', { kind: 'request', requestId: 'r', requestKind: 'approval', toolName: 'Bash', title: 'Allow Bash?', detail: '' }],
+    ['a todo list', { kind: 'todo_list', todos: [] }],
+  ])('keeps the card of a turn that compacted and also had %s', (_name, fields) => {
+    const turn = [at('t2', { kind: 'user_message', text: '/compact' }, 3), at('t2', { kind: 'notice', level: 'info', text: 'Conversation compacted' }, 4), at('t2', fields, 5)]
+    expect(chatTurnEnding([at('t1', { kind: 'user_message', text: 'One' }, 1), reply('t1', 'First answer', 2), ...turn]).compacted).toBe(false)
+  })
 })
