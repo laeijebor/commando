@@ -771,7 +771,8 @@ export class AgentResumeService {
     }
     // A prompt can still change after it looked steady: oh-my-zsh draws its git segment late, later
     // still while a whole server's shells start together. Only a terminal outside Commando can have
-    // typed it then; input through Commando is in typedAt.
+    // typed it then; input through Commando is in typedAt. One that typed and detached before this
+    // turn left its text behind, so a changed line is cleared before typing, never run with it.
     const lineChanged = job.baseline !== undefined && line !== undefined && line !== job.baseline
     const typedOutside = lineChanged && (this.deps.terminalAttached
       ? await this.deps.terminalAttached(pane).catch(() => true) : true)
@@ -783,7 +784,7 @@ export class AgentResumeService {
     this.persist()
     this.lastSentAt = this.now()
     try {
-      await this.deps.sendCommand(pane, typedCommand(record, pane), job.liveShell ? { clearLine: true } : undefined)
+      await this.deps.sendCommand(pane, typedCommand(record, pane), job.liveShell || lineChanged ? { clearLine: true } : undefined)
     } catch (error) {
       return this.fail(resume, `Could not type into the pane: ${error instanceof Error ? error.message : String(error)}`)
     }

@@ -607,7 +607,8 @@ describe('AgentResumeService', () => {
     expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
     lines.set('%2', '➜  repo git:(main) ✗')
     await advance(2_500)
-    expect(sent.map((entry) => entry.paneId)).toEqual(['%1', '%2'])
+    // A terminal that typed and detached before this turn would have left its text: clear it first.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
     expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
   })
 
