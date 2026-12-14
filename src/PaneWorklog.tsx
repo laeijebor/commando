@@ -194,7 +194,7 @@ function agentLabel(provider: AgentProvider): string {
 function resumeMessage(resume: AgentResume): string {
   const agent = agentLabel(resume.provider)
   switch (resume.state) {
-    case 'queued': return `Resuming the ${agent} conversation shortly.`
+    case 'queued': return resume.note ? `Resuming the ${agent} conversation shortly. ${resume.note}` : `Resuming the ${agent} conversation shortly.`
     case 'resuming': return `Resuming the ${agent} conversation…`
     case 'resumed': return `Resumed the ${agent} conversation.`
     case 'failed': return `Couldn't resume the ${agent} conversation. ${resume.error ?? ''}`.trim()
