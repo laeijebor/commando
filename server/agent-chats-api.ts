@@ -215,8 +215,9 @@ export class AgentChatsApi {
   /**
    * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
    * own Claude profile or CODEX_HOME and no more permissive than the flags it was launched
-   * with. A Codex caller's newest turn, when its rollout records one, says how permissive it
-   * is now, including changes made inside the TUI.
+   * with. A Codex caller's newest turn, when its rollout records one, can only lower that, as
+   * a TUI switch to read-only does: the rollout is found through a thread id the hook reports,
+   * so it cannot grant more than the process itself was started with.
    */
   private async terminalCaller(caller: TmuxPane): Promise<TerminalCaller | undefined> {
     const status = this.dependencies.status(caller.id)
@@ -231,7 +232,8 @@ export class AgentChatsApi {
       const codexHome = launchCodexHome(launch)
       const sessionId = status?.agentSessionId
       const policy = sessionId && /^[A-Za-z0-9_-]+$/u.test(sessionId) ? await this.dependencies.codexPolicy?.(sessionId, codexHome).catch(() => undefined) : undefined
-      return { provider: hosted, rank: (policy && codexPolicyRank(policy)) ?? rank, ...(codexHome ? { codexHome } : {}) }
+      const policyRank = policy && codexPolicyRank(policy)
+      return { provider: hosted, rank: policyRank === undefined ? rank : Math.min(policyRank, rank), ...(codexHome ? { codexHome } : {}) }
     }
     const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
     if (!configDir) return { provider: hosted, rank }

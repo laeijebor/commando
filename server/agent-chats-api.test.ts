@@ -223,7 +223,7 @@ describe('AgentChatsApi', () => {
     expect((await s.call('POST', '', { ...s.input, agent: 'claude-chat' })).result.agent).not.toHaveProperty('codexHome')
   })
 
-  it("ranks a terminal Codex by its newest turn's policy, which TUI permission changes move", async () => {
+  it("lowers a terminal Codex's rank to its newest turn's policy but never raises it", async () => {
     const s = await setup()
     // Past the open rate limit each time.
     let clock = 0
@@ -233,8 +233,9 @@ describe('AgentChatsApi', () => {
     s.codexPolicy.mockImplementation(async (sessionId, codexHome) => { policies.push({ sessionId, codexHome }); return policy })
     s.statuses.set('%1', { provider: 'codex', status: 'working', agentSessionId: 'thread-1' } as AgentStatus)
     s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: { CODEX_HOME: '/h/.codex-work' } })
-    // Started read-only, switched to full access in the TUI.
-    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+    // A rollout claiming full access (a TUI switch, or another thread's id) can't lift the flags.
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'plan' })
+    expect((await open({ ...s.input, permissionMode: 'bypassPermissions' })).status).toBe(403)
     expect(policies[0]).toEqual({ sessionId: 'thread-1', codexHome: '/h/.codex-work' })
     s.launches.set(100, { args: ['codex', '--dangerously-bypass-approvals-and-sandbox'], env: {} })
     policy = { sandbox: 'read-only', approval: 'on-request' }
