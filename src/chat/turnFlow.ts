@@ -45,6 +45,7 @@ export {
   elapsedLabel,
   findSubagent,
   relayAvailability,
+  relaysToSubagents,
   subagentActivity,
   subagentLabel,
   subagentTypeLabel,

@@ -4,7 +4,7 @@ import Feather from '@expo/vector-icons/Feather'
 import { router } from 'expo-router'
 
 import { hostTakesTurnFlow, type ChatItem, type ChatLogin, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
-import { findSubagent, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
+import { findSubagent, relaysToSubagents, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
 import { pendingRequests, withExternalAgentRuns, type SubagentItem } from '@commando/chat-timeline'
 import { parseTileEventIds, withTileEvents, type ChatCardEvent } from '@commando/chat-tile-events'
 
@@ -175,7 +175,7 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
             items={items}
             now={view.now}
             onBack={() => view.select(undefined)}
-            onMessage={chat.session.provider === 'claude' ? () => agent.agentId && view.setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) : undefined}
+            onMessage={relaysToSubagents(chat.session.provider) ? () => agent.agentId && view.setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) : undefined}
             onTask={view.task}
             provider={provider}
           />

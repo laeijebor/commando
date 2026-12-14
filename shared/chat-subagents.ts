@@ -1,4 +1,5 @@
-import type { ChatItem } from './agent-chat.js'
+import type { ChatItem, ChatProvider } from './agent-chat.js'
+import { formatTokens } from './chat-composer.js'
 import type { SubagentItem } from './chat-timeline.js'
 
 // Subagent presentation shared by the web chat and the companion app: labels,
@@ -44,7 +45,7 @@ export function subagentActivity(agent: SubagentItem, items: readonly ChatItem[]
 /** The words the metrics line uses for each state. */
 export const SUBAGENT_STATE_LABELS: Record<SubagentItem['state'], string> = { quiet: 'quiet', running: 'running', completed: 'done', failed: 'failed', stopped: 'stopped' }
 
-/** A subagent's metrics line: "background · 4 tools · 1m 05s", plus "quiet for 4m" and the last action. */
+/** A subagent's metrics line: "background · 4 tools · 1m 05s · 12k tok", plus "quiet for 4m" and the last action. */
 export interface SubagentMetrics {
   line: string
   lastAction: string | null
@@ -58,6 +59,7 @@ export function subagentMetrics(agent: SubagentItem, items: readonly ChatItem[],
     ...(!agent.runtime ? [agent.background && subagentLive(agent) ? 'background' : SUBAGENT_STATE_LABELS[agent.state]] : []),
     ...(activity.toolUses !== null ? [`${activity.toolUses} ${activity.toolUses === 1 ? 'tool' : 'tools'}`] : []),
     ...(activity.elapsedMs !== null ? [elapsedLabel(activity.elapsedMs)] : []),
+    ...(agent.totalTokens ? [`${formatTokens(agent.totalTokens)} tok`] : []),
   ]
   if (agent.runtime && agent.state === 'quiet') return {
     line: parts.join(' · '),
@@ -99,6 +101,11 @@ export function subagentTypeLabel(agent: SubagentItem): string {
 /** A short name for a subagent in labels: its description, else its type. */
 export function subagentLabel(agent: SubagentItem): string {
   return agent.description || agent.subagentType || 'Subagent'
+}
+
+/** Providers whose main agent forwards a message to one of its subagents: Claude with SendMessage, Codex with followup_task. */
+export function relaysToSubagents(provider: ChatProvider | undefined): boolean {
+  return provider === 'claude' || provider === 'codex'
 }
 
 /**

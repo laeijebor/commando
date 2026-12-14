@@ -226,7 +226,7 @@ export function SubagentHeader({ provider = 'Claude', agent, items, now, disable
           size="xs"
           variant="outline"
           disabled={disabled || !relay.ok}
-          title={relay.ok ? `Main ${provider} forwards your message with its SendMessage tool` : relay.reason}
+          title={relay.ok ? `Main ${provider} forwards your message to this subagent` : relay.reason}
           onClick={onMessage}
         >
           <MessageSquareShare aria-hidden="true" />
