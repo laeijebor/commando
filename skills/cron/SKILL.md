@@ -34,7 +34,9 @@ node ~/.commando/hooks/commando-cron.mjs delete sch-…
    working folder, and the most autonomous safe mode (Claude accept-edits; Codex workspace access; Cursor `auto`).
    `--no-cwd` runs in the run's output folder instead; `--worktree` gives each run its own
    worktree (only for runs that change code). `--agent`, `--config-dir`, `--model` and
-   `--permission-mode` override; you cannot choose `bypassPermissions`.
+   `--permission-mode` override; you cannot choose `bypassPermissions`. Without `--model` a run
+   uses the profile's default model, which may be the most expensive one: pick a model that fits
+   the job (`sonnet` for routine reads and reports) and `--no-model` to go back to the default.
 4. Schedules are **live as soon as they are created** and the user sees a notice. Use
    `--paused` only if the user asks. Offer `run <id>` as a dry run.
 5. Tell the user the schedule id, the timing in words and when it next runs.

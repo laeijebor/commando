@@ -108,6 +108,8 @@ export type ClaudeProfile = {
   label?: string
   /** Chosen in Settings as the profile for new chats. */
   isDefault?: boolean
+  /** The `model` in the profile's settings.json: what a chat started without a model runs on. */
+  defaultModel?: string
 }
 
 export function claudeProfileLabel(profile: ClaudeProfile): string {

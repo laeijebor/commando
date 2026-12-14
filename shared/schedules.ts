@@ -112,7 +112,8 @@ export type ScheduleInput = {
   at?: number | string
   provider?: ChatLaunchProvider
   configDir?: string
-  model?: string
+  /** null clears it, so runs use the profile's default model. */
+  model?: string | null
   permissionMode?: ChatPermissionMode
   cwd?: string | null
   worktree?: boolean
