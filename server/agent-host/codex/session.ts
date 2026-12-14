@@ -326,11 +326,14 @@ export class CodexChatSession implements ChatProviderSession {
     this.commandList = commands
     this.listeners.commands.forEach((listener) => listener(commands))
   }
-  /** Lists Codex's skills for the `/` menu; `skills/changed` asks for a fresh list. */
-  private async loadSkills(): Promise<void> {
+  /**
+   * Lists Codex's skills for the `/` menu; `skills/changed` asks for a fresh list. Codex
+   * caches the list and doesn't see every new skill folder, so each finished turn rescans.
+   */
+  private async loadSkills(forceReload = false): Promise<void> {
     const read = ++this.skillsRead
     try {
-      const skills = codexSkills(await this.client.request('skills/list', { cwds: [this.spec.cwd] }))
+      const skills = codexSkills(await this.client.request('skills/list', { cwds: [this.spec.cwd], ...(forceReload ? { forceReload } : {}) }))
       if (this.closing || read !== this.skillsRead) return
       this.skills = skills
       this.setCommands(codexCommands(skills))
@@ -640,6 +643,7 @@ export class CodexChatSession implements ChatProviderSession {
         this.flushQueue()
       }
       if (Date.now() - this.planUsageReadAt >= 60_000) void this.readPlanUsage()
+      void this.loadSkills(true)
     }
   }
   /** The account's rate limits, for the composer's usage meter; a failed read keeps the last one. */
