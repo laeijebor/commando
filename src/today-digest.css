@@ -130,3 +130,14 @@
 .primary-nav .nav-attn .is-needs { background: var(--amber); }
 .primary-nav .nav-attn .is-ask { background: #b59bea; }
 .primary-nav .nav-attn .is-unread { background: var(--accent); }
+
+/* The digest shares the full brief renderer, with denser spacing. */
+.today-ask-brief-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.today-ask-brief-links button { cursor: pointer; }
+.today-ask-brief-links button:hover { text-decoration: underline; }
+.today-page .today-ask-brief-links > button,
+.today-page .chat-ask-brief :is(.chat-ask-brief-bar, .chat-ask-brief-foot) > button { padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--ask-ink, var(--accent)); }
+.today-ask .chat-ask-brief.is-compact { margin-top: 10px; font-size: 12px; }
+.today-ask .chat-ask-brief.is-compact .chat-ask-brief-body { padding: 12px 14px 2px; }
+.today-ask .chat-ask-brief.is-compact .chat-ask-brief-lede { font-size: 14px; }
+.today-ask .chat-ask-brief-decide .today-ask-opts { margin: 0; }

@@ -2995,3 +2995,36 @@ describe('Muse inherited aside marker', () => {
     expect(result).toEqual({ code: 0, out: '' })
   })
 })
+
+
+describe('generated --brief-file hook', () => {
+  it('reads JSON and sends it with the ask in the same call', async () => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token'), path = join(home, 'brief.json')
+    const brief = { lede: 'Continue?', why: 'Save the result', options: [], checks: [], gaps: [], timeline: [], sources: [] }
+    await writeFile(tokenPath, 'fake-token'); await writeFile(path, JSON.stringify(brief))
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(async () => ({ ok: true, json: async () => ({ brief: {} }) })); vi.stubGlobal('fetch', request)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const args = ['--ask', 'Continue?', '--key', 'decision', '--brief-file', path]
+      const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+      await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      expect(request).toHaveBeenCalledWith('http://127.0.0.1:4410/api/session-brief', expect.objectContaining({ body: JSON.stringify({ ask: { question: 'Continue?', options: [], key: 'decision', brief } }) }))
+    } finally { log.mockRestore() }
+  })
+  it('fails invalid JSON and a missing ask before transport with a clear message', async () => {
+    const home = await temporaryHome(), path = join(home, 'invalid.json'); await writeFile(path, '{invalid')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(); vi.stubGlobal('fetch', request)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {}), previous = process.exitCode
+    try {
+      for (const args of [['--ask', 'Continue?', '--key', 'decision', '--brief-file', path], ['--brief-file', path]]) {
+        const source = generatedSessionBriefCli(join(home, 'token')).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+        await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      }
+      expect(request).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Invalid --brief-file:'))
+      expect(error).toHaveBeenCalledWith('--brief-file requires --ask in the same call first')
+    } finally { process.exitCode = previous; error.mockRestore() }
+  })
+})

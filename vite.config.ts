@@ -60,6 +60,7 @@ export default defineConfig({
       '/api': daemonHttpTarget,
       '/screenshots': daemonHttpTarget,
       '/chat-images': daemonHttpTarget,
+      '/ask-briefs': daemonHttpTarget,
       '/ide': { target: daemonHttpTarget, ws: true },
       '/h': { target: daemonHttpTarget, ws: true },
       '/ws': {

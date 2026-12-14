@@ -22,7 +22,7 @@ afterEach(() => jest.restoreAllMocks())
 
 const tray = (asks: SessionAsk[], openSignal = 0) => (
   <ThemeProvider>
-    <AskTray anchored={new Set()} asks={asks} disabled={false} onAnswer={() => undefined} onJump={() => undefined} onReply={() => undefined} openSignal={openSignal} />
+    <AskTray host={{ id: 'h', name: 'studio', baseUrl: 'http://studio:4310', auth: { kind: 'session' } }} paneId="%14" anchored={new Set()} asks={asks} disabled={false} onAnswer={() => undefined} onJump={() => undefined} onReply={() => undefined} openSignal={openSignal} />
   </ThemeProvider>
 )
 const keyboard = (event: 'keyboardDidShow' | 'keyboardDidHide') => act(() => { handlers[event]!() })

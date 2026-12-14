@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { ModelCatalogs } from '../shared/tmux-create'
+import { AskBriefsSection } from './AskBriefsSettings'
+import type { AskBriefsApi } from './askBriefsApi'
 import { SessionNamingSection } from './SessionNamingSettings'
 import type { SessionNamingApi } from './sessionNamingApi'
 import { Bot, LogIn, Plus, RefreshCw } from 'lucide-react'
@@ -104,12 +106,13 @@ function CommanderSection({ commander, profiles, busy, run }: {
 }
 
 /** Settings: Claude profiles to label, default, hide, log in and add; other agents read-only; Commander's profile. */
-export function SettingsView({ api, onOpenPane, commander, naming }: {
+export function SettingsView({ api, onOpenPane, commander, naming, askBriefs }: {
   api: AgentProfilesApi
   onOpenPane: (paneId: string) => void
   commander?: CommanderProfileSetting
   /** Settings → Session naming; left out where the daemon offers none. */
   naming?: { api: SessionNamingApi; loadModels: () => Promise<ModelCatalogs> }
+  askBriefs?: { api: AskBriefsApi; loadModels: () => Promise<ModelCatalogs> }
 }) {
   const [data, setData] = useState<AgentProfilesResponse>()
   const [loading, setLoading] = useState(false)
@@ -204,6 +207,7 @@ export function SettingsView({ api, onOpenPane, commander, naming }: {
     {commander && data ? <CommanderSection commander={commander} profiles={data.claude} busy={busy} run={act} /> : null}
 
     {naming ? <SessionNamingSection api={naming.api} loadModels={naming.loadModels} profiles={data?.claude ?? []} /> : null}
+    {askBriefs ? <AskBriefsSection api={askBriefs.api} loadModels={askBriefs.loadModels} profiles={data?.claude ?? []} /> : null}
 
     <section className="settings-section" aria-labelledby="settings-other-agents">
       <h3 id="settings-other-agents">Other agents</h3>

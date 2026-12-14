@@ -186,7 +186,7 @@ function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPa
     `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
     'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
     'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
-    `When you end a turn needing the user's decision or input, also raise each question with node ${JSON.stringify(sessionBriefCliPath)} --ask "question?" --key short-id --context "what it refers to, readable on its own" [--option "choice"]... [--multiple (the user may pick several options)] [--recommend N (0-based option index)] [--why "reasoning"] [--link URL], not only in prose. Commando pins it as "Waiting on you" until the user answers (you then get "Re: <question> → <answer>", with several picks joined by ", ", and the ask closes). Raise the same --key again to update it, and run --resolve-ask KEY once you no longer need the answer. The user may dismiss an ask without answering; you are told on your next turn or in this command's output, and --asks lists open and dismissed asks. Don't ask a dismissed question again unless it becomes necessary: raising its --key with the same question keeps it dismissed.`,
+    `When you end a turn needing the user's decision or input, also raise each question with node ${JSON.stringify(sessionBriefCliPath)} --ask "question?" --key short-id --context "what it refers to, readable on its own" [--option "choice"]... [--multiple (the user may pick several options)] [--recommend N (0-based option index)] [--why "reasoning"] [--link URL], not only in prose. Add --brief-file <json> with a one-page brief when the question depends on a long thread. Commando pins it as "Waiting on you" until the user answers (you then get "Re: <question> → <answer>", with several picks joined by ", ", and the ask closes). Raise the same --key again to update it, and run --resolve-ask KEY once you no longer need the answer. The user may dismiss an ask without answering; you are told on your next turn or in this command's output, and --asks lists open and dismissed asks. Don't ask a dismissed question again unless it becomes necessary: raising its --key with the same question keeps it dismissed.`,
     `Lease iOS simulators through node ${JSON.stringify(simCliPath)} lease --task "your task" --metro <port> --backend <port> so they are slim and labelled with the session and task, with declared ports. If the user asks to use an already-running simulator, use node ${JSON.stringify(simCliPath)} adopt <udid> instead; it does not reboot or slim the device, and release leaves it running. Otherwise always lease. Run node ${JSON.stringify(simCliPath)} update when purpose, ports, or branch change. Release them with node ${JSON.stringify(simCliPath)} release when done. Commando shows a leased simulator in this pane's tabs, so keep it headless: never open Simulator.app, and pass headless: true if you call Argent boot-device. expo run:ios always opens Simulator.app; install builds with xcrun simctl install instead.`,
     `Before using a physical phone, the Android emulator, or running a heavy Mac build or export that a device lock covers, take its lock with node ${JSON.stringify(deviceCliPath)} lock <device|any-android|any-ios> --task "what you are doing" [--as YOUR-NAME] [--estimate 15m] (list shows the locks). If you are queued, do other work or end your turn: Commando messages this pane when it is your turn, and you then run claim within 5 minutes. Never touch a device you do not hold. Follow its release steps, then run release when done. In scripts use lock --wait --pid $$ and release on exit.`,
     `When the user asks you to open or start another chat or agent (for example to fix something you found), run node ${JSON.stringify(chatCliPath)} open --title "<short title>" --prompt-file <brief.md> [--location pane] — default location is a new session on its own worktree; use --location pane only when the user asks for it beside you. Write a self-contained brief (goal, context, files, repo rules). Never open chats the user did not ask for. Use list to check chats you opened.`,
@@ -849,7 +849,8 @@ const tokenPath = ${JSON.stringify(tokenPath)}
 const args = process.argv.slice(2)
 
 function usage() {
-  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--multiple] [--recommend N] [--link URL]] [--resolve-ask KEY] [--stdin] | --asks')
+  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--multiple] [--recommend N] [--link URL] [--brief-file path]] [--resolve-ask KEY] [--stdin] | --asks')
+  console.error('Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
 }
 
 // Lists the pane's open asks and the ones the user dismissed without answering.
@@ -931,6 +932,12 @@ async function bodyFromArgs() {
       if (flag === '--option') body.ask.options.push(value)
       else if (flag === '--recommend') body.ask.recommend = Number(value)
       else body.ask[flag.slice(2)] = value
+    } else if (flag === '--brief-file') {
+      if (!body.ask) throw new Error('--brief-file requires --ask in the same call first')
+      try {
+        body.ask.brief = JSON.parse(await readFile(resolve(valueAfter(index++, flag)), 'utf8'))
+        if (!body.ask.brief || typeof body.ask.brief !== 'object' || Array.isArray(body.ask.brief)) throw new Error('expected a JSON object')
+      } catch (error) { throw new Error('Invalid --brief-file: ' + error.message) }
     } else if (flag === '--multiple') {
       if (!body.ask) throw new Error('--multiple requires --ask first')
       body.ask.multiple = true
@@ -949,6 +956,7 @@ async function bodyFromArgs() {
 }
 
 try {
+  if (args.includes('--help')) { usage(); process.exit(0) }
   if (process.env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = process.env.TMUX_PANE
   if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')

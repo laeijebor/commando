@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentProfilesResponse } from '../shared/agent-profiles'
 import type { AgentProfilesApi } from './agentProfilesApi'
+import { DEFAULT_ASK_BRIEFS } from '../shared/ask-briefs'
 import { SettingsView, type CommanderProfileSetting } from './SettingsView'
 import { cachedClaudeProfiles, forgetClaudeProfiles } from './claudeProfileCache'
 
@@ -190,4 +191,14 @@ describe('SettingsView', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('tmux refused')
     })
   })
+})
+
+
+it('mounts Ask briefs immediately after Session naming when supplied', async () => {
+  const naming = { api: { describe: vi.fn(async () => ({ settings: { mode: 'naming-model' as const, namingModel: { provider: 'codex' as const, model: 'gpt-6.2-sol' }, timeoutSeconds: 10 }, status: { state: 'available' as const }, label: 'Sol 6.2' })), suggest: vi.fn(), update: vi.fn(), retry: vi.fn() }, loadModels: async () => ({}) }
+  const askBriefs = { api: { describe: vi.fn(async () => ({ settings: DEFAULT_ASK_BRIEFS, status: { state: 'available' as const }, briefsToday: 0 })), update: vi.fn(), retry: vi.fn(), write: vi.fn() }, loadModels: async () => ({}) }
+  render(<SettingsView api={{ list: vi.fn(async () => response()), updateClaude: vi.fn(), addClaude: vi.fn(), loginClaude: vi.fn() }} onOpenPane={vi.fn()} naming={naming} askBriefs={askBriefs} />)
+  const section = await screen.findByRole('region', { name: 'Ask briefs' })
+  expect(section.previousElementSibling).toHaveAttribute('aria-labelledby', 'settings-naming')
+  expect(within(section).getByRole('combobox', { name: 'Brief model' })).toBeInTheDocument()
 })

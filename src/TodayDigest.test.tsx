@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentStatus, SessionAsk, SessionBrief, TmuxPane } from '../shared/protocol'
 import type { TurnRecord } from '../shared/turn-recap'
+import { askBriefFixture } from './chat/askBriefs.test-fixtures'
 import { TodayDigest } from './TodayDigest'
 import { buildTodayDigest } from './todayDigestModel'
 import { turnRecordsByTarget } from './turnRecapItems'
@@ -160,5 +161,77 @@ describe('TodayDigest', () => {
     expect(screen.getAllByRole('article', { name: /:/ }).map((article) => article.getAttribute('aria-label'))).toEqual(['DO Cost analysis: ◆ 1 question'])
     fireEvent.click(questions)
     expect(screen.getByRole('region', { name: 'Finished' })).toBeVisible()
+  })
+})
+
+
+describe('Today ask briefs', () => {
+  const withAsk = (entry: SessionAsk) => {
+    const value = digest()
+    return { ...value, groups: value.groups.map((group) => ({ ...group, sessions: group.sessions.map((session) => session.paneId === '%1' ? { ...session, asks: [entry] } : session) })) }
+  }
+
+  it('writes a brief and toggles a compact ready panel without expanding the session', () => {
+    const onBrief = vi.fn(), onOpenBriefPage = vi.fn(), onAnswer = vi.fn(() => 'answer')
+    const plain = { ...ask, needsContext: true }
+    const { rerender } = render(<Digest digest={withAsk(plain)} onBrief={onBrief} />)
+    expect(screen.getByText('Needs context')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '✦ Brief me' }))
+    expect(onBrief).toHaveBeenCalledWith('%1', plain)
+    const ready: SessionAsk = { ...ask, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    rerender(<Digest digest={withAsk(ready)} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} onAnswer={onAnswer} />)
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: '✦ Read brief' })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('region', { name: 'Ask brief' })).toHaveClass('is-compact')
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith('%1', ready)
+    fireEvent.click(within(screen.getByRole('group', { name: 'Decide' })).getByRole('button', { name: 'Rebuild now (recommended)' }))
+    expect(onAnswer).toHaveBeenCalledWith('%1', ready, 'Rebuild now')
+    expect(screen.getAllByText('Sent “Rebuild now”')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('region', { name: 'Ask brief' })).toBeNull()
+  })
+
+  it.each([
+    { key: 'pick', block: { itemId: 'a', component: 'choice' as const } },
+    { key: 'ui:pick' },
+  ])('keeps block-derived briefs readable without writing controls: %j', (fields) => {
+    const onBrief = vi.fn(), onOpenBriefPage = vi.fn()
+    const plain: SessionAsk = { ...ask, ...fields }
+    const { rerender } = render(<Digest digest={withAsk(plain)} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} />)
+    expect(screen.queryByRole('button', { name: '✦ Brief me' })).toBeNull()
+    const ready: SessionAsk = { ...plain, brief: { state: 'ready', pageId: 'block-page', brief: askBriefFixture } }
+    rerender(<Digest digest={withAsk(ready)} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} />)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open as page' }))
+    expect(onOpenBriefPage).toHaveBeenCalledWith('%1', ready)
+    const noPage: SessionAsk = { ...plain, brief: { state: 'ready', brief: askBriefFixture } }
+    rerender(<Digest digest={withAsk(noPage)} onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} />)
+    expect(screen.queryByRole('button', { name: 'Open as page' })).toBeNull()
+    const failed: SessionAsk = { ...plain, brief: { state: 'failed', at: 1, reason: 'Offline', previous: askBriefFixture } }
+    rerender(<Digest digest={withAsk(failed)} onBrief={onBrief} />)
+    expect(screen.getByText(askBriefFixture.lede)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull()
+    expect(onBrief).not.toHaveBeenCalled()
+  })
+
+  it.each(['Disconnected', 'Answer in its pane: only chat panes take answers from here'])('omits Decide when answering is blocked: %s', (reason) => {
+    const ready: SessionAsk = { ...ask, brief: { state: 'ready', pageId: 'brief-school', brief: askBriefFixture } }
+    const onAnswer = vi.fn()
+    render(<Digest digest={withAsk(ready)} answerBlocked={() => reason} onAnswer={onAnswer} />)
+    fireEvent.click(screen.getByRole('button', { name: '✦ Read brief' }))
+    expect(screen.getByRole('region', { name: 'Ask brief' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Decide' })).toBeNull()
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    const option = screen.getByRole('button', { name: 'Rebuild now (recommended)' })
+    expect(option).toBeDisabled()
+    fireEvent.click(option)
+    expect(onAnswer).not.toHaveBeenCalled()
   })
 })
