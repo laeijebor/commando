@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { notedVideos, stripAttachmentNotes, type ChatImageRef, type ChatItem, type ChatItemStatus, type ChatQuestion, type ChatRequestAnswer, type ChatTodo } from '../../../shared/agent-chat.js'
 import { list, record, requestKey, rpcId, string, type CodexTurn, type RpcNotification, type RpcRequest } from './protocol.js'
+import { codexCollabItems, parseCodexRelay, parseCodexStopNote, settledState, subagentStatus, type SubagentItem } from './subagents.js'
 
 const MAX_TEXT = 200_000
 const COMPACTED = 'Conversation compacted'
@@ -43,8 +44,21 @@ export class CodexItemMapper {
   private readonly expectedUsers: { text: string; images: ChatImageRef[]; steered: boolean }[] = []
   private counter = 0
   private turnId = 'codex-start'
-  constructor(private readonly now: () => number = Date.now, private readonly imageForPath?: (path: string) => ChatImageRef | undefined) {}
+  /** `parentToolUseId` maps a sub-agent's thread: its items nest under its card. */
+  constructor(private readonly now: () => number = Date.now, private readonly imageForPath?: (path: string) => ChatImageRef | undefined, private readonly parentToolUseId?: string) {}
   list(): ChatItem[] { return [...this.items.values()] }
+  /** The card for a sub-agent's thread. */
+  subagent(agentId: string): SubagentItem | undefined {
+    for (const item of this.items.values()) if (item.kind === 'subagent' && item.agentId === agentId) return item
+    return undefined
+  }
+  /** Updates a sub-agent card from its thread's events. */
+  patch(id: string, change: Partial<SubagentItem>): ChatItem[] {
+    const existing = this.items.get(id)
+    if (existing?.kind !== 'subagent') return []
+    const state = change.state ?? existing.state
+    return [this.put({ ...existing, ...change, status: subagentStatus(state), updatedAt: this.now() })]
+  }
   /** /clear: the new thread starts from an empty timeline. */
   clear(): void {
     this.items.clear()
@@ -62,7 +76,7 @@ export class CodexItemMapper {
   }
   private base(id: string, turnId: string, status: ChatItemStatus) {
     const previous = this.items.get(id)
-    return { id, turnId, status, createdAt: previous?.createdAt ?? this.now(), updatedAt: this.now() }
+    return { id, turnId, ...(this.parentToolUseId ? { parentToolUseId: this.parentToolUseId } : {}), status, createdAt: previous?.createdAt ?? this.now(), updatedAt: this.now() }
   }
   private put(item: ChatItem): ChatItem {
     this.items.set(item.id, item)
@@ -93,9 +107,14 @@ export class CodexItemMapper {
     if (!existing || existing.kind !== 'request' || existing.answer) return []
     return [this.put({ ...existing, answer, status: answer.kind === 'cancelled' ? 'interrupted' : 'completed', updatedAt: this.now() })]
   }
-  settle(turnId: string | undefined, state: Exclude<ChatItemStatus, 'running'>): ChatItem[] {
+  /**
+   * Ends a turn's running items. Sub-agents outlive the turn that spawned them (their own
+   * thread says how they end), so their cards settle only when asked: in replay and on close.
+   */
+  settle(turnId: string | undefined, state: Exclude<ChatItemStatus, 'running'>, includeSubagents = turnId === undefined): ChatItem[] {
     return [...this.items.values()].flatMap((item) => {
       if (item.status !== 'running' || (turnId && item.turnId !== turnId)) return []
+      if (item.kind === 'subagent') return includeSubagents ? [this.put({ ...item, status: state, state: settledState(state), updatedAt: this.now() })] : []
       return [this.put({
         ...item, status: state, updatedAt: this.now(),
         ...(item.kind === 'request' && !item.answer
@@ -108,7 +127,7 @@ export class CodexItemMapper {
     this.turnId = turn.id
     return [
       ...turn.items.flatMap((item) => this.item(turn.id, item, true)),
-      ...this.settle(turn.id, status(turn.status, true)),
+      ...this.settle(turn.id, status(turn.status, true), true),
       ...(turn.error ? this.notice('error', turn.error.message, turn.id) : []),
     ]
   }
@@ -171,7 +190,12 @@ export class CodexItemMapper {
         const content = list(item.content)
         const sent = content.map((input) => text(record(input).text)).filter(Boolean).join('\n')
         // Attached videos arrive as notes after the typed text.
-        const message = stripAttachmentNotes(sent)
+        const stripped = stripAttachmentNotes(sent)
+        // Stopping a sub-agent tells main Codex with a steered note; it reads as what happened.
+        const stopped = parseCodexStopNote(stripped)
+        if (stopped !== null) return [this.put({ ...base, kind: 'notice', level: 'info', text: `Stopped sub-agent ${stopped}`, status: 'completed' })]
+        const relayed = parseCodexRelay(stripped)
+        const message = relayed?.text ?? stripped
         const expectedIndex = this.expectedUsers.findIndex((entry) => entry.text === message)
         const expected = expectedIndex >= 0 ? this.expectedUsers.splice(expectedIndex, 1)[0] : undefined
         const images = expected?.images ?? [...content.flatMap((input) => {
@@ -183,6 +207,7 @@ export class CodexItemMapper {
           ...base, ...(previous?.kind === 'user_message' ? previous : {}),
           kind: 'user_message', text: message, status: 'completed',
           ...(images.length ? { images } : {}), ...(expected?.steered ? { steered: true } : {}),
+          ...(relayed ? { relayTo: relayed.relayTo } : {}),
         })]
       }
       case 'agentMessage': case 'plan': case 'reasoning': {
@@ -216,6 +241,12 @@ export class CodexItemMapper {
         return [this.put({ ...this.base(notice, turnId, state), kind: 'notice', level: 'info', text: complete ? COMPACTED : 'Compacting the conversation…' })]
       }
       case 'todo': case 'todoList': return [this.put({ ...base, kind: 'todo_list', todos: todos(item.todos ?? item.plan) })]
+      case 'subAgentActivity': case 'collabAgentToolCall': return codexCollabItems(item, {
+        id, itemId, state,
+        base: (id, status) => this.base(id, turnId, status),
+        get: (id) => this.items.get(id),
+        card: (threadId) => this.subagent(threadId),
+      }).map((entry) => this.put(entry))
       default: return [this.put({ ...base, kind: 'tool', toolUseId: itemId, toolName: string(item.tool) ?? type,
         title: type === 'mcpToolCall' ? `${text(item.server)} · ${text(item.tool)}` : type === 'webSearch' ? `Search: ${text(item.query)}` : string(item.tool) ?? type,
         detail: detail(item.arguments ?? item.action ?? item), output: item.result == null ? undefined : detail(item.result),
