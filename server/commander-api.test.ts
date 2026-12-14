@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, ChatSessionInfo } from '../shared/agent-chat.js'
-import type { AgentStatus, CommandoSnapshot, SessionBrief } from '../shared/protocol.js'
+import type { AgentStatus, CommandoSnapshot, SessionBrief, TmuxPane } from '../shared/protocol.js'
 import type { TurnBrief } from '../shared/commander.js'
 import { boundedTurns, chatTurns, claudeTranscriptTurns, CommanderApi } from './commander-api.js'
 const TOKEN = 'commander-agent-token-at-least-32-characters'
@@ -24,7 +24,7 @@ function setup() {
   const enqueue = vi.fn(async (input) => ({ id: 'abc', ...input, status: 'queued' } as never)), cancel = vi.fn(async () => ({ id: 'abc' } as never))
   const screen = vi.fn(async () => '\x1b[31mRendered output\x1b[0m'), items: ChatItem[] = []
   const ensure = vi.fn(async () => commander), forget = vi.fn(async () => {}), switchProfile = vi.fn(async (configDir: string | null) => ({ ...commander, ...(configDir ? { configDir } : {}) })), configDir = vi.fn(async (): Promise<string | undefined> => undefined)
-  const setRepoFilter = vi.fn(async (repos: string[] | null) => { if (repos) commander.repoFilter = repos; else delete commander.repoFilter; return commander }), releaseNudge = vi.fn(), codexRollout = vi.fn(async (_id: string): Promise<string | undefined> => undefined)
+  const setRepoFilter = vi.fn(async (repos: string[] | null) => { if (repos) commander.repoFilter = repos; else delete commander.repoFilter; return commander }), releaseNudge = vi.fn(), codexRollout = vi.fn(async (_id: string, _pane: TmuxPane): Promise<string | undefined> => undefined)
   const api = new CommanderApi({
     agentToken: TOKEN, ownerAuthorized: async (r) => r.headers.authorization === 'Bearer owner', snapshot: () => snapshot,
     status: (id) => statuses.get(id), commander: { state: () => commander, ensure, forget, switchProfile, setRepoFilter },
@@ -224,10 +224,31 @@ describe('reading-pane transcripts', () => {
     s.statuses.set('%1', { ...s.statuses.get('%1')!, provider: 'codex', agentSessionId: 'thread-1' })
     s.codexRollout.mockResolvedValue(rollout)
     const { result } = await s.call('GET', '/transcript?pane=%251', undefined, 'owner')
-    expect(s.codexRollout).toHaveBeenCalledWith('thread-1')
+    expect(s.codexRollout).toHaveBeenCalledWith('thread-1', expect.objectContaining({ id: '%1' }))
     expect(result.items.map((item: ChatItem) => item.kind)).toEqual(['user_message', 'command', 'assistant_message'])
     expect(result.items[1]).toMatchObject({ command: 'npm test' })
     s.codexRollout.mockResolvedValue(undefined)
     expect((await s.call('GET', '/transcript?pane=%251', undefined, 'owner')).result).toMatchObject({ source: 'screen', items: [], screen: 'Rendered output' })
+  })
+  it("gives Commander a terminal Codex agent's turns from its rollout, and its screen without one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'commander-reading-')); dirs.push(dir)
+    const rollout = join(dir, 'rollout.jsonl')
+    const event = (item: unknown) => JSON.stringify({ type: 'event_msg', timestamp: '2026-10-20T10:00:00Z', payload: { type: 'item_completed', item } })
+    await writeFile(rollout, [
+      event({ type: 'UserMessage', content: [{ type: 'text', text: 'Add tests' }] }),
+      event({ type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'npm test'] }),
+      event({ type: 'AgentMessage', content: [{ type: 'text', text: 'Running them.' }] }),
+      event({ type: 'AgentMessage', content: [{ type: 'text', text: 'Tests added.' }] }),
+      event({ type: 'UserMessage', content: [{ type: 'text', text: 'Now lint' }] }),
+      event({ type: 'AgentMessage', content: [{ type: 'text', text: 'Lint is clean.' }] }),
+    ].join('\n') + '\n')
+    const s = setup()
+    s.statuses.set('%1', { ...s.statuses.get('%1')!, provider: 'codex', agentSessionId: 'thread-1' })
+    s.codexRollout.mockResolvedValue(rollout)
+    expect((await s.call('GET', '/agent/read?pane=%251&turns=2')).result).toMatchObject({ source: 'transcript', turns: [
+      { user: 'Add tests', assistant: 'Running them.\nTests added.' }, { user: 'Now lint', assistant: 'Lint is clean.' },
+    ] })
+    s.codexRollout.mockResolvedValue(undefined)
+    expect((await s.call('GET', '/agent/read?pane=%251')).result).toMatchObject({ source: 'screen', turns: [{ assistant: 'Rendered output' }] })
   })
 })

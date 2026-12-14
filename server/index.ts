@@ -124,7 +124,7 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
-import { codexHomeOf } from './codex-home.js'
+import { codexHomeOf, launchCodexHome } from './codex-home.js'
 import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
@@ -2488,6 +2488,13 @@ async function main(): Promise<void> {
     if (!lookups) codexRolloutLookups.set(codexHome, lookups = new Map())
     return (await findResumeRollout(join(codexHome, 'sessions'), sessionId, Date.now(), lookups))?.path
   }
+  /** The CODEX_HOME a pane's Codex chat or terminal Codex runs on, when it can be read. */
+  const paneCodexHome = async (pane: TmuxPane): Promise<string | undefined> => {
+    const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
+    if (chat) return chat.provider === 'codex' ? chat.codexHome : undefined
+    if (agentStatuses.get(pane.id)?.provider !== 'codex' || pane.processId === undefined) return undefined
+    return launchCodexHome(await readPaneAgentLaunch(pane.processId, 'codex').catch(() => undefined))
+  }
   const agentChatsApi = new AgentChatsApi({
     agentToken: agentHookToken,
     ownerAuthorized: requestIsAuthorized,
@@ -2677,7 +2684,7 @@ async function main(): Promise<void> {
     owns: (id) => agentHosts.owns(id), items: (id) => agentHosts.items(id), seen: () => paneSeen.snapshot(),
     configDir: commanderConfigDir,
     screen: async (pane) => (await captureRenderedCompanionOutput(tmux, pane.sessionId, pane.id)).output,
-    codexRollout: async (sessionId) => codexRolloutPath(sessionId),
+    codexRollout: async (sessionId, pane) => codexRolloutPath(sessionId, await paneCodexHome(pane)),
   })
   // Backfills panes with no recorded activity (first run, or work done before this
   // daemon tracked it) from when their transcript was last written.
