@@ -78,6 +78,12 @@ describe('chat providers', () => {
     expect(parseChatSessionInfo({ ...info, sandboxed: 'no' })).toEqual({ ...session, provider: 'muse' })
   })
 
+  it('keeps who a queued relay is for', () => {
+    const queue = [{ id: 'q1', text: 'Check the logs', relayTo: { agentId: 'child-1', label: 'worker' } }, { id: 'q2', text: 'Plain' }]
+    expect(parseChatSessionInfo({ ...session, queue })?.queue).toEqual(queue)
+    expect(parseChatSessionInfo({ ...session, queue: [{ id: 'q1', text: 'x', relayTo: { agentId: 'not an id!', label: 'w' } }] })?.queue).toEqual([{ id: 'q1', text: 'x' }])
+  })
+
   it.each(['claude', 'codex', 'cursor'])('keeps %s on sessions, snapshots and updates', (provider) => {
     const info = { ...session, provider }
     expect(parseChatSessionInfo({ ...info, extra: 'dropped' })).toEqual(info)

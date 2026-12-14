@@ -43,9 +43,14 @@ export class CodexItemMapper {
   private readonly summaries = new Map<string, Map<number, string>>()
   private readonly expectedUsers: { text: string; images: ChatImageRef[]; steered: boolean }[] = []
   private counter = 0
+  private static instances = 0
+  /** Sub-agents' notices share the chat with main's, so each sub-agent mapper numbers its own. */
+  private readonly noticePrefix: string
   private turnId = 'codex-start'
   /** `parentToolUseId` maps a sub-agent's thread: its items nest under its card. */
-  constructor(private readonly now: () => number = Date.now, private readonly imageForPath?: (path: string) => ChatImageRef | undefined, private readonly parentToolUseId?: string) {}
+  constructor(private readonly now: () => number = Date.now, private readonly imageForPath?: (path: string) => ChatImageRef | undefined, private readonly parentToolUseId?: string) {
+    this.noticePrefix = parentToolUseId ? `codex-notice-${parentToolUseId}-${++CodexItemMapper.instances}-` : 'codex-notice-'
+  }
   list(): ChatItem[] { return [...this.items.values()] }
   /** The card for a sub-agent's thread. */
   subagent(agentId: string): SubagentItem | undefined {
@@ -87,7 +92,7 @@ export class CodexItemMapper {
     return item
   }
   notice(level: 'info' | 'error', message: string, turnId = this.turnId): ChatItem[] {
-    return [this.put({ ...this.base(`codex-notice-${++this.counter}`, turnId, 'completed'), kind: 'notice', level, text: message.slice(0, MAX_TEXT) })]
+    return [this.put({ ...this.base(`${this.noticePrefix}${++this.counter}`, turnId, 'completed'), kind: 'notice', level, text: message.slice(0, MAX_TEXT) })]
   }
   request(request: RpcRequest): ChatItem[] {
     const params = record(request.params)

@@ -13,6 +13,7 @@ export type SubagentItem = Extract<ChatItem, { kind: 'subagent' }>
 type ItemBase = Pick<ChatItem, 'id' | 'turnId' | 'parentToolUseId' | 'status' | 'createdAt' | 'updatedAt'>
 const MAX_TEXT = 200_000
 const MAX_SUMMARY = 4000
+const MAX_MAPPERS = 20
 
 export function subagentStatus(state: ChatSubagentState): ChatItemStatus {
   return state === 'running' || state === 'quiet' ? 'running' : state === 'completed' ? 'completed' : state === 'failed' ? 'failed' : 'interrupted'
@@ -159,7 +160,7 @@ function collabToolItems(item: Record<string, unknown>, context: CollabContext):
  */
 export function codexRelayPrompt(text: string, target: { agentId: string; label: string }): string {
   return [
-    `The user wants this message relayed to your sub-agent "${target.label}" (thread ${target.agentId}).`,
+    `The user wants this message relayed to your sub-agent "${promptLabel(target.label)}" (thread ${target.agentId}).`,
     RELAY_INSTRUCTION,
     '',
     text,
@@ -168,7 +169,7 @@ export function codexRelayPrompt(text: string, target: { agentId: string; label:
 const RELAY_INSTRUCTION =
   "Don't act on the message yourself. Call followup_task (send_input on older Codex) with that sub-agent as the target and, as the message, only the text after this line, word for word, without these instructions. Then reply in one short line that you relayed it."
 const RELAY_PROMPT = new RegExp(
-  `^The user wants this message relayed to your sub-agent "([^"\\n]*)" \\(thread ([A-Za-z0-9_-]+)\\)\\.\\n${RELAY_INSTRUCTION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\n([\\s\\S]*)$`,
+  `^The user wants this message relayed to your sub-agent "([^\\n]*?)" \\(thread ([A-Za-z0-9_-]+)\\)\\.\\n${RELAY_INSTRUCTION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\n([\\s\\S]*)$`,
 )
 /** A relayed message as the user typed it, from the prompt the host built. */
 export function parseCodexRelay(text: string): { text: string; relayTo: { agentId: string; label: string } } | null {
@@ -177,13 +178,21 @@ export function parseCodexRelay(text: string): { text: string; relayTo: { agentI
 }
 
 /**
+ * A sub-agent's label as it goes between quotes in text for main Codex: one line, no double
+ * quotes, so the parsers above and below read it back however the card was named.
+ */
+function promptLabel(label: string): string {
+  return label.replace(/"/g, "'").replace(/\s+/g, ' ').trim().slice(0, 120) || 'sub-agent'
+}
+
+/**
  * What main Codex is told when the user stops one of its sub-agents. Interrupting the child's turn
  * doesn't tell main, whose wait_agent would otherwise wait out its timeout; steered input ends the wait.
  */
 export function codexStopNote(label: string, agentId: string): string {
-  return `The user stopped your sub-agent "${label}" (thread ${agentId}) from Commando. Don't wait for it; carry on without its result.`
+  return `The user stopped your sub-agent "${promptLabel(label)}" (thread ${agentId}) from Commando. Don't wait for it; carry on without its result.`
 }
-const STOP_NOTE = /^The user stopped your sub-agent "([^"\n]*)" \(thread [A-Za-z0-9_-]+\) from Commando\. Don't wait for it; carry on without its result\.$/
+const STOP_NOTE = /^The user stopped your sub-agent "([^\n]*?)" \(thread [A-Za-z0-9_-]+\) from Commando\. Don't wait for it; carry on without its result\.$/
 export function parseCodexStopNote(text: string): string | null {
   return STOP_NOTE.exec(text)?.[1] ?? null
 }
@@ -211,7 +220,10 @@ function toolName(item: ChatItem): string | undefined {
 export class CodexSubagentThreads {
   /** The mapper holding each agent thread's card. */
   private readonly owners = new Map<string, SubagentMapper>()
-  /** Each agent thread's own items. */
+  /**
+   * Each agent thread's own items, for the latest MAX_MAPPERS sub-agents plus any still running.
+   * A finished sub-agent's items can go: the pane reads them back from its thread when it has none.
+   */
   private readonly mappers = new Map<string, SubagentMapper>()
   /** Each child thread's running turn, for Stop. */
   private readonly active = new Map<string, string>()
@@ -243,7 +255,10 @@ export class CodexSubagentThreads {
     const card = owner?.subagent(threadId)
     if (!owner || !card) return []
     let mapper = this.mappers.get(threadId)
-    if (!mapper) this.mappers.set(threadId, mapper = this.create(card.id))
+    if (!mapper) {
+      this.mappers.set(threadId, mapper = this.create(card.id))
+      this.evictFinished()
+    }
     const items = mapper.notification(message)
     this.track(items, mapper)
     const change = this.cardChange(message, items, mapper)
@@ -269,7 +284,15 @@ export class CodexSubagentThreads {
     return last ? { lastToolName: last } : undefined
   }
 
-  list(): ChatItem[] { return [...this.mappers.values()].flatMap((mapper) => mapper.list()) }
+  private evictFinished(): void {
+    for (const threadId of this.mappers.keys()) {
+      if (this.mappers.size <= MAX_MAPPERS) return
+      if (!this.active.has(threadId)) this.mappers.delete(threadId)
+    }
+  }
+
+  /** Every sub-agent's items, oldest first. */
+  list(): ChatItem[] { return [...this.mappers.values()].flatMap((mapper) => mapper.list()).sort((a, b) => a.createdAt - b.createdAt) }
   /** Ends every sub-agent's running items, when the chat closes. */
   settle(state: Exclude<ChatItemStatus, 'running'>): ChatItem[] {
     return [...this.mappers.values()].flatMap((mapper) => mapper.settle(undefined, state, true))
@@ -321,3 +344,18 @@ export async function lastTurnChange(
   return { state, ...(report ? { summary: report.slice(0, MAX_SUMMARY), output: report.slice(0, MAX_TEXT) } : {}) }
 }
 
+/**
+ * Main's items with the sub-agents' woven in by creation time, main's own order kept. Snapshots
+ * keep the newest items that fit, so sub-agent items appended after all of main's would crowd out
+ * main's latest turns and the cards themselves.
+ */
+export function interleaveSubagentItems(main: readonly ChatItem[], subagents: readonly ChatItem[]): ChatItem[] {
+  if (!subagents.length) return [...main]
+  const merged: ChatItem[] = []
+  let next = 0
+  for (const item of main) {
+    while (next < subagents.length && subagents[next]!.createdAt < item.createdAt) merged.push(subagents[next++]!)
+    merged.push(item)
+  }
+  return [...merged, ...subagents.slice(next)]
+}

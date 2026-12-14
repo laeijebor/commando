@@ -40,7 +40,7 @@ import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs,
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper, inputQuestions } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
-import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, lastTurnChange, readSubagentTranscript } from './subagents.js'
+import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import {
   list,
   parseThread,
@@ -244,7 +244,7 @@ export class CodexChatSession implements ChatProviderSession {
     if (items.length || replace) this.listeners.items.forEach((listener) => listener(items, replace))
   }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot([...this.mapper.list(), ...this.subagents.list()]) } }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(interleaveSubagentItems(this.mapper.list(), this.subagents.list())) } }
   setResumeCommand(command: string): void { this.tui.env.COMMANDO_CHAT_RESUME = command; if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
   forkPoint(itemId?: string) {
     const items = this.mapper.list()
@@ -381,7 +381,7 @@ export class CodexChatSession implements ChatProviderSession {
     const command = images.length || relay ? undefined : codexBuiltinCommand(trimmed)
     // A queued command waits its turn like any message, then runs on its own.
     if (command && !(options.delivery === 'queue' && (this.activeTurn || this.sending))) { this.runCommand(command); return }
-    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) { this.enqueue(trimmed, images); return }
+    if (options.delivery === 'queue' && (this.activeTurn || this.sending)) { this.enqueue(trimmed, images, relay); return }
     this.sending++
     this.operations = this.operations.then(async () => {
       await this.start()
@@ -404,7 +404,7 @@ export class CodexChatSession implements ChatProviderSession {
       const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...(relay ? [] : codexSkillInputs(trimmed, this.skills)), ...files]
       const active = this.activeTurn
       // A compaction Codex hasn't named a turn for can't be steered: the message waits for the next turn.
-      if (active === CODEX_COMPACTING) { this.enqueue(trimmed, images); return }
+      if (active === CODEX_COMPACTING) { this.enqueue(trimmed, images, relay); return }
       if (active && options.permissionMode) throw new Error('Permission changes apply to the next turn; wait for this turn to finish')
       if (options.permissionMode) this.applySettings({ permissionMode: options.permissionMode })
       this.mapper.expectUser(trimmed, images, Boolean(active))
@@ -514,7 +514,16 @@ export class CodexChatSession implements ChatProviderSession {
     if (change.action === 'steer_all') {
       // A queued command can't be steered into a turn: steer what is ahead of it, and it runs after.
       const command = this.queue.findIndex((entry) => this.queuedCommand(entry))
-      const { batch } = takeQueueBatch(command < 0 ? this.queue : this.queue.slice(0, command))
+      // A relay goes alone, so main reads its forwarding instructions on their own.
+      const relay = this.queue.findIndex((entry) => entry.relayTo)
+      if (relay === 0) {
+        const [entry] = this.queue
+        this.setQueue(this.queue.slice(1))
+        this.send(entry!.text, entry!.images, { delivery: 'steer', relayTo: entry!.relayTo })
+        return
+      }
+      const end = Math.min(...[command, relay].filter((index) => index >= 0), this.queue.length)
+      const { batch } = takeQueueBatch(this.queue.slice(0, end))
       if (!batch.length) { if (command === 0) this.refuseSteer(this.queue[0]!); return }
       this.setQueue(this.queue.slice(batch.length))
       this.send(batch.map((entry) => entry.text).filter(Boolean).join('\n\n'), batch.flatMap((entry) => entry.images ?? []), { delivery: 'steer' })
@@ -524,13 +533,13 @@ export class CodexChatSession implements ChatProviderSession {
     if (!entry) { this.emitItems(this.mapper.notice('info', 'That queued message has already been sent.')); return }
     if (change.action === 'edit') this.setQueue(this.queue.map((value) => value === entry ? { ...value, text: change.text.trim() || value.text } : value))
     else if (change.action === 'steer' && this.queuedCommand(entry) && (this.activeTurn || this.sending)) this.refuseSteer(entry)
-    else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer' }) }
+    else { this.setQueue(this.queue.filter((value) => value !== entry)); if (change.action === 'steer') this.send(entry.text, entry.images, { delivery: 'steer', ...(entry.relayTo ? { relayTo: entry.relayTo } : {}) }) }
   }
-  private enqueue(text: string, images: ChatImageRef[]): void {
+  private enqueue(text: string, images: ChatImageRef[], relayTo?: ChatSendOptions['relayTo']): void {
     if (this.queue.length >= MAX_QUEUED_MESSAGES) { this.emitItems(this.mapper.notice('error', 'The message queue is full.')); return }
-    this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text, ...(images.length ? { images } : {}) }])
+    this.setQueue([...this.queue, { id: `codex-queued-${++this.queueCounter}`, text, ...(images.length ? { images } : {}), ...(relayTo ? { relayTo } : {}) }])
   }
-  private queuedCommand(entry: ChatQueuedMessage): boolean { return !entry.images?.length && Boolean(codexBuiltinCommand(entry.text)) }
+  private queuedCommand(entry: ChatQueuedMessage): boolean { return !entry.relayTo && !entry.images?.length && Boolean(codexBuiltinCommand(entry.text)) }
   private refuseSteer(entry: ChatQueuedMessage): void {
     this.emitItems(this.mapper.notice('info', `${entry.text.split(/\s/)[0]} can't join the running turn; it stays queued and runs when the turn ends.`))
   }
@@ -540,17 +549,18 @@ export class CodexChatSession implements ChatProviderSession {
     const batch: ChatQueuedMessage[] = []
     let images = 0
     for (const entry of this.queue) {
-      // A command never joins a batch: it runs alone, after the messages ahead of it.
-      const command = !entry.images?.length && codexBuiltinCommand(entry.text)
-      if (command && batch.length) break
+      // A command or a relay never joins a batch: it goes alone, after the messages ahead of it.
+      const alone = Boolean(entry.relayTo) || this.queuedCommand(entry)
+      if (alone && batch.length) break
       if (images + (entry.images?.length ?? 0) > MAX_CHAT_IMAGES) break
       images += entry.images?.length ?? 0
       batch.push(entry)
-      if (command) break
+      if (alone) break
     }
     if (!batch.length) { this.emitItems(this.mapper.notice('error', 'Queued message has too many images. Remove it to continue.')); return }
     this.setQueue(this.queue.slice(batch.length))
-    this.send(batch.map((entry) => entry.text).join('\n\n'), batch.flatMap((entry) => entry.images ?? []))
+    const relayTo = batch[0]!.relayTo
+    this.send(batch.map((entry) => entry.text).join('\n\n'), batch.flatMap((entry) => entry.images ?? []), relayTo ? { relayTo } : {})
   }
   async interrupt(dropQueued: readonly string[] = []): Promise<void> {
     if (dropQueued.length) this.setQueue(this.queue.filter((entry) => !dropQueued.includes(entry.id)))
@@ -597,6 +607,8 @@ export class CodexChatSession implements ChatProviderSession {
     this.emitItems(this.mapper.resolveRequest(key, dismissed ? { kind: 'cancelled', reason: 'Dismissed' } : answer))
     this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
     this.switchReady()
+    // A sub-agent's request can outlast main's turn and hold the queue.
+    this.flushQueue()
     return true
   }
   private serverRequest(request: RpcRequest): boolean {
@@ -649,6 +661,7 @@ export class CodexChatSession implements ChatProviderSession {
         this.cancelRequests("The sub-agent's turn ended", params.threadId as string)
         this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
         this.switchReady()
+        this.flushQueue()
       }
       return
     }
@@ -680,7 +693,10 @@ export class CodexChatSession implements ChatProviderSession {
     // A compaction announced without a turn of its own still ends the wait for one.
     if (this.activeTurn === CODEX_COMPACTING && (message.method === 'thread/compacted'
       || message.method === 'item/completed' && record(params.item).type === 'contextCompaction')) this.compactionEnded()
-    if (message.method === 'serverRequest/resolved') this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+    if (message.method === 'serverRequest/resolved') {
+      this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+      this.flushQueue()
+    }
     if (message.method === 'turn/completed') {
       const turnId = string(record(params.turn).id)
       if (turnId && record(params.turn).status === 'completed') { this.lastCompletedTurn = turnId; this.completedForkTurns.add(turnId) }

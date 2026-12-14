@@ -1077,4 +1077,69 @@ describe('CodexChatSession sub-agents', () => {
     expect(session.snapshot().session.status).toBe('idle')
     session.close()
   })
+  it('sends queued messages once a sub-agent\'s request that outlived main\'s turn is settled', async () => {
+    for (const settle of ['answer', 'resolved', 'child turn ends'] as const) {
+      const { session, client } = await spawned()
+      client.server('item/commandExecution/requestApproval', 'child-ask', { threadId: 'child-1', turnId: 'child-turn' })
+      session.send('Next', [], { delivery: 'queue' })
+      client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+      await tick()
+      expect(session.queued).toHaveLength(1)
+      if (settle === 'answer') session.answer(requestKey('child-ask'), { kind: 'approval', decision: 'allow' })
+      else if (settle === 'resolved') client.notify('serverRequest/resolved', { threadId: 'child-1', requestId: 'child-ask' })
+      else client.notify('turn/completed', { threadId: 'child-1', turn: turn('child-turn', 'completed') })
+      await tick()
+      expect(session.queued, settle).toHaveLength(0)
+      expect(client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params, settle).toMatchObject({ input: [{ type: 'text', text: 'Next' }] })
+      session.close()
+    }
+  })
+  it('keeps a queued relay a relay, sent on its own', async () => {
+    const { session, client } = await running()
+    const relayTo = { agentId: 'child-1', label: 'worker' }
+    session.send('One', [], { delivery: 'queue' })
+    // A relay that reads like a command is still a relay.
+    session.send('/clear the cache', [], { delivery: 'queue', relayTo })
+    session.send('Two', [], { delivery: 'queue' })
+    expect(session.queued.map((entry) => entry.relayTo)).toEqual([undefined, relayTo, undefined])
+    const lastStart = () => (client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params as ClientMethods['turn/start']).input
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: 'One' }])
+    client.notify('turn/completed', { turn: turn('turn-2', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: expect.stringMatching(/^The user wants this message relayed to your sub-agent "worker" \(thread child-1\)\.\n[\s\S]*\n\n\/clear the cache$/) }])
+    expect(session.snapshot().items.filter((item) => item.kind === 'user_message').at(-1)).toMatchObject({ text: '/clear the cache', relayTo })
+    client.notify('turn/completed', { turn: turn('turn-3', 'completed') })
+    await tick()
+    expect(lastStart()).toMatchObject([{ type: 'text', text: 'Two' }])
+    session.close()
+  })
+  it('holds a relay sent during a compaction as a relay', async () => {
+    const { session, client } = await running()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    session.send('/compact')
+    await tick()
+    session.send('Check the logs', [], { relayTo: { agentId: 'child-1', label: 'worker' } })
+    await tick()
+    expect(session.queued).toMatchObject([{ text: 'Check the logs', relayTo: { agentId: 'child-1', label: 'worker' } }])
+    client.notify('turn/started', { turn: turn('compact-1') })
+    client.notify('turn/completed', { turn: turn('compact-1', 'completed') })
+    await tick()
+    const input = (client.requests.filter((request) => request.method === 'turn/start').at(-1)?.params as ClientMethods['turn/start']).input
+    expect(input).toMatchObject([{ type: 'text', text: expect.stringContaining('relayed to your sub-agent "worker"') }])
+    session.close()
+  })
+  it('orders the snapshot by time, so main\'s newest items stay at the end', async () => {
+    let now = 1_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now++)
+    try {
+      const { session, client } = await spawned()
+      client.notify('item/completed', { turnId: 'turn-1', item: { type: 'agentMessage', id: 'latest', text: 'Main carries on' } })
+      const items = session.snapshot().items
+      expect(items.at(-1)).toMatchObject({ kind: 'assistant_message', text: 'Main carries on' })
+      expect(items.findIndex((item) => item.kind === 'subagent')).toBeLessThan(items.findIndex((item) => item.kind === 'command'))
+      session.close()
+    } finally { spy.mockRestore() }
+  })
 })

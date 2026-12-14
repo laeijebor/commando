@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { parseChatItem, type ChatItem } from '../../../shared/agent-chat.js'
 import { CodexItemMapper } from './items.js'
 import type { RpcNotification } from './protocol.js'
-import { agentLabel, codexRelayPrompt, codexStopNote, CodexSubagentThreads, parseCodexRelay, parseCodexStopNote, readSubagentTranscript } from './subagents.js'
+import { agentLabel, codexRelayPrompt, codexStopNote, CodexSubagentThreads, interleaveSubagentItems, parseCodexRelay, parseCodexStopNote, readSubagentTranscript } from './subagents.js'
 
 /** A real codex-cli 0.177.4 stream: two sub-agents, one stopped with turn/interrupt, then a relay through main. */
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/codex-subagents.json', import.meta.url), 'utf8')) as RpcNotification[]
@@ -112,5 +112,45 @@ describe('Codex sub-agents', () => {
     expect(transcript.items.map((item) => item.kind === 'assistant_message' && item.text)).toEqual(['one', 'two'])
     expect(transcript.items.every((item) => !item.parentToolUseId)).toBe(true)
     expect(await readSubagentTranscript(async () => ({ data: [], nextCursor: null }), 'c1', replay, 100)).toMatchObject({ items: [], error: expect.stringContaining('any of this sub-agent') })
+  })
+  it('reads back labels with quotes or line breaks in them', () => {
+    const relayed = parseCodexRelay(codexRelayPrompt('Check "x"', { agentId: 'child-1', label: 'Find the "slow" test\nnow' }))
+    expect(relayed).toEqual({ text: 'Check "x"', relayTo: { agentId: 'child-1', label: "Find the 'slow' test now" } })
+    expect(parseCodexStopNote(codexStopNote('say "hi"', 'child-1'))).toBe("say 'hi'")
+    // Text written before labels were cleaned still reads back.
+    expect(parseCodexStopNote('The user stopped your sub-agent "a "b" c" (thread child-1) from Commando. Don\'t wait for it; carry on without its result.')).toBe('a "b" c')
+    expect(parseCodexRelay(codexRelayPrompt('Hi', { agentId: 'child-1', label: '' }))?.relayTo.label).toBe('sub-agent')
+  })
+  it('numbers each sub-agent\'s notices apart from main\'s', () => {
+    const ids = [new CodexItemMapper(), new CodexItemMapper(Date.now, undefined, 'spawn-1'), new CodexItemMapper(Date.now, undefined, 'spawn-1')]
+      .map((mapper) => mapper.notice('info', 'Hello')[0]!.id)
+    expect(new Set(ids).size).toBe(3)
+    expect(ids[0]).toBe('codex-notice-1')
+  })
+  it('weaves sub-agent items into main\'s by creation time and keeps only recent finished sub-agents', () => {
+    const item = (id: string, createdAt: number) => ({ id, createdAt }) as ChatItem
+    expect(interleaveSubagentItems([item('m1', 1), item('m2', 5), item('m3', 9)], [item('s1', 3), item('s2', 6), item('s3', 12)]).map(({ id }) => id))
+      .toEqual(['m1', 's1', 'm2', 's2', 'm3', 's3'])
+
+    let now = 1
+    const main = new CodexItemMapper(() => now++)
+    const threads = new CodexSubagentThreads(main, (parent) => new CodexItemMapper(() => now++, undefined, parent))
+    const spawn = (n: number) => threads.track(main.notification({ method: 'item/started', params: { turnId: 'turn-1', item: { type: 'subAgentActivity', id: `spawn-${n}`, kind: 'started', agentThreadId: `child-${n}`, agentPath: `/root/a${n}` } } }))
+    const message = (n: number) => threads.notification({ method: 'item/completed', params: { threadId: `child-${n}`, turnId: `t${n}`, item: { type: 'agentMessage', id: `msg-${n}`, text: `reply ${n}` } } })
+    spawn(0)
+    threads.notification({ method: 'turn/started', params: { threadId: 'child-0', turn: { id: 't0' } } })
+    message(0)
+    for (let n = 1; n <= 25; n++) {
+      spawn(n)
+      threads.notification({ method: 'turn/started', params: { threadId: `child-${n}`, turn: { id: `t${n}` } } })
+      message(n)
+      threads.notification({ method: 'turn/completed', params: { threadId: `child-${n}`, turn: { id: `t${n}`, status: 'completed' } } })
+    }
+    const replies = threads.list().flatMap((entry) => entry.kind === 'assistant_message' ? [entry.text] : [])
+    // The running sub-agent stays; of the finished ones, the latest 19 do.
+    expect(replies).toHaveLength(20)
+    expect(replies[0]).toBe('reply 0')
+    expect(replies.at(-1)).toBe('reply 25')
+    expect(replies).not.toContain('reply 6')
   })
 })
