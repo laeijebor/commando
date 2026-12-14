@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentResume, AgentStatus } from '../shared/protocol.js'
-import { AgentResumeService, agentExitOutput, isShellQuestion, type AgentResumeDeps, type ResumePane } from './agent-resume.js'
+import { AgentResumeService, agentExitOutput, isShellQuestion, UNSENT_INPUT_NOTE, type AgentResumeDeps, type ResumePane } from './agent-resume.js'
 
 const TARGET = '11111111-1111-4111-8111-111111111111'
 const OTHER_TARGET = '22222222-2222-4222-8222-222222222222'
@@ -592,7 +592,59 @@ describe('AgentResumeService', () => {
     lines.set('%2', '➜  repo git checkout ma')
     await advance(2_500)
     expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'queued', note: UNSENT_INPUT_NOTE })
+    // Unsent input is waited out, then given up on with Retry.
+    await advance(2 * 60 * 1_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
     expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'The pane has unsent input, so nothing was typed. Clear it, then retry.' })
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+  })
+
+  it('resumes once the user clears the line they were typing', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)! }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(10_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    lines.set('%2', '➜  repo ')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: undefined }])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+  })
+
+  it('resumes after the command the user typed through Commando has run', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    // The second pane waits out the stagger while the user types a command in it through Commando.
+    typedAt = now
+    lines.set('%2', '➜  repo git stat')
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    // Sent: the command runs for a while, then the shell draws the same prompt again.
+    typedAt = now
+    lines.set('%2', '➜  repo ')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resume.get(OTHER_TARGET)).toBeDefined()
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(1_000)
+    // Text may sit after the cursor, where the read line cannot see it: the line is cleared first.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
   })
 
   it('types into a pane whose prompt redrew after settling when no outside terminal is attached', async () => {
@@ -622,6 +674,9 @@ describe('AgentResumeService', () => {
     await advance(4_500)
     lines.set('%2', '➜  repo git checkout ma')
     await advance(2_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    await advance(2 * 60 * 1_000)
     expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
     expect(resumes.get(OTHER_TARGET)?.state).toBe('failed')
   })

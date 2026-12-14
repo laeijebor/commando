@@ -145,6 +145,8 @@ export type AgentResume = {
   sessionId?: string
   state: AgentResumeState
   error?: string
+  /** Why a queued resume is still waiting, such as input on the pane's prompt line. */
+  note?: string
   updatedAt: number
 }
 
