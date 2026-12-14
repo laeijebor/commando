@@ -3,12 +3,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ChatSessionInfo } from '../shared/agent-chat.js'
 import type { AgentProvider, TmuxPane } from '../shared/protocol.js'
 import { isScheduleId, isScheduleRunId, SCHEDULE_ROUTES, ScheduleInputError, type ScheduleAgent, type ScheduleInput } from '../shared/schedules.js'
-import { chatLaunchProvider } from '../shared/tmux-create.js'
+import { effectivePermissionRank, inheritedPermissionMode } from '../shared/chat-handoff.js'
+import { chatLaunchProvider, chatPermissionModes } from '../shared/tmux-create.js'
+import { modeOfRank } from './agent-chats-api.js'
 import type { AgentLaunch } from './agent-resume-command.js'
 import { launchCodexHome } from './codex-home.js'
 import { ScheduleStoreError } from './schedule-store.js'
 import { validClaudeConfigDir } from './tmux-create.js'
-import { ScheduleConflictError, ScheduleNotFoundError, type ScheduleService } from './schedules.js'
+import { ScheduleConflictError, ScheduleNotFoundError, type ScheduleAgentCheck, type ScheduleService } from './schedules.js'
 
 const MAX_BODY_BYTES = 128 * 1024
 const INPUT_FIELDS = new Set(['name', 'prompt', 'cron', 'timezone', 'at', 'provider', 'configDir', 'model', 'permissionMode', 'cwd', 'worktree', 'enabled'])
@@ -85,6 +87,27 @@ export async function callerScheduleAgent(caller: {
   return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
 }
 
+/**
+ * An agent schedules runs at or below its own permission level, ranked as for the chats it opens
+ * (`effectivePermissionRank`, so Codex and Cursor auto-review need a full-access caller). A mode it
+ * names, or a stored mode it edits or starts, above that level is refused; a default above it is
+ * lowered to the most permissive mode within it, as an opened chat inherits its caller's mode.
+ */
+export function capScheduleAgent(agent: ScheduleAgent, source: Parameters<ScheduleAgentCheck>[1], callerRank: number): ScheduleAgent {
+  const { provider, permissionMode } = agent
+  if (effectivePermissionRank(provider, permissionMode) <= callerRank) return agent
+  const callerMode = modeOfRank(callerRank)
+  if (source === 'default') {
+    const lowered = inheritedPermissionMode(provider, callerRank)
+    if (lowered) return { ...agent, permissionMode: lowered }
+    throw new HttpError(403, `${provider} has no permission mode as restricted as this agent's own (${callerMode}); ask the user to schedule it from Commando`)
+  }
+  const label = chatPermissionModes(provider).find((mode) => mode.value === permissionMode)?.label ?? permissionMode
+  throw new HttpError(403, source === 'input'
+    ? `Cannot schedule ${provider} in ${label} (${permissionMode}): it is above this agent's own permission level (${callerMode}). Choose a lower --permission-mode, or ask the user to schedule it from Commando`
+    : `This schedule runs ${provider} in ${label} (${permissionMode}), above this agent's own permission level (${callerMode}); only the user, or an agent at that level, can edit or start it`)
+}
+
 type Dependencies = {
   service: ScheduleService
   agentToken: string
@@ -93,6 +116,8 @@ type Dependencies = {
   /** The calling agent's own provider and profile, which its schedules default to. */
   callerAgent: (pane: TmuxPane) => Promise<Omit<ScheduleAgent, 'permissionMode'> | undefined>
   callerLabel: (pane: TmuxPane) => string
+  /** The calling agent's own permission rank (`PERMISSION_RANK`), which caps the schedules it makes. */
+  callerRank: (pane: TmuxPane) => Promise<number>
 }
 
 /**
@@ -138,11 +163,11 @@ export class SchedulesApi {
         const defaults = await this.dependencies.callerAgent(caller)
         const cwd = input.cwd === undefined ? caller.repo?.root : input.cwd
         const schedule = await service.create({ ...input, ...(cwd !== undefined ? { cwd } : {}) },
-          { kind: 'agent', targetId: caller.targetId, label: this.dependencies.callerLabel(caller) }, defaults)
+          { kind: 'agent', targetId: caller.targetId, label: this.dependencies.callerLabel(caller) }, defaults, await this.agentCheck(caller))
         json(response, 201, { ok: true, schedule })
         return true
       }
-      return await this.shared(request, response, url, root, true)
+      return await this.shared(request, response, url, root, caller)
     } catch (error) { failure(response, error) }
     return true
   }
@@ -165,13 +190,13 @@ export class SchedulesApi {
         json(response, 200, { ok: true, run: runRoute[2] === 'seen' ? await service.markSeen(runRoute[1]) : await service.restoreRun(runRoute[1]) })
         return true
       }
-      return await this.shared(request, response, url, root, false)
+      return await this.shared(request, response, url, root)
     } catch (error) { failure(response, error) }
     return true
   }
 
   /**
-   * Agents choose up to auto/accept-edits; bypassing permissions stays the owner's call. That covers
+   * Bypassing permissions stays the owner's call, whatever the agent's own level. That covers
    * asking for it, and editing or starting a schedule the owner set to bypass.
    */
   private async refuseAgentBypass(input?: ScheduleInput, id?: string): Promise<void> {
@@ -181,7 +206,13 @@ export class SchedulesApi {
     }
   }
 
-  private async shared(request: IncomingMessage, response: ServerResponse, url: URL, root: string, agent: boolean): Promise<boolean> {
+  private async agentCheck(caller: TmuxPane): Promise<ScheduleAgentCheck> {
+    const rank = await this.dependencies.callerRank(caller)
+    return (agent, source) => capScheduleAgent(agent, source, rank)
+  }
+
+  /** `caller` is the agent behind an agent route; the owner's routes have none. */
+  private async shared(request: IncomingMessage, response: ServerResponse, url: URL, root: string, caller?: TmuxPane): Promise<boolean> {
     const { service } = this.dependencies
     if (url.pathname === root && request.method === 'GET') {
       json(response, 200, await service.list())
@@ -192,12 +223,12 @@ export class SchedulesApi {
     const id = match[1]
     if (match[2]) {
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
-      if (agent) await this.refuseAgentBypass(undefined, id)
-      json(response, 200, { ok: true, run: await service.runNow(id) })
+      if (caller) await this.refuseAgentBypass(undefined, id)
+      json(response, 200, { ok: true, run: await service.runNow(id, caller && await this.agentCheck(caller)) })
     } else if (request.method === 'PATCH') {
       const input = scheduleInput(await body(request))
-      if (agent) await this.refuseAgentBypass(input, id)
-      json(response, 200, { ok: true, schedule: await service.update(id, input) })
+      if (caller) await this.refuseAgentBypass(input, id)
+      json(response, 200, { ok: true, schedule: await service.update(id, input, caller && await this.agentCheck(caller)) })
     } else if (request.method === 'DELETE') {
       await service.remove(id)
       json(response, 200, { ok: true })

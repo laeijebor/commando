@@ -33,6 +33,12 @@ const QUIET_DONE_MS = 5 * 60_000
 export class ScheduleConflictError extends Error {}
 export class ScheduleNotFoundError extends Error {}
 
+/**
+ * Vets, and may lower, the agent a schedule resolves to before it is saved or started. `source`
+ * says where its permission mode came from: the request, the schedule as stored, or a default.
+ */
+export type ScheduleAgentCheck = (agent: ScheduleAgent, source: 'input' | 'stored' | 'default') => ScheduleAgent
+
 export type ScheduleChatRequest = {
   schedule: Schedule
   run: ScheduleRun
@@ -189,7 +195,7 @@ export class ScheduleService {
     return current
   }
 
-  private agent(input: ScheduleInput, base: Omit<ScheduleAgent, 'permissionMode'> & { permissionMode?: ScheduleAgent['permissionMode'] }): ScheduleAgent {
+  private agent(input: ScheduleInput, base: Omit<ScheduleAgent, 'permissionMode'> & { permissionMode?: ScheduleAgent['permissionMode'] }, check?: ScheduleAgentCheck): ScheduleAgent {
     const provider: ChatLaunchProvider = input.provider !== undefined ? validScheduleProvider(input.provider) : base.provider
     const providerChanged = provider !== base.provider
     const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
@@ -197,9 +203,11 @@ export class ScheduleService {
     const codexHome = provider !== 'codex-chat' || providerChanged ? undefined : base.codexHome
     const model = input.model ?? (providerChanged ? undefined : base.model)
     if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 100 || /[\s\u0000-\u001f]/u.test(model))) throw new ScheduleInputError('Invalid model')
-    const permissionMode = input.permissionMode ?? (providerChanged ? undefined : base.permissionMode) ?? defaultSchedulePermissionMode(provider)
+    const stored = providerChanged ? undefined : base.permissionMode
+    const permissionMode = input.permissionMode ?? stored ?? defaultSchedulePermissionMode(provider)
     if (!schedulePermissionModes(provider).includes(permissionMode)) throw new ScheduleInputError(`${provider} does not support permission mode ${permissionMode}`)
-    return { provider, ...(configDir ? { configDir } : {}), ...(codexHome ? { codexHome } : {}), ...(model ? { model } : {}), permissionMode }
+    const agent = { provider, ...(configDir ? { configDir } : {}), ...(codexHome ? { codexHome } : {}), ...(model ? { model } : {}), permissionMode }
+    return check ? check(agent, input.permissionMode !== undefined ? 'input' : stored !== undefined ? 'stored' : 'default') : agent
   }
 
   private cwd(value: ScheduleInput['cwd']): string | undefined {
@@ -212,12 +220,12 @@ export class ScheduleService {
    * `defaults` is the caller's own agent for an agent-created schedule; owners get the default profile.
    * Agent-created schedules are live at once (the owner chose that); the UI announces them.
    */
-  async create(input: ScheduleInput, createdBy: ScheduleCreator, defaults?: Omit<ScheduleAgent, 'permissionMode'>): Promise<Schedule> {
+  async create(input: ScheduleInput, createdBy: ScheduleCreator, defaults?: Omit<ScheduleAgent, 'permissionMode'>, check?: ScheduleAgentCheck): Promise<Schedule> {
     const now = this.now()
     const name = validScheduleName(input.name)
     const prompt = validSchedulePrompt(input.prompt)
     const trigger = this.trigger(input)
-    const agent = this.agent(input, defaults ?? await this.dependencies.defaultAgent())
+    const agent = this.agent(input, defaults ?? await this.dependencies.defaultAgent(), check)
     const cwd = this.cwd(input.cwd)
     const worktree = input.worktree === true
     requireWorktreeCwd(worktree, cwd)
@@ -231,7 +239,7 @@ export class ScheduleService {
     return schedule
   }
 
-  async update(id: string, input: ScheduleInput): Promise<Schedule> {
+  async update(id: string, input: ScheduleInput, check?: ScheduleAgentCheck): Promise<Schedule> {
     const now = this.now()
     const updated = await this.dependencies.store.transact((draft) => {
       const current = findSchedule(draft.schedules, id)
@@ -248,7 +256,7 @@ export class ScheduleService {
         ...current,
         name: input.name !== undefined ? validScheduleName(input.name) : current.name,
         prompt: input.prompt !== undefined ? validSchedulePrompt(input.prompt) : current.prompt,
-        trigger, agent: this.agent(input, current.agent), worktree, enabled, updatedAt: now,
+        trigger, agent: this.agent(input, current.agent, check), worktree, enabled, updatedAt: now,
         // Resuming starts from now: occurrences while paused are not owed.
         nextRunAt: !enabled ? null : timingChanged || current.nextRunAt === null ? nextOccurrence(trigger, now) : current.nextRunAt,
       }
@@ -292,9 +300,10 @@ export class ScheduleService {
   // ── Firing ───────────────────────────────────────────────────────────────
 
   /** Starts a run now, outside the schedule. Refused while a run is live. */
-  async runNow(id: string): Promise<ScheduleRun> {
+  async runNow(id: string, check?: ScheduleAgentCheck): Promise<ScheduleRun> {
     const run = await this.dependencies.store.transact((draft) => {
       const schedule = findSchedule(draft.schedules, id)
+      check?.(schedule.agent, 'stored')
       if (draft.runs.some((run) => run.scheduleId === id && isLiveRun(run))) throw new ScheduleConflictError('A run of this schedule is still going')
       return this.record(draft, schedule, 'manual', this.now())
     })
