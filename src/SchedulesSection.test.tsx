@@ -37,7 +37,7 @@ describe('SchedulesSection', () => {
     const client = api()
     render(<SchedulesSection api={client} data={data} runPane={runPane} onOpenChat={onOpenChat}
       renderChat={(paneId, targetId) => <p>Chat {paneId} {targetId}</p>}
-      loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
+      loadModels={async () => ({})} loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
     expect(screen.getByRole('button', { name: /Release health.*1 new.*needs you/s })).toBeInTheDocument()
     const view = screen.getByRole('article', { name: 'Release health' })
     expect(within(view).getByText(/Weekdays at 09:00/)).toBeInTheDocument()
@@ -57,7 +57,7 @@ describe('SchedulesSection', () => {
   it('marks an unread run read when opened and restores its archived chat', async () => {
     const client = api()
     render(<SchedulesSection api={client} data={data} runPane={runPane} onOpenChat={vi.fn()} renderChat={() => <p>chat</p>}
-      loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
+      loadModels={async () => ({})} loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
     const row = screen.getByRole('button', { name: /Flagged.*Unread.*#1.*Checkout errors tripled/s })
     fireEvent.click(row)
     expect(client.markSeen).toHaveBeenCalledWith('run-000000000001')
@@ -72,7 +72,7 @@ describe('SchedulesSection', () => {
     const client = api()
     const done = (number: number, seenAt?: number): ScheduleRun => ({ id: `run-00000000000${number}`, scheduleId: schedule.id, number, reason: 'schedule', dueAt: number, startedAt: number,
       endedAt: number + 1, status: 'done', ...(seenAt ? { seenAt } : {}) })
-    const props = { api: client, runPane: () => undefined, onOpenChat: vi.fn(), loadClaudeProfiles: async () => [], selectedId: null, onSelect: vi.fn() }
+    const props = { api: client, runPane: () => undefined, onOpenChat: vi.fn(), loadClaudeProfiles: async () => [], loadModels: async () => ({}), selectedId: null, onSelect: vi.fn() }
     const { rerender } = render(<SchedulesSection {...props} data={{ ...data, runs: [done(2), done(1)] }} />)
     expect(client.markSeen).toHaveBeenCalledWith('run-000000000002')
     rerender(<SchedulesSection {...props} data={{ ...data, runs: [done(2, 10), done(1)] }} />)
@@ -87,7 +87,7 @@ describe('SchedulesSection', () => {
       const client = api()
       const unread: ScheduleRun = { ...runs[1], archivedAt: undefined, endedAt: 3 }
       render(<SchedulesSection api={client} data={{ ...data, runs: [unread] }} runPane={() => undefined} onOpenChat={vi.fn()}
-        loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
+        loadModels={async () => ({})} loadClaudeProfiles={async () => []} selectedId={null} onSelect={vi.fn()} />)
       expect(screen.getByRole('region', { name: 'Runs' })).toBeInTheDocument()
       expect(client.markSeen).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: /Flagged.*#1/s }))
@@ -103,7 +103,7 @@ describe('SchedulesSection', () => {
       const onSelect = vi.fn()
       const other = { ...schedule, id: 'sch-ba9876543210', name: 'Daily brief' }
       render(<SchedulesSection api={api()} data={{ ...data, schedules: [schedule, other] }} runPane={runPane} onOpenChat={vi.fn()}
-        renderChat={() => <p>the chat</p>} loadClaudeProfiles={async () => []} selectedId={null} onSelect={onSelect} />)
+        renderChat={() => <p>the chat</p>} loadModels={async () => ({})} loadClaudeProfiles={async () => []} selectedId={null} onSelect={onSelect} />)
       expect(screen.queryByRole('navigation', { name: 'Schedules list' })).not.toBeInTheDocument()
       fireEvent.change(screen.getByRole('combobox', { name: 'Schedule' }), { target: { value: other.id } })
       expect(onSelect).toHaveBeenCalledWith(other.id)
@@ -123,7 +123,7 @@ describe('SchedulesSection', () => {
     const refresh = vi.fn(async () => {})
     render(<SchedulesSection api={client} data={{ schedules: [], runs: [], error: '', loaded: true, refresh }}
       runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()}
-      loadClaudeProfiles={async () => [{ name: '.claude', configDir: '/Users/me/.claude', isDefault: true }]} />)
+      loadModels={async () => ({})} loadClaudeProfiles={async () => [{ name: '.claude', configDir: '/Users/me/.claude', isDefault: true }]} />)
     fireEvent.click(screen.getByRole('button', { name: '+ New schedule' }))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Daily brief' } })
     fireEvent.click(screen.getByRole('button', { name: 'Daily 07:30' }))
@@ -140,7 +140,7 @@ describe('SchedulesSection', () => {
     const client = api()
     const fired: Schedule = { ...schedule, trigger: { kind: 'once', at: Date.now() - 3_600_000 }, enabled: false, nextRunAt: null }
     render(<SchedulesSection api={client} data={{ schedules: [fired], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
-      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={fired.id} onSelect={vi.fn()} loadClaudeProfiles={async () => []} />)
+      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={fired.id} onSelect={vi.fn()} loadModels={async () => ({})} loadClaudeProfiles={async () => []} />)
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Deploy check' } })
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
@@ -149,9 +149,40 @@ describe('SchedulesSection', () => {
     expect(client.update.mock.calls[0][1]).not.toHaveProperty('at')
   })
 
+  it('names the profile default a schedule inherits, and lets you pin a cheaper model or go back', async () => {
+    const client = api()
+    const catalogs = { 'claude:/Users/me/.claudep': { updatedAt: 1, models: [
+      { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5' },
+      { value: 'fable', displayName: 'Fable 5.2' }, { value: 'sonnet', displayName: 'Sonnet 5.5', description: 'Most efficient for simpler tasks' },
+    ] } }
+    const profiles = [{ name: 'claudep', configDir: '/Users/me/.claudep', defaultModel: 'fable', isDefault: true }]
+    const pinned: Schedule = { ...schedule, agent: { ...schedule.agent, model: 'sonnet' } }
+    const props = { api: client, runPane: () => undefined, onOpenChat: vi.fn(), selectedId: schedule.id, onSelect: vi.fn(),
+      loadClaudeProfiles: async () => profiles, loadModels: async () => catalogs }
+    const { rerender } = render(<SchedulesSection {...props} data={{ schedules: [schedule], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }} />)
+    // The card and Details say what an unpinned schedule really runs on: the profile's settings, not the catalog's "Default".
+    expect(await screen.findByText(/Claude · Profile default \(Fable 5\.2\)/)).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Schedule details' })).getByText('Profile default (Fable 5.2)')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const picker = screen.getByLabelText('Model')
+    expect(within(picker).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Profile default (Fable 5.2)', 'Fable 5.2', 'Sonnet 5.5 · Most efficient for simpler tasks'])
+    fireEvent.change(picker, { target: { value: 'sonnet' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    await waitFor(() => expect(client.update).toHaveBeenCalledWith(schedule.id, expect.objectContaining({ model: 'sonnet' })))
+
+    rerender(<SchedulesSection {...props} data={{ schedules: [pinned], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }} />)
+    expect(within(screen.getByRole('region', { name: 'Schedule details' })).getByText('Sonnet 5.5')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    await waitFor(() => expect(client.update).toHaveBeenLastCalledWith(schedule.id, expect.objectContaining({ model: null })))
+  })
+
   it('closes the dialog on Escape', () => {
     render(<SchedulesSection api={api()} data={{ schedules: [], runs: [], error: '', loaded: true, refresh: vi.fn(async () => {}) }}
-      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()} loadClaudeProfiles={async () => []} />)
+      runPane={() => undefined} onOpenChat={vi.fn()} selectedId={null} onSelect={vi.fn()} loadModels={async () => ({})} loadClaudeProfiles={async () => []} />)
     fireEvent.click(screen.getByRole('button', { name: '+ New schedule' }))
     fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

@@ -5556,6 +5556,7 @@ function HostApp() {
               onOpenChat={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }}
               renderChat={detachedChat}
               loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
+              loadModels={tmuxCreateApi.models}
               selectedId={selectedScheduleId}
               onSelect={setSelectedScheduleId}
             />
