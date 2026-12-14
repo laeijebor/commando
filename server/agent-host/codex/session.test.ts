@@ -231,7 +231,7 @@ describe('CodexChatSession', () => {
     })
     session.send('Keep this text', [{ id: 'image' }], { delivery: 'steer' })
     await tick()
-    expect(client.requests.slice(-2)).toMatchObject([
+    expect(client.requests.filter((request) => request.method.startsWith('turn/')).slice(-2)).toMatchObject([
       { method: 'turn/steer', params: { expectedTurnId: 'turn-1' } },
       { method: 'turn/start', params: { input: [
         { type: 'text', text: 'Keep this text', text_elements: [] },
@@ -749,6 +749,12 @@ describe('Codex slash commands', () => {
     await tick()
     expect(client.requests.filter((request) => request.method === 'skills/list')).toHaveLength(2)
     expect(session.commands?.map((command) => command.name)).toContain('pr-diagram')
+    // Codex misses some new skill folders, so a finished turn rescans past its cache.
+    session.send('Hello')
+    await tick()
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(client.requests.filter((request) => request.method === 'skills/list').at(-1)?.params).toEqual({ cwds: ['/tmp'], forceReload: true })
     session.close()
   })
 
