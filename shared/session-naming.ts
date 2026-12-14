@@ -46,8 +46,11 @@ export type SessionNamingResponse = {
 export type SuggestSessionNameRequest = {
   prompt?: string
   images?: ChatImageRef[]
-  /** The chat being started: its model names the session when the naming model can't. */
-  chat?: { provider: ChatProvider; configDir?: string; model?: string }
+  /**
+   * The chat being started: its model names the session when the naming model can't, on the
+   * chat's own login (a Claude `configDir`, a Codex `codexHome`).
+   */
+  chat?: { provider: ChatProvider; configDir?: string; codexHome?: string; model?: string }
 }
 
 export type SuggestSessionNameResponse = {
