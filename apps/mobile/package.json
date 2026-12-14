@@ -82,6 +82,7 @@
       "^\\./commander\\.js$": "<rootDir>/../../shared/commander.ts",
       "^\\./session-repositories\\.js$": "<rootDir>/../../shared/session-repositories.ts",
       "^\\./chat-timeline\\.js$": "<rootDir>/../../shared/chat-timeline.ts",
+      "^\\./chat-composer\\.js$": "<rootDir>/../../shared/chat-composer.ts",
       "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js",
       "^@/(.*)$": "<rootDir>/src/$1",
       "^@commando/session-identity$": "<rootDir>/../../shared/session-identity.ts",
