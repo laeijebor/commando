@@ -63,8 +63,7 @@ export function chatTurnEnding(items: readonly ChatItem[] | undefined): { reply?
   const turnId = main.at(-1)?.turnId
   const own = main.filter((item) => item.turnId === turnId)
   const reply = [...own].reverse().find((item) => item.kind === 'assistant_message' && item.text.trim())
-  const compacted = !reply && own.some(compaction)
-    && !own.some((item) => item.kind === 'command' || item.kind === 'file_change' || (item.kind === 'tool' && !compaction(item)))
+  const compacted = own.some(compaction) && own.every((item) => item.kind === 'user_message' || compaction(item))
   return { ...(reply?.kind === 'assistant_message' ? { reply: reply.text } : {}), compacted }
 }
 

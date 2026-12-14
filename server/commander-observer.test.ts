@@ -99,6 +99,24 @@ describe('a chat turn recaps its own reply', () => {
     expect((await s.outcomes())[1]).not.toContain('alpha')
   })
 
+  it.each([
+    ['a reply of its own', 'Answer two is bravo.', { outcome: 'Answer two is bravo.', kind: 'done' }],
+    ['no reply', undefined, { kind: 'done' }],
+  ])("doesn't let turn 1's late notify recap a queued follow-up with %s", async (_name, reply, expected) => {
+    const s = await chat()
+    s.turn(1, 10, 'Two ways to do this.\n🟡 Pick the plan or the quick fix.')
+    // The queued message starts turn 2 at once; turn 1's notify lands after it started.
+    s.host('working', 16)
+    s.notify('Two ways to do this.\n🟡 Pick the plan or the quick fix.', 17)
+    s.add({ id: 'u2', turnId: 't2', kind: 'user_message', text: 'Ask 2' } as ChatItem, 18)
+    if (reply) s.add({ id: 'a2', turnId: 't2', kind: 'assistant_message', text: reply } as ChatItem, 19)
+    s.host('done', 25)
+    await s.briefs.saved()
+    const second = s.briefs.recordsFor(['target'])[0]!
+    expect(second).toMatchObject({ turnKey: '25', ...expected })
+    expect(second.outcome).not.toContain('Pick the plan')
+  })
+
   it('reads a 🟡 last line of the reply as the outcome and a question for the user', async () => {
     const s = await chat('claude')
     s.turn(1, 10, 'Two ways to do this.\n🟡 Pick the plan or the quick fix.')
