@@ -470,6 +470,8 @@ export interface ChatQueuedMessage {
   id: string
   text: string
   images?: ChatImageRef[]
+  /** A message for a subagent, which the main agent forwards; it goes out on its own. */
+  relayTo?: { agentId: string; label: string }
 }
 
 /**
@@ -1323,7 +1325,7 @@ function parseQueue(value: unknown): ChatQueuedMessage[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.slice(0, MAX_QUEUED).flatMap((entry) => {
     if (!isRecord(entry) || !shortString(entry.id) || typeof entry.text !== 'string') return []
-    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images) })]
+    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images), relayTo: parseRelayTarget(entry.relayTo) ?? undefined })]
   })
 }
 
