@@ -41,6 +41,8 @@ describe('Codex approvals', () => {
       .toEqual({ requestKind: 'approval', toolName: 'apply_patch', title: 'Allow these file changes?', detail: 'Write access under /opt/app', reason: 'Outside the workspace', alwaysAllowLabel: 'Allow for this session' })
     expect(codexRequestFields(request('item/permissions/requestApproval', { reason: 'Extra access', permissions: { network: { enabled: true }, fileSystem: { read: ['/a'], write: ['/b', '/c'] } } })))
       .toEqual({ requestKind: 'approval', toolName: 'request_permissions', title: 'Allow more permissions?', detail: 'Network access\nRead: /a\nWrite: /b, /c', reason: 'Extra access', alwaysAllowLabel: 'Allow for this session' })
+    const entries = [{ access: 'write', path: { type: 'path', path: '/b' } }, { access: 'read', path: { type: 'glob_pattern', pattern: '/c/**' } }]
+    expect(codexRequestFields(request('item/permissions/requestApproval', { reason: null, permissions: { network: null, fileSystem: { read: null, write: ['/b'], entries } } }))?.detail).toBe('Write: /b\nRead: /c/**')
   })
   it('sends back the network amendment Codex offered', () => {
     const amendment = { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } }

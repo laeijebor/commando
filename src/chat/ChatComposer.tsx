@@ -135,7 +135,8 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
   const complete = questions.every((question) => question.optional || answerFor(question.question))
   return (
     <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={`${provider} is asking`}>
-      <span className="text-2xs font-semibold uppercase tracking-wide text-warning">{provider} is asking</span>
+      {/* An MCP server's form names the server. */}
+      <span className="text-2xs font-semibold uppercase tracking-wide text-warning">{request.title || `${provider} is asking`}</span>
       {request.detail ? <p className="whitespace-pre-wrap break-words text-sm text-foreground">{request.detail}</p> : null}
       {questions.map((question) => {
         const chosen = selected[question.question] ?? []
