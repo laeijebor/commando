@@ -79,6 +79,7 @@ describe('plan follow-up', () => {
     ['codex', 'default', 'Workspace access'],
     ['codex', 'acceptEdits', 'Workspace access'],
     ['codex', 'bypassPermissions', 'Full access'],
+    ['codex', 'auto', 'Auto-review'],
     ['claude', 'default', 'Ask before edits'],
     ['claude', 'acceptEdits', 'Accept edits'],
   ] as const)('labels %s plan implementation in %s mode as %s', (provider, prePlanPermissionMode, label) => {
@@ -114,6 +115,14 @@ describe('plan follow-up', () => {
   it('offers implementing in a new chat pane for Cursor plans', async () => {
     const flow = flowServices()
     renderPane(planItems, { provider: 'cursor', prePlanPermissionMode: 'auto' }, flow)
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to implement' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Implement in a new chat pane' }))
+    expect(flow.implementInNewPane).toHaveBeenCalledWith(PLAN, 'auto')
+  })
+
+  it('offers implementing in a new chat pane for Codex plans, in the pre-plan mode', async () => {
+    const flow = flowServices()
+    renderPane(planItems, { provider: 'codex', prePlanPermissionMode: 'auto' }, flow)
     fireEvent.click(screen.getByRole('button', { name: 'More ways to implement' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Implement in a new chat pane' }))
     expect(flow.implementInNewPane).toHaveBeenCalledWith(PLAN, 'auto')
