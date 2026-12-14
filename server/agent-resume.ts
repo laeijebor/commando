@@ -262,8 +262,8 @@ type Job = {
   baselineTyped?: boolean
   /** When this job first found unsent input on the line, waiting for the user to send or clear it. */
   waitingSince?: number
-  /** When the pane was first seen running what the user typed while this waited; its prompt may have changed since. */
-  ranCommandAt?: number
+  /** The pane ran what the user typed while this waited, so a changed prompt may be that command's doing. */
+  ranCommand?: boolean
   /** The user's input was seen on this pane while queued: the line is cleared before typing. */
   sawInput?: boolean
   /** The record this job resumes; a newer one captured meanwhile belongs to a live agent. */
@@ -781,14 +781,11 @@ export class AgentResumeService {
     }
     // Someone already started something here; it is theirs now. A record captured from it since
     // this job was queued describes that live agent, so only the record this job carried goes.
-    const typedAt = this.deps.lastInputAt?.(pane.id)
-    const typedSinceQueued = typedAt !== undefined && typedAt >= job.queuedAt
     if (!isShellCommand(pane.command)) {
-      // What the user typed through Commando is running: wait for it to finish, as for any input.
+      // What the user typed while this waited is running: wait for it to finish, as for any input.
       // An agent they started themselves records its own conversation, which replaces this record.
-      if (record === job.record && (job.sawInput || typedSinceQueued)) {
-        job.sawInput = true
-        job.ranCommandAt ??= this.now()
+      if (record === job.record && job.sawInput) {
+        job.ranCommand = true
         job.waitingSince ??= this.now()
         if (this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.waitForInput(job, resume)
         return this.fail(resume, 'The pane is still running what was typed in it, so nothing was typed. Retry once it is back at its shell.')
@@ -799,8 +796,8 @@ export class AgentResumeService {
       }
       return this.dropResume(job.targetId)
     }
-    if (job.ranCommandAt !== undefined) return this.rebaseline(job, pane, resume)
     if (!(await this.deps.pathExists(record.path))) return this.fail(resume, `The folder no longer exists: ${record.path}`)
+    const typedAt = this.deps.lastInputAt?.(pane.id)
     const read = await this.promptLine(job.targetId)
     const line = read?.line
     if (line && isShellQuestion(line)) {
@@ -814,6 +811,7 @@ export class AgentResumeService {
     const lineChanged = job.baseline !== undefined && read !== undefined && !samePrompt(read, job.baseline)
     const typedOutside = lineChanged && (this.deps.terminalAttached
       ? await this.deps.terminalAttached(pane).catch(() => true) : true)
+    const typedSinceQueued = typedAt !== undefined && typedAt >= job.queuedAt
     // A baseline read before anyone typed is the bare prompt: a row back at it, after the cursor
     // too, holds nothing of the user's, whether they sent what they typed or cleared it.
     const clearable = job.baseline !== undefined && !job.baselineTyped
@@ -822,6 +820,8 @@ export class AgentResumeService {
       // Wait for the user to send or clear it; only a baseline that is the bare prompt shows when they have.
       job.waitingSince ??= this.now()
       job.sawInput = true
+      // A command that changed the prompt (a branch, a folder) leaves no bare prompt to wait for.
+      if (job.ranCommand) return this.fail(resume, 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.')
       if (clearable && this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.waitForInput(job, resume)
       return this.fail(resume, 'The pane has unsent input, so nothing was typed. Clear it, then retry.')
     }
@@ -838,26 +838,6 @@ export class AgentResumeService {
     }
     this.setResume({ ...resume, paneId: pane.id, state: 'resuming', error: undefined, note: undefined })
     this.setTimer(() => void this.verify(job.targetId).catch(this.onError), VERIFY_MS)
-  }
-
-  /**
-   * The command the user sent while this waited has finished. It may have changed the prompt (a
-   * branch, a folder, an exit status), so the prompt the shell draws now is the bare prompt to wait
-   * for. Input through Commando since the command started may already sit on it, and marks the new
-   * baseline as typed. An outside terminal's input cannot be told from the prompt, so with one
-   * attached the old baseline stays.
-   */
-  private async rebaseline(job: Job, pane: ResumePane, resume: AgentResume): Promise<void> {
-    const startedAt = job.ranCommandAt!
-    job.ranCommandAt = undefined
-    const outside = this.deps.terminalAttached ? await this.deps.terminalAttached(pane).catch(() => true) : true
-    if (outside) return this.waitForInput(job, resume)
-    job.baseline = undefined
-    job.settled = false
-    job.queuedAt = startedAt
-    job.notBefore = this.now()
-    this.queue.push(job)
-    this.settle(job)
   }
 
   /** Puts the job back in the queue to look again shortly, telling the pane why it waits. */
