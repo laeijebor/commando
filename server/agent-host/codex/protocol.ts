@@ -4,6 +4,7 @@
  * Incoming payloads remain unknown until checked: the experimental protocol can grow.
  */
 import { record } from '../rpc-client.js'
+import type { CodexMcpMethods } from './mcp.js'
 export { record, requestKey, rpcId, type RpcId, type RpcNotification, type RpcRequest } from '../rpc-client.js'
 export type ApprovalPolicy = 'on-request' | 'never'
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
@@ -21,7 +22,7 @@ export interface ThreadSettings {
   sandbox: SandboxMode
   model?: string
 }
-export interface ClientMethods {
+export interface ClientMethods extends CodexMcpMethods {
   initialize: { clientInfo: { name: string; title: string; version: string }; capabilities: { experimentalApi: boolean; requestAttestation: boolean } }
   'model/list': { cursor?: string; limit?: number }
   'thread/start': ThreadSettings

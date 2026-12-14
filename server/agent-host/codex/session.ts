@@ -28,6 +28,7 @@ import {
 } from '../../../shared/agent-chat.js'
 import { homedir } from 'node:os'
 import { resumeInstruction } from '../../agent-instructions.js'
+import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { shellQuote } from '../../agent-resume-command.js'
 import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import { WorkspaceFileIndex } from '../file-index.js'
@@ -38,6 +39,7 @@ import { CodexRpcClient, type CodexTransport } from './client.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper, inputQuestions } from './items.js'
+import { CodexMcp, codexMcpCli } from './mcp.js'
 import {
   list,
   parseThread,
@@ -142,6 +144,7 @@ export class CodexChatSession implements ChatProviderSession {
   private readonly client: CodexTransport
   private readonly mapper: CodexItemMapper
   private readonly files: WorkspaceFileIndex
+  private readonly mcpServers: CodexMcp
   private readonly listeners: { [K in keyof ChatProviderSessionEvents]: ChatProviderSessionEvents[K][] } = { items: [], session: [], commands: [], closed: [], restart: [] }
   private readonly readyListeners: (() => void)[] = []
   private readonly pending = new Map<string, RpcRequest>()
@@ -204,6 +207,8 @@ export class CodexChatSession implements ChatProviderSession {
     this.client.onNotification((message) => this.notification(message))
     this.client.onRequest((request) => this.serverRequest(request))
     this.client.onClose((error) => this.finish(error))
+    this.mcpServers = new CodexMcp({ client: this.client, cwd: spec.cwd, threadId: () => this.info.sessionId, cli: codexMcpCli(executable, spec.cwd, spec.env), log: spec.log })
+    this.client.onNotification((message) => this.mcpServers.notification(message))
     this.tui = {
       label: 'Codex TUI',
       env: {
@@ -721,6 +726,8 @@ export class CodexChatSession implements ChatProviderSession {
     return this.info.fast && model ? this.fastTiers.get(model) : undefined
   }
   searchFiles(query: string): Promise<ChatFileSearchResult> { return this.files.search(query) }
+  /** The thread's MCP servers, as Claude Code's `/mcp` shows them, after acting on one when asked. */
+  mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.closing ? Promise.resolve({ servers: [], error: "This session isn't running" }) : this.mcpServers.handle(request) }
   async controlTask(_action: ChatTaskAction, _agentId: string, _toolUseId: string): Promise<void> { throw new Error('Codex subagent controls are not available in this chat') }
   async subagentTranscript(_agentId: string): Promise<ChatSubagentTranscript> { return { items: [], error: 'Codex subagent transcripts are not available in this chat' } }
   private async requestSwitch(action: ChatSwitchAction): Promise<void> {
