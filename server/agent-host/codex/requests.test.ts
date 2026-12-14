@@ -139,6 +139,13 @@ describe('MCP elicitations', () => {
     expect(reply('0', '0', '10')).toMatchObject({ stored: { reason: 'Count must be at least 1' } })
     expect(reply('0', '2', '11')).toMatchObject({ stored: { reason: 'Cap must be at most 10' } })
   })
+  it('carries a URL elicitation’s link so the card can open it', () => {
+    const link = elicit({ mode: 'url', message: 'Sign in to deploy', url: 'https://deploy.example/login', elicitationId: 'e' })
+    expect(codexRequestFields(link)).toEqual({
+      requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?', detail: 'Sign in to deploy\nhttps://deploy.example/login', url: 'https://deploy.example/login', noAlwaysAllow: true,
+    })
+    expect(codexReply(link, { kind: 'approval', decision: 'allow' })?.result).toEqual({ action: 'accept', content: null, _meta: null })
+  })
   it('keeps question texts distinct and refuses forms it cannot show', () => {
     expect(codexRequestFields(form({ a: { type: 'string', title: 'Name' }, b: { type: 'string', title: 'Name' } }))?.questions?.map((question) => question.question)).toEqual(['Name', 'Name (b)'])
     expect(codexRequestFields(form({ nested: { type: 'object' } }))).toBeUndefined()

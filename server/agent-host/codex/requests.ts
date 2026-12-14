@@ -7,7 +7,7 @@ import { list, parsePermissions, record, string, type RpcRequest } from './proto
  * request_user_input tool's questions, and MCP elicitations (forms, links and
  * Codex's own MCP tool approvals).
  */
-export type CodexRequestFields = Pick<Extract<ChatItem, { kind: 'request' }>, 'requestKind' | 'toolName' | 'title' | 'detail' | 'reason' | 'noAlwaysAllow' | 'alwaysAllowLabel' | 'questions'>
+export type CodexRequestFields = Pick<Extract<ChatItem, { kind: 'request' }>, 'requestKind' | 'toolName' | 'title' | 'detail' | 'reason' | 'noAlwaysAllow' | 'alwaysAllowLabel' | 'url' | 'questions'>
 /** Codex's reply, the answer the chat keeps (secrets hidden), and a notice when the reply isn't what the user meant. */
 export interface CodexReply { result: unknown; stored: ChatRequestAnswer; notice?: string }
 
@@ -217,7 +217,7 @@ export function codexRequestFields(request: RpcRequest): CodexRequestFields | un
         requestKind: 'approval', toolName: asked.server, title: asked.title, detail: asked.detail,
         ...(asked.persist === 'session' ? { alwaysAllowLabel: SESSION } : asked.persist ? {} : { noAlwaysAllow: true }),
       }
-      if (asked.kind === 'url') return { requestKind: 'approval', toolName: asked.server, title: `Open a ${asked.server} link?`, detail: lines(asked.message, asked.url), noAlwaysAllow: true }
+      if (asked.kind === 'url') return { requestKind: 'approval', toolName: asked.server, title: `Open a ${asked.server} link?`, detail: lines(asked.message, asked.url), url: asked.url, noAlwaysAllow: true }
       if (!asked.fields.length) return { requestKind: 'approval', toolName: asked.server, title: `${asked.server} asks`, detail: lines(asked.message), noAlwaysAllow: true }
       return { requestKind: 'question', toolName: asked.server, title: `${asked.server} is asking`, detail: lines(asked.message), questions: asked.fields.map((field) => field.question) }
     }

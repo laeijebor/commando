@@ -49,6 +49,16 @@ describe('parseChatItem', () => {
     expect(parseChatItem({ ...request, noAlwaysAllow: true, alwaysAllowLabel: 'Allow for this session' })).toEqual({ ...request, noAlwaysAllow: true })
   })
 
+  it('keeps a request link only when it is a short http(s) URL', () => {
+    const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?' }
+    expect(parseChatItem({ ...request, url: 'https://deploy.example/login' })).toEqual({ ...request, url: 'https://deploy.example/login' })
+    expect(parseChatItem({ ...request, url: 'http://localhost:3000/cb' })).toEqual({ ...request, url: 'http://localhost:3000/cb' })
+    expect(parseChatItem({ ...request, url: 'javascript:alert(1)' })).toEqual(request)
+    expect(parseChatItem({ ...request, url: 'not a url' })).toEqual(request)
+    expect(parseChatItem({ ...request, url: `https://x.example/${'a'.repeat(2048)}` })).toEqual(request)
+    expect(parseChatItem({ ...request, url: 5 })).toEqual(request)
+  })
+
   it('keeps question flags, and a secret question never has options', () => {
     const request = { ...base, kind: 'request', requestId: 'r', requestKind: 'question', toolName: 'request_user_input', title: 'Q' }
     expect(parseChatItem({ ...request, questions: [

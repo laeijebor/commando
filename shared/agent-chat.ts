@@ -574,6 +574,8 @@ export type ChatItem = ChatItemBase & (
       noAlwaysAllow?: boolean
       /** What "Always allow" keeps, when the agent remembers something narrower than every such request (e.g. this session only). */
       alwaysAllowLabel?: string
+      /** A link the user opens to answer, e.g. an MCP sign-in; the card's primary action opens it, then allows. */
+      url?: string
       questions?: ChatQuestion[]
       answer?: ChatRequestAnswer
     }
@@ -1434,7 +1436,7 @@ export function parseChatItem(value: unknown): ChatItem | null {
       }, {
         detail: optionalText(value.detail, 16_384), reason: optionalText(value.reason, 1000), noAlwaysAllow: value.noAlwaysAllow === true ? true : undefined,
         alwaysAllowLabel: value.noAlwaysAllow === true ? undefined : optionalText(value.alwaysAllowLabel, 200),
-        questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
+        url: optionalWebLink(value.url), questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
       })
     case 'notice':
       return (value.level === 'info' || value.level === 'error') && typeof value.text === 'string'
@@ -1464,6 +1466,12 @@ export function parseChatItem(value: unknown): ChatItem | null {
     default:
       return null
   }
+}
+
+/** An http(s) link of at most 2048 characters, else undefined. */
+function optionalWebLink(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try { return ['http:', 'https:'].includes(new URL(value).protocol) ? value : undefined } catch { return undefined }
 }
 
 function parseChatLogin(value: unknown): ChatLogin | undefined {
