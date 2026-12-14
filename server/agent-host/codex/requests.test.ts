@@ -68,7 +68,7 @@ describe('MCP elicitations', () => {
     expect(fields).toMatchObject({ requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', detail: 'Deploy?' })
     expect(fields?.questions).toEqual([
       { question: 'env', options: [{ label: 'Production' }, { label: 'Development' }], multiSelect: false, optionsOnly: true },
-      { question: 'Where to deploy', header: 'Regions', options: [{ label: 'Europe, West' }, { label: 'US' }], multiSelect: true, optionsOnly: true },
+      { question: 'Where to deploy', header: 'Regions', options: [{ label: 'Europe, West' }, { label: 'US' }], multiSelect: true, optionsOnly: true, optional: true },
       { question: 'Notify?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false, optionsOnly: true, optional: true },
       { question: 'Share (number, 0–1)', options: [], multiSelect: false, optional: true },
       { question: 'Email', options: [], multiSelect: false, optional: true },
@@ -87,6 +87,34 @@ describe('MCP elicitations', () => {
       .toMatchObject({ result: { action: 'decline' }, stored: { kind: 'cancelled', reason: "regions isn't one of its options" } })
     expect(codexReply(asked, { kind: 'approval', decision: 'deny' })).toEqual({ result: { action: 'decline', content: null, _meta: null }, stored: { kind: 'cancelled', reason: 'Declined' } })
     expect(codexReply(asked, { kind: 'approval', decision: 'allow' })).toBeUndefined()
+  })
+  it('reads a multi-select answer whose labels overlap, and refuses one it cannot read one way', () => {
+    const regions = (labels: string[]) => form({ regions: { type: 'array', items: { anyOf: labels.map((title, index) => ({ const: `r${index}`, title })) } } }, ['regions'])
+    const content = (asked: ReturnType<typeof form>, value: string) => codexReply(asked, { kind: 'question', answers: { regions: value } })
+    const overlapping = regions(['Europe', 'Europe, West', 'West'])
+    // The whole answer is one label first.
+    expect(content(overlapping, 'Europe, West')?.result).toEqual({ action: 'accept', content: { regions: ['r1'] }, _meta: null })
+    expect(content(overlapping, 'West, Europe')?.result).toEqual({ action: 'accept', content: { regions: ['r2', 'r0'] }, _meta: null })
+    expect(content(overlapping, 'Europe, West, Europe')?.result).toEqual({ action: 'accept', content: { regions: ['r1', 'r0'] }, _meta: null })
+    expect(content(overlapping, 'Europe, Asia')).toMatchObject({ result: { action: 'decline' }, stored: { reason: "regions isn't one of its options" } })
+    // A split that needs a later, shorter label still works.
+    expect(content(regions(['A, B', 'C', 'A', 'B, C']), 'C, A, B, C')?.result).toEqual({ action: 'accept', content: { regions: ['r1', 'r2', 'r3'] }, _meta: null })
+    expect(content(regions(['A, B', 'C', 'A']), 'A, B, C')?.result).toEqual({ action: 'accept', content: { regions: ['r0', 'r1'] }, _meta: null })
+    // Two different selections join to the same text: say so rather than guess.
+    expect(content(regions(['A', 'B, C', 'A, B', 'C']), 'A, B, C')).toMatchObject({ result: { action: 'decline' }, stored: { kind: 'cancelled', reason: 'regions could be read more than one way' } })
+  })
+  it('lets a required array stay empty unless it sets a positive minItems', () => {
+    const options = { anyOf: [{ const: 'eu', title: 'Europe' }, { const: 'us', title: 'US' }] }
+    const empty = form({ regions: { type: 'array', items: options, minItems: 0 } }, ['regions'])
+    expect(codexRequestFields(empty)?.questions?.[0]).toMatchObject({ optional: true })
+    expect(codexReply(empty, { kind: 'question', answers: { regions: '' } })?.result).toEqual({ action: 'accept', content: { regions: [] }, _meta: null })
+    const unasked = form({ regions: { type: 'array', items: options } }, [])
+    expect(codexReply(unasked, { kind: 'question', answers: {} })?.result).toEqual({ action: 'accept', content: {}, _meta: null })
+    const two = form({ regions: { type: 'array', items: options, minItems: 2 } }, ['regions'])
+    expect(codexRequestFields(two)?.questions?.[0]?.optional).toBeUndefined()
+    expect(codexReply(two, { kind: 'question', answers: { regions: '' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions needs an answer' } })
+    expect(codexReply(two, { kind: 'question', answers: { regions: 'US' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions needs at least 2 choices' } })
+    expect(codexReply(two, { kind: 'question', answers: { regions: 'US, Europe' } })?.result).toEqual({ action: 'accept', content: { regions: ['us', 'eu'] }, _meta: null })
   })
   it('keeps question texts distinct and refuses forms it cannot show', () => {
     expect(codexRequestFields(form({ a: { type: 'string', title: 'Name' }, b: { type: 'string', title: 'Name' } }))?.questions?.map((question) => question.question)).toEqual(['Name', 'Name (b)'])

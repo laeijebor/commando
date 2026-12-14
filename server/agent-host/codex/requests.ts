@@ -83,7 +83,7 @@ function commandAlways(params: Record<string, unknown>): { label: string; decisi
 }
 
 type FieldKind = 'string' | 'number' | 'integer' | 'boolean' | 'single' | 'multi'
-interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; question: ChatQuestion }
+interface FormField { name: string; title: string; kind: FieldKind; values: { label: string; value: string }[]; required: boolean; minItems: number; question: ChatQuestion }
 type Elicitation =
   | { kind: 'approval'; server: string; title: string; detail?: string; persist?: 'always' | 'session' }
   | { kind: 'url'; server: string; message: string; url: string }
@@ -106,6 +106,7 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   const description = trimmed(schema.description)
   let kind: FieldKind
   let values: { label: string; value: string }[] = []
+  const minItems = typeof schema.minItems === 'number' && schema.minItems > 0 ? schema.minItems : 0
   if (schema.type === 'array') {
     const items = enumValues(record(schema.items))
     if (!items) return undefined
@@ -123,13 +124,15 @@ function formField(name: string, raw: unknown, required: boolean): FormField | u
   } else return undefined
   const range = [schema.minimum, schema.maximum].every((bound) => typeof bound === 'number') ? `, ${schema.minimum}–${schema.maximum}` : ''
   const hint = kind === 'integer' ? ` (whole number${range})` : kind === 'number' ? ` (number${range})` : ''
-  return { name, title, kind, values, question: {
+  // A required array may still be empty unless it sets a positive minItems.
+  const optional = !required || kind === 'multi' && !minItems
+  return { name, title, kind, values, required, minItems, question: {
     question: `${description ?? title}${hint}`,
     ...(description ? { header: short(title, 40) } : {}),
     options: values.map(({ label }) => ({ label })),
     multiSelect: kind === 'multi',
     ...(values.length ? { optionsOnly: true } : {}),
-    ...(required ? {} : { optional: true }),
+    ...(optional ? { optional: true } : {}),
   } }
 }
 
@@ -211,15 +214,24 @@ export function codexRequestFields(request: RpcRequest): CodexRequestFields | un
   }
 }
 
-/** The labels a multi-select answer joined with ", " (labels may hold commas themselves); undefined when a part isn't one. */
-function splitLabels(value: string, labels: readonly string[]): string[] | undefined {
-  const chosen: string[] = []
-  let current = ''
-  for (const part of value.split(', ')) {
-    current = current ? `${current}, ${part}` : part
-    if (labels.includes(current)) { chosen.push(current); current = '' }
+/**
+ * The labels a multi-select answer joined with ", " (labels may hold ", " themselves): the whole answer when it is one
+ * label, else the only way to split it into distinct labels. Undefined when no split fits; 'ambiguous' when several do.
+ */
+function splitLabels(value: string, labels: readonly string[]): string[] | 'ambiguous' | undefined {
+  if (labels.includes(value)) return [value]
+  const parts = value.split(', ')
+  const splits: string[][] = []
+  const walk = (from: number, chosen: string[]) => {
+    if (splits.length > 1) return
+    if (from === parts.length) { splits.push(chosen); return }
+    for (let to = parts.length; to > from; to--) {
+      const label = parts.slice(from, to).join(', ')
+      if (labels.includes(label) && !chosen.includes(label)) walk(to, [...chosen, label])
+    }
   }
-  return current ? undefined : chosen
+  walk(0, [])
+  return splits.length > 1 ? 'ambiguous' : splits[0]
 }
 
 function formContent(fields: readonly FormField[], answers: Record<string, string>): { content: Record<string, unknown> } | { error: string } {
@@ -227,6 +239,7 @@ function formContent(fields: readonly FormField[], answers: Record<string, strin
   for (const field of fields) {
     const raw = (answers[field.question.question] ?? answers[field.name] ?? '').trim()
     if (!raw) {
+      if (field.kind === 'multi' && field.required && !field.minItems) { content[field.name] = []; continue }
       if (field.question.optional) continue
       return { error: `${field.title} needs an answer` }
     }
@@ -241,7 +254,9 @@ function formContent(fields: readonly FormField[], answers: Record<string, strin
       content[field.name] = field.kind === 'boolean' ? chosen === 'true' : chosen
     } else if (field.kind === 'multi') {
       const labels = splitLabels(raw, field.values.map((option) => option.label))
+      if (labels === 'ambiguous') return { error: `${field.title} could be read more than one way` }
       if (!labels) return { error: `${field.title} isn't one of its options` }
+      if (labels.length < field.minItems) return { error: `${field.title} needs at least ${field.minItems} choices` }
       content[field.name] = labels.map((label) => value(label))
     } else content[field.name] = raw
   }
