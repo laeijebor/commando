@@ -568,6 +568,34 @@ describe('AgentHostHub richer input', () => {
     expect(hub.claudeLogins().size).toBe(0)
   })
 
+  it('shares the newest Codex reading between the chats on one CODEX_HOME', async () => {
+    const reading = (updatedAt: number, percent = 20): ChatPlanUsage => ({ limits: [{ kind: 'session', title: 'Current session', percent, severity: 'normal' }], updatedAt })
+    const { connect } = setup({ panes: new Set(['%1', '%2', '%3', '%4']) })
+    const plan = (socket: FakeSocket) => socket.sent.filter((message) => (message as { type: string }).type === 'plan_usage')
+    const first = connect()
+    first.host({ type: 'session_snapshot', session: session('%1', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(5) }), items: [] })
+    const work = connect()
+    work.host({ type: 'session_snapshot', session: session('%3', { provider: 'codex', codexHome: '/h/.codex-work', planUsage: reading(2) }), items: [] })
+    const unnamed = connect()
+    unnamed.host({ type: 'session_snapshot', session: session('%4', { provider: 'codex' }), items: [] })
+    await settle()
+    // A chat joining without a reading gets its home's newest.
+    const second = connect()
+    second.host({ type: 'session_snapshot', session: session('%2', { provider: 'codex', codexHome: '/h/.codex' }), items: [] })
+    await settle()
+    expect(plan(second)).toEqual([{ type: 'plan_usage', paneId: '%2', usage: reading(5) }])
+    // A newer reading one chat makes goes to the others on its home, not back to it.
+    second.host({ type: 'session_update', session: session('%2', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(9, 60) }) })
+    await settle()
+    expect(plan(first)).toEqual([{ type: 'plan_usage', paneId: '%1', usage: reading(9, 60) }])
+    expect(plan(second)).toHaveLength(1)
+    // An older one is not passed on; other homes and chats without one hear nothing.
+    first.host({ type: 'session_update', session: session('%1', { provider: 'codex', codexHome: '/h/.codex', planUsage: reading(7) }) })
+    await settle()
+    expect(plan(second)).toHaveLength(1)
+    for (const socket of [work, unnamed]) expect(plan(socket)).toEqual([])
+  })
+
   it('forwards image refs only to hosts that take them', async () => {
     const { hub, connect } = setup()
     const socket = connect()
