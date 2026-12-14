@@ -167,7 +167,7 @@ describe('SchedulesSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     const picker = screen.getByLabelText('Model')
     expect(within(picker).getAllByRole('option').map((option) => option.textContent))
-      .toEqual(['Profile default (Fable 5.2)', 'Fable 5.2', 'Sonnet 5.5 · Most efficient for simpler tasks'])
+      .toEqual(['Profile default (Fable 5.2)', 'Fable 5.2', 'Sonnet 5.5'])
     fireEvent.change(picker, { target: { value: 'sonnet' } })
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
     await waitFor(() => expect(client.update).toHaveBeenCalledWith(schedule.id, expect.objectContaining({ model: 'sonnet' })))

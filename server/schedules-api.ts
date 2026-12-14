@@ -44,7 +44,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 
 function scheduleInput(value: Record<string, unknown>): ScheduleInput {
   for (const key of Object.keys(value)) if (!INPUT_FIELDS.has(key)) throw new HttpError(400, `Unsupported field: ${key}`)
-  for (const key of ['name', 'prompt', 'cron', 'timezone', 'configDir', 'model'] as const) {
+  for (const key of ['name', 'prompt', 'cron', 'timezone', 'configDir'] as const) {
     if (value[key] !== undefined && typeof value[key] !== 'string') throw new HttpError(400, `${key} must be a string`)
   }
   for (const key of ['worktree', 'enabled'] as const) {
@@ -52,6 +52,7 @@ function scheduleInput(value: Record<string, unknown>): ScheduleInput {
   }
   if (value.at !== undefined && typeof value.at !== 'string' && typeof value.at !== 'number') throw new HttpError(400, 'at must be a string or number')
   if (value.cwd !== undefined && value.cwd !== null && typeof value.cwd !== 'string') throw new HttpError(400, 'cwd must be a string or null')
+  if (value.model !== undefined && value.model !== null && typeof value.model !== 'string') throw new HttpError(400, 'model must be a string or null')
   return value as ScheduleInput
 }
 
