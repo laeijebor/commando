@@ -219,6 +219,11 @@ export type AgentResumeDeps = {
   sendCommand: (pane: ResumePane, command: string, options?: { clearLine?: boolean }) => Promise<void>
   /** The pane's cursor line up to the cursor, so typed input is not overwritten. */
   readPromptLine?: (pane: ResumePane) => Promise<string>
+  /**
+   * Whether a terminal outside Commando is attached to the pane's session. Without one, input can
+   * only come through Commando (`lastInputAt`), so a prompt line that changed is the prompt redrawing.
+   */
+  terminalAttached?: (pane: ResumePane) => Promise<boolean>
   /** The last lines of the pane, wrapped lines joined, for what an agent printed before it exited. */
   readPaneTail?: (pane: ResumePane) => Promise<string>
   /** When a Commando client last sent input to the pane. */
@@ -764,8 +769,13 @@ export class AgentResumeService {
       const question = line.length > 160 ? `…${line.slice(-160)}` : line
       return this.fail(resume, `The shell is asking a question, so nothing was typed: “${question.trim()}” Answer it in the pane, then retry.`)
     }
-    if ((typedAt !== undefined && typedAt >= job.queuedAt)
-      || (job.baseline !== undefined && line !== undefined && line !== job.baseline)) {
+    // A prompt can still change after it looked steady: oh-my-zsh draws its git segment late, later
+    // still while a whole server's shells start together. Only a terminal outside Commando can have
+    // typed it then; input through Commando is in typedAt.
+    const lineChanged = job.baseline !== undefined && line !== undefined && line !== job.baseline
+    const typedOutside = lineChanged && (this.deps.terminalAttached
+      ? await this.deps.terminalAttached(pane).catch(() => true) : true)
+    if ((typedAt !== undefined && typedAt >= job.queuedAt) || typedOutside) {
       return this.fail(resume, 'The pane has unsent input, so nothing was typed. Clear it, then retry.')
     }
     record.attemptedServerId = job.serverId

@@ -595,6 +595,36 @@ describe('AgentResumeService', () => {
     expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'The pane has unsent input, so nothing was typed. Clear it, then retry.' })
   })
 
+  it('types into a pane whose prompt redrew after settling when no outside terminal is attached', async () => {
+    // Restoring a whole server, the git segment can land after the prompt already looked steady.
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    lines.set('%2', '➜  repo git:(main) ✗')
+    await advance(2_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1', '%2'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
+  })
+
+  it('still refuses a changed line when a terminal outside Commando is attached', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => true }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(2_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('failed')
+  })
+
   it('waits for a slow shell to draw its prompt instead of treating the prompt as input', async () => {
     let line = ''
     const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async () => line }))

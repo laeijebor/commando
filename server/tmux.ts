@@ -268,6 +268,13 @@ export class TmuxClient {
     return command.trim()
   }
 
+  /** Whether a terminal outside Commando (any client not in control mode) is attached to the pane's session. */
+  async terminalAttached(paneId: string): Promise<boolean> {
+    if (!PANE_ID.test(paneId)) throw new Error('Invalid tmux pane id')
+    const modes = await this.run(['list-clients', '-t', paneId, '-F', '#{client_control_mode}'], { timeout: DISCOVERY_TIMEOUT_MS, maxBuffer: 64 * 1024 })
+    return modes.split('\n').some((mode) => mode.trim() === '0')
+  }
+
   /** The pane's cursor line, up to the cursor. */
   async promptLine(paneId: string): Promise<string> {
     if (!PANE_ID.test(paneId)) throw new Error('Invalid tmux pane id')
