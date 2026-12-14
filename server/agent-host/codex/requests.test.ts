@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { codexDismissal, codexReply, codexRequestFields, inputQuestions } from './requests.js'
-import { MAX_CHAT_QUESTIONS } from '../../../shared/agent-chat.js'
+import { MAX_CHAT_OPTIONS, MAX_CHAT_QUESTION_TEXT, MAX_CHAT_QUESTIONS, parseChatItem } from '../../../shared/agent-chat.js'
 
 const request = (method: string, params: Record<string, unknown>) => ({ id: 1, method, params: { threadId: 't', turnId: 'u', itemId: 'i', ...params } })
 const elicit = (params: Record<string, unknown>) => request('mcpServer/elicitation/request', { serverName: 'deploy', _meta: null, ...params })
@@ -132,6 +132,30 @@ describe('MCP elicitations', () => {
     expect(codexRequestFields(one)?.questions?.[0]?.question).toBe('regions (up to 1)')
     expect(codexReply(one, { kind: 'question', answers: { 'regions (up to 1)': 'A, B' } })).toMatchObject({ result: { action: 'decline' }, stored: { reason: 'regions takes at most 1 choice' } })
     expect(codexReply(one, { kind: 'question', answers: { regions: 'B' } })?.result).toEqual({ action: 'accept', content: { regions: ['B'] }, _meta: null })
+  })
+  it('treats a form with a field of more options than a card carries as unshowable', () => {
+    const choices = (count: number) => Array.from({ length: count }, (_, index) => `c${index}`)
+    expect(codexRequestFields(form({ pick: { type: 'string', enum: choices(MAX_CHAT_OPTIONS) } }))?.questions?.[0]?.options).toHaveLength(MAX_CHAT_OPTIONS)
+    expect(codexRequestFields(form({ pick: { type: 'string', enum: choices(MAX_CHAT_OPTIONS + 1) } }))).toBeUndefined()
+    expect(codexRequestFields(form({ picks: { type: 'array', items: { enum: choices(MAX_CHAT_OPTIONS + 1) } } }))).toBeUndefined()
+  })
+  it('gives options with the same name distinct labels, so each submits its own value', () => {
+    const env = form({ env: { type: 'string', enum: ['prod', 'dev'], enumNames: ['Environment', 'Environment'] } })
+    expect(codexRequestFields(env)?.questions?.[0]?.options.map((option) => option.label)).toEqual(['Environment', 'Environment (dev)'])
+    expect(codexReply(env, { kind: 'question', answers: { env: 'Environment (dev)' } })?.result).toEqual({ action: 'accept', content: { env: 'dev' }, _meta: null })
+    const titled = form({ env: { type: 'string', oneOf: [{ const: 'prod', title: 'Env' }, { const: 'dev', title: 'Env' }] } })
+    expect(codexReply(titled, { kind: 'question', answers: { env: 'Env (dev)' } })?.result).toEqual({ action: 'accept', content: { env: 'dev' }, _meta: null })
+  })
+  it('keeps a long description answerable after the card trims it', () => {
+    const long = 'x'.repeat(MAX_CHAT_QUESTION_TEXT + 100)
+    const asked = form({ note: { type: 'string', description: long } })
+    const question = codexRequestFields(asked)!.questions![0]!
+    expect(question.question).toHaveLength(MAX_CHAT_QUESTION_TEXT)
+    // What survives the daemon's parser is what the card answers with.
+    const card = parseChatItem({ id: 'r', turnId: 't', status: 'running', createdAt: 1, updatedAt: 1, kind: 'request', requestId: 'r', requestKind: 'question', toolName: 'srv', title: 't', questions: [question] })
+    expect(card?.kind).toBe('request')
+    const shown = card?.kind === 'request' ? card.questions![0]!.question : ''
+    expect(codexReply(asked, { kind: 'question', answers: { [shown]: 'hi' } })?.result).toEqual({ action: 'accept', content: { note: 'hi' }, _meta: null })
   })
   it('treats a form with more questions than a card carries as unshowable', () => {
     const fields = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, { type: 'string' }]))
