@@ -179,3 +179,27 @@ describe('Codex sub-agents', () => {
     expect(replies).not.toContain('reply 6')
   })
 })
+
+describe('Codex sub-agent mappers', () => {
+  it('keeps a finished sub-agent\'s items while its background shell runs, past the mapper limit', () => {
+    let now = 1000
+    const main = new CodexItemMapper(() => now++)
+    const threads = new CodexSubagentThreads(main, (parent) => new CodexItemMapper(() => now++, undefined, parent))
+    const child = (method: string, threadId: string, params: Record<string, unknown> = {}) => threads.notification({ method, params: { threadId, ...params } })
+    const turnOf = (id: string, status = 'inProgress') => ({ id, status, items: [], error: null })
+    const exec = { type: 'commandExecution', id: 'exec-1', command: 'npm run dev', cwd: '/tmp', processId: '4242', source: 'unifiedExecStartup', status: 'inProgress', commandActions: [], aggregatedOutput: null }
+    for (let index = 0; index < 22; index++) {
+      const agentThreadId = `child-${index}`
+      threads.track(main.notification({ method: 'item/started', params: { threadId: 'main', turnId: 'turn-1', item: { type: 'subAgentActivity', id: `spawn-${index}`, kind: 'started', agentThreadId, agentPath: `/root/w${index}` } } }))
+      child('turn/started', agentThreadId, { turn: turnOf(`t-${index}`) })
+      if (index === 0) child('item/started', agentThreadId, { turnId: 't-0', item: exec })
+      child('turn/completed', agentThreadId, { turn: turnOf(`t-${index}`, 'completed') })
+    }
+    const shell = () => threads.list().find((item) => item.kind === 'subagent' && item.shell)
+    expect(shell()).toMatchObject({ agentId: '4242', state: 'running' })
+    // Its output and end still reach the card.
+    child('item/commandExecution/outputDelta', 'child-0', { turnId: 't-0', itemId: 'exec-1', delta: 'ready\n' })
+    expect(shell()).toMatchObject({ summary: 'ready' })
+    expect(threads.endShell(shell()!.id)).toEqual(expect.arrayContaining([expect.objectContaining({ shell: true, state: 'stopped' })]))
+  })
+})
