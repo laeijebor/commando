@@ -87,10 +87,6 @@ export async function callerScheduleAgent(caller: {
   return { provider: 'claude-chat', ...(configDir && validClaudeConfigDir(configDir) ? { configDir } : {}) }
 }
 
-class SchedulePermissionError extends HttpError {
-  constructor(message: string) { super(403, message) }
-}
-
 /**
  * An agent schedules runs at or below its own permission level, ranked as for the chats it opens
  * (`effectivePermissionRank`, so Codex and Cursor auto-review need a full-access caller). A mode it
@@ -104,10 +100,10 @@ export function capScheduleAgent(agent: ScheduleAgent, source: Parameters<Schedu
   if (source === 'default') {
     const lowered = inheritedPermissionMode(provider, callerRank)
     if (lowered) return { ...agent, permissionMode: lowered }
-    throw new SchedulePermissionError(`${provider} has no permission mode as restricted as this agent's own (${callerMode}); ask the user to schedule it from Commando`)
+    throw new HttpError(403, `${provider} has no permission mode as restricted as this agent's own (${callerMode}); ask the user to schedule it from Commando`)
   }
   const label = chatPermissionModes(provider).find((mode) => mode.value === permissionMode)?.label ?? permissionMode
-  throw new SchedulePermissionError(source === 'input'
+  throw new HttpError(403, source === 'input'
     ? `Cannot schedule ${provider} in ${label} (${permissionMode}): it is above this agent's own permission level (${callerMode}). Choose a lower --permission-mode, or ask the user to schedule it from Commando`
     : `This schedule runs ${provider} in ${label} (${permissionMode}), above this agent's own permission level (${callerMode}); only the user, or an agent at that level, can edit or start it`)
 }
