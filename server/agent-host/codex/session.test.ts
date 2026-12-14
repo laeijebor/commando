@@ -1314,3 +1314,62 @@ describe('CodexChatSession sub-agents', () => {
     } finally { spy.mockRestore() }
   })
 })
+
+describe('CodexChatSession background shells', () => {
+  const exec = { type: 'commandExecution', id: 'exec-1', command: "/bin/zsh -lc 'npm run dev'", cwd: '/tmp', processId: '4242', source: 'unifiedExecStartup', status: 'inProgress', commandActions: [], aggregatedOutput: null }
+  /** Codex starts `npm run dev` and its turn ends with the process still running. */
+  async function backgrounded() {
+    const result = await running()
+    result.client.notify('item/started', { turnId: 'turn-1', item: exec })
+    result.client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    return result
+  }
+  const card = (session: CodexChatSession) => session.snapshot().items.find((item) => item.kind === 'subagent')
+  const notice = (session: CodexChatSession) => session.snapshot().items.filter((item) => item.kind === 'notice').at(-1)
+  it('stops a background shell by terminating its process', async () => {
+    const { session, client } = await backgrounded()
+    expect(card(session)).toMatchObject({ shell: true, agentId: '4242', state: 'running' })
+    client.request.mockImplementationOnce(async (method, params) => { client.requests.push({ method, params }); return { terminated: true } })
+    await session.controlTask('stop', '4242', 'exec-1')
+    expect(client.requests.at(-1)).toEqual({ method: 'thread/backgroundTerminals/terminate', params: { threadId: thread.id, processId: '4242' } })
+    // Codex completes the item once the process is gone.
+    client.notify('item/completed', { turnId: 'turn-1', item: { ...exec, status: 'failed', exitCode: -1, aggregatedOutput: 'ready\n' } })
+    expect(card(session)).toMatchObject({ state: 'stopped', summary: 'ready' })
+    const sent = client.requests.length
+    await session.controlTask('stop', '4242', 'exec-1')
+    expect(client.requests).toHaveLength(sent)
+    expect(notice(session)).toMatchObject({ text: 'That shell has already ended.' })
+    session.close()
+  })
+  it('ends the card when Codex no longer has the process', async () => {
+    const { session, client } = await backgrounded()
+    client.request.mockImplementationOnce(async () => ({ terminated: false }))
+    await session.controlTask('stop', '4242', 'exec-1')
+    expect(card(session)).toMatchObject({ state: 'stopped' })
+    expect(notice(session)).toMatchObject({ text: 'That shell had already ended.' })
+    session.close()
+  })
+  it('says a shell already runs in the background, and reports a failed stop', async () => {
+    const { session, client } = await backgrounded()
+    await session.controlTask('background', '4242', 'exec-1')
+    expect(notice(session)).toMatchObject({ text: 'That shell already runs in the background.' })
+    client.request.mockImplementationOnce(async () => { throw new Error('no such process') })
+    await session.controlTask('stop', '4242', 'exec-1')
+    expect(notice(session)).toMatchObject({ level: 'error', text: "Couldn't stop the shell: no such process" })
+    expect(card(session)).toMatchObject({ state: 'running' })
+    session.close()
+    expect(card(session)).toMatchObject({ state: 'stopped' })
+  })
+  it('replays a shell that outlived its turn without reading it as a sub-agent thread', async () => {
+    const { session, client } = harness({ resume: thread.id })
+    const original = client.request.getMockImplementation()!
+    client.request.mockImplementation(async (method, params) => method === 'thread/read'
+      ? { thread: { ...thread, turns: [{ ...turn('history', 'completed', [{ ...exec, status: 'failed', exitCode: -1, aggregatedOutput: 'tick 9\n', completedAtMs: 9000 }]), completedAt: 2 }] } }
+      : original(method, params))
+    await session.start()
+    await tick()
+    expect(card(session)).toMatchObject({ shell: true, state: 'stopped', summary: 'tick 9' })
+    expect(client.requests.some((request) => request.method === 'thread/turns/list')).toBe(false)
+    session.close()
+  })
+})

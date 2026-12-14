@@ -41,6 +41,7 @@ import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs,
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
+import { findShell } from './shells.js'
 import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
 import { CODEX_REQUESTS, codexDismissal, codexReply, codexRequestFields, isElicitation } from './requests.js'
@@ -751,11 +752,14 @@ export class CodexChatSession implements ChatProviderSession {
   /** The thread's MCP servers, as Claude Code's `/mcp` shows them, after acting on one when asked. */
   mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.closing ? Promise.resolve({ servers: [], error: "This session isn't running" }) : this.mcpServers.handle(request) }
   /**
-   * Stops a sub-agent by interrupting its thread's turn. Codex has no foreground sub-agents to
-   * background: spawning returns at once, so they all run in the background already.
+   * Stops a sub-agent by interrupting its thread's turn, or a background shell by terminating its
+   * process. Codex has no foreground sub-agents to background: spawning returns at once, so they
+   * all run in the background already.
    */
-  async controlTask(action: ChatTaskAction, agentId: string, _toolUseId: string): Promise<void> {
+  async controlTask(action: ChatTaskAction, agentId: string, toolUseId: string): Promise<void> {
     if (this.closing) { this.emitItems(this.mapper.notice('error', "This session isn't running, so its sub-agents can't be changed.")); return }
+    const shell = findShell([...this.mapper.list(), ...this.subagents.list()], agentId, toolUseId, this.info.sessionId)
+    if (shell) { await this.stopShell(action, shell.card, shell.threadId); return }
     if (action === 'background') { this.emitItems(this.mapper.notice('info', 'Codex sub-agents already run in the background.')); return }
     const turnId = this.subagents.activeTurn(agentId)
     if (!turnId) { this.emitItems(this.mapper.notice('info', 'That sub-agent has already finished.')); return }
@@ -773,9 +777,22 @@ export class CodexChatSession implements ChatProviderSession {
     await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
       .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
   }
+  /** Terminates a background shell's process; Codex then completes its item, which ends the card. */
+  private async stopShell(action: ChatTaskAction, card: Extract<ChatItem, { kind: 'subagent' }>, threadId: string): Promise<void> {
+    if (action === 'background') { this.emitItems(this.mapper.notice('info', 'That shell already runs in the background.')); return }
+    if (card.state !== 'running' || !card.agentId) { this.emitItems(this.mapper.notice('info', 'That shell has already ended.')); return }
+    try {
+      const result = record(await this.client.request('thread/backgroundTerminals/terminate', { threadId, processId: card.agentId }))
+      if (result.terminated === true || this.closing) return
+      // Codex no longer has the process, so it won't report an end for it.
+      this.emitItems([...this.mapper.endShell(card.id), ...this.mapper.notice('info', 'That shell had already ended.')])
+    } catch (error) {
+      if (!this.closing) this.emitItems(this.mapper.notice('error', `Couldn't stop the shell: ${errorText(error)}`))
+    }
+  }
   /** Corrects how the replayed sub-agents (the latest 20) ended, from their own threads. */
   private async refreshReplayedSubagents(): Promise<void> {
-    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
+    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId && !item.shell ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
     for (const { id, agentId } of cards) {
       try {
         const change = await lastTurnChange((method, params) => this.client.request(method, params), agentId)
