@@ -3171,7 +3171,16 @@ function HostApp() {
       prompt = implementPlanFilePrompt(stashed.path)
       readableDir = stashed.dir
     }
-    const agent: SessionAgentLaunch = session?.provider === 'cursor'
+    const agent: SessionAgentLaunch = session?.provider === 'codex'
+      ? {
+          // Codex reads outside its workspace unasked, so a stashed plan needs no readable folder.
+          provider: 'codex-chat',
+          permissionMode: mode === 'bypassPermissions' || mode === 'auto' ? mode : 'default',
+          prompt,
+          ...(session.selectedModel ? { model: session.selectedModel } : {}),
+          ...(session.fast ? { fast: true as const } : {}),
+        }
+      : session?.provider === 'cursor'
       ? {
           provider: 'cursor-chat',
           permissionMode: mode === 'bypassPermissions' || mode === 'auto' ? mode : 'default',

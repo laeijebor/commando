@@ -515,7 +515,7 @@ function ChatColumn({
     setImplemented({ planId: plan.id, itemCount: chat.items.length })
     onSend(planImplementationPrompt(plan.text), undefined, { permissionMode: implementPermissionMode(chat.session) })
   }
-  const implementInNewPane = (chat.session.provider === 'claude' || chat.session.provider === 'cursor') && flow?.implementInNewPane && plan
+  const implementInNewPane = (chat.session.provider === 'claude' || chat.session.provider === 'cursor' || chat.session.provider === 'codex') && flow?.implementInNewPane && plan
     ? () => {
         setFlowError(null)
         flow.implementInNewPane!(plan.text, implementPermissionMode(chat.session)).catch((error: unknown) => {
