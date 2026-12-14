@@ -80,12 +80,13 @@ export class CodexItemMapper {
   notice(level: 'info' | 'error', message: string, turnId = this.turnId): ChatItem[] {
     return [this.put({ ...this.base(`${this.noticePrefix}${++this.counter}`, turnId, 'completed'), kind: 'notice', level, text: message.slice(0, MAX_TEXT) })]
   }
-  request(request: RpcRequest): ChatItem[] {
+  /** `fallbackTurn`: the turn to file it under when Codex names none (never the main turn for a sub-agent's request). */
+  request(request: RpcRequest, fallbackTurn = this.turnId): ChatItem[] {
     const card = codexRequestFields(request)
     if (!card) return []
     const { detail: asked, ...fields } = card
     const params = record(request.params)
-    const turnId = string(params.turnId) ?? this.turnId
+    const turnId = string(params.turnId) ?? fallbackTurn
     const key = requestKey(request.id)
     // A file-change approval names the files its patch, already shown above, touches.
     const files = fields.toolName === 'apply_patch' && string(params.itemId)
@@ -241,6 +242,9 @@ export class CodexItemMapper {
         get: (id) => this.items.get(id),
         card: (threadId) => this.subagent(threadId),
       }).map((entry) => this.put(entry))
+      // Its output is the tool's raw reply; request_user_input's holds the user's answers, secret ones included.
+      case 'functionCallOutput': return [this.put({ ...base, kind: 'tool', toolUseId: itemId, toolName: string(item.name) ?? type, title: string(item.name) ?? type,
+        ...(item.name === 'request_user_input' || item.output == null ? {} : { output: detail(item.output) }) })]
       default: return [this.put({ ...base, kind: 'tool', toolUseId: itemId, toolName: string(item.tool) ?? type,
         title: type === 'mcpToolCall' ? `${text(item.server)} · ${text(item.tool)}` : type === 'webSearch' ? `Search: ${text(item.query)}` : string(item.tool) ?? type,
         detail: detail(item.arguments ?? item.action ?? item), output: item.result == null ? undefined : detail(item.result),

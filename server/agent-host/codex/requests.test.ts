@@ -25,6 +25,9 @@ describe('Codex questions', () => {
     expect(codexReply(asked, { kind: 'question', answers: { 'Mode?': 'Something else' } })).toBeUndefined()
     expect(codexReply(asked, { kind: 'question', answers: { mode: 'Fast' } })).toMatchObject({ result: { answers: { mode: { answers: ['Fast'] } } }, stored: { kind: 'question', answers: { 'Mode?': 'Fast' } } })
     expect(codexReply(asked, { kind: 'approval', decision: 'deny' })).toEqual({ result: { answers: { mode: { answers: [] } } }, stored: { kind: 'cancelled', reason: 'Dismissed' } })
+    const secret = request('item/tool/requestUserInput', { questions: [{ id: 'pw', header: '', question: 'Password?', isOther: true, isSecret: true, options: null }] })
+    expect(codexReply(secret, { kind: 'question', answers: { 'Password?': ' a b ' } })).toEqual({ result: { answers: { pw: { answers: [' a b '] } } }, stored: { kind: 'question', answers: { 'Password?': '••••••' } } })
+    expect(codexReply(secret, { kind: 'question', answers: { 'Password?': '' } })).toBeUndefined()
   })
 })
 

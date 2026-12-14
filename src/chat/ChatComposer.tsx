@@ -24,6 +24,7 @@ import {
   type ChatItem,
   type ChatModelOption,
   type ChatProvider,
+  type ChatQuestion,
   type ChatQueueAction,
   type ChatSendOptions,
   type ChatSessionInfo,
@@ -128,11 +129,12 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
       return { ...current, [question]: next }
     })
   }
-  const answerFor = (question: string) => {
-    const typed = other[question]?.trim()
+  const answerFor = ({ question, secret }: ChatQuestion) => {
+    // A secret is sent exactly as typed.
+    const typed = secret ? other[question] : other[question]?.trim()
     return typed || (selected[question] ?? []).join(', ')
   }
-  const complete = questions.every((question) => question.optional || answerFor(question.question))
+  const complete = questions.every((question) => question.optional || answerFor(question))
   return (
     <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto border-b border-border bg-warning-surface px-3 py-2.5" role="group" aria-label={`${provider} is asking`}>
       {/* An MCP server's form names the server. */}
@@ -182,7 +184,7 @@ function QuestionPanel({ request, provider, disabled, onAnswer }: { request: Req
         )
       })}
       <div className="flex gap-1.5">
-        <Button size="xs" disabled={disabled || !complete} onClick={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question.question)])) })}>
+        <Button size="xs" disabled={disabled || !complete} onClick={() => onAnswer({ kind: 'question', answers: Object.fromEntries(questions.map((question) => [question.question, answerFor(question)])) })}>
           Answer
         </Button>
       </div>

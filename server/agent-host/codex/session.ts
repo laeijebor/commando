@@ -601,7 +601,9 @@ export class CodexChatSession implements ChatProviderSession {
       return true
     }
     this.pending.set(requestKey(request.id), request)
-    this.emitItems(this.mapper.request(request))
+    // A sub-agent's request without a turn (an MCP elicitation) must not end with the main turn; its own turn's end cancels it.
+    const child = params.threadId !== this.info.sessionId
+    this.emitItems(child && !string(params.turnId) ? this.mapper.request(request, `subagent:${params.threadId as string}`) : this.mapper.request(request))
     this.update({ status: 'waiting' })
     return true
   }
