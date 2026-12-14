@@ -139,6 +139,14 @@ export function codexTurnContext({ instructions, resume, notices = [] }: { instr
     ...(notices.length ? { commando_dismissed_asks: { kind: 'application', value: notices.join('\n') } } : {}),
   }
 }
+/**
+ * An aside's own instructions, in the same per-thread set, so the user's developer_instructions
+ * from config.toml stay in place (thread developerInstructions would replace them). Replacing the
+ * set drops the main conversation's keys for later turns; what it already said stays in the history.
+ */
+export function codexAsideContext(instructions: string): AdditionalContext {
+  return { commando_aside: { kind: 'application', value: instructions } }
+}
 
 export class CodexChatSession implements ChatProviderSession {
   readonly commands: ChatCommand[] = []
@@ -169,13 +177,13 @@ export class CodexChatSession implements ChatProviderSession {
   private readonly pushedDuringReads = new Set<unknown[]>()
   private closed = false
   private interrupting = false
-  /** Asides get no pane context of their own: they keep what they forked, plus the aside instructions. */
-  private readonly commandoInstructions?: string
+  /** The pane instructions for a main chat; an aside gets its aside instructions instead. */
+  private readonly instructions: string
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
-    if (!spec.aside) this.commandoInstructions = commandoChatInstructions(spec.env.HOME || homedir())
+    this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
     this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
     this.mapper = new CodexItemMapper(Date.now, (path) => {
       const image = spec.images?.stagedImage(path)
@@ -259,7 +267,7 @@ export class CodexChatSession implements ChatProviderSession {
       } while (cursor)
       this.update({ models })
       const { sandbox, approvalPolicy } = codexPermissions(this.spec.readOnly ? 'plan' : this.info.permissionMode as ChatSessionPermissionMode, this.spec.cwd)
-      const settings = { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer: 'user' as const, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}), ...(this.spec.aside ? { developerInstructions: asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral) } : {}) }
+      const settings = { cwd: this.spec.cwd, sandbox, approvalPolicy, approvalsReviewer: 'user' as const, ...(this.info.selectedModel ? { model: this.info.selectedModel } : {}) }
       const response = record(await (this.spec.fork ? this.client.request('thread/fork', { threadId: this.spec.fork.sessionId, ...(this.spec.fork.at ? { lastTurnId: this.spec.fork.at } : {}), ...settings }) : this.spec.resume ? this.client.request('thread/resume', { threadId: this.spec.resume, ...settings }) : this.client.request('thread/start', settings)))
       const thread = parseThread(response.thread)
       if (this.closing) return
@@ -381,7 +389,7 @@ export class CodexChatSession implements ChatProviderSession {
     const additionalContext = await this.turnContext(threadId)
     const result = record(await this.client.request('turn/start', {
       threadId, input, approvalPolicy, approvalsReviewer: 'user', sandboxPolicy,
-      ...(additionalContext ? { additionalContext } : {}),
+      additionalContext,
       // Null puts a thread that ran fast back on the standard tier.
       ...(model ? { model } : {}), effort, serviceTier: this.serviceTier() ?? null,
     }))
@@ -390,11 +398,12 @@ export class CodexChatSession implements ChatProviderSession {
     if (!this.endedTurns.has(turnId)) this.activeTurn = turnId
     this.update({ model })
   }
-  private async turnContext(threadId: string): Promise<AdditionalContext | undefined> {
-    if (!this.commandoInstructions) return undefined
+  private async turnContext(threadId: string): Promise<AdditionalContext> {
+    // Asides get no pane context of their own, as Claude asides skip Commando's hooks.
+    if (this.spec.aside) return codexAsideContext(this.instructions)
     const notices = await this.spec.askNotices?.().catch(() => []) ?? []
     const resume = this.info.resumeCommand ? chatResumeInstruction(this.info.resumeCommand, threadId) : resumeInstruction(`codex resume ${threadId}`)
-    return codexTurnContext({ instructions: this.commandoInstructions, resume, notices })
+    return codexTurnContext({ instructions: this.instructions, resume, notices })
   }
   updateQueue(change: ChatQueueAction): void {
     if (change.action === 'steer_all') {

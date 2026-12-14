@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
 import type { CodexTransport } from './client.js'
-import { CodexChatSession, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
+import { CodexChatSession, codexAsideContext, codexContextUsage, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
 import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
 import type { AgentSessionSpec } from '../session.js'
 import { MAX_CHAT_ITEMS, parseChatSessionInfo, type ChatItem } from '../../../shared/agent-chat.js'
@@ -514,7 +514,11 @@ describe('Codex aside forks', () => {
   it('uses a read-only sandbox and quick-answer guidance for ephemeral forks', async () => {
     const { session, client } = harness({ readOnly: true, aside: { parentPaneId: '%3', id: 'abcd1234', title: 'Quick', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1, ephemeral: true } })
     await session.start()
-    expect(client.request.mock.calls.find(([method]) => method === 'thread/start')?.[1]).toMatchObject({ sandbox: 'read-only', developerInstructions: expect.stringContaining('Do not use tools unless strictly necessary') })
+    expect(client.request.mock.calls.find(([method]) => method === 'thread/start')?.[1]).toMatchObject({ sandbox: 'read-only' })
+    session.send('Quick?')
+    await tick()
+    const start = client.requests.find((request) => request.method === 'turn/start')?.params as ClientMethods['turn/start']
+    expect(start.additionalContext?.commando_aside?.value).toContain('Do not use tools unless strictly necessary')
     session.close()
   })
   const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished' }, createdAt: 1 }
@@ -610,15 +614,20 @@ describe('Codex aside forks', () => {
     const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1 }
     const { session, client } = harness({ paneId: '%3~abcd1234', aside, resume: 'saved-aside', readOnly: mode === 'read-only' })
     await session.start()
-    expect(client.requests.find((request) => request.method === 'thread/resume')?.params).toMatchObject({ threadId: 'saved-aside', developerInstructions: asideInstructions(mode), sandbox: mode === 'read-only' ? 'read-only' : 'workspace-write' })
+    const resume = client.requests.find((request) => request.method === 'thread/resume')?.params
+    expect(resume).toMatchObject({ threadId: 'saved-aside', sandbox: mode === 'read-only' ? 'read-only' : 'workspace-write' })
+    expect(resume).not.toHaveProperty('developerInstructions')
     expect(client.requests.some((request) => request.method === 'thread/fork')).toBe(false)
+    session.send('Again?')
+    await tick()
+    expect(client.requests.find((request) => request.method === 'turn/start')?.params).toMatchObject({ additionalContext: codexAsideContext(asideInstructions(mode)) })
     session.close()
   })
   it('uses thread/fork through a completed turn and keeps read-only on subsequent turns', async () => {
     const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished-turn' }, createdAt: 1 }
     const { session, client } = harness({ paneId: '%3~abcd1234', aside, fork: aside.forkedFrom, readOnly: true })
     await session.start()
-    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ threadId: 'main', lastTurnId: 'finished-turn', sandbox: 'read-only', developerInstructions: expect.stringContaining('aside') })
+    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ threadId: 'main', lastTurnId: 'finished-turn', sandbox: 'read-only' })
     expect(client.requests.some((request) => request.method === 'thread/start')).toBe(false)
     expect(session.snapshot().session.aside).toEqual(aside)
     session.send('Why?')
@@ -691,12 +700,17 @@ describe('Codex Commando context', () => {
     expect(turnStarts(client)[0]?.additionalContext).not.toHaveProperty('commando_dismissed_asks')
     session.close()
   })
-  it('gives asides only their own instructions, keeping the context they forked', async () => {
+  it('gives asides their own instructions on every turn, never as thread instructions', async () => {
     const askNotices = vi.fn(async () => ['Dismissed'])
     const aside = { parentPaneId: '%3', id: 'abcd1234', title: 'Side', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main', at: 'finished-turn' }, createdAt: 1 }
     const { session, client } = await running({ paneId: '%3~abcd1234', aside, fork: aside.forkedFrom, readOnly: true, askNotices })
-    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).toMatchObject({ developerInstructions: asideInstructions('read-only') })
-    expect(turnStarts(client)[0]).not.toHaveProperty('additionalContext')
+    // developerInstructions would replace the user's own developer_instructions from config.toml.
+    expect(client.requests.find((request) => request.method === 'thread/fork')?.params).not.toHaveProperty('developerInstructions')
+    finish(client, 'turn-1')
+    session.send('And then?')
+    await tick()
+    // The same text every turn: Codex records it once, from the aside's first turn.
+    expect(turnStarts(client).map((start) => start.additionalContext)).toEqual([codexAsideContext(asideInstructions('read-only')), codexAsideContext(asideInstructions('read-only'))])
     expect(askNotices).not.toHaveBeenCalled()
     session.close()
   })
