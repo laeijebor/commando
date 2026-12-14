@@ -64,6 +64,13 @@ async function running(spec: Partial<AgentSessionSpec> = {}) {
 }
 
 describe('CodexChatSession', () => {
+  it('reports a resumed chat as still starting to the MCP panel until Codex has loaded its thread', async () => {
+    const { session, client } = harness({ resume: 'thread-123' })
+    // Before start, the saved id is known but the app-server has not loaded it.
+    expect(await session.mcp({ action: 'status' })).toEqual({ servers: [], error: 'Codex is still starting' })
+    expect(client.requests.some((request) => request.method === 'mcpServerStatus/list')).toBe(false)
+    session.close()
+  })
   it('reads the account rate limits at start and merges pushed updates', async () => {
     const { session, client } = harness()
     await session.start()
