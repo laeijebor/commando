@@ -3,6 +3,7 @@ import type { PanePrSummary, PrSummary, PrsApiClient } from './prsApi'
 import { cachedPrSummary, markPrMerged, refreshPanePrs } from './prStore'
 import { PrQuickLookView, type PrQuickLookTab } from './PrQuickLook'
 import { prMergeDisabledReason } from '../shared/pr-merge'
+import { MergeScopeNotice } from './MergeScopeNotice'
 import { GitDiffView } from './GitDiffView'
 import type { GitDiffApiClient } from './gitApi'
 import type { IdeFilePosition } from '../shared/ide-position'
@@ -80,7 +81,7 @@ export function PrPanel({ paneId, panePath, source, api, gitApi, visible, select
       <button type="button" className="pr-pop-btn" onClick={() => { void navigator.clipboard?.writeText(pr.url).catch(() => undefined) }}>Copy URL</button>
       {pr.state === 'open' ? <button type="button" className="pr-pop-btn primary" disabled={merging || Boolean(prMergeDisabledReason(pr))}
         title={prMergeDisabledReason(pr) ?? 'Merge this pull request on GitHub'} onClick={() => { void merge() }}>{merging ? 'Merging…' : 'Merge PR'}</button> : null}
-      {mergeError ? <span className="pr-pop-merge-error" role="alert">{mergeError}</span> : null}
+      {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} as="span" errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
     </>} /> : !error ? <p role="status" className="pr-quick-message">Loading quick look…</p> : null}
   </div>
 }
