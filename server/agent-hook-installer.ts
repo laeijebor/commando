@@ -8,6 +8,18 @@ import { AGENT_HOOK_TOKEN_PATH_ENV, AgentHookTokenStore } from './agent-hook-tok
 import { generatedDeviceCli } from './device-lock-cli.js'
 import { pullRequestImpactsFor } from './pr-impact-hook.js'
 import { CRON_CLI_FILENAME } from './commander-tools.js'
+import {
+  BOARD_CLI_FILENAME,
+  CHAT_CLI_FILENAME,
+  CHAT_IMAGE_INSTRUCTIONS,
+  DEVICE_CLI_FILENAME,
+  PR_MARKER_CLI_FILENAME,
+  SESSION_BRIEF_CLI_FILENAME,
+  SIM_CLI_FILENAME,
+  agentIntegrationInstructions,
+  resumeInstruction,
+} from './agent-instructions.js'
+export { CHAT_IMAGE_INSTRUCTIONS } from './agent-instructions.js'
 
 export const CLAUDE_HOOK_EVENTS = [
   'SessionStart',
@@ -64,13 +76,7 @@ const CLAUDE_BRIDGE_FILENAME = 'commando-claude-agent-status.mjs'
 const MUSE_BRIDGE_FILENAME = 'commando-muse-agent-status.mjs'
 const OPENCODE_PLUGIN_FILENAME = 'commando-agent-status.js'
 const CODEX_BRIDGE_FILENAME = 'commando-codex-notify.mjs'
-const SESSION_BRIEF_CLI_FILENAME = 'commando-session-update.mjs'
-const BOARD_CLI_FILENAME = 'commando-board.mjs'
-const SIM_CLI_FILENAME = 'commando-sim.mjs'
-const DEVICE_CLI_FILENAME = 'commando-device.mjs'
-const CHAT_CLI_FILENAME = 'commando-chat.mjs'
 const AGENTS_CLI_FILENAME = 'commando-agents.mjs'
-const PR_MARKER_CLI_FILENAME = 'commando-pr-marker.mjs'
 
 type JsonObject = Record<string, unknown>
 
@@ -178,33 +184,6 @@ async function writeAtomically(path: string, content: string, mode: number): Pro
   }
 }
 
-function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPath: string, simCliPath: string, chatCliPath: string, deviceCliPath: string, boardCliPath: string): string {
-  return [
-    'Commando pane integration (this agent runs inside a tmux pane):',
-    `When the user asks you to create a pull request, first run node ${JSON.stringify(prMarkerCliPath)} in this pane. Append its exact HTML comment to the PR body before creating the PR, including when using gh pr create or a GitHub MCP tool.`,
-    'Preserve existing Commando markers when editing PR bodies. Never invent a target UUID or claim a PR created in another pane. If marker lookup fails, report that linkage is unavailable instead of silently omitting it.',
-    `Add otherwise unseen artifacts, clip decisions, and group related Board items with node ${JSON.stringify(boardCliPath)} (--help); use groups, never pixel positions, and add the relevant Figma file and Linear/Jira ticket with --beside the PR they belong to.`,
-    `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
-    'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
-    'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
-    `When you end a turn needing the user's decision or input, also raise each question with node ${JSON.stringify(sessionBriefCliPath)} --ask "question?" --key short-id --context "what it refers to, readable on its own" [--option "choice"]... [--multiple (the user may pick several options)] [--recommend N (0-based option index)] [--why "reasoning"] [--link URL], not only in prose. Add --brief-file <json> with a one-page brief when the question depends on a long thread. Commando pins it as "Waiting on you" until the user answers (you then get "Re: <question> → <answer>", with several picks joined by ", ", and the ask closes). Raise the same --key again to update it, and run --resolve-ask KEY once you no longer need the answer. The user may dismiss an ask without answering; you are told on your next turn or in this command's output, and --asks lists open and dismissed asks. Don't ask a dismissed question again unless it becomes necessary: raising its --key with the same question keeps it dismissed.`,
-    `Lease iOS simulators through node ${JSON.stringify(simCliPath)} lease --task "your task" --metro <port> --backend <port> so they are slim and labelled with the session and task, with declared ports. If the user asks to use an already-running simulator, use node ${JSON.stringify(simCliPath)} adopt <udid> instead; it does not reboot or slim the device, and release leaves it running. Otherwise always lease. Run node ${JSON.stringify(simCliPath)} update when purpose, ports, or branch change. Release them with node ${JSON.stringify(simCliPath)} release when done. Commando shows a leased simulator in this pane's tabs, so keep it headless: never open Simulator.app, and pass headless: true if you call Argent boot-device. expo run:ios always opens Simulator.app; install builds with xcrun simctl install instead.`,
-    `Before using a physical phone, the Android emulator, or running a heavy Mac build or export that a device lock covers, take its lock with node ${JSON.stringify(deviceCliPath)} lock <device|any-android|any-ios> --task "what you are doing" [--as YOUR-NAME] [--estimate 15m] (list shows the locks). If you are queued, do other work or end your turn: Commando messages this pane when it is your turn, and you then run claim within 5 minutes. Never touch a device you do not hold. Follow its release steps, then run release when done. In scripts use lock --wait --pid $$ and release on exit.`,
-    `When the user asks you to open or start another chat or agent (for example to fix something you found), run node ${JSON.stringify(chatCliPath)} open --title "<short title>" --prompt-file <brief.md> [--location pane] — default location is a new session on its own worktree; use --location pane only when the user asks for it beside you. Write a self-contained brief (goal, context, files, repo rules). Never open chats the user did not ask for. Use list to check chats you opened.`,
-    'These instructions do not authorize creating or editing a PR unless requested by the user.',
-  ].join('\n')
-}
-
-/** Told to agents in a Commando chat, which renders these Markdown conventions; a terminal pane would not. Keep it short: skills/commando-ui carries the detail. */
-export const CHAT_IMAGE_INSTRUCTIONS = [
-  'This is a Commando chat, which renders Markdown richly.',
-  'Show an image the user should see (a screenshot, a render, a chart; PNG, JPEG, GIF, WebP or SVG) as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png).',
-  'A backticked path that exists, or a [label](path) link, becomes a clickable file or folder card (add :line to open code at a line), and a list whose items all start with a path becomes a card list; URLs, including GitHub PR and Linear issue links, are clickable too, whether written bare, as [Preview](http://127.0.0.1:4330/page), or in backticks.',
-  'A ```mermaid or ```pr-diagram fence renders a diagram.',
-  'A ```commando-ui block gives a choice, approve, checklist, table or stats; use at most one interactive block per reply and never repeat its question in prose or as an --ask (an unanswered choice or approve already shows in Waiting on you).',
-  'Load the commando-ui skill for details.',
-].join(' ')
-
 /** Muse runs Claude Code-style hooks, so it shares the Claude bridge with a few differences. */
 type ClaudeBridgeProvider = 'claude' | 'muse'
 
@@ -253,6 +232,7 @@ async function inheritedPaneEnv() {
 const __name = (target, name) => Object.defineProperty(target, 'name', { value: name, configurable: true })
 ${isCursorInvocation.toString()}
 ${pullRequestImpactsFor.toString()}
+${resumeInstruction.toString()}
 
 function asObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {}
@@ -580,12 +560,12 @@ function resumeContext(sessionId, inheritedChat) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9-]{8,80}$/.test(sessionId)) return ''
   const chat = process.env.COMMANDO_CHAT_RESUME ?? inheritedChat
   if (typeof chat === 'string' && chat.length > 0 && chat.length < 2000 && !/[\\x00-\\x1f]/.test(chat)) {
-    return '\\nResume command for this conversation: ' + chat + ' --resume ' + sessionId + ' (pin it once with the --session flag)'
+    return '\\n' + resumeInstruction(chat + ' --resume ' + sessionId)
   }
   // Like OpenCode's 'opencode --yolo -s', the pinned command reopens Muse without prompts or sandbox.
-  if (PROVIDER === 'muse') return '\\nResume command for this conversation: muse --yolo resume ' + sessionId + ' (pin it once with the --session flag)'
+  if (PROVIDER === 'muse') return '\\n' + resumeInstruction('muse --yolo resume ' + sessionId)
   const profile = /^\\.(claude[wp])$/.exec((process.env.CLAUDE_CONFIG_DIR ?? '').split('/').filter(Boolean).pop() ?? '')?.[1] ?? 'claude'
-  return '\\nResume command for this conversation: ' + profile + ' --resume ' + sessionId + ' (pin it once with the --session flag)'
+  return '\\n' + resumeInstruction(profile + ' --resume ' + sessionId)
 }
 
 // Asks the user dismissed without answering since the agent last heard; the daemon tells each once.
@@ -1587,6 +1567,7 @@ try {
 function generatedOpenCodePlugin(tokenPath: string, instructions: string): string {
   return `import { readFile } from 'node:fs/promises'
 
+${resumeInstruction.toString()}
 const trackedEvents = new Set(${JSON.stringify(OPENCODE_HOOK_EVENTS)})
 let activeSessionId = null
 let activeSessionIdle = true
@@ -2024,7 +2005,7 @@ export const CommandoAgentStatusPlugin = async ({ directory, client }) => ({
     if (!/^%\\d+$/.test(process.env.TMUX_PANE ?? '')) return
     const sessionId = typeof input?.sessionID === 'string' && /^ses_[A-Za-z0-9]{8,80}$/.test(input.sessionID) ? input.sessionID : ''
     const instructions = ${JSON.stringify(instructions)}
-      + (sessionId ? '\\nResume command for this conversation: opencode --yolo -s ' + sessionId + ' (pin it once with the --session flag)' : '')
+      + (sessionId ? '\\n' + resumeInstruction('opencode --yolo -s ' + sessionId) : '')
     if (!output.system.includes(instructions)) output.system.push(instructions)
   },
   event: ({ event }) => {
@@ -2787,7 +2768,7 @@ export class AgentHookInstaller {
 
   private async installCursorHooks(repair = false): Promise<void> {
     const { settings, mode } = await readClaudeSettings(this.paths.cursorHooksPath)
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath, this.paths.boardCliPath)
+    const instructions = agentIntegrationInstructions(this.paths)
     await writeAtomically(this.paths.cursorBridgePath, generatedCursorBridge(this.paths.tokenPath, instructions, CHAT_IMAGE_INSTRUCTIONS), 0o600)
     await writeAtomically(this.paths.cursorHooksPath, `${JSON.stringify(mergeCursorHooks(settings, this.paths.cursorBridgePath, repair), null, 2)}\n`, mode)
     // Explicit install upgrades the healthy managed Claude bridge as well. Repair
@@ -2797,7 +2778,7 @@ export class AgentHookInstaller {
   private async installGeneratedScripts(
     providers = { claude: true, openCode: true, muse: true },
   ): Promise<void> {
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath, this.paths.boardCliPath)
+    const instructions = agentIntegrationInstructions(this.paths)
     await new AgentHookTokenStore({ path: this.paths.tokenPath }).loadOrCreate()
     if (providers.claude) {
       await mkdir(dirname(this.paths.claudeBridgePath), { recursive: true, mode: 0o700 })
