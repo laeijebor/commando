@@ -207,7 +207,7 @@ export class CodexChatSession implements ChatProviderSession {
     this.client.onNotification((message) => this.notification(message))
     this.client.onRequest((request) => this.serverRequest(request))
     this.client.onClose((error) => this.finish(error))
-    this.mcpServers = new CodexMcp({ client: this.client, cwd: spec.cwd, threadId: () => this.info.sessionId, cli: codexMcpCli(executable, spec.cwd, spec.env), log: spec.log })
+    this.mcpServers = new CodexMcp({ client: this.client, cwd: spec.cwd, threadId: () => this.info.status === 'starting' ? undefined : this.info.sessionId, cli: codexMcpCli(executable, spec.cwd, spec.env), log: spec.log })
     this.client.onNotification((message) => this.mcpServers.notification(message))
     this.tui = {
       label: 'Codex TUI',
