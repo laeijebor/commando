@@ -216,7 +216,7 @@ export function SubagentHeader({ agent, items, now, disabled, onBack, onTask, on
         <SubagentControls agent={agent} disabled={disabled} onTask={onTask} provider={provider} />
         {onMessage ? (
           <Pressable
-            accessibilityHint={relay.ok ? `Main ${provider} forwards your message with its SendMessage tool` : relay.reason}
+            accessibilityHint={relay.ok ? `Main ${provider} forwards your message to this subagent` : relay.reason}
             accessibilityLabel={`Message ${subagentLabel(agent)}`}
             accessibilityRole="button"
             accessibilityState={{ disabled: Boolean(disabled) || !relay.ok }}
@@ -333,7 +333,7 @@ export function RelayChip({ label, provider = 'Claude', onClear }: { label: stri
     <View style={[styles.relay, { borderBottomColor: theme.border, backgroundColor: theme.surfaceSoft }]} testID="relay-chip">
       <Feather color={theme.accent} name="share" size={13} />
       <Text numberOfLines={1} style={[styles.relayText, { color: theme.textSoft }]}>
-        To <Text style={{ color: theme.text, fontWeight: '600' }}>@{label}</Text>, relayed through main {provider}'s SendMessage
+        To <Text style={{ color: theme.text, fontWeight: '600' }}>@{label}</Text>, relayed through main {provider}
       </Text>
       <Pressable accessibilityLabel="Stop messaging this subagent" accessibilityRole="button" hitSlop={8} onPress={onClear}>
         <Feather color={theme.muted} name="x" size={15} />

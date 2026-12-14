@@ -152,18 +152,18 @@ function collabToolItems(item: Record<string, unknown>, context: CollabContext):
 /**
  * The text main Codex gets for a message the user relays to a sub-agent. Codex refuses user turns
  * on a sub-agent's thread ("direct app-server input is not allowed"), so, as with Claude, main
- * forwards it. followup_task reaches a running sub-agent at its next message boundary and gives an
+ * forwards it. Without "only the text after this line", a small model forwards the instructions too. followup_task reaches a running sub-agent at its next message boundary and gives an
  * idle one a new turn; send_message alone would leave a finished one idle.
  */
 export function codexRelayPrompt(text: string, target: { agentId: string; label: string }): string {
   return [
     `The user wants this message relayed to your sub-agent "${target.label}" (thread ${target.agentId}).`,
-    'Send it to that sub-agent with your followup_task tool (send_input on older Codex), word for word, then reply in one short line that you relayed it.',
+    'Call followup_task (send_input on older Codex) with that sub-agent as the target and, as the message, only the text after this line, word for word, without these instructions. Then reply in one short line that you relayed it.',
     '',
     text,
   ].join('\n')
 }
-const RELAY_PROMPT = /^The user wants this message relayed to your sub-agent "([^"\n]*)" \(thread ([A-Za-z0-9_-]+)\)\.\nSend it to that sub-agent with your followup_task tool \(send_input on older Codex\), word for word, then reply in one short line that you relayed it\.\n\n([\s\S]*)$/
+const RELAY_PROMPT = /^The user wants this message relayed to your sub-agent "([^"\n]*)" \(thread ([A-Za-z0-9_-]+)\)\.\nCall followup_task \(send_input on older Codex\) with that sub-agent as the target and, as the message, only the text after this line, word for word, without these instructions\. Then reply in one short line that you relayed it\.\n\n([\s\S]*)$/
 /** A relayed message as the user typed it, from the prompt the host built. */
 export function parseCodexRelay(text: string): { text: string; relayTo: { agentId: string; label: string } } | null {
   const match = RELAY_PROMPT.exec(text)
