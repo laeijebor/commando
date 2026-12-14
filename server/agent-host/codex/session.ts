@@ -40,6 +40,7 @@ import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs,
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper, inputQuestions } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
+import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, readSubagentTranscript } from './subagents.js'
 import {
   list,
   parseThread,
@@ -145,6 +146,8 @@ export class CodexChatSession implements ChatProviderSession {
   private readonly mapper: CodexItemMapper
   private readonly files: WorkspaceFileIndex
   private readonly mcpServers: CodexMcp
+  /** Sub-agents' threads: their items nest under their cards. */
+  private readonly subagents: CodexSubagentThreads
   private readonly listeners: { [K in keyof ChatProviderSessionEvents]: ChatProviderSessionEvents[K][] } = { items: [], session: [], commands: [], closed: [], restart: [] }
   private readonly readyListeners: (() => void)[] = []
   private readonly pending = new Map<string, RpcRequest>()
@@ -181,10 +184,12 @@ export class CodexChatSession implements ChatProviderSession {
     codexPermissions(spec.permissionMode, spec.cwd)
     this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
     this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
-    this.mapper = new CodexItemMapper(Date.now, (path) => {
+    const imageForPath = (path: string) => {
       const image = spec.images?.stagedImage(path)
       return image ? { id: image.id } : undefined
-    })
+    }
+    this.mapper = new CodexItemMapper(Date.now, imageForPath)
+    this.subagents = new CodexSubagentThreads(this.mapper, (parent) => new CodexItemMapper(Date.now, imageForPath, parent))
     this.files = new WorkspaceFileIndex(spec.cwd)
     this.info = {
       ...(spec.aside ? { aside: spec.aside } : {}),
@@ -233,9 +238,13 @@ export class CodexChatSession implements ChatProviderSession {
   get busy(): boolean { return Boolean(this.activeTurn || this.sending || this.pending.size || this.queue.length || this.info.status === 'starting') }
   get queued(): ChatQueuedMessage[] { return [...this.queue] }
   on<K extends keyof ChatProviderSessionEvents>(event: K, listener: ChatProviderSessionEvents[K]): void { this.listeners[event].push(listener) }
-  private emitItems(items: ChatItem[], replace?: true): void { items = this.asideTimeline.updates(items, replace); if (items.length || replace) this.listeners.items.forEach((listener) => listener(items, replace)) }
+  private emitItems(items: ChatItem[], replace?: true): void {
+    this.subagents.track(items)
+    items = this.asideTimeline.updates(items, replace)
+    if (items.length || replace) this.listeners.items.forEach((listener) => listener(items, replace))
+  }
   private update(change: Partial<ChatSessionInfo>): void { this.info = { ...this.info, ...change }; this.listeners.session.forEach((listener) => listener(this.info)) }
-  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) } }
+  snapshot(): { session: ChatSessionInfo; items: ChatItem[] } { return { session: { ...this.info }, items: this.asideTimeline.snapshot([...this.mapper.list(), ...this.subagents.list()]) } }
   setResumeCommand(command: string): void { this.tui.env.COMMANDO_CHAT_RESUME = command; if (this.info.resumeCommand !== command) this.update({ resumeCommand: command }) }
   forkPoint(itemId?: string) {
     const items = this.mapper.list()
@@ -367,10 +376,10 @@ export class CodexChatSession implements ChatProviderSession {
     const trimmed = text.trim()
     if (!trimmed && !images.length) return
     if (this.closing || this.info.claudeCodeSwitch) { this.emitItems(this.mapper.notice('error', 'The chat is closed or switching to Codex TUI; this message was not sent.')); return }
-    const command = images.length ? undefined : codexBuiltinCommand(trimmed)
+    const relay = options.relayTo
+    const command = images.length || relay ? undefined : codexBuiltinCommand(trimmed)
     // A queued command waits its turn like any message, then runs on its own.
     if (command && !(options.delivery === 'queue' && (this.activeTurn || this.sending))) { this.runCommand(command); return }
-    if (options.relayTo) { this.emitItems(this.mapper.notice('error', 'Codex subagent relay is not available in this chat.')); return }
     if (options.delivery === 'queue' && (this.activeTurn || this.sending)) { this.enqueue(trimmed, images); return }
     this.sending++
     this.operations = this.operations.then(async () => {
@@ -388,9 +397,10 @@ export class CodexChatSession implements ChatProviderSession {
         if (isChatVideoId(image.id)) notes.push(attachmentNote(image.name ?? image.id, path, 'video'))
         else files.push({ type: 'localImage', path })
       }
-      const prompt = [trimmed, ...notes].filter(Boolean).join('\n\n')
+      // A relay goes to main Codex, which forwards it: Codex takes no user turns on a sub-agent's thread.
+      const prompt = [relay ? codexRelayPrompt(trimmed, relay) : trimmed, ...notes].filter(Boolean).join('\n\n')
       // Named skills go beside the text, as the Codex TUI sends them.
-      const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...codexSkillInputs(trimmed, this.skills), ...files]
+      const input: UserInput[] = [...(prompt ? [{ type: 'text', text: prompt, text_elements: [] } as UserInput] : []), ...(relay ? [] : codexSkillInputs(trimmed, this.skills)), ...files]
       const active = this.activeTurn
       // A compaction Codex hasn't named a turn for can't be steered: the message waits for the next turn.
       if (active === CODEX_COMPACTING) { this.enqueue(trimmed, images); return }
@@ -471,6 +481,7 @@ export class CodexChatSession implements ChatProviderSession {
     const thread = parseThread(response.thread)
     if (this.closing) return
     this.mapper.clear()
+    this.subagents.clear()
     this.lastCompletedTurn = undefined
     this.completedForkTurns.clear()
     this.endedTurns.clear()
@@ -613,8 +624,10 @@ export class CodexChatSession implements ChatProviderSession {
     this.update({ status: 'waiting' })
     return true
   }
-  private cancelRequests(reason: string): void {
+  /** Cancels open requests: all of them, or those of one thread. */
+  private cancelRequests(reason: string, threadId?: string): void {
     for (const [key, request] of this.pending) {
+      if (threadId && record(request.params).threadId !== threadId) continue
       try {
         this.client.respond(request.id, request.method === 'item/tool/requestUserInput'
           ? { answers: {} }
@@ -623,13 +636,21 @@ export class CodexChatSession implements ChatProviderSession {
             : { decision: 'cancel' })
       } catch { /* The child may already have exited. */ }
       this.emitItems(this.mapper.resolveRequest(key, { kind: 'cancelled', reason }))
+      this.pending.delete(key)
     }
-    this.pending.clear()
   }
   private notification(message: RpcNotification): void {
     const params = record(message.params)
-    // Child threads have their own turns, but their requests still resolve in this chat.
-    if (string(params.threadId) && this.info.sessionId && params.threadId !== this.info.sessionId && message.method !== 'serverRequest/resolved') return
+    // Sub-agents' threads have their own turns and items, nested under their cards; their requests resolve in this chat.
+    if (string(params.threadId) && this.info.sessionId && params.threadId !== this.info.sessionId && message.method !== 'serverRequest/resolved') {
+      this.emitItems(this.subagents.notification(message))
+      if (message.method === 'turn/completed' && this.pending.size) {
+        this.cancelRequests("The sub-agent's turn ended", params.threadId as string)
+        this.update({ status: this.pending.size ? 'waiting' : this.activeTurn ? 'running' : 'idle' })
+        this.switchReady()
+      }
+      return
+    }
     if (message.method === 'thread/started' && !this.info.sessionId) {
       const id = string(record(params.thread).id)
       if (id) this.update({ sessionId: id })
@@ -668,8 +689,9 @@ export class CodexChatSession implements ChatProviderSession {
       }
       if (!this.activeTurn || this.activeTurn === turnId || this.activeTurn === CODEX_COMPACTING) {
         this.activeTurn = undefined
-        this.cancelRequests('The turn ended')
-        this.update({ status: 'idle' })
+        // Sub-agents run on after the turn that spawned them, and so do their requests.
+        this.cancelRequests('The turn ended', this.info.sessionId)
+        this.update({ status: this.pending.size ? 'waiting' : 'idle' })
         this.switchReady()
         this.flushQueue()
       }
@@ -735,8 +757,41 @@ export class CodexChatSession implements ChatProviderSession {
   searchFiles(query: string): Promise<ChatFileSearchResult> { return this.files.search(query) }
   /** The thread's MCP servers, as Claude Code's `/mcp` shows them, after acting on one when asked. */
   mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.closing ? Promise.resolve({ servers: [], error: "This session isn't running" }) : this.mcpServers.handle(request) }
-  async controlTask(_action: ChatTaskAction, _agentId: string, _toolUseId: string): Promise<void> { throw new Error('Codex subagent controls are not available in this chat') }
-  async subagentTranscript(_agentId: string): Promise<ChatSubagentTranscript> { return { items: [], error: 'Codex subagent transcripts are not available in this chat' } }
+  /**
+   * Stops a sub-agent by interrupting its thread's turn. Codex has no foreground sub-agents to
+   * background: spawning returns at once, so they all run in the background already.
+   */
+  async controlTask(action: ChatTaskAction, agentId: string, _toolUseId: string): Promise<void> {
+    if (this.closing) { this.emitItems(this.mapper.notice('error', "This session isn't running, so its sub-agents can't be changed.")); return }
+    if (action === 'background') { this.emitItems(this.mapper.notice('info', 'Codex sub-agents already run in the background.')); return }
+    const turnId = this.subagents.activeTurn(agentId)
+    if (!turnId) { this.emitItems(this.mapper.notice('info', 'That sub-agent has already finished.')); return }
+    try {
+      await this.client.request('turn/interrupt', { threadId: agentId, turnId })
+    } catch (error) {
+      if (!this.closing) this.emitItems(this.mapper.notice('error', `Couldn't stop the sub-agent: ${errorText(error)}`))
+      return
+    }
+    // Codex doesn't tell main Codex; a steered note ends its wait for the stopped sub-agent.
+    const active = this.activeTurn
+    const threadId = this.info.sessionId
+    if (!active || active === CODEX_COMPACTING || !threadId) return
+    const text = codexStopNote(this.subagents.card(agentId)?.description ?? 'sub-agent', agentId)
+    await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
+      .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
+  }
+  /** A sub-agent's own turns, read from its thread (after a resume, or from before this pane opened). */
+  async subagentTranscript(agentId: string): Promise<ChatSubagentTranscript> {
+    if (this.closing) return { items: [], error: "This session isn't running" }
+    try {
+      return await readSubagentTranscript((method, params) => this.client.request(method, params), agentId, (turns) => {
+        const mapper = new CodexItemMapper()
+        return turns.flatMap((turn) => mapper.replay(turn))
+      }, MAX_CHAT_ITEMS)
+    } catch (error) {
+      return { items: [], error: `Couldn't read the sub-agent's turns: ${errorText(error)}` }
+    }
+  }
   private async requestSwitch(action: ChatSwitchAction): Promise<void> {
     if (action === 'cancel') { this.endSwitch(); return }
     if (this.closing || this.info.claudeCodeSwitch === 'switching') return
@@ -758,7 +813,7 @@ export class CodexChatSession implements ChatProviderSession {
     if (this.closing) return
     this.closing = true
     this.cancelRequests('Chat closed')
-    this.emitItems(this.mapper.settle(undefined, 'interrupted'))
+    this.emitItems([...this.mapper.settle(undefined, 'interrupted'), ...this.subagents.settle('interrupted')])
     if (this.queue.length) this.emitItems(this.mapper.notice('error', `Chat closed with ${this.queue.length} unsent queued message(s).`))
     this.client.close()
   }
@@ -769,7 +824,7 @@ export class CodexChatSession implements ChatProviderSession {
     this.closing = true
     this.cancelRequests(failed ? 'Codex app-server exited' : 'Chat closed')
     if (failed) this.emitItems(this.mapper.notice('error', `Codex app-server stopped: ${errorText(error)}${this.queue.length ? ` (${this.queue.length} queued messages were not sent)` : ''}`))
-    this.emitItems(this.mapper.settle(undefined, failed ? 'failed' : 'interrupted'))
+    this.emitItems([...this.mapper.settle(undefined, failed ? 'failed' : 'interrupted'), ...this.subagents.settle(failed ? 'failed' : 'interrupted')])
     this.update({ status: failed || this.info.status === 'error' ? 'error' : 'closed', ...(failed ? { error: errorText(error) } : {}) })
     this.listeners.closed.forEach((listener) => listener())
   }
