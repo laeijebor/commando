@@ -64,8 +64,9 @@ import {
 /** Codex's id for the standard (not fast) service tier. */
 export const STANDARD_TIER = 'default'
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
-/** Codex refuses input for a running /compact (or review) turn. */
-const turnNotSteerable = (error: unknown) => error instanceof RpcError && 'activeTurnNotSteerable' in record(error.data?.codexErrorInfo)
+/** Codex took no input: the running turn is a /compact (or review), or it just ended and `turn/completed` is still on its way. */
+const steerRefused = (error: unknown) => error instanceof RpcError
+  && ('activeTurnNotSteerable' in record(error.data?.codexErrorInfo) || error.message === 'no active turn to steer')
 export { codexPermissions } from './modes.js'
 export function codexTuiSwitchCommand(
   spec: Pick<AgentSessionSpec, 'model' | 'effort' | 'permissionMode' | 'cwd'> & { serviceTier?: string },
@@ -421,8 +422,8 @@ export class CodexChatSession implements ChatProviderSession {
             await this.client.request('turn/steer', { threadId, expectedTurnId: active, input })
           } catch (error) {
             if (this.closing) throw error
-            // A /compact turn takes no input: the message waits for the next turn instead of being lost.
-            if (this.activeTurn === active && turnNotSteerable(error)) {
+            // The message waits for this turn to complete and starts the next one, instead of being lost.
+            if (this.activeTurn === active && steerRefused(error)) {
               this.mapper.forgetUser(trimmed)
               this.enqueue(trimmed, images, relay)
               return

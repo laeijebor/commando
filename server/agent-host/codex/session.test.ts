@@ -429,10 +429,13 @@ describe('CodexChatSession', () => {
     session.close()
   })
 
-  it('queues a steer that a /compact turn refuses, and sends it as the next turn', async () => {
+  // The replies codex 0.177 gives.
+  it.each([
+    ['a /compact turn refuses', new RpcError('cannot steer a compact turn', -32600, { message: 'cannot steer a compact turn', codexErrorInfo: { activeTurnNotSteerable: { turnKind: 'compact' } } })],
+    ['arrives as the turn ends', new RpcError('no active turn to steer', -32600)],
+  ])('queues a steer that %s, and sends it as the next turn', async (_case, refusal) => {
     const { session, client } = await running()
-    // The reply codex 0.177 gives for a running compact turn.
-    client.request.mockRejectedValueOnce(new RpcError('cannot steer a compact turn', -32600, { message: 'cannot steer a compact turn', codexErrorInfo: { activeTurnNotSteerable: { turnKind: 'compact' } } }))
+    client.request.mockRejectedValueOnce(refusal)
     session.send('Re: Which? → A', [], { delivery: 'steer' })
     await tick()
     expect(session.queued.map((entry) => entry.text)).toEqual(['Re: Which? → A'])
