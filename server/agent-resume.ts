@@ -823,6 +823,7 @@ export class AgentResumeService {
     // A row that had a baseline but cannot be read now may hold anything: look again, never type.
     const unread = job.baseline !== undefined && read === undefined
     if (unread) {
+      if (typedSinceQueued) job.sawInput = true
       job.waitingSince ??= this.now()
       if (this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.lookAgain(job)
       return this.fail(resume, 'The pane could not be read, so nothing was typed. Retry in a moment.')

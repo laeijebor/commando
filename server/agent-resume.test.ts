@@ -717,6 +717,34 @@ describe('AgentResumeService', () => {
     expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: undefined }])
   })
 
+  it('keeps the resume when a command typed before a failed first read starts running', async () => {
+    let readable = true
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+      lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined,
+      terminalAttached: async () => false,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    readable = false
+    await advance(3_000)
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'make' }))
+    await advance(3_000)
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    readable = true
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
   it('gives up without typing when the prompt stays unreadable', async () => {
     let readable = true
     const resume = await recordOn(OLD_SERVER, service({
