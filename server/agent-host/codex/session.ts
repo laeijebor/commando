@@ -37,7 +37,7 @@ import { applyCodexRateLimits } from '../plan-usage.js'
 import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
-import { syncCodexHookRules } from './hook-rules.js'
+import { codexSandboxWritableDirs, syncCodexHookRules } from './hook-rules.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
@@ -251,7 +251,7 @@ export class CodexChatSession implements ChatProviderSession {
     const codexHome = env && codexHomeOf(env)
     if (!codexHome) return
     try {
-      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), writableDirs: ['/tmp', env.TMPDIR || tmpdir()] })
+      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), writableDirs: codexSandboxWritableDirs(this.spec.cwd, env.TMPDIR || tmpdir()) })
       if (result.action === 'skipped') this.spec.log?.(`Commando's Codex rules not written: ${result.reason}`)
     } catch (error) {
       this.spec.log?.(`Couldn't update Commando's Codex rules: ${errorText(error)}`)
