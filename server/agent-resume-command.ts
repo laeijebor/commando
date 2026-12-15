@@ -397,7 +397,8 @@ export function buildChatResumeCommand(
   const promptAt = rest.indexOf('--prompt')
   const chatFlags = provider === 'cursor' ? { bare: ['--fast'], single: ['--model', '--effort', '--permission-mode', '--pre-plan-permission-mode', '--runtime', '--cloud-repo', '--cloud-ref', '--cloud-env'], dropped: ['--resume'] } : CHAT_FLAGS
   const launched = carriedFlags(chatFlags, promptAt < 0 ? rest : rest.slice(0, promptAt))
-  const flags = settings ? withChatSettings(launched, provider === 'cursor' ? { ...settings, bypassAllowed: false } : settings) : launched
+  // Cursor and Codex chats may always switch to full access, so the flag that allows it would only be noise.
+  const flags = settings ? withChatSettings(launched, provider === 'cursor' || provider === 'codex' ? { ...settings, bypassAllowed: false } : settings) : launched
   if (environment) flags[flags.indexOf('--cloud-env') + 1] = environment
   if (provider === 'claude' && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
   // A shell restored by tmux may not know which daemon to report to.

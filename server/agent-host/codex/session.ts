@@ -188,7 +188,9 @@ export class CodexChatSession implements ChatProviderSession {
       hostVersion: AGENT_HOST_PROTOCOL_VERSION,
       ...(spec.resume ? { sessionId: spec.resume } : {}),
       permissionMode: spec.permissionMode === 'acceptEdits' ? 'default' : spec.permissionMode,
-      bypassAllowed: spec.bypassAllowed || spec.permissionMode === 'bypassPermissions',
+      // Unlike Claude Code, which needs bypass allowed when it starts, Codex takes its sandbox and
+      // approval policy on every turn, so any chat but a read-only one may switch to Full access.
+      bypassAllowed: !spec.readOnly,
       ...(spec.model ? { selectedModel: spec.model } : {}),
       ...(spec.effort ? { effort: spec.effort } : {}),
       ...(spec.fast ? { fast: true } : {}),
@@ -743,7 +745,7 @@ export class CodexChatSession implements ChatProviderSession {
     if (change.fast && !model?.supportsFast) throw new Error('This Codex model does not offer fast mode')
     if (change.permissionMode) {
       codexPermissions(change.permissionMode, this.spec.cwd)
-      if (change.permissionMode === 'bypassPermissions' && !this.info.bypassAllowed) throw new Error('Full access must be allowed at launch')
+      if (change.permissionMode === 'bypassPermissions' && !this.info.bypassAllowed) throw new Error('A read-only chat cannot switch to Full access')
     }
     const mode = change.permissionMode === 'acceptEdits' ? 'default' : change.permissionMode
     const prePlan = mode === 'plan'
