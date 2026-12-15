@@ -114,6 +114,22 @@ describe('Codex sub-agents', () => {
     expect(transcript.items.every((item) => !item.parentToolUseId)).toBe(true)
     expect(await readSubagentTranscript(async () => ({ data: [], nextCursor: null }), 'c1', replay, 100)).toMatchObject({ items: [], error: expect.stringContaining('any of this sub-agent') })
   })
+  it('lists each item of a transcript once, at its latest, when a shell outlived its turn', async () => {
+    const exec = { type: 'commandExecution', id: 'exec-1', command: 'npm run dev', cwd: '/w', processId: '4242', source: 'unifiedExecStartup', commandActions: [], status: 'failed', exitCode: -1, aggregatedOutput: 'tick 1\ntick 2\n', completedAtMs: 108_000, durationMs: 8000 }
+    const request = async () => ({ data: [{ id: 't1', status: 'completed', completedAt: 100, items: [exec, { type: 'agentMessage', id: 'm1', text: 'started it' }] }], nextCursor: null })
+    const replay = (shells: boolean) => (turns: Parameters<CodexItemMapper['replay']>[0][]) => { const mapper = new CodexItemMapper(); return turns.flatMap((turn) => mapper.replay(turn, { shells })) }
+    const { items } = await readSubagentTranscript(request, 'c1', replay(true), 100)
+    expect(items.map((item) => [item.id, item.kind, item.status])).toEqual([
+      ['codex:t1:exec-1', 'subagent', 'interrupted'],
+      ['codex:t1:m1', 'assistant_message', 'completed'],
+      ['codex:t1:exec-1:output', 'command', 'interrupted'],
+    ])
+    expect(items[0]).toMatchObject({ shell: true, state: 'stopped', summary: 'tick 2' })
+    // As the session reads one: the shell stays an inline command, its full output in view.
+    const inline = await readSubagentTranscript(request, 'c1', replay(false), 100)
+    expect(inline.items.map((item) => [item.id, item.kind])).toEqual([['codex:t1:exec-1', 'command'], ['codex:t1:m1', 'assistant_message']])
+    expect(inline.items[0]).toMatchObject({ output: 'tick 1\ntick 2\n' })
+  })
   it('keeps the newest turns and the final answer of a transcript longer than the limit', async () => {
     // 12 turns of 3 items each, served newest first in pages of 5 turns.
     const turn = (n: number) => ({ id: `t${n}`, status: 'completed', items: [
@@ -177,5 +193,29 @@ describe('Codex sub-agents', () => {
     expect(replies[0]).toBe('reply 0')
     expect(replies.at(-1)).toBe('reply 25')
     expect(replies).not.toContain('reply 6')
+  })
+})
+
+describe('Codex sub-agent mappers', () => {
+  it('keeps a finished sub-agent\'s items while its background shell runs, past the mapper limit', () => {
+    let now = 1000
+    const main = new CodexItemMapper(() => now++)
+    const threads = new CodexSubagentThreads(main, (parent) => new CodexItemMapper(() => now++, undefined, parent))
+    const child = (method: string, threadId: string, params: Record<string, unknown> = {}) => threads.notification({ method, params: { threadId, ...params } })
+    const turnOf = (id: string, status = 'inProgress') => ({ id, status, items: [], error: null })
+    const exec = { type: 'commandExecution', id: 'exec-1', command: 'npm run dev', cwd: '/tmp', processId: '4242', source: 'unifiedExecStartup', status: 'inProgress', commandActions: [], aggregatedOutput: null }
+    for (let index = 0; index < 22; index++) {
+      const agentThreadId = `child-${index}`
+      threads.track(main.notification({ method: 'item/started', params: { threadId: 'main', turnId: 'turn-1', item: { type: 'subAgentActivity', id: `spawn-${index}`, kind: 'started', agentThreadId, agentPath: `/root/w${index}` } } }))
+      child('turn/started', agentThreadId, { turn: turnOf(`t-${index}`) })
+      if (index === 0) child('item/started', agentThreadId, { turnId: 't-0', item: exec })
+      child('turn/completed', agentThreadId, { turn: turnOf(`t-${index}`, 'completed') })
+    }
+    const shell = () => threads.list().find((item) => item.kind === 'subagent' && item.shell)
+    expect(shell()).toMatchObject({ agentId: '4242', state: 'running' })
+    // Its output and end still reach the card.
+    child('item/commandExecution/outputDelta', 'child-0', { turnId: 't-0', itemId: 'exec-1', delta: 'ready\n' })
+    expect(shell()).toMatchObject({ summary: 'ready' })
+    expect(threads.endShell(shell()!.id)).toEqual(expect.arrayContaining([expect.objectContaining({ shell: true, state: 'stopped' })]))
   })
 })

@@ -6,10 +6,11 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatSessionInfo } from '../shared/agent-chat.js'
+import { PERMISSION_RANK } from '../shared/chat-handoff.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
 import { TmuxAgentLaunchCompatibilityError, type CreateTmuxSessionRequest, type TmuxCreateResponse } from '../shared/tmux-create.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
-import { AgentChatsApi, codexPolicyRank, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
+import { AgentChatsApi, callerPermissionRank, codexPolicyRank, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
 import type { AgentLaunch } from './agent-resume-command.js'
 import { ChatPlanStore } from './chat-plans.js'
 import type { CodexTurnPolicy } from './external-agents/codex-rollout.js'
@@ -283,6 +284,23 @@ describe('AgentChatsApi', () => {
     expect(terminalLaunchRank('claude', ['claude', 'use', '--permission-mode', 'acceptEdits'])).toBe(asks)
     expect(terminalLaunchRank('codex', ['codex', 'explain', '--dangerously-bypass-approvals-and-sandbox'])).toBe(terminalLaunchRank('codex', ['codex']))
     expect(terminalLaunchRank('claude', ['vim', '--dangerously-skip-permissions'])).toBe(asks)
+  })
+
+  it("ranks a caller by its chat's mode, else its terminal launch, else as asking first", async () => {
+    const pane = { id: '%1', processId: 42 } as TmuxPane
+    const chat = (session: Partial<ChatSessionInfo>) => ({ status: () => undefined, chatSession: () => session as ChatSessionInfo })
+    expect(await callerPermissionRank(pane, chat({ provider: 'codex', permissionMode: 'plan' }))).toBe(PERMISSION_RANK.plan)
+    // A Codex auto-review chat grants what its workspace access does, not auto-review itself.
+    expect(await callerPermissionRank(pane, chat({ provider: 'codex', permissionMode: 'auto' }))).toBe(PERMISSION_RANK.acceptEdits)
+    expect(await callerPermissionRank(pane, chat({ provider: 'cursor', permissionMode: 'auto' }))).toBe(PERMISSION_RANK.bypassPermissions)
+    const terminal = (provider: 'claude' | 'codex', args: string[] | undefined) => ({
+      status: () => ({ provider }) as AgentStatus, chatSession: () => undefined,
+      agentLaunch: async () => args && { args, env: {} },
+    })
+    expect(await callerPermissionRank(pane, terminal('claude', ['claude', '--dangerously-skip-permissions']))).toBe(PERMISSION_RANK.bypassPermissions)
+    expect(await callerPermissionRank(pane, terminal('codex', ['codex', '-s', 'read-only']))).toBe(PERMISSION_RANK.plan)
+    expect(await callerPermissionRank(pane, terminal('claude', undefined))).toBe(PERMISSION_RANK.default)
+    expect(await callerPermissionRank(pane, { status: () => undefined, chatSession: () => undefined })).toBe(PERMISSION_RANK.default)
   })
 
   it('inherits codex-chat and its permission mode from a hosted Codex caller', async () => {

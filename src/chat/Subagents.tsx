@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft, Bot, ChevronDown, CircleAlert, CircleCheck, CircleSlash, CircleX, LoaderCircle, MessageSquareShare, MoveDownRight, Square } from 'lucide-react'
+import { ArrowLeft, Bot, ChevronDown, CircleAlert, CircleCheck, CircleSlash, CircleX, LoaderCircle, MessageSquareShare, MoveDownRight, Square, SquareTerminal } from 'lucide-react'
 import type { ChatItem, ChatTaskAction } from '../../shared/agent-chat'
 import { cn } from './cn'
 import type { SubagentItem, TimelineRow } from '../../shared/chat-timeline'
@@ -52,12 +52,13 @@ export function SubagentGroup({ row, items, now, onOpen, onTask, controlsDisable
   controlsDisabled?: boolean
 }) {
   const running = row.items.filter((agent) => agent.state === 'running' || agent.state === 'quiet').length
+  const shells = row.items.every((agent) => agent.shell)
   return (
     <div className="mb-2 overflow-hidden rounded-lg border border-border bg-card" data-testid="subagent-group">
       {row.items.length > 1 ? (
         <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1 text-2xs text-muted-foreground">
-          <Bot className="size-3.5" aria-hidden="true" />
-          {row.items.length} subagents{running ? ` · ${running} running` : ''}
+          {shells ? <SquareTerminal className="size-3.5" aria-hidden="true" /> : <Bot className="size-3.5" aria-hidden="true" />}
+          {row.items.length} {shells ? 'background shells' : 'subagents'}{running ? ` · ${running} running` : ''}
         </div>
       ) : null}
       <ul className="flex flex-col">
@@ -102,7 +103,7 @@ export function SubagentControls({ provider = 'Claude', agent, onTask, disabled 
           <MoveDownRight aria-hidden="true" />
         </Button>
       ) : null}
-      <Button size="icon-xs" variant="ghost-muted" disabled={disabled} aria-label={`Stop ${subagentLabel(agent)}`} title="Stop this subagent" onClick={(event) => { event.stopPropagation(); onTask('stop', agent) }}>
+      <Button size="icon-xs" variant="ghost-muted" disabled={disabled} aria-label={`Stop ${subagentLabel(agent)}`} title={agent.shell ? 'Stop this shell' : 'Stop this subagent'} onClick={(event) => { event.stopPropagation(); onTask('stop', agent) }}>
         <Square className="size-3 fill-current text-destructive" aria-hidden="true" />
       </Button>
     </>
@@ -184,7 +185,7 @@ export function AgentSwitcher({ provider = 'Claude', agents, items, viewing, now
             >
               {agent ? <SubagentStateIcon agent={agent} /> : <span className="flex size-3.5 shrink-0 items-center justify-center"><span className="size-2 rounded-full bg-primary" /></span>}
               <span className="min-w-0 flex-1 truncate">{agent ? subagentLabel(agent) : 'Main'}{agent && subagentTypeLabel(agent) ? <span className="ml-1.5 text-2xs text-muted-foreground">{subagentTypeLabel(agent)}</span> : null}</span>
-              {info ? <span className="min-w-0 truncate text-2xs tabular-nums text-muted-foreground"><MetricsLine info={info} showLastAction={Boolean(agent?.runtime)} /></span> : null}
+              {info ? <span className="min-w-0 truncate text-2xs tabular-nums text-muted-foreground"><MetricsLine info={info} showLastAction={Boolean(agent?.runtime || agent?.shell)} /></span> : null}
               {agent ? <SubagentControls provider={provider} agent={agent} onTask={onTask} disabled={agent.runtime ? externalDisabled : disabled} /> : null}
             </li>
           )

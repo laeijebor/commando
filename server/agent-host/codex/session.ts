@@ -26,7 +26,7 @@ import {
   type ChatSwitchAction,
   type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { resumeInstruction } from '../../agent-instructions.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { shellQuote } from '../../agent-resume-command.js'
@@ -37,10 +37,12 @@ import { applyCodexRateLimits } from '../plan-usage.js'
 import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
+import { syncCodexHookRules } from './hook-rules.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
 import { CodexMcp, codexMcpCli } from './mcp.js'
+import { findShell, runningShells } from './shells.js'
 import { CodexSubagentThreads, codexRelayPrompt, codexStopNote, interleaveSubagentItems, lastTurnChange, readSubagentTranscript } from './subagents.js'
 import { codexCollaborationMode, codexPermissions, codexTuiPermissionFlags } from './modes.js'
 import { CODEX_REQUESTS, codexDismissal, codexReply, codexRequestFields, isElicitation } from './requests.js'
@@ -159,12 +161,15 @@ export class CodexChatSession implements ChatProviderSession {
   private skills: CodexSkill[] = []
   private skillsRead = 0
   private compactConfig: CodexCompactConfig = {}
+  /** The app-server's environment, when this session spawns it (rather than a test's transport). */
+  private readonly serverEnv?: Record<string, string | undefined>
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
     this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
-    this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }, executable, log: spec.log })
+    if (!client) this.serverEnv = { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }
+    this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: this.serverEnv, executable, log: spec.log })
     const imageForPath = (path: string) => {
       const image = spec.images?.stagedImage(path)
       return image ? { id: image.id } : undefined
@@ -237,9 +242,25 @@ export class CodexChatSession implements ChatProviderSession {
     return this.info.sessionId && at ? { sessionId: this.info.sessionId, at, ...(anchor ? { itemId: anchor } : {}) } : null
   }
   start(): Promise<void> { return this.startPromise ??= this.initialize() }
+  /**
+   * Before Codex loads its rules: let the pane CLIs the instructions name (same HOME) reach the
+   * daemon from a workspace-write sandbox. A failure only costs those CLIs their sandbox exemption.
+   */
+  private async syncHookRules(): Promise<void> {
+    const env = this.serverEnv
+    const codexHome = env && codexHomeOf(env)
+    if (!codexHome) return
+    try {
+      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), writableDirs: ['/tmp', env.TMPDIR || tmpdir()] })
+      if (result.action === 'skipped') this.spec.log?.(`Commando's Codex rules not written: ${result.reason}`)
+    } catch (error) {
+      this.spec.log?.(`Couldn't update Commando's Codex rules: ${errorText(error)}`)
+    }
+  }
   private async initialize(): Promise<void> {
     this.emitItems([])
     try {
+      await this.syncHookRules()
       await this.client.start()
       void this.readPlanUsage()
       void this.readCompactConfig()
@@ -751,11 +772,14 @@ export class CodexChatSession implements ChatProviderSession {
   /** The thread's MCP servers, as Claude Code's `/mcp` shows them, after acting on one when asked. */
   mcp(request: ChatMcpRequest): Promise<ChatMcpResult> { return this.closing ? Promise.resolve({ servers: [], error: "This session isn't running" }) : this.mcpServers.handle(request) }
   /**
-   * Stops a sub-agent by interrupting its thread's turn. Codex has no foreground sub-agents to
-   * background: spawning returns at once, so they all run in the background already.
+   * Stops a sub-agent by interrupting its thread's turn, or a background shell by terminating its
+   * process. Codex has no foreground sub-agents to background: spawning returns at once, so they
+   * all run in the background already.
    */
-  async controlTask(action: ChatTaskAction, agentId: string, _toolUseId: string): Promise<void> {
+  async controlTask(action: ChatTaskAction, agentId: string, toolUseId: string): Promise<void> {
     if (this.closing) { this.emitItems(this.mapper.notice('error', "This session isn't running, so its sub-agents can't be changed.")); return }
+    const shell = findShell([...this.mapper.list(), ...this.subagents.list()], agentId, toolUseId, this.info.sessionId)
+    if (shell) { await this.stopShell(action, shell.card, shell.threadId); return }
     if (action === 'background') { this.emitItems(this.mapper.notice('info', 'Codex sub-agents already run in the background.')); return }
     const turnId = this.subagents.activeTurn(agentId)
     if (!turnId) { this.emitItems(this.mapper.notice('info', 'That sub-agent has already finished.')); return }
@@ -773,9 +797,40 @@ export class CodexChatSession implements ChatProviderSession {
     await this.client.request('turn/steer', { threadId, expectedTurnId: active, input: [{ type: 'text', text, text_elements: [] }] })
       .catch((error) => this.spec.log?.(`Couldn't tell Codex about the stopped sub-agent: ${errorText(error)}`))
   }
+  /**
+   * Terminates the running shells, waiting at most `timeoutMs`: Codex saves a command only once
+   * it completes, so a shell still running when the app-server dies is missing from the history.
+   */
+  private async terminateShells(shells: readonly { card: Extract<ChatItem, { kind: 'subagent' }>; threadId: string }[], timeoutMs = 1500): Promise<void> {
+    if (!shells.length) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.allSettled(shells.map(({ card, threadId }) => this.client.request('thread/backgroundTerminals/terminate', { threadId, processId: card.agentId! }))),
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs) }),
+    ])
+    clearTimeout(timer)
+  }
+  stopBackgroundWork(): Promise<void> {
+    return this.closing ? Promise.resolve() : this.terminateShells(runningShells([...this.mapper.list(), ...this.subagents.list()], this.info.sessionId))
+  }
+  /** Terminates a background shell's process; Codex then completes its item, which ends the card. */
+  private async stopShell(action: ChatTaskAction, card: Extract<ChatItem, { kind: 'subagent' }>, threadId: string): Promise<void> {
+    if (action === 'background') { this.emitItems(this.mapper.notice('info', 'That shell already runs in the background.')); return }
+    if (card.state !== 'running' || !card.agentId) { this.emitItems(this.mapper.notice('info', 'That shell has already ended.')); return }
+    try {
+      const result = record(await this.client.request('thread/backgroundTerminals/terminate', { threadId, processId: card.agentId }))
+      if (result.terminated === true || this.closing) return
+      // Codex no longer has the process, so it may never report an end for it. A sub-agent's
+      // shell card lives in that sub-agent's mapper.
+      const ended = card.parentToolUseId ? this.subagents.endShell(card.id) : this.mapper.endShell(card.id)
+      this.emitItems([...ended, ...this.mapper.notice('info', 'That shell had already ended.')])
+    } catch (error) {
+      if (!this.closing) this.emitItems(this.mapper.notice('error', `Couldn't stop the shell: ${errorText(error)}`))
+    }
+  }
   /** Corrects how the replayed sub-agents (the latest 20) ended, from their own threads. */
   private async refreshReplayedSubagents(): Promise<void> {
-    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
+    const cards = this.mapper.list().flatMap((item) => item.kind === 'subagent' && item.agentId && !item.shell ? [{ id: item.id, agentId: item.agentId }] : []).slice(-20)
     for (const { id, agentId } of cards) {
       try {
         const change = await lastTurnChange((method, params) => this.client.request(method, params), agentId)
@@ -793,7 +848,7 @@ export class CodexChatSession implements ChatProviderSession {
     try {
       return await readSubagentTranscript((method, params) => this.client.request(method, params), agentId, (turns) => {
         const mapper = new CodexItemMapper()
-        return turns.flatMap((turn) => mapper.replay(turn))
+        return turns.flatMap((turn) => mapper.replay(turn, { shells: false }))
       }, MAX_CHAT_ITEMS)
     } catch (error) {
       return { items: [], error: `Couldn't read the sub-agent's turns: ${errorText(error)}` }
@@ -818,11 +873,13 @@ export class CodexChatSession implements ChatProviderSession {
   }
   close(): void {
     if (this.closing) return
+    const shells = runningShells([...this.mapper.list(), ...this.subagents.list()], this.info.sessionId)
     this.closing = true
     this.cancelRequests('Chat closed')
     this.emitItems([...this.mapper.settle(undefined, 'interrupted'), ...this.subagents.settle('interrupted')])
     if (this.queue.length) this.emitItems(this.mapper.notice('error', `Chat closed with ${this.queue.length} unsent queued message(s).`))
-    this.client.close()
+    if (shells.length) void this.terminateShells(shells).finally(() => this.client.close())
+    else this.client.close()
   }
   private finish(error?: Error): void {
     if (this.closed) return

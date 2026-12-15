@@ -42,6 +42,7 @@ export interface ClientMethods extends CodexMcpMethods {
   'thread/compact/start': { threadId: string }
   'thread/name/set': { threadId: string; name: string }
   'thread/unsubscribe': { threadId: string }
+  'thread/backgroundTerminals/terminate': { threadId: string; processId: string }
 }
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface InputQuestion {
@@ -65,7 +66,11 @@ export interface CodexModel {
   serviceTiers: { id: string; name: string; description: string }[]
 }
 export interface FileChange { path: string; kind: { type: 'add' | 'delete' | 'update'; move_path?: string | null }; diff: string }
-export interface CodexTurn { id: string; status: string; items: unknown[]; error?: { message: string } | null }
+export interface CodexTurn {
+  id: string; status: string; items: unknown[]; error?: { message: string } | null
+  /** Unix seconds. */
+  completedAt?: number
+}
 export interface CodexThread { id: string; name?: string | null; preview?: string; historyMode?: string; turns: CodexTurn[] }
 
 export function string(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined }
@@ -76,7 +81,8 @@ export function parseThread(value: unknown): CodexThread {
   if (!string(thread.id)) throw new Error('Codex returned a thread without an id')
   return { id: thread.id as string, name: string(thread.name), preview: string(thread.preview), historyMode: string(thread.historyMode), turns: list(thread.turns).flatMap((value) => {
     const turn = record(value)
-    return string(turn.id) ? [{ id: turn.id as string, status: string(turn.status) ?? 'completed', items: list(turn.items), error: string(record(turn.error).message) ? { message: record(turn.error).message as string } : null }] : []
+    return string(turn.id) ? [{ id: turn.id as string, status: string(turn.status) ?? 'completed', items: list(turn.items), error: string(record(turn.error).message) ? { message: record(turn.error).message as string } : null,
+      ...(typeof turn.completedAt === 'number' && Number.isFinite(turn.completedAt) ? { completedAt: turn.completedAt } : {}) }] : []
   }) }
 }
 

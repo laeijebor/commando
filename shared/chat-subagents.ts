@@ -34,11 +34,12 @@ export function subagentActivity(agent: SubagentItem, items: readonly ChatItem[]
   const running = subagentLive(agent)
   const spanMs = agent.updatedAt - agent.createdAt
   return {
-    toolUses: agent.toolUses !== undefined || work.length ? Math.max(agent.toolUses ?? 0, work.length) : null,
+    // A background shell is one command; its last output line is what it is doing.
+    toolUses: agent.shell ? null : agent.toolUses !== undefined || work.length ? Math.max(agent.toolUses ?? 0, work.length) : null,
     // Live elapsed time ticks from when Claude started it. Afterwards, Claude's own
     // total; a stopped subagent's last progress report undercounts, so never less than it ran.
     elapsedMs: running ? now - agent.createdAt : agent.durationMs !== undefined || spanMs >= 1000 ? Math.max(agent.durationMs ?? 0, spanMs) : null,
-    lastAction: agent.runtime ? (running ? agent.lastAction ?? agent.summary : agent.summary ?? agent.lastAction) ?? null : running ? agent.summary ?? lastWork ?? (agent.lastToolName ? `Using ${agent.lastToolName}` : null) : agent.summary ?? lastWork,
+    lastAction: agent.shell ? agent.summary ?? null : agent.runtime ? (running ? agent.lastAction ?? agent.summary : agent.summary ?? agent.lastAction) ?? null : running ? agent.summary ?? lastWork ?? (agent.lastToolName ? `Using ${agent.lastToolName}` : null) : agent.summary ?? lastWork,
   }
 }
 
@@ -115,6 +116,7 @@ export function relaysToSubagents(provider: ChatProvider | undefined): boolean {
  * its Agent call, so the relay would only arrive after it ends.
  */
 export function relayAvailability(agent: SubagentItem): { ok: true } | { ok: false; reason: string } {
+  if (agent.shell) return { ok: false, reason: 'A background shell takes no messages' }
   if (agent.runtime) return { ok: false, reason: 'External runs have no message relay or transcript' }
   if (!agent.agentId) return { ok: false, reason: "Claude hasn't reported this subagent's id yet" }
   if (agent.state === 'running' && !agent.background) return { ok: false, reason: 'Background this subagent to message it while it runs' }
