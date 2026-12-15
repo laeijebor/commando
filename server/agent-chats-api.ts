@@ -52,8 +52,9 @@ type Dependencies = {
   codexPolicy?: (sessionId: string, codexHome: string | undefined) => Promise<CodexTurnPolicy | undefined>
   chatCliPath?: string
   /**
-   * Archives a session as the sidebar's Archive does: uncommitted work is committed and the
-   * worktree removed, both restorable. Closing a chat archives its own session this way.
+   * Archives a session as the sidebar's Archive does with its default choices: uncommitted work is
+   * saved as a wip commit, the session's processes stop and the worktree is removed with its ignored
+   * files. Closing a chat archives its own session this way.
    */
   archiveSession?: (sessionId: string) => Promise<{ archive: { id: string; name: string }; worktreeKept?: string }>
   now?: () => number
@@ -373,6 +374,7 @@ export class AgentChatsApi {
    */
   private async close(caller: TmuxPane): Promise<{ archive: { id: string; name: string }; worktreeKept?: string }> {
     if (!this.dependencies.archiveSession) throw new HttpError(501, 'Closing a chat is not available')
+    await this.dependencies.refreshSnapshot()
     const snapshot = this.dependencies.snapshot()
     const session = snapshot.sessions.find((entry) => entry.id === caller.sessionId)
     if (!session) throw new HttpError(404, 'This chat\'s session no longer exists')

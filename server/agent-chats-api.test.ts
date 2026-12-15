@@ -545,6 +545,8 @@ describe('AgentChatsApi', () => {
     const s = await setup()
     expect(await s.call('POST', '/close', {})).toEqual({ status: 200, result: { ok: true, archive: { id: 'archive-$1', name: 'parent' } } })
     expect(s.archiveSession).toHaveBeenCalledWith('$1')
+    // Counted on a fresh snapshot, so a pane added a moment ago is not archived unasked.
+    expect(s.refreshSnapshot.mock.invocationCallOrder[0]).toBeLessThan(s.archiveSession.mock.invocationCallOrder[0])
   })
 
   it('leaves a session with other panes to the user, and reports a failed archive', async () => {

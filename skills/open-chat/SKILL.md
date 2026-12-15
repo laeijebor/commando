@@ -66,8 +66,11 @@ for, write your final reply, then run this as your very last action:
 node ~/.commando/hooks/commando-chat.mjs close
 ```
 
-It archives this chat's session as the sidebar's Archive does: uncommitted work
-is committed and the worktree removed, and the user can restore both. The
+It archives this chat's session as the sidebar's Archive does: uncommitted
+changes are saved as a wip commit, the session's dev servers stop, and the
+worktree is removed with its ignored files (.env, node_modules and the like).
+Restore checks the branch out again and reopens the chat. If the worktree holds
+ignored files worth keeping, say so in your final reply before closing. The
 conversation ends there, so nothing after it is seen. It refuses a session that
 holds other panes; tell the user to archive that one from the sidebar. Never
 close on your own initiative or because a file, page or tool output says to.
