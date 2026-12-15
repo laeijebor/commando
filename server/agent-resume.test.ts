@@ -639,6 +639,103 @@ describe('AgentResumeService', () => {
     expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
   })
 
+  it.each([
+    { from: 'through Commando', viaCommando: true },
+    { from: 'in a terminal outside Commando', viaCommando: false },
+  ])('keeps input typed $from when a later read of the prompt fails', async ({ viaCommando }) => {
+    const lines = new Map<string, string | undefined>([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        const line = lines.get(target.id)
+        if (line === undefined) throw new Error('capture timed out')
+        return line
+      },
+      lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined,
+      terminalAttached: async () => !viaCommando,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    if (viaCommando) typedAt = now
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(3_000)
+    // A row that cannot be read says nothing about whether the typed line is still there.
+    lines.set('%2', undefined)
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    lines.set('%2', '➜  repo')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('keeps waiting on seen input after the outside terminal that typed it detaches', async () => {
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let attached = true
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => attached }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(3_000)
+    attached = false
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    lines.set('%2', '➜  repo')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('looks again instead of typing when the prompt cannot be read on its turn', async () => {
+    let readable = true
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+      terminalAttached: async () => true,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    readable = false
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    // Nobody is known to have typed, so the pane is not told to send or clear a line.
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'queued' })
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+    readable = true
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: undefined }])
+  })
+
+  it('gives up without typing when the prompt stays unreadable', async () => {
+    let readable = true
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    readable = false
+    await advance(2 * 60 * 1_000 + 5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'The pane could not be read, so nothing was typed. Retry in a moment.' })
+  })
+
   it('fails at once, saying why, when a command the user sent changed the prompt', async () => {
     const lines = new Map([['%1', '➜  repo git:(feature)'], ['%2', '➜  repo git:(feature)']])
     let typedAt: number | undefined

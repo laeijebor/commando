@@ -818,7 +818,16 @@ export class AgentResumeService {
     // too, holds nothing of the user's, whether they sent what they typed or cleared it.
     const clearable = job.baseline !== undefined && !job.baselineTyped
     const backAtPrompt = clearable && !lineChanged
-    if (typedOutside || (typedSinceQueued && !backAtPrompt)) {
+    // Input once seen stays the user's until the bare prompt is back, even if their terminal detached.
+    const unsent = typedOutside || ((typedSinceQueued || job.sawInput) && !backAtPrompt)
+    // A row that had a baseline but cannot be read now may hold anything: look again, never type.
+    const unread = job.baseline !== undefined && read === undefined
+    if (unread) {
+      job.waitingSince ??= this.now()
+      if (this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.lookAgain(job)
+      return this.fail(resume, 'The pane could not be read, so nothing was typed. Retry in a moment.')
+    }
+    if (unsent) {
       // Wait for the user to send or clear it; only a baseline that is the bare prompt shows when they have.
       job.waitingSince ??= this.now()
       job.sawInput = true
@@ -847,11 +856,16 @@ export class AgentResumeService {
     this.setTimer(() => void this.verify(job.targetId).catch(this.onError), VERIFY_MS)
   }
 
-  /** Puts the job back in the queue to look again shortly, telling the pane why it waits. */
+  /** Looks again shortly, telling the pane it waits for the user's input. */
   private waitForInput(job: Job, resume: AgentResume): void {
+    if (resume.note === undefined) this.setResume({ ...resume, note: UNSENT_INPUT_NOTE })
+    this.lookAgain(job)
+  }
+
+  /** Puts the job back in the queue to look again shortly. */
+  private lookAgain(job: Job): void {
     job.settled = false
     this.queue.push(job)
-    if (resume.note === undefined) this.setResume({ ...resume, note: UNSENT_INPUT_NOTE })
     this.setTimer(() => {
       if (!this.queue.includes(job)) return
       job.settled = true
