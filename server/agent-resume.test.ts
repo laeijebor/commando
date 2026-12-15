@@ -175,7 +175,7 @@ describe('AgentResumeService', () => {
     })
     permissionMode = 'plan'
     await resume.observeHookStatus(hookStatus({ provider: 'codex' }), pane(), OLD_SERVER)
-    expect(resume.get(TARGET)?.command).toBe(`/c/scripts/commando-agent codex --permission-mode plan --allow-dangerously-skip-permissions --resume ${SESSION}`)
+    expect(resume.get(TARGET)?.command).toBe(`/c/scripts/commando-agent codex --permission-mode plan --resume ${SESSION}`)
   })
 
   it('rebuilds a chat record when the chat\'s pickers change, so a resume keeps them', async () => {
