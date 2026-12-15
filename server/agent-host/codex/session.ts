@@ -37,6 +37,7 @@ import { applyCodexRateLimits } from '../plan-usage.js'
 import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
+import { RpcError } from '../rpc-client.js'
 import { syncCodexHookRules } from './hook-rules.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
@@ -63,6 +64,8 @@ import {
 /** Codex's id for the standard (not fast) service tier. */
 export const STANDARD_TIER = 'default'
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+/** Codex refuses input for a running /compact (or review) turn. */
+const turnNotSteerable = (error: unknown) => error instanceof RpcError && 'activeTurnNotSteerable' in record(error.data?.codexErrorInfo)
 export { codexPermissions } from './modes.js'
 export function codexTuiSwitchCommand(
   spec: Pick<AgentSessionSpec, 'model' | 'effort' | 'permissionMode' | 'cwd'> & { serviceTier?: string },
@@ -417,7 +420,14 @@ export class CodexChatSession implements ChatProviderSession {
           try {
             await this.client.request('turn/steer', { threadId, expectedTurnId: active, input })
           } catch (error) {
-            if (this.closing || this.activeTurn === active) throw error
+            if (this.closing) throw error
+            // A /compact turn takes no input: the message waits for the next turn instead of being lost.
+            if (this.activeTurn === active && turnNotSteerable(error)) {
+              this.mapper.forgetUser(trimmed)
+              this.enqueue(trimmed, images, relay)
+              return
+            }
+            if (this.activeTurn === active) throw error
             // Completion can race with steer. Keep the same text and staged images.
             this.mapper.forgetUser(trimmed)
             this.mapper.expectUser(trimmed, images, false)

@@ -466,6 +466,16 @@ describe('generative UI in the phone chat', () => {
     expect(screen.getByText('Sent · JSON files')).toBeTruthy()
   })
 
+  it('steers a commando-ui answer into a running Codex turn', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'running' }),
+      items: [item('assistant_message', { id: 'a1', text: choice })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('JSON files')))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Archive storage: JSON files', delivery: 'steer' })
+  })
+
   it('sends straight away when the agent is idle, and takes no answers while the host is away', async () => {
     const { client, rerender } = renderChat(chatState({ items: [item('assistant_message', { id: 'a1', text: choice })] }))
     await settle()

@@ -7,6 +7,7 @@ import {
   MAX_CHAT_IMAGES,
   hostTakesInput,
   hostTakesSettings,
+  answerDelivery,
   hostTakesTurnFlow,
   type ChatCarriedDraft,
   type ChatCommand,
@@ -395,7 +396,9 @@ export function ChatComposer({ active = true, host, session, hostConnected, comm
     }
     // The draft's answer lines close their asks, however it got here (a reply, a restored draft, typing).
     const answered = relayTarget ? [] : answeredAskKeys(sent, openAsks)
-    const requestId = channel.send(sent, images, { ...options, ...answersAskOption(answered) })
+    // A draft that answers an ask goes out as an answer does: it joins a Codex turn instead of queueing.
+    const delivery = answered.length && options.delivery === 'queue' ? answerDelivery(session) : {}
+    const requestId = channel.send(sent, images, { ...options, ...delivery, ...answersAskOption(answered) })
     onSend?.()
     const now = Date.now()
     for (const [id, draft] of sentDrafts.current) if (now - draft.at > CHAT_SEND_REFUSAL_MS) sentDrafts.current.delete(id)
