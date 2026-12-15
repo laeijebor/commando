@@ -42,6 +42,9 @@ export type AgentResumeRecord = {
   updatedAt: number
 }
 
+/** A pane's cursor row: up to the cursor, and after it (a right prompt, or text the cursor moved back over). */
+export type PromptRead = { line: string; rest: string }
+
 type PreviousConversation = Pick<AgentResumeRecord, 'provider' | 'sessionId' | 'path' | 'command'>
 
 /** A resume that failed: kept, with its reason, until Retry or the pane moves on. */
@@ -58,6 +61,7 @@ export type ArchivedAgent = Pick<AgentResumeRecord, 'provider' | 'sessionId' | '
 export type ResumePane = Pick<TmuxPane, 'id' | 'targetId' | 'sessionId' | 'command' | 'path' | 'processId' | 'active'>
 
 export const ARCHIVED_SERVER_ID = 'archived'
+export const UNSENT_INPUT_NOTE = 'Waiting for the line typed in the pane to be sent or cleared.'
 const MAX_RECORDS = 512
 const RECORD_TTL_MS = 30 * 24 * 60 * 60 * 1_000
 /** A restored shell needs a moment before it reads typed input. */
@@ -67,6 +71,10 @@ const PROMPT_POLL_MS = 500
 /** Shells that never show a steady prompt are resumed anyway after this long. */
 const PROMPT_SETTLE_MAX_MS = 30_000
 const STAGGER_MS = 2_500
+/** How often to look again at a pane whose prompt line holds the user's unsent input. */
+const UNSENT_INPUT_POLL_MS = 1_000
+/** How long to wait for the user to send or clear unsent input before giving up with Retry. */
+const UNSENT_INPUT_WAIT_MS = 2 * 60 * 1_000
 const VERIFY_MS = 20_000
 const RESUMED_RETENTION_MS = 5 * 60 * 1_000
 /** How long to wait before reading the process table again for a pane whose agent was not found. */
@@ -113,6 +121,10 @@ export function agentExitOutput(tail: string, command: string): string | undefin
   const text = output.join(' ').replace(/\s+/gu, ' ').trim()
   if (!text) return undefined
   return text.length > EXIT_OUTPUT_MAX_CHARS ? `…${text.slice(-EXIT_OUTPUT_MAX_CHARS)}` : text
+}
+
+function samePrompt(left: PromptRead | undefined, right: PromptRead | undefined): boolean {
+  return left !== undefined && right !== undefined && left.line === right.line && left.rest === right.rest
 }
 
 /** Keeps a verification daemon's state for another tmux server apart from the user's. */
@@ -217,8 +229,11 @@ export type AgentResumeDeps = {
    * line, for a shell the user was working in; it must refuse a pane no longer at its shell.
    */
   sendCommand: (pane: ResumePane, command: string, options?: { clearLine?: boolean }) => Promise<void>
-  /** The pane's cursor line up to the cursor, so typed input is not overwritten. */
-  readPromptLine?: (pane: ResumePane) => Promise<string>
+  /**
+   * The pane's cursor line up to the cursor, so typed input is not overwritten, and optionally what
+   * follows the cursor: text the user moved back over is only there.
+   */
+  readPromptLine?: (pane: ResumePane) => Promise<string | PromptRead>
   /**
    * Whether a terminal outside Commando is attached to the pane's session. Without one, input can
    * only come through Commando (`lastInputAt`), so a prompt line that changed is the prompt redrawing.
@@ -242,7 +257,17 @@ type Job = {
   notBefore: number
   active: boolean
   /** The prompt line once the shell drew it; anything that changes it later is the user's. */
-  baseline?: string
+  baseline?: PromptRead
+  /** Input came through Commando before the baseline was read, so it may hold the user's text. */
+  baselineTyped?: boolean
+  /** When this job first found unsent input on the line, waiting for the user to send or clear it. */
+  waitingSince?: number
+  /** The pane ran what the user typed while this waited, so a changed prompt may be that command's doing. */
+  ranCommand?: boolean
+  /** A changed prompt read after that command, failed on once a second look reads the same. */
+  changedPrompt?: string
+  /** The user's input was seen on this pane while queued: the line is cleared before typing. */
+  sawInput?: boolean
   /** The record this job resumes; a newer one captured meanwhile belongs to a live agent. */
   record?: AgentResumeRecord
   /** The shell has drawn a steady prompt, or stopped being waited for. */
@@ -342,7 +367,7 @@ export class AgentResumeService {
     const existing = this.records.get(pane.targetId)
     const resume = this.resumes.get(pane.targetId)
     if (resume && resume.state !== 'resumed' && existing?.sessionId === status.agentSessionId) {
-      this.setResume({ ...resume, state: 'resumed', error: undefined })
+      this.setResume({ ...resume, state: 'resumed', error: undefined, note: undefined })
     }
     const chatProvider = isChatProvider(status.provider)
     const chatSettings = chatProvider ? this.deps.chatSettings?.(pane.id) : undefined
@@ -699,11 +724,11 @@ export class AgentResumeService {
    * Waits for the shell to draw its prompt before recording it. Shells restored together can take
    * several seconds to start, and a prompt that appears late must not look like the user's typing.
    */
-  private settle(job: Job, previous?: string): void {
+  private settle(job: Job, previous?: PromptRead): void {
     if (!this.queue.includes(job)) return
     void this.promptLine(job.targetId).then((line) => {
       if (!this.queue.includes(job)) return
-      const steady = Boolean(line) && line === previous
+      const steady = Boolean(line?.line) && samePrompt(line, previous)
       const waiting = this.deps.readPromptLine && this.deps.currentPane(job.targetId)
         && this.now() - job.notBefore < PROMPT_SETTLE_MAX_MS
       if (!steady && waiting) {
@@ -712,6 +737,9 @@ export class AgentResumeService {
       }
       // A shell that never steadied gets no baseline; only input through Commando then counts.
       job.baseline = steady ? line : undefined
+      const pane = this.deps.currentPane(job.targetId)
+      const typedAt = pane ? this.deps.lastInputAt?.(pane.id) : undefined
+      job.baselineTyped = typedAt !== undefined && typedAt >= job.queuedAt
       job.settled = true
       this.drain()
     })
@@ -735,10 +763,12 @@ export class AgentResumeService {
     }, Math.max(this.lastSentAt + STAGGER_MS - this.now(), 0))
   }
 
-  private async promptLine(targetId: string): Promise<string | undefined> {
+  private async promptLine(targetId: string): Promise<PromptRead | undefined> {
     const pane = this.deps.currentPane(targetId)
     if (!pane || !this.deps.readPromptLine) return undefined
-    return (await this.deps.readPromptLine(pane).catch(() => undefined))?.trimEnd()
+    const read = await this.deps.readPromptLine(pane).catch(() => undefined)
+    if (read === undefined) return undefined
+    return typeof read === 'string' ? { line: read.trimEnd(), rest: '' } : { line: read.line.trimEnd(), rest: read.rest.trimEnd() }
   }
 
   private async run(job: Job): Promise<void> {
@@ -754,6 +784,14 @@ export class AgentResumeService {
     // Someone already started something here; it is theirs now. A record captured from it since
     // this job was queued describes that live agent, so only the record this job carried goes.
     if (!isShellCommand(pane.command)) {
+      // What the user typed while this waited is running: wait for it to finish, as for any input.
+      // An agent they started themselves records its own conversation, which replaces this record.
+      if (record === job.record && job.sawInput) {
+        job.ranCommand = true
+        job.waitingSince ??= this.now()
+        if (this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.waitForInput(job, resume)
+        return this.fail(resume, 'The pane is still running what was typed in it, so nothing was typed. Retry once it is back at its shell.')
+      }
       if (record === job.record) {
         this.records.delete(job.targetId)
         this.persist()
@@ -761,10 +799,9 @@ export class AgentResumeService {
       return this.dropResume(job.targetId)
     }
     if (!(await this.deps.pathExists(record.path))) return this.fail(resume, `The folder no longer exists: ${record.path}`)
-    // Input through Commando since queueing, or a prompt line that changed after the shell was
-    // ready (a terminal attached outside Commando), belongs to the user.
     const typedAt = this.deps.lastInputAt?.(pane.id)
-    const line = await this.promptLine(job.targetId)
+    const read = await this.promptLine(job.targetId)
+    const line = read?.line
     if (line && isShellQuestion(line)) {
       const question = line.length > 160 ? `…${line.slice(-160)}` : line
       return this.fail(resume, `The shell is asking a question, so nothing was typed: “${question.trim()}” Answer it in the pane, then retry.`)
@@ -773,10 +810,36 @@ export class AgentResumeService {
     // still while a whole server's shells start together. Only a terminal outside Commando can have
     // typed it then; input through Commando is in typedAt. One that typed and detached before this
     // turn left its text behind, so a changed line is cleared before typing, never run with it.
-    const lineChanged = job.baseline !== undefined && line !== undefined && line !== job.baseline
+    const lineChanged = job.baseline !== undefined && read !== undefined && !samePrompt(read, job.baseline)
     const typedOutside = lineChanged && (this.deps.terminalAttached
       ? await this.deps.terminalAttached(pane).catch(() => true) : true)
-    if ((typedAt !== undefined && typedAt >= job.queuedAt) || typedOutside) {
+    const typedSinceQueued = typedAt !== undefined && typedAt >= job.queuedAt
+    // A baseline read before anyone typed is the bare prompt: a row back at it, after the cursor
+    // too, holds nothing of the user's, whether they sent what they typed or cleared it.
+    const clearable = job.baseline !== undefined && !job.baselineTyped
+    const backAtPrompt = clearable && !lineChanged
+    // Input once seen stays the user's until the bare prompt is back, even if their terminal detached.
+    const unsent = typedOutside || ((typedSinceQueued || job.sawInput) && !backAtPrompt)
+    // A row that had a baseline but cannot be read now may hold anything: look again, never type.
+    const unread = job.baseline !== undefined && read === undefined
+    if (unread) {
+      if (typedSinceQueued) job.sawInput = true
+      job.waitingSince ??= this.now()
+      if (this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.lookAgain(job)
+      return this.fail(resume, 'The pane could not be read, so nothing was typed. Retry in a moment.')
+    }
+    if (unsent) {
+      // Wait for the user to send or clear it; only a baseline that is the bare prompt shows when they have.
+      job.waitingSince ??= this.now()
+      job.sawInput = true
+      // A command that changed the prompt (a branch, a folder) leaves no bare prompt to wait for. A
+      // row that still starts with the prompt is the user typing again; a prompt still drawing its
+      // late segments reads differently a moment later.
+      const promptChanged = job.ranCommand && job.baseline !== undefined && read !== undefined && !read.line.startsWith(job.baseline.line)
+      const seen = promptChanged ? `${read!.line}\u0000${read!.rest}` : undefined
+      if (seen !== undefined && seen === job.changedPrompt) return this.fail(resume, 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.')
+      job.changedPrompt = seen
+      if (clearable && this.now() - job.waitingSince < UNSENT_INPUT_WAIT_MS) return this.waitForInput(job, resume)
       return this.fail(resume, 'The pane has unsent input, so nothing was typed. Clear it, then retry.')
     }
     record.attemptedServerId = job.serverId
@@ -784,12 +847,31 @@ export class AgentResumeService {
     this.persist()
     this.lastSentAt = this.now()
     try {
-      await this.deps.sendCommand(pane, typedCommand(record, pane), job.liveShell || lineChanged ? { clearLine: true } : undefined)
+      // After any input the line is cleared too: a shell that reads no text after the cursor cannot rule it out.
+      const clearLine = job.liveShell || lineChanged || typedSinceQueued || job.sawInput
+      await this.deps.sendCommand(pane, typedCommand(record, pane), clearLine ? { clearLine: true } : undefined)
     } catch (error) {
       return this.fail(resume, `Could not type into the pane: ${error instanceof Error ? error.message : String(error)}`)
     }
-    this.setResume({ ...resume, paneId: pane.id, state: 'resuming', error: undefined })
+    this.setResume({ ...resume, paneId: pane.id, state: 'resuming', error: undefined, note: undefined })
     this.setTimer(() => void this.verify(job.targetId).catch(this.onError), VERIFY_MS)
+  }
+
+  /** Looks again shortly, telling the pane it waits for the user's input. */
+  private waitForInput(job: Job, resume: AgentResume): void {
+    if (resume.note === undefined) this.setResume({ ...resume, note: UNSENT_INPUT_NOTE })
+    this.lookAgain(job)
+  }
+
+  /** Puts the job back in the queue to look again shortly. */
+  private lookAgain(job: Job): void {
+    job.settled = false
+    this.queue.push(job)
+    this.setTimer(() => {
+      if (!this.queue.includes(job)) return
+      job.settled = true
+      this.drain()
+    }, UNSENT_INPUT_POLL_MS)
   }
 
   private async verify(targetId: string): Promise<void> {
@@ -812,7 +894,7 @@ export class AgentResumeService {
       this.failedRecords.set(resume.targetId, { record, error, failedAt: this.now() })
       this.persist()
     }
-    this.setResume({ ...resume, state: 'failed', error })
+    this.setResume({ ...resume, state: 'failed', error, note: undefined })
   }
 
   private dropResume(targetId: string): void {
@@ -824,6 +906,7 @@ export class AgentResumeService {
   private setResume(resume: AgentResume): void {
     const next = { ...resume, updatedAt: this.now() }
     if (next.error === undefined) delete next.error
+    if (next.note === undefined) delete next.note
     this.resumes.set(next.targetId, next)
     this.deps.onChange({ type: 'upsert', resume: next })
     if (next.state === 'resumed') {

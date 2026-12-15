@@ -269,7 +269,7 @@ import { EMPTY_SESSION_TREE_PREFERENCES } from './sessionTreePreferences'
 import { getNativeTerminalBridge, NATIVE_TERMINAL_SHORTCUT_EVENT } from './nativeTerminalBridge'
 import { SessionHistoryNav, useSessionHistory } from './SessionHistoryNav'
 import { useDesktopWindowActivity } from './desktopWindowActivity'
-import { paneAttention, paneAttentionLabels } from './sessionIndicator'
+import { failedResumePane, paneAttention, paneAttentionLabels } from './sessionIndicator'
 import { SessionTokenBroker } from './sessionTokenBroker'
 import { clearToken, getInitialToken, storeToken } from './sessionTokenStorage'
 import { getNativeWindowBridge, isTilesWindowLocation, useDetachedWebPaneIds, useTilesDetached } from './nativeWindowBridge'
@@ -4922,6 +4922,7 @@ function HostApp() {
               panes={snapshot?.panes ?? NO_PANES}
               displayedPaneIds={treeDisplayedPaneIds}
               statuses={agentStatuses}
+              resumes={agentResumes}
               asks={openAsks}
               agentChatRequests={agentChatRequests}
               marks={paneMarks}
@@ -4993,6 +4994,7 @@ function HostApp() {
                       const status = agentStatuses[paneId]?.status
                       return status === 'needs_input' || status === 'failed'
                     })
+                    const resumeFailed = failedResumePane(group.paneIds.flatMap((paneId) => paneMap.get(paneId) ?? []), agentResumes) !== undefined
                     return (
                       <button
                         type="button"
@@ -5000,11 +5002,11 @@ function HostApp() {
                         aria-selected={active}
                         className={active ? 'active' : ''}
                         onClick={() => jumpToGroup(group.windowId)}
-                        title={`Show ${group.name}`}
+                        title={resumeFailed ? `Show ${group.name}: Commando couldn't resume its agent` : `Show ${group.name}`}
                         key={group.id}
                       >
                         {window ? `${window.index} ${group.name}` : group.name}
-                        {attention ? <span className="tab-attention" aria-label="Needs attention" /> : null}
+                        {attention || resumeFailed ? <span className="tab-attention" aria-label={resumeFailed ? 'Resume failed' : 'Needs attention'} /> : null}
                       </button>
                     )
                   })}
