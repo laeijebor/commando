@@ -485,6 +485,8 @@ export class CodexChatSession implements ChatProviderSession {
   }
   /** Starts a new thread on the same settings; the chat shows it from empty, as Claude's /clear does. */
   private async clearThread(previous: string): Promise<void> {
+    // Codex reads its rules for the new thread, and another chat may have rewritten them since.
+    await this.syncHookRules()
     const response = record(await this.client.request('thread/start', this.threadSettings()))
     const thread = parseThread(response.thread)
     if (this.closing) return
@@ -859,6 +861,8 @@ export class CodexChatSession implements ChatProviderSession {
     if (this.closing || this.info.claudeCodeSwitch === 'switching') return
     this.update({ claudeCodeSwitch: action })
     if (action === 'now') await this.interrupt()
+    // The TUI loads the rules afresh, and another chat may have rewritten them since this one started.
+    await this.syncHookRules()
     this.switchReady()
   }
   private endSwitch(notice?: string): void {

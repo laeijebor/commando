@@ -131,11 +131,16 @@ describe('syncCodexHookRules', () => {
     expect(await readFile(rulesPath, 'utf8')).toBe('# mine\n')
   })
 
+  it('counts the chat\'s workspace as sandbox-writable, alongside /tmp and TMPDIR', () => {
+    expect(codexSandboxWritableDirs('/Users/dev/repo', '/var/tmp/x')).toEqual(['/tmp', '/var/tmp/x', '/Users/dev/repo'])
+  })
+
+  // `/tmp` itself is left out here: on Linux the test home lives under it.
   it('writes no rule for a chat started in the home folder, whose workspace holds the hooks', async () => {
     await writeFile(join(hooks, 'commando-session-update.mjs'), '')
-    expect(await sync({ writableDirs: codexSandboxWritableDirs(join(root, 'repo'), writable) })).toMatchObject({ action: 'written' })
-    expect(await sync({ writableDirs: codexSandboxWritableDirs(home, writable) })).toEqual({ action: 'removed', path: rulesPath })
-    expect(await sync({ writableDirs: codexSandboxWritableDirs(hooks, writable) })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+    expect(await sync({ writableDirs: [writable, join(root, 'repo')] })).toMatchObject({ action: 'written' })
+    expect(await sync({ writableDirs: [writable, home] })).toEqual({ action: 'removed', path: rulesPath })
+    expect(await sync({ writableDirs: [writable, hooks] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
   })
 
   it('writes no rule for a hooks folder the sandbox can write, and drops an old one', async () => {
