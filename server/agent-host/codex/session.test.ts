@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
@@ -847,7 +848,8 @@ describe('Codex Commando context', () => {
     expect(client.requests.find((request) => request.method === 'thread/start')?.params).not.toHaveProperty('developerInstructions')
     session.send('Hello')
     await tick()
-    const instructions = commandoChatInstructions('/Users/someone')
+    // The CLIs run with the host's own Node binary, the one Commando's Codex rules name.
+    const instructions = commandoChatInstructions('/Users/someone', realpathSync(process.execPath))
     expect(turnStarts(client)[0]?.additionalContext).toEqual(codexTurnContext({ instructions, resume: chatResumeInstruction('/c/commando-agent codex', thread.id) }))
     finish(client, 'turn-1')
     notices.mockResolvedValueOnce(['The user dismissed "Deploy now?" without answering.'])

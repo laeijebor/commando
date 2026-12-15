@@ -37,26 +37,30 @@ const within = (parent: string, path: string) => {
 }
 
 /**
- * Codex's execpolicy rules that run exactly `node <hooksDir>/<script>.mjs …` outside the sandbox,
- * with no prompt. A rule matches the command's leading words literally, after Codex splits a plain
- * `zsh -lc` script into words: `node -e`, another interpreter (an absolute `.../node` too), another
- * path, `..`, an env prefix, a redirect, a substitution, or a second command in the same script all
- * fall back to the sandbox.
+ * Codex's execpolicy rules that run exactly `<nodePath> <hooksDir>/<script>.mjs …` outside the
+ * sandbox, with no prompt. A rule matches the command's leading words literally, after Codex splits
+ * a plain `zsh -lc` script into words: a bare `node`, `node -e`, another interpreter (any other
+ * `.../node` too), another path, `..`, an env prefix, a redirect, a substitution, or a second command
+ * in the same script all fall back to the sandbox.
+ * The binary is named by its absolute path because a bare `node` is whatever PATH finds in the
+ * chat's cwd: a version-manager shim (mise, asdf) reads `.tool-versions` there, which the sandbox
+ * can write, and could run the chat's own program unsandboxed.
  * Arguments after the script are the script's own, so they stay free.
  */
-export function codexHookRules(hooksDir: string, scripts: readonly string[]): string {
+export function codexHookRules(hooksDir: string, scripts: readonly string[], nodePath: string): string {
   if (!plainPath(hooksDir)) throw new Error(`Hooks folder is not a plain path: ${hooksDir}`)
+  if (!plainPath(nodePath)) throw new Error(`Node binary is not a plain path: ${nodePath}`)
   const rules = scripts.map((script) => {
     if (!/^[a-z0-9-]+\.mjs$/u.test(script)) throw new Error(`Not a plain hook script name: ${script}`)
     const path = `${hooksDir}/${script}`
-    return `prefix_rule(pattern = ["node", ${JSON.stringify(path)}], decision = "allow", justification = "Commando pane CLI; talks only to the local Commando daemon")`
+    return `prefix_rule(pattern = [${JSON.stringify(nodePath)}, ${JSON.stringify(path)}], decision = "allow", justification = "Commando pane CLI; talks only to the local Commando daemon")`
   })
   return [
     `${MARKER} Lets Commando's pane CLIs reach the local Commando daemon from a sandboxed Codex chat.`,
     '# Commando rewrites this file whenever a Codex chat starts, so edits here are lost.',
     ...rules,
-    // Codex otherwise matches any absolute program named `node` (say /tmp/x/node, which the sandbox
-    // can write) against a `node` rule. No paths: only the bare word `node` matches.
+    // With host-executable resolution on, Codex would match any absolute program named `node`
+    // against a bare `node` rule. There is none, and no paths keeps it that way.
     'host_executable(name = "node", paths = [])',
     '',
   ].join('\n')
@@ -67,6 +71,8 @@ export interface CodexHookRulesOptions {
   codexHome: string
   /** The HOME whose `.commando/hooks` the chat's instructions name. */
   home: string
+  /** The Node binary the chat's instructions run the CLIs with: the chat host's own. */
+  nodePath: string
   /** Directories the chat's sandbox can write: see `codexSandboxWritableDirs`. */
   writableDirs: readonly string[]
 }
@@ -91,7 +97,7 @@ export type CodexHookRulesResult =
  * could be swapped), the file is removed instead. A file without Commando's marker is the user's
  * and is left alone.
  */
-export async function syncCodexHookRules({ codexHome, home, writableDirs }: CodexHookRulesOptions): Promise<CodexHookRulesResult> {
+export async function syncCodexHookRules({ codexHome, home, nodePath, writableDirs }: CodexHookRulesOptions): Promise<CodexHookRulesResult> {
   const rulesDir = join(codexHome, 'rules')
   const path = join(rulesDir, CODEX_HOOK_RULES_FILENAME)
   const current = await readManaged(path)
@@ -107,11 +113,16 @@ export async function syncCodexHookRules({ codexHome, home, writableDirs }: Code
     return { action: 'removed', path }
   }
   if (!realHooksDir) return remove()
+  const realNode = await realpath(nodePath).catch(() => undefined)
+  if (!realNode || !(await stat(realNode).catch(() => undefined))?.isFile()) return remove(`${nodePath} is not a file`)
   for (const dir of writableDirs) {
     const real = await realpath(dir).catch(() => resolve(dir))
     if (within(real, realHooksDir) || within(resolve(dir), hooksDir)) return remove(`${hooksDir} is inside the sandbox-writable ${dir}`)
+    // A binary the sandbox could replace would run whatever the chat put there.
+    if (within(real, realNode) || within(resolve(dir), nodePath)) return remove(`${nodePath} is inside the sandbox-writable ${dir}`)
   }
   if (!plainPath(hooksDir)) return remove(`${hooksDir} is not a plain path`)
+  if (!plainPath(realNode)) return remove(`${realNode} is not a plain path`)
 
   const scripts: string[] = []
   for (const script of CODEX_HOOK_CLI_FILENAMES) {
@@ -119,7 +130,7 @@ export async function syncCodexHookRules({ codexHome, home, writableDirs }: Code
     if (metadata?.isFile()) scripts.push(script)
   }
   if (scripts.length === 0) return remove()
-  const content = codexHookRules(hooksDir, scripts)
+  const content = codexHookRules(hooksDir, scripts, realNode)
   if (current === content) return { action: 'unchanged', path }
   await mkdir(rulesDir, { recursive: true, mode: 0o700 })
   await writeAtomically(path, content)
