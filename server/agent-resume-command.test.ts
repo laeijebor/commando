@@ -265,6 +265,12 @@ describe('Codex chat resume and return', () => {
       .toBe("env 'CODEX_HOME=/Users/dev/Codex work' /c/launcher codex --permission-mode default --resume abcdef12-3456")
   })
 
+  it('leaves the allow-bypass flag off a Codex chat, which may always switch to Full access', () => {
+    const args = 'node /c/server/agent-host/main.ts codex --permission-mode default --allow-dangerously-skip-permissions'.split(' ')
+    expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', { args, env: {} }, {}, { permissionMode: 'auto', bypassAllowed: true }))
+      .toBe('/c/launcher codex --permission-mode auto --resume abcdef12-3456')
+  })
+
   it('keeps Claude chat resume byte-identical when CODEX_HOME is present', () => {
     const args = 'node /c/server/agent-host/main.ts claude --permission-mode default'.split(' ')
     expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', {
