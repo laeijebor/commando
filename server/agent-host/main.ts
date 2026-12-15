@@ -45,6 +45,7 @@ Options:
   --dangerously-skip-permissions   Same as --permission-mode bypassPermissions
   --allow-dangerously-skip-permissions
                                    Allow switching to bypassPermissions later in the chat
+                                   (Codex and Cursor chats always may)
   --claude-path PATH               Claude Code executable (default: claude on PATH)
   --readable-dir DIR               Let Claude read DIR without asking (a stashed plan's folder only)
   --image ID[:NAME]                Send an uploaded image or video with the first message (repeatable)
@@ -73,7 +74,7 @@ export interface HostArgs {
   permissionMode: ChatSessionPermissionMode
   /** In plan mode, the mode the chat had before it; Implement returns to it. */
   prePlanPermissionMode?: ChatSessionPermissionMode
-  /** The chat may switch to bypassPermissions (it was started with it). */
+  /** The chat may switch to bypassPermissions later (Codex and Cursor chats always may). */
   bypassAllowed?: boolean
   claudePath?: string
   /** A stashed plan's folder this chat (only) may read. */
