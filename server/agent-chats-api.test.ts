@@ -56,12 +56,13 @@ async function setup() {
   const setChatLineage = vi.fn(async (paneId: string, openedBy: string, chatTitle: string) => {
     Object.assign(snapshot.panes.find((pane) => pane.id === paneId)!, { openedBy, chatTitle })
   })
+  const archiveSession = vi.fn(async (sessionId: string) => ({ archive: { id: `archive-${sessionId}`, name: 'parent' } }))
   const sendChat = vi.fn(() => true), sendTerminal = vi.fn(async () => {}), beforePaneCreated = vi.fn(async () => {}), refreshSnapshot = vi.fn(async () => {})
   const api = new AgentChatsApi({
     agentToken: TOKEN, ownerAuthorized: async (request) => request.headers.authorization === 'Bearer owner', snapshot: () => snapshot,
     status: (id) => statuses.get(id), chatSession: (id) => chats.get(id), chatOwns: (id) => chats.has(id),
     sendChat, sendTerminal, agentLabel: () => 'codex · parent', creator: { createSession, createPane, setChatLineage },
-    prepareCommands, plans, requests, agentLaunch, codexPolicy, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', now: () => now,
+    prepareCommands, plans, requests, agentLaunch, codexPolicy, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', archiveSession, now: () => now,
   })
   const call = async (method: string, path = '', value?: unknown, token = TOKEN, paneId = '%1') => {
     const request = Readable.from(value === undefined ? [] : [Buffer.from(JSON.stringify(value))]) as IncomingMessage
@@ -76,7 +77,7 @@ async function setup() {
     return { status, result }
   }
   const input = { title: 'Fix bug', prompt: 'Fix it\nTest it\tcarefully' }
-  return { api, call, input, snapshot, parent, statuses, chats, launches, agentLaunch, codexPolicy, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
+  return { api, call, input, snapshot, parent, archiveSession, statuses, chats, launches, agentLaunch, codexPolicy, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
 }
 
 describe('AgentChatsApi', () => {
@@ -538,6 +539,25 @@ describe('AgentChatsApi', () => {
     expect((await s.call('POST', '/report', { message: 'Done' }, TOKEN, '%10')).status).toBe(502)
     s.snapshot.panes.splice(0, 1)
     expect((await s.call('POST', '/report', { message: 'Done' }, TOKEN, '%10')).status).toBe(410)
+  })
+
+  it('closes a chat by archiving its own session when it holds only that chat', async () => {
+    const s = await setup()
+    expect(await s.call('POST', '/close', {})).toEqual({ status: 200, result: { ok: true, archive: { id: 'archive-$1', name: 'parent' } } })
+    expect(s.archiveSession).toHaveBeenCalledWith('$1')
+  })
+
+  it('leaves a session with other panes to the user, and reports a failed archive', async () => {
+    const s = await setup()
+    await s.call('POST', '', { ...s.input, location: 'pane' })
+    const crowded = await s.call('POST', '/close', {})
+    expect(crowded.status).toBe(409)
+    expect(crowded.result.error).toContain('holds 1 other pane')
+    expect(s.archiveSession).not.toHaveBeenCalled()
+    // A chat in its own session closes; the archive's own error status is kept.
+    s.archiveSession.mockRejectedValueOnce(Object.assign(new Error('Worktree has a merge in progress'), { status: 409 }))
+    const failed = await s.call('POST', '', s.input)
+    expect(await s.call('POST', '/close', {}, TOKEN, failed.result.paneId)).toEqual({ status: 409, result: { ok: false, status: 409, error: 'Worktree has a merge in progress' } })
   })
 
   it('limits reports to 1000 characters and ten burst, refilling one each thirty seconds', async () => {

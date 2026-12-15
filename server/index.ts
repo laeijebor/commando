@@ -2525,6 +2525,7 @@ async function main(): Promise<void> {
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
+    archiveSession: (sessionId) => sessionManagement.archiveSession(sessionId),
   })
   const scheduleService = new ScheduleService({
     store: new ScheduleStore(),
