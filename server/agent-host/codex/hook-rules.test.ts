@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -169,13 +169,18 @@ describe('syncCodexHookRules', () => {
     await rm(nodeBin)
     expect(await sync({ nodePath: other })).toEqual({ action: 'unchanged', path: rulesPath })
     expect(await readlink(link)).toBe(await realpath(other))
-    // A binary, or a link folder, the sandbox can write is refused.
+    // A binary the sandbox can write is refused, and never becomes the shared link.
     await rm(link)
     const planted = join(writable, 'node')
     await writeFile(planted, '')
     expect(await sync({ nodePath: planted })).toEqual({ action: 'removed', path: rulesPath })
-    await rm(link)
-    expect(await sync({ nodePath: other, writableDirs: [writable, join(home, '.commando', 'bin')] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+    await expect(lstat(link)).rejects.toThrow()
+    // So is a link folder the sandbox can write, by name or through a symlink.
+    expect(await sync({ nodePath: other, writableDirs: [writable, join(home, '.commando', 'bin')] })).toMatchObject({ action: 'skipped', reason: `${link} is inside the sandbox-writable ${join(home, '.commando', 'bin')}` })
+    await rm(join(home, '.commando', 'bin'), { recursive: true })
+    await mkdir(join(writable, 'bin'))
+    await symlink(join(writable, 'bin'), join(home, '.commando', 'bin'))
+    expect(await sync({ nodePath: other })).toMatchObject({ action: 'skipped', reason: `${join(home, '.commando', 'bin')} is inside the sandbox-writable ${writable}` })
   })
 
   it('writes no rule without a host Node binary, or with something not Commando\'s at the link path', async () => {

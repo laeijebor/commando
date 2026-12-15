@@ -116,18 +116,20 @@ export async function syncCodexHookRules({ codexHome, home, nodePath, writableDi
   if (!realHooksDir) return remove()
   const hostNode = await realNode(nodePath)
   if (!hostNode) return remove(`${nodePath} is not a file`)
+  const writable = await Promise.all(writableDirs.map(async (dir) => ({ dir, real: await realpath(dir).catch(() => resolve(dir)) })))
+  // A hooks folder, link or binary the sandbox could replace would run whatever the chat put there.
+  const replaceable = (path: string, realPath = path) => writable.find(({ dir, real }) => within(real, realPath) || within(resolve(dir), path))?.dir
+  const refuse = (path: string, dir: string) => remove(`${path} is inside the sandbox-writable ${dir}`)
+  let dir = replaceable(hooksDir, realHooksDir)
+  if (dir) return refuse(hooksDir, dir)
+  // Checked before the link is pointed at it: the link is shared, and other chats keep a working one.
+  if ((dir = replaceable(hostNode))) return refuse(hostNode, dir)
   const link = await ensureCommandoNode(home, hostNode).catch(() => undefined)
   const linkTarget = link && await realNode(link)
   if (!link || !linkTarget) return remove(`${commandoNodePath(home)} can't name a Node binary`)
-  for (const dir of writableDirs) {
-    const real = await realpath(dir).catch(() => resolve(dir))
-    if (within(real, realHooksDir) || within(resolve(dir), hooksDir)) return remove(`${hooksDir} is inside the sandbox-writable ${dir}`)
-    // A link or binary the sandbox could replace would run whatever the chat put there.
-    for (const path of [link, linkTarget]) {
-      if (within(real, path) || within(resolve(dir), path)) return remove(`${path} is inside the sandbox-writable ${dir}`)
-    }
-    const realLinkDir = await realpath(dirname(link)).catch(() => dirname(link))
-    if (within(real, realLinkDir)) return remove(`${dirname(link)} is inside the sandbox-writable ${dir}`)
+  const linkDir = dirname(link)
+  for (const [path, realPath] of [[link, link], [linkTarget, linkTarget], [linkDir, await realpath(linkDir).catch(() => linkDir)]]) {
+    if ((dir = replaceable(path, realPath))) return refuse(path, dir)
   }
   if (!plainPath(hooksDir)) return remove(`${hooksDir} is not a plain path`)
 

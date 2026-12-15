@@ -52,4 +52,11 @@ describe('Commando Node link', () => {
     expect(hookNodeCommand('claude-chat', home)).toBe('node')
     expect(hookNodeCommand(undefined, home)).toBe('node')
   })
+
+  it('names a dangling link only to a hosted Codex chat, whose host repoints it first', async () => {
+    await ensureCommandoNode(home, node)
+    await rm(node)
+    expect(hookNodeCommand('codex-chat', home)).toBe(commandoNodePath(home))
+    expect(hookNodeCommand('codex', home)).toBe('node')
+  })
 })

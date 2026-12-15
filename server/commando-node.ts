@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, readlink, realpath, rename, rm, stat, symlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
@@ -52,9 +52,21 @@ export async function realNode(path: string): Promise<string | undefined> {
 /**
  * The command a prompt to `provider`'s agent runs Commando's pane CLIs with. Codex gets Commando's
  * Node path, the one its rules let out of the sandbox, once that exists; everyone else, and Codex
- * before then, gets plain `node`, which other agents' allow-lists already name.
+ * before then, gets plain `node`, which other agents' allow-lists already name. A hosted Codex
+ * chat also gets a dangling link (say, after a Node upgrade): its host repoints the link before
+ * the first turn and names it in the rule.
  */
 export function hookNodeCommand(provider: string | undefined, home = homedir()): string {
   const link = commandoNodePath(home)
-  return (provider === 'codex' || provider === 'codex-chat') && BARE_PATH.test(link) && existsSync(link) ? link : 'node'
+  if (provider !== 'codex' && provider !== 'codex-chat' || !BARE_PATH.test(link)) return 'node'
+  if (existsSync(link)) return link
+  return provider === 'codex-chat' && isSymlink(link) ? link : 'node'
+}
+
+function isSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
 }

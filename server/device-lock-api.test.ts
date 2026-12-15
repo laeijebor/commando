@@ -9,7 +9,7 @@ import { DeviceLockRegistry, OFFER_TIMEOUT_MS } from './device-locks.js'
 
 const token = 't'.repeat(32)
 
-function setup(ps = '') {
+function setup(ps = '', cli: string | ((paneId: string) => string) = 'node ~/.commando/hooks/commando-device.mjs') {
   let now = 1_000
   const registry = new DeviceLockRegistry({ now: () => now })
   registry.addResource({ id: 'pixel', name: 'Pixel 5', kind: 'android', release: 'restore a2' })
@@ -17,7 +17,7 @@ function setup(ps = '') {
   const message = vi.fn(async (_paneId: string, _text: string): Promise<string | undefined> => `m${++messages}`)
   const cancelMessage = vi.fn(async (_id: string) => {})
   const processes = new BusyProcessWatch(async () => ps)
-  const api = new DeviceLockApi({ token, registry, processes, message, cancelMessage, cli: 'node ~/.commando/hooks/commando-device.mjs',
+  const api = new DeviceLockApi({ token, registry, processes, message, cancelMessage, cli,
     paneExists: (pane) => ['%1', '%2', '%3'].includes(pane), sessionName: async (pane) => `session ${pane}`, pidAlive: () => true })
   return { api, registry, message, cancelMessage, advance: (ms: number) => { now += ms } }
 }
@@ -53,6 +53,14 @@ describe('DeviceLockApi', () => {
     expect(message).toHaveBeenCalledWith('%2', expect.stringContaining('Pixel 5 is yours for "Allocations"'))
     expect(message.mock.calls[0][1]).toContain('Before releasing: restore a2.')
     expect((await call(api, 'POST', '/claim', { request: 'pixel' }, { 'x-commando-pane': '%2' })).body).toMatchObject({ status: 'held' })
+  })
+
+  it('words the offer with the CLI command for the receiving pane', async () => {
+    const { api, message } = setup('', (pane) => pane === '%2' ? '/h/.commando/bin/node "/d.mjs"' : 'node "/d.mjs"')
+    await call(api, 'POST', '/lock', { request: 'pixel', task: 'one' })
+    await call(api, 'POST', '/lock', { request: 'pixel', task: 'two' }, { 'x-commando-pane': '%2' })
+    await call(api, 'POST', '/release', { request: 'pixel' })
+    expect(message).toHaveBeenCalledWith('%2', expect.stringContaining('/h/.commando/bin/node "/d.mjs" claim pixel'))
   })
 
   it('starts the claim window when the offer message is delivered, and tells the agent when it lapses', async () => {

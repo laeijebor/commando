@@ -2744,8 +2744,8 @@ async function main(): Promise<void> {
     // Delivered like a Commander relay: queued until the agent's turn ends.
     message: async (paneId, text) => (await commanderRelays.enqueue({ paneId, origin: 'devices', kind: 'relay', delivery: 'queue', text })).id,
     cancelMessage: async (id) => { await commanderRelays.cancel(id) },
-    // A Codex chat runs it with Commando's Node link, which its sandbox rules allow.
-    cli: (paneId) => `${hookNodeCommand(agentHosts.providerFor(paneId))} ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
+    // A Codex agent (hosted chat or terminal) runs it with Commando's Node link, which its sandbox rules allow.
+    cli: (paneId) => `${hookNodeCommand(agentHosts.providerFor(paneId) ?? agentStatuses.get(paneId)?.provider)} ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
   })
   deviceLockApi.start()
   // Prompts to Codex agents name Commando's Node link once it exists; make it before the first one.
