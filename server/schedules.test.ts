@@ -231,6 +231,13 @@ describe('ScheduleService', () => {
     await expect(service.markSeen('run-000000000000')).rejects.toThrow(/does not exist/)
   })
 
+  it('keeps a chosen model across edits and clears it back to the profile default', async () => {
+    const schedule = await daily({ model: 'sonnet' })
+    expect(schedule.agent.model).toBe('sonnet')
+    expect((await service.update(schedule.id, { name: 'Renamed' })).agent.model).toBe('sonnet')
+    expect((await service.update(schedule.id, { model: null })).agent).toEqual({ provider: 'claude-chat', configDir: '/Users/me/.claude', permissionMode: 'acceptEdits' })
+  })
+
   it('disables a one-off after it fires and validates input', async () => {
     const once = await service.create({ name: 'Check deploy', prompt: 'p', at: '2026-12-02T15:00:00Z' }, { kind: 'agent', targetId: 't-1', label: 'claude' })
     expect(once.trigger).toEqual({ kind: 'once', at: at('2026-12-02T15:00:00Z') })
