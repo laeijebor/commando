@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import { isUnreadRun, SCHEDULE_RUN_HISTORY, type Schedule, type ScheduleRun } fr
 import { ScheduleStore, ScheduleStoreError } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
 import { SCHEDULE_RETENTION_MS, ScheduleConflictError, ScheduleService, scheduleRunBranch, scheduleRunPrompt, type ScheduleChatRequest, type ScheduleChatState } from './schedules.js'
+import { commandoNodePath, ensureCommandoNode } from './commando-node.js'
 
 const MINUTE = 60_000
 const at = (iso: string): number => Date.parse(iso)
@@ -465,5 +466,24 @@ describe('scheduleRunPrompt', () => {
     const prompt = scheduleRunPrompt({ schedule, run: { id: 'run-000000000000', scheduleId: schedule.id, number: 3, reason: 'schedule', dueAt: at('2026-07-01T06:30:00Z'), status: 'starting' }, outputDir: '/out', cliPath: '/c.mjs' })
     expect(prompt).toContain('07:30 Europe/London')
     expect(prompt).toContain('Save any files you produce (briefs, decks, data) in /out.')
+  })
+
+  it('tells a Codex run to report with Commando\'s Node link, which its sandbox rules allow', async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'schedule-node-')))
+    vi.stubEnv('HOME', home)
+    try {
+      await writeFile(join(home, 'node'), '')
+      await ensureCommandoNode(home, join(home, 'node'))
+      const schedule = (provider: 'claude-chat' | 'codex-chat'): Schedule => ({
+        id: 'sch-000000000000', name: 'Brief', prompt: 'Go.', trigger: { kind: 'cron', expression: '30 7 * * *', timezone: 'Europe/London' },
+        agent: { provider, permissionMode: 'default' }, worktree: false, enabled: true, nextRunAt: null, createdAt: 0, updatedAt: 0, createdBy: { kind: 'user' },
+      })
+      const prompt = (provider: 'claude-chat' | 'codex-chat') => scheduleRunPrompt({ schedule: schedule(provider), run: { id: 'run-000000000000', scheduleId: 'sch-000000000000', number: 1, reason: 'schedule', dueAt: 0, status: 'starting' }, outputDir: '/out', cliPath: '/c.mjs' })
+      expect(prompt('codex-chat')).toContain(`- ${commandoNodePath(home)} "/c.mjs" report --flag`)
+      expect(prompt('claude-chat')).toContain('- node "/c.mjs" report --flag')
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })

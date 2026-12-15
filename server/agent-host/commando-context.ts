@@ -2,10 +2,10 @@ import { CHAT_IMAGE_INSTRUCTIONS, agentIntegrationInstructions, defaultCommandoC
 
 /**
  * What a Commando chat tells its agent about the pane, as the Claude hooks do at session start.
- * A Codex chat names its Node binary, the one its hook rules let out of the sandbox.
+ * `node` runs the pane CLIs; a Codex chat passes `hookNodeCommand('codex')`.
  */
-export function commandoChatInstructions(home: string, nodePath?: string): string {
-  return `${agentIntegrationInstructions(defaultCommandoCliPaths(home), nodePath)}\n${CHAT_IMAGE_INSTRUCTIONS}`
+export function commandoChatInstructions(home: string, node?: string): string {
+  return `${agentIntegrationInstructions(defaultCommandoCliPaths(home), node)}\n${CHAT_IMAGE_INSTRUCTIONS}`
 }
 
 /** The resume line for a chat: its pane's resume command plus the conversation id. */

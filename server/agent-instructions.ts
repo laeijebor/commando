@@ -33,10 +33,10 @@ export function defaultCommandoCliPaths(home: string): CommandoCliPaths {
 /**
  * What a Commando agent is told about its pane: PR markers, the Board, session updates and asks,
  * simulators, device locks and opening chats. The hook bridges and the Codex chat both send it.
- * `nodePath` names the Node binary to run the CLIs with; without it they run as plain `node`.
+ * `node` is the command that runs the CLIs: plain `node`, or for Codex, Commando's Node link
+ * (`hookNodeCommand`), unquoted so it stays the plain first word Codex's rules match.
  */
-export function agentIntegrationInstructions({ prMarkerCliPath, sessionBriefCliPath, simCliPath, chatCliPath, deviceCliPath, boardCliPath }: CommandoCliPaths, nodePath?: string): string {
-  const node = nodePath ? JSON.stringify(nodePath) : 'node'
+export function agentIntegrationInstructions({ prMarkerCliPath, sessionBriefCliPath, simCliPath, chatCliPath, deviceCliPath, boardCliPath }: CommandoCliPaths, node = 'node'): string {
   return [
     'Commando pane integration (this agent runs inside a tmux pane):',
     `When the user asks you to create a pull request, first run ${node} ${JSON.stringify(prMarkerCliPath)} in this pane. Append its exact HTML comment to the PR body before creating the PR, including when using gh pr create or a GitHub MCP tool.`,

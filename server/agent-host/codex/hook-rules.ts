@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
-import { isAbsolute, join, normalize, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import {
   BOARD_CLI_FILENAME,
   CHAT_CLI_FILENAME,
@@ -10,6 +10,7 @@ import {
   SIM_CLI_FILENAME,
 } from '../../agent-instructions.js'
 import { CRON_CLI_FILENAME } from '../../commander-tools.js'
+import { commandoNodePath, ensureCommandoNode, realNode } from '../../commando-node.js'
 
 /** Commando's own file in `$CODEX_HOME/rules`; the user's rule files are never read or written. */
 export const CODEX_HOOK_RULES_FILENAME = 'commando.rules'
@@ -42,9 +43,9 @@ const within = (parent: string, path: string) => {
  * a plain `zsh -lc` script into words: a bare `node`, `node -e`, another interpreter (any other
  * `.../node` too), another path, `..`, an env prefix, a redirect, a substitution, or a second command
  * in the same script all fall back to the sandbox.
- * The binary is named by its absolute path because a bare `node` is whatever PATH finds in the
- * chat's cwd: a version-manager shim (mise, asdf) reads `.tool-versions` there, which the sandbox
- * can write, and could run the chat's own program unsandboxed.
+ * `nodePath` is Commando's Node link (see `commandoNodePath`), never a bare `node`: that is whatever
+ * PATH finds in the chat's cwd, where a version-manager shim (mise, asdf) reads `.tool-versions`,
+ * which the sandbox can write, and could run the chat's own program unsandboxed.
  * Arguments after the script are the script's own, so they stay free.
  */
 export function codexHookRules(hooksDir: string, scripts: readonly string[], nodePath: string): string {
@@ -71,7 +72,7 @@ export interface CodexHookRulesOptions {
   codexHome: string
   /** The HOME whose `.commando/hooks` the chat's instructions name. */
   home: string
-  /** The Node binary the chat's instructions run the CLIs with: the chat host's own. */
+  /** The chat host's own Node binary: Commando's Node link is pointed at it when missing or dangling. */
   nodePath: string
   /** Directories the chat's sandbox can write: see `codexSandboxWritableDirs`. */
   writableDirs: readonly string[]
@@ -113,16 +114,22 @@ export async function syncCodexHookRules({ codexHome, home, nodePath, writableDi
     return { action: 'removed', path }
   }
   if (!realHooksDir) return remove()
-  const realNode = await realpath(nodePath).catch(() => undefined)
-  if (!realNode || !(await stat(realNode).catch(() => undefined))?.isFile()) return remove(`${nodePath} is not a file`)
+  const hostNode = await realNode(nodePath)
+  if (!hostNode) return remove(`${nodePath} is not a file`)
+  const link = await ensureCommandoNode(home, hostNode).catch(() => undefined)
+  const linkTarget = link && await realNode(link)
+  if (!link || !linkTarget) return remove(`${commandoNodePath(home)} can't name a Node binary`)
   for (const dir of writableDirs) {
     const real = await realpath(dir).catch(() => resolve(dir))
     if (within(real, realHooksDir) || within(resolve(dir), hooksDir)) return remove(`${hooksDir} is inside the sandbox-writable ${dir}`)
-    // A binary the sandbox could replace would run whatever the chat put there.
-    if (within(real, realNode) || within(resolve(dir), nodePath)) return remove(`${nodePath} is inside the sandbox-writable ${dir}`)
+    // A link or binary the sandbox could replace would run whatever the chat put there.
+    for (const path of [link, linkTarget]) {
+      if (within(real, path) || within(resolve(dir), path)) return remove(`${path} is inside the sandbox-writable ${dir}`)
+    }
+    const realLinkDir = await realpath(dirname(link)).catch(() => dirname(link))
+    if (within(real, realLinkDir)) return remove(`${dirname(link)} is inside the sandbox-writable ${dir}`)
   }
   if (!plainPath(hooksDir)) return remove(`${hooksDir} is not a plain path`)
-  if (!plainPath(realNode)) return remove(`${realNode} is not a plain path`)
 
   const scripts: string[] = []
   for (const script of CODEX_HOOK_CLI_FILENAMES) {
@@ -130,7 +137,7 @@ export async function syncCodexHookRules({ codexHome, home, nodePath, writableDi
     if (metadata?.isFile()) scripts.push(script)
   }
   if (scripts.length === 0) return remove()
-  const content = codexHookRules(hooksDir, scripts, realNode)
+  const content = codexHookRules(hooksDir, scripts, link)
   if (current === content) return { action: 'unchanged', path }
   await mkdir(rulesDir, { recursive: true, mode: 0o700 })
   await writeAtomically(path, content)

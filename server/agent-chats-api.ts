@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { hookNodeCommand } from './commando-node.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -391,7 +392,7 @@ export class AgentChatsApi {
       const cwd = input.location === 'session' && repo ? repo.root : caller.path
       const worktree = branch ? { branch, prepareCommand: await this.dependencies.prepareCommands.get(repo!.root) } : undefined
       const cliPath = this.dependencies.chatCliPath ?? join(homedir(), '.commando', 'hooks', 'commando-chat.mjs')
-      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: node "${cliPath}" report "<message>".\n---\n${input.prompt}`
+      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: ${hookNodeCommand(launch.provider)} "${cliPath}" report "<message>".\n---\n${input.prompt}`
       const agent: SessionAgentLaunch = { ...launch, prompt }
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await this.dependencies.plans.stash(prompt)

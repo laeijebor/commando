@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { commandoNodePath } from '../../commando-node.js'
 import { CODEX_HOOK_CLI_FILENAMES, CODEX_HOOK_RULES_FILENAME, codexHookRules, codexSandboxWritableDirs, syncCodexHookRules } from './hook-rules.js'
 
 const HOOKS = '/Users/me/.commando/hooks'
@@ -116,7 +117,8 @@ describe('syncCodexHookRules', () => {
     await symlink(join(hooks, 'commando-board.mjs'), join(hooks, 'commando-chat.mjs'))
     expect(await sync()).toEqual({ action: 'written', path: rulesPath })
     const content = await readFile(rulesPath, 'utf8')
-    expect(content).toBe(codexHookRules(hooks, ['commando-session-update.mjs', 'commando-board.mjs'], await realpath(nodeBin)))
+    expect(content).toBe(codexHookRules(hooks, ['commando-session-update.mjs', 'commando-board.mjs'], commandoNodePath(home)))
+    expect(await readlink(commandoNodePath(home))).toBe(await realpath(nodeBin))
     expect(await sync()).toEqual({ action: 'unchanged', path: rulesPath })
   })
 
@@ -154,16 +156,35 @@ describe('syncCodexHookRules', () => {
     expect(await sync({ writableDirs: [writable, hooks] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
   })
 
-  it('writes no rule for a missing Node binary, or one the sandbox could replace', async () => {
+  it('keeps a working Node link, repoints a dangling one, and refuses one the sandbox could replace', async () => {
     await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    const link = commandoNodePath(home)
     await sync()
-    expect(await sync({ nodePath: join(root, 'missing', 'node') })).toEqual({ action: 'removed', path: rulesPath })
-    await sync()
+    // Another host on another Node version leaves the working link alone.
+    const other = join(root, 'bin', 'other-node')
+    await writeFile(other, '')
+    expect(await sync({ nodePath: other })).toEqual({ action: 'unchanged', path: rulesPath })
+    expect(await readlink(link)).toBe(await realpath(nodeBin))
+    // An upgrade removed the old binary: the next host points the link at its own.
+    await rm(nodeBin)
+    expect(await sync({ nodePath: other })).toEqual({ action: 'unchanged', path: rulesPath })
+    expect(await readlink(link)).toBe(await realpath(other))
+    // A binary, or a link folder, the sandbox can write is refused.
+    await rm(link)
     const planted = join(writable, 'node')
     await writeFile(planted, '')
     expect(await sync({ nodePath: planted })).toEqual({ action: 'removed', path: rulesPath })
-    await symlink(planted, join(root, 'bin', 'linked-node'))
-    expect(await sync({ nodePath: join(root, 'bin', 'linked-node') })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+    await rm(link)
+    expect(await sync({ nodePath: other, writableDirs: [writable, join(home, '.commando', 'bin')] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
+  })
+
+  it('writes no rule without a host Node binary, or with something not Commando\'s at the link path', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    await sync()
+    expect(await sync({ nodePath: join(root, 'missing', 'node') })).toEqual({ action: 'removed', path: rulesPath })
+    await rm(commandoNodePath(home))
+    await writeFile(commandoNodePath(home), '')
+    expect(await sync()).toMatchObject({ action: 'skipped', reason: expect.stringContaining("can't name a Node binary") })
   })
 
   it('writes no rule for a hooks folder the sandbox can write, and drops an old one', async () => {

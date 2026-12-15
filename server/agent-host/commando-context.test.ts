@@ -18,12 +18,11 @@ describe('commandoChatInstructions', () => {
     expect(text).toContain('not only in prose. Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
     expect(text.endsWith(`\n${CHAT_IMAGE_INSTRUCTIONS}`)).toBe(true)
   })
-  it('runs every CLI with the named Node binary, so a Codex chat matches its hook rules', () => {
+  it('runs every CLI with the given command, unquoted, so a Codex chat matches its hook rules', () => {
     const home = '/Users/someone'
-    const text = commandoChatInstructions(home, '/opt/homebrew/bin/node')
-    const paths = Object.values(defaultCommandoCliPaths(home))
-    for (const path of paths) expect(text).toContain(`"/opt/homebrew/bin/node" ${JSON.stringify(path)}`)
-    expect(text).not.toMatch(/\bnode "\//u)
+    const text = commandoChatInstructions(home, '/Users/someone/.commando/bin/node')
+    for (const path of Object.values(defaultCommandoCliPaths(home))) expect(text).toContain(`/Users/someone/.commando/bin/node ${JSON.stringify(path)}`)
+    expect(text).not.toMatch(/(^|[^/])\bnode "\//u)
   })
   it('appends the conversation id to the pane resume command', () => {
     expect(chatResumeInstruction("/c/scripts/commando-agent codex --model 'gpt-6'", 'thread-1'))
