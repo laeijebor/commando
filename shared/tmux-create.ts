@@ -1,4 +1,4 @@
-import type { ChatImageRef, ChatModelOption, ChatProvider } from './agent-chat.js'
+import type { ChatEffort, ChatImageRef, ChatModelOption, ChatProvider } from './agent-chat.js'
 export const TMUX_CREATE_ROUTES = {
   session: '/api/tmux/sessions',
   window: '/api/tmux/windows',
@@ -51,6 +51,7 @@ export type SessionAgentLaunch = {
   model?: string
   /** Chat providers only: start in fast mode (the host keeps it only on a model that offers it). */
   fast?: true
+  effort?: ChatEffort
   /** Chat providers only: images or videos (uploaded to /api/chat/images) sent with the opening prompt. */
   images?: ChatImageRef[]
   /** Chat providers only. */
@@ -162,6 +163,7 @@ export function sessionAgentArgv(launch: SessionAgentLaunch): string[] {
       chatHostProvider(launch.provider),
       ...(chatUsesClaudeProfile(launch.provider) && launch.configDir ? ['--config-dir', launch.configDir] : []),
       ...(launch.model ? ['--model', launch.model] : []),
+      ...(launch.effort ? ['--effort', launch.effort] : []),
       ...(launch.fast ? ['--fast'] : []),
       '--permission-mode', launch.permissionMode ?? (launch.provider === 'cursor-chat' ? 'bypassPermissions' : 'default'),
       ...((chatUsesClaudeProfile(launch.provider) || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),

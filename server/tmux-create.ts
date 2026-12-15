@@ -28,7 +28,7 @@ import {
   type SessionCreationProgress,
 } from '../shared/tmux-create.js'
 import { isChatConversationSessionId } from '../shared/chat-conversations.js'
-import { isCodexHomePath, isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
+import { isChatEffort, isCodexHomePath, isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
 import { SESSION_ADJECTIVES, SESSION_ANIMALS } from '../shared/session-identity.js'
 import { isChatPlanDir } from './chat-plans-dir.js'
 import { GitCursorCloud, normaliseGithubUrl } from './git-cursor-cloud.js'
@@ -172,7 +172,7 @@ function validateCloudRepoUrl(repoUrl: unknown): asserts repoUrl is string {
 export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agent must be an object')
-  const { provider, prompt, configDir, codexHome, permissionMode, readableDir, resume, fullAccess, model, fast, images, cursorCloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; codexHome?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown; cursorCloud?: unknown }
+  const { provider, prompt, configDir, codexHome, permissionMode, readableDir, resume, fullAccess, model, effort, fast, images, cursorCloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; codexHome?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; effort?: unknown; fast?: unknown; images?: unknown; cursorCloud?: unknown }
   if (typeof provider !== 'string' || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) {
     throw new Error('Unsupported session agent provider')
   }
@@ -188,6 +188,7 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (model !== undefined && (!isModelValue(model) || (!isChatLaunchProvider(provider) && provider !== 'claude' && provider !== 'codex'))) {
     throw new Error('Only a chat, Claude or Codex accepts a model id')
   }
+  if (effort !== undefined && (!isChatLaunchProvider(provider) || !isChatEffort(effort))) throw new Error('Invalid chat effort')
   if (fast !== undefined && (fast !== true || !isChatLaunchProvider(provider))) throw new Error('Only a chat accepts fast mode')
   if (images !== undefined && !isChatLaunchProvider(provider)) throw new Error('Only a chat accepts attached images')
   const imageRefs = images === undefined ? undefined : parseChatImageRefs(images)
@@ -227,6 +228,7 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     ...(typeof configDir === 'string' ? { configDir } : {}),
     ...(typeof codexHome === 'string' ? { codexHome } : {}),
     ...(typeof model === 'string' ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(fast === true ? { fast: true as const } : {}),
     ...(imageRefs?.length ? { images: imageRefs } : {}),
     ...(typeof permissionMode === 'string' ? { permissionMode: permissionMode as NonNullable<SessionAgentLaunch['permissionMode']> } : {}),
