@@ -368,6 +368,27 @@ describe('CodexChatSession', () => {
     expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: expect.stringContaining('fast mode') })
     session.close()
   })
+  it('lets a chat started in Workspace access switch to Full access for its next turn', async () => {
+    const { session, client } = await running()
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'default', bypassAllowed: true })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await session.configure({ permissionMode: 'bypassPermissions' })
+    expect(session.snapshot().session.permissionMode).toBe('bypassPermissions')
+    session.send('Go')
+    await tick()
+    expect(client.requests.at(-1)).toMatchObject({ method: 'turn/start', params: {
+      approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+    } })
+    session.close()
+  })
+  it('never offers Full access to a read-only chat', async () => {
+    const { session } = await running({ permissionMode: 'plan', readOnly: true })
+    expect(session.snapshot().session.bypassAllowed).toBe(false)
+    await session.configure({ permissionMode: 'bypassPermissions' })
+    expect(session.snapshot().session.permissionMode).toBe('plan')
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: expect.stringContaining('read-only chat cannot switch to Full access') })
+    session.close()
+  })
   it('rejects a mid-turn permission change without applying it to settings or the next turn', async () => {
     const { session, client } = await running({ bypassAllowed: true })
     const before = session.snapshot().session
