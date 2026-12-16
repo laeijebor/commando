@@ -1,4 +1,5 @@
 import { AskBriefer } from './ask-briefer.js'
+import { ensureCommandoNode, hookNodeCommand } from './commando-node.js'
 import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
 import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
 import { isReadOnlyWebPane } from '../shared/protocol.js'
@@ -41,7 +42,7 @@ import { defaultGuideStatePath, GuideStateStore, Guides } from './guides.js'
 import { cursorAssociationIsCurrent, cursorForegroundIsCurrent, cursorProducerIdentity, verifyCursorHookAssociation, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import {
   createServer,
   type IncomingMessage,
@@ -2743,9 +2744,12 @@ async function main(): Promise<void> {
     // Delivered like a Commander relay: queued until the agent's turn ends.
     message: async (paneId, text) => (await commanderRelays.enqueue({ paneId, origin: 'devices', kind: 'relay', delivery: 'queue', text })).id,
     cancelMessage: async (id) => { await commanderRelays.cancel(id) },
-    cli: `node ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
+    // A Codex agent (hosted chat or terminal) runs it with Commando's Node link, which its sandbox rules allow.
+    cli: (paneId) => `${hookNodeCommand(agentHosts.providerFor(paneId) ?? agentStatuses.get(paneId)?.provider)} ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
   })
   deviceLockApi.start()
+  // Prompts to Codex agents name Commando's Node link once it exists; make it before the first one.
+  void (async () => ensureCommandoNode(homedir(), await realpath(process.execPath)))().catch((error) => console.error('[commando] failed to make the Commando Node link', error))
   // Every brief publish reads the claims, so build them once per change rather than per brief.
   let cachedDeviceClaims: ReturnType<typeof deviceLockClaimsByPane> | undefined
   deviceClaims = () => (cachedDeviceClaims ??= deviceLockClaimsByPane(deviceLockRegistry))

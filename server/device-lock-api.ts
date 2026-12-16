@@ -121,7 +121,8 @@ export type DeviceLockApiDependencies = {
   /** Withdraws a message that has not been delivered yet. */
   cancelMessage?: (id: string) => Promise<void>
   /** How agents run the CLI, quoted into messages. */
-  cli: string
+  /** The command that runs the device CLI, as an agent in that pane should type it. */
+  cli: string | ((paneId: string) => string)
   pidAlive?: (pid: number) => boolean
 }
 
@@ -144,7 +145,7 @@ export class DeviceLockApi {
       const resource = entry.offer && registry.resource(entry.offer.resourceId)
       if (!resource || entry.mode !== 'notify') continue
       const offerAt = entry.offer!.at
-      void message(entry.paneId, offerMessage(entry, resource, cli)).then((id) => {
+      void message(entry.paneId, offerMessage(entry, resource, typeof cli === 'string' ? cli : cli(entry.paneId))).then((id) => {
         if (!id) registry.offerDelivered({ entryId: entry.id })
         // The offer may have gone while the message was being queued; then the message must not go out.
         else if (!registry.offerMessage(entry.id, offerAt, id)) void this.dependencies.cancelMessage?.(id).catch(() => {})
@@ -200,7 +201,7 @@ export class DeviceLockApi {
       if (!resource) continue
       this.withdrawOffer(entry)
       const queued = registry.entry(entry.id)
-      void message(entry.paneId, expiredMessage(entry, resource, cli, queued ? registry.position(queued) : 0))
+      void message(entry.paneId, expiredMessage(entry, resource, typeof cli === 'string' ? cli : cli(entry.paneId), queued ? registry.position(queued) : 0))
         .catch((error) => console.warn('[device-locks] could not message', entry.paneId, error))
     }
   }

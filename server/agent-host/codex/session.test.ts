@@ -868,6 +868,7 @@ describe('Codex Commando context', () => {
     expect(client.requests.find((request) => request.method === 'thread/start')?.params).not.toHaveProperty('developerInstructions')
     session.send('Hello')
     await tick()
+    // No Commando Node link in this home, so the CLIs run as plain `node`.
     const instructions = commandoChatInstructions('/Users/someone')
     expect(turnStarts(client)[0]?.additionalContext).toEqual(codexTurnContext({ instructions, resume: chatResumeInstruction('/c/commando-agent codex', thread.id) }))
     finish(client, 'turn-1')
