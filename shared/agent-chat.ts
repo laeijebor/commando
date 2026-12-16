@@ -36,6 +36,16 @@ export const CHAT_FLOW_HOST_VERSION = 4
 export function hostTakesTurnFlow(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_FLOW_HOST_VERSION
 }
+/**
+ * How an answer to one of the agent's own questions goes out while its turn runs. Codex keeps a
+ * turn open while it waits for the answer, and a steer joins that turn without cutting it short.
+ * Other agents' steers can end the turn early, so their answers queue like a typed message.
+ */
+export function answerDelivery(session: { hostVersion: number; provider?: ChatProvider; status: ChatSessionInfo['status'] }): Pick<ChatSendOptions, 'delivery'> {
+  const busy = session.status === 'running' || session.status === 'waiting'
+  if (!busy || !hostTakesTurnFlow(session)) return {}
+  return { delivery: session.provider === 'codex' ? 'steer' : 'queue' }
+}
 /** Hosts from this version can hand their conversation to Claude Code in the same pane. */
 export const CHAT_SWITCH_HOST_VERSION = 5
 

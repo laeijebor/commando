@@ -244,7 +244,7 @@ import {
   type ChatSubagentTranscript,
   type ChatSwitchAction,
   type ChatProvider,
-  hostTakesTurnFlow,
+  answerDelivery,
   providerTuiLabel,
 } from '../shared/agent-chat'
 import { chatCardEvents, type ChatCardEvent } from '../shared/chat-tile-events'
@@ -3533,12 +3533,11 @@ function HostApp() {
     if (!chat) return 'Answer in its pane: only chat panes take answers from here'
     return chatTakesAskAnswers(chat, connected) ? null : 'This chat can’t take an answer right now'
   }
-  /** Answers an ask the way the chat's tray does: one message that closes it, queued while the turn runs. */
+  /** Answers an ask the way the chat's tray does: one message that closes it, queued (Codex: steered in) while the turn runs. */
   const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): string | null => {
     const chat = chats[paneId]
     if (!chat || !chatTakesAskAnswers(chat, connected)) return null
-    const busy = chat.session.status === 'running' || chat.session.status === 'waiting'
-    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...(busy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: ask.key })
+    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...answerDelivery(chat.session), answersAsk: ask.key })
   }
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]

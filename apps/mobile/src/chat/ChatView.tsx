@@ -3,7 +3,7 @@ import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
 import { router } from 'expo-router'
 
-import { hostTakesTurnFlow, type ChatItem, type ChatLogin, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
+import { answerDelivery, hostTakesTurnFlow, type ChatItem, type ChatLogin, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
 import { findSubagent, relaysToSubagents, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
 import { pendingRequests, withExternalAgentRuns, type SubagentItem } from '@commando/chat-timeline'
 import { parseTileEventIds, withTileEvents, type ChatCardEvent } from '@commando/chat-tile-events'
@@ -124,14 +124,13 @@ function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTil
   const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
   const clearFocus = useCallback(() => setFocusItem(undefined), [])
   // Answers follow the composer's rules: none while the host would drop them, and while the
-  // turn runs (or waits on a request) they queue like a typed message would.
+  // turn runs (or waits on a request) they queue like a typed message, or join a Codex turn.
   const asksDisabled = !channel || !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
     || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
   const answerAsks = (answers: readonly AskAnswer[]) => {
     if (!channel) return
     const { text, options } = askAnswersMessage(answers)
-    const queue = (chat.session.status === 'running' || chat.session.status === 'waiting') && hostTakesTurnFlow(chat.session)
-    channel.send(text, undefined, { ...(queue ? { delivery: 'queue' as const } : {}), ...options })
+    channel.send(text, undefined, { ...answerDelivery(chat.session), ...options })
     setSendVersion((version) => version + 1)
   }
   // An answer goes to the main agent, never to a subagent picked for a relay.
@@ -336,16 +335,15 @@ function useReplyServices({ host, chat, mainPaneId, channel, connected, active, 
   const wantsPrs = useMemo(() => linksPullRequests(chat.items), [chat.items])
   const panePrs = usePanePrs(host, wantsPrs ? [mainPaneId] : NO_PANES, active && connected)[0]?.data?.pullRequests
   const prs = useMemo(() => new Map<string, KnownPr>((panePrs ?? []).map((pr) => [prKey(pr.repo, pr.number), { title: pr.title, state: pr.state === 'open' && pr.isDraft ? 'draft' : pr.state }])), [panePrs])
-  const askBusy = session.status === 'running' || session.status === 'waiting'
   const answersDisabled = !channel || !connected || !chat.hostConnected || session.status === 'closed' || session.status === 'error'
     || (session.provider !== 'cursor' && Boolean(session.claudeCodeSwitch))
   // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
-  const send = useRef({ channel, queue: false, onSent })
-  send.current = { channel, queue: askBusy && hostTakesTurnFlow(session), onSent }
+  const send = useRef({ channel, session, onSent })
+  send.current = { channel, session, onSent }
   const onAnswer = useCallback((text: string) => {
-    const { channel: current, queue, onSent: sent } = send.current
+    const { channel: current, session: latest, onSent: sent } = send.current
     if (!current) return undefined
-    const id = current.send(text, undefined, queue ? { delivery: 'queue' } : {})
+    const id = current.send(text, undefined, answerDelivery(latest))
     sent()
     return id
   }, [])

@@ -173,6 +173,26 @@ describe('the asks tray', () => {
     toIndex.mockRestore()
   })
 
+  it('steers tray answers and a Reply… draft into a running Codex turn, and still queues a typed message', async () => {
+    seed([layout, naming])
+    const client = fakeClient()
+    const chat = { ...chatWithAsk(), session: session({ paneId: PANE, provider: 'codex', status: 'running' }) }
+    render(<ThemeProvider><ChatView chat={chat} client={client} host={HOST} phase="live" /></ThemeProvider>)
+    await settle()
+    fireEvent.changeText(screen.getByPlaceholderText('Queue a message…'), 'Then run the tests')
+    fireEvent.press(screen.getByLabelText('Queue'))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Then run the tests', delivery: 'queue' })
+    fireEvent.press(screen.getByText('Questions'))
+    fireEvent.press(screen.getByText('Send answer'))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Re: What should the tray be called? → Questions', delivery: 'steer', answersAsk: 'name' })
+    fireEvent.press(screen.getAllByText('Reply…')[0]!)
+    await settle()
+    const input = screen.getByPlaceholderText('Queue a message…')
+    fireEvent.changeText(input, `${input.props.value}Spacious, roomy`)
+    fireEvent.press(screen.getByLabelText('Queue'))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Re: Which reply layout? → Spacious, roomy', delivery: 'steer', answersAsk: 'layout' })
+  })
+
   it('still closes the asks a Reply… draft answers after leaving the chat and coming back', async () => {
     seed([layout, naming])
     const client = renderChat()

@@ -328,6 +328,13 @@ describe('asks in a chat', () => {
     expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them`, undefined, { delivery: 'queue', answersAsk: push.key })
   })
 
+  it('steers an answer into a running Codex turn', () => {
+    const onSend = renderChat(vi.fn(), { ...state, session: { ...session, provider: 'codex', status: 'running', hostVersion: CHAT_FLOW_HOST_VERSION } })
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them`, undefined, { delivery: 'steer', answersAsk: push.key })
+  })
+
   it("doesn't offer answers a closed chat would drop", () => {
     renderChat(vi.fn(), { ...state, session: { ...session, status: 'closed' } })
     expect(screen.getByRole('button', { name: 'Leave them' })).toBeDisabled()
@@ -422,8 +429,8 @@ describe('block asks in a chat', () => {
   ]
   const storage: SessionAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
   const targets: SessionAsk = { key: 'ui:targets', question: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true, askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
-  const view = (chatItems: ChatItem[], asks: SessionAsk[], onSend = vi.fn()) => (
-    <ChatPane chat={{ paneId: '%5', session, items: chatItems, hostConnected: true }} asks={asks} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />
+  const view = (chatItems: ChatItem[], asks: SessionAsk[], onSend = vi.fn(), chatSession = session) => (
+    <ChatPane chat={{ paneId: '%5', session: chatSession, items: chatItems, hostConnected: true }} asks={asks} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />
   )
   const tray = () => screen.getByTestId('ask-tray')
   const inTray = (name: string) => within(tray()).getByRole('button', { name })
@@ -448,6 +455,14 @@ describe('block asks in a chat', () => {
     expect(screen.getAllByTestId('commando-ui-settled').map((node) => node.textContent)).toEqual(['Sent · JSONL', 'Sent · iOS, Web'])
     const targetsBlock = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Targets' })
     expect(within(targetsBlock).getAllByRole('button').map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true'])
+  })
+
+  it('steers an inline answer into a running Codex turn', () => {
+    const onSend = vi.fn()
+    render(view(items, [storage], onSend, { ...session, provider: 'codex', status: 'running', hostVersion: CHAT_FLOW_HOST_VERSION }))
+    const block = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Archive storage' })
+    fireEvent.click(within(block).getByRole('button', { name: 'SQLite' }))
+    expect(onSend).toHaveBeenCalledWith('Archive storage: SQLite', undefined, { delivery: 'steer' })
   })
 
   it('sends an inline answer as the block does, and the tray loses the ask once the daemon closes it', () => {

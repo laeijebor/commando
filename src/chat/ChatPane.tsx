@@ -6,6 +6,7 @@ import { Component, useCallback, useEffect, useMemo, useLayoutEffect, useRef, us
 import { Bot, PlugZap, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
   hostTakesInput,
+  answerDelivery,
   hostTakesTurnFlow,
   hostTakesAsides,
   asideKey,
@@ -561,12 +562,11 @@ function ChatColumn({
   const [askTraySignal, setAskTraySignal] = useState(0)
   const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
   // Answers follow the composer's rules: none while the host would drop them, and while the
-  // turn runs (or waits on a request) they queue like a typed message would.
-  const askBusy = chat.session.status === 'running' || chat.session.status === 'waiting'
+  // turn runs (or waits on a request) they queue like a typed message, or join a Codex turn.
   const asksDisabled = !chatTakesAskAnswers(chat, connected)
   const answerAsks = (answers: readonly AskAnswer[], images?: readonly ChatImageRef[]) => {
     const keys = answers.map(({ ask }) => ask.key)
-    onSend(askAnswersText(answers), images ? [...images] : undefined, { ...(askBusy && hostTakesTurnFlow(chat.session) ? { delivery: 'queue' as const } : {}), answersAsk: keys.length === 1 ? keys[0]! : keys })
+    onSend(askAnswersText(answers), images ? [...images] : undefined, { ...answerDelivery(chat.session), answersAsk: keys.length === 1 ? keys[0]! : keys })
     // The reply box or Send button just went; the caret goes back to the composer.
     requestAnimationFrame(focusComposer)
   }
@@ -574,11 +574,14 @@ function ChatColumn({
   const uploadAskImage = services && hostTakesInput(chat.session) ? services.uploadImage : undefined
   const { activeHost } = useHost()
   const askDraftKey = `${activeHost}:${chat.session.sessionId ?? chat.paneId}`
-  // A commando-ui block's answer is an ordinary message, queued like a typed one while the turn runs.
+  // A commando-ui block's answer is an ordinary message, delivered like any other answer.
   // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
-  const uiSend = useRef({ onSend, queue: false })
-  uiSend.current = { onSend, queue: askBusy && hostTakesTurnFlow(chat.session) }
-  const answerUi = useCallback((text: string) => uiSend.current.onSend(text, undefined, uiSend.current.queue ? { delivery: 'queue' as const } : undefined), [])
+  const uiSend = useRef({ onSend, session: chat.session })
+  uiSend.current = { onSend, session: chat.session }
+  const answerUi = useCallback((text: string) => {
+    const options = answerDelivery(uiSend.current.session)
+    return uiSend.current.onSend(text, undefined, options.delivery ? options : undefined)
+  }, [])
   const refusedAnswers = useMemo(() => sendError?.refused.map((entry) => entry.requestId), [sendError])
   const queuedTexts = chat.session.queue
   const queuedAnswers = useMemo(() => (queuedTexts ?? []).map((message) => message.text.trim()), [queuedTexts])
