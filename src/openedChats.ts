@@ -1,7 +1,21 @@
+import type { TmuxPane } from '../shared/protocol'
 import { commanderInbox, type CommanderInboxInput, type CommanderInboxRow, type InboxGroup } from './commanderInbox'
 
 /** A chat another chat opened (`commando-chat open`), with its live state as in Commander's inbox. */
-export type OpenedChat = { row: CommanderInboxRow; group: InboxGroup }
+export type OpenedChat = {
+  row: CommanderInboxRow
+  group: InboxGroup
+  /** Its pane is open but its agent isn't connected, such as while the daemon restarts. */
+  disconnected?: true
+}
+
+/** Keeps the place of an opened chat whose agent isn't connected, so its opener doesn't fall back to its own chat. */
+export function disconnectedChat(pane: TmuxPane, sessionName: string): OpenedChat {
+  return { disconnected: true, group: 'idle', row: {
+    paneId: pane.id, targetId: pane.targetId, title: pane.chatTitle || pane.title || `Pane ${pane.index}`, sessionName,
+    status: 'unknown', attention: 'idle', briefTone: 'normal', unread: false, time: 0,
+  } }
+}
 
 const paneNumber = (paneId: string) => Number(paneId.slice(1)) || 0
 

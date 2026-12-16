@@ -113,15 +113,17 @@ export function SubagentControls({ provider = 'Claude', agent, onTask, disabled 
 }
 
 /** An opened chat's state in the words and icons subagents use: one that ended its turn reads as done. */
-function OpenedChatStateIcon({ chat: { group, row } }: { chat: OpenedChat }) {
+function OpenedChatStateIcon({ chat: { group, row, disconnected } }: { chat: OpenedChat }) {
   const base = 'size-3.5 shrink-0'
+  if (disconnected) return <CircleSlash className={cn(base, 'text-icon-muted')} aria-label="Not connected" />
   if (group === 'needs_you') return <CircleAlert className={cn(base, 'text-warning')} aria-label="Needs you" />
   if (group === 'working') return <LoaderCircle className={cn(base, 'animate-spin text-primary')} aria-label="Running" />
   if (row.briefTone === 'warn') return <CircleAlert className={cn(base, 'text-warning')} aria-label="Stalled" />
   return <CircleCheck className={cn(base, 'text-success')} aria-label="Done" />
 }
 
-function openedChatMetrics({ group, row }: OpenedChat, now: number): string {
+function openedChatMetrics({ group, row, disconnected }: OpenedChat, now: number): string {
+  if (disconnected) return 'not connected'
   if (group === 'needs_you') return `needs you · ${relativeTime(row.time, now)}`
   if (group !== 'working') return `${row.briefTone === 'warn' ? 'stalled' : 'done'} · ${relativeTime(row.time, now)}`
   return ['running', row.toolCount ? `${row.toolCount} ${row.toolCount === 1 ? 'tool' : 'tools'}` : '', elapsedLabel(now - row.time)].filter(Boolean).join(' · ')

@@ -113,15 +113,15 @@ describe('chats a chat opened', () => {
     expect(option(/Main/)).toHaveTextContent('MainNeeds you')
   })
 
-  it('returns to main for good when the opened chat closes, without moving the caret into main', () => {
+  it('returns to main when the opened chat closes, without moving the caret into main', () => {
     const { rerender } = render(<Harness chats={[opened('%113', 'Engine timers')]} />)
+    fireEvent.click(option(/Engine timers/))
+    // Picking the one on screen again changes nothing, and leaves nothing behind.
     fireEvent.click(option(/Engine timers/))
     act(() => rerender(<Harness chats={[]} />))
     expect(screen.getByText('Main says hello')).toBeInTheDocument()
     expect(screen.queryByTestId('agent-switcher')).not.toBeInTheDocument()
     expect(composer()).not.toHaveFocus()
-    act(() => rerender(<Harness chats={[opened('%113', 'Engine timers')]} />))
-    expect(screen.getByText('Main says hello')).toBeInTheDocument()
   })
 
   it("keeps main's half-answered question while an opened chat is on screen", () => {

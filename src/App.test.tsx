@@ -3259,6 +3259,37 @@ describe('Commander integration', () => {
     await waitFor(() => expect((appMocks.sessionTree.mock.lastCall![0] as { selectedSessionId: string }).selectedSessionId).toBe(remotePane.sessionId))
   })
 
+  it('holds the place of an opened chat that disconnects, and leaves it for good once its pane closes', async () => {
+    const opener = { ...snapshotAcrossSessions() }
+    opener.panes = [pane, { ...remotePane, openedBy: pane.targetId }]
+    await renderAppWithSnapshot()
+    const chat = (id: string, text: string) => ({ paneId: id, hostConnected: true,
+      items: [{ id: `${id}-a`, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1, kind: 'assistant_message' as const, text }],
+      session: { paneId: id, provider: 'codex' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 1 } })
+    const main = chat(pane.id, 'Main here'), child = chat(remotePane.id, 'Elsewhere')
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot: opener })
+      daemonMessage?.({ type: 'chat_snapshot', chats: [main, child] })
+    })
+    const card = () => within(document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`)!)
+    fireEvent.click(await card().findByRole('button', { name: /^Agents/ }))
+    fireEvent.click(card().getByRole('option', { name: /review-agent/ }))
+    expect(await card().findByText('Elsewhere')).toBeInTheDocument()
+
+    // Chat hosts reconnect one by one after a daemon restart.
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main] }))
+    expect(card().getByText(/isn't connected right now/)).toBeInTheDocument()
+    expect(card().queryByText('Main here')).toBeNull()
+    expect(card().queryByRole('textbox', { name: /^Message/ })).toBeNull()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main, child] }))
+    expect(card().getByText('Elsewhere')).toBeInTheDocument()
+
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: { ...opener, panes: [pane] } }))
+    expect(card().getByText('Main here')).toBeInTheDocument()
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: opener }))
+    expect(card().getByText('Main here')).toBeInTheDocument()
+  })
+
   it('jumps to an opened chat already beside its opener, and a jump to the opener shows its own chat', async () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     await renderAppWithSnapshot()

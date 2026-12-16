@@ -5,7 +5,7 @@ import { commanderInbox, commanderRepoOptions, keepNeedsYouOrder, type Commander
 import { GROUP_ORDER } from './chat/AgentsInbox'
 import { CommanderTranscriptView, type CommanderPeek } from './chat/CommanderReadingPane'
 import { createCommanderApi } from './commanderApi'
-import { openedChatsByParent, type OpenedChat } from './openedChats'
+import { disconnectedChat, openedChatsByParent, type OpenedChat } from './openedChats'
 import { initialCommanderClientState, reduceCommanderMessage } from './commanderClientState'
 import { PairPhoneDialog } from './PairPhoneDialog'
 import { isSessionName } from '../shared/session-identity'
@@ -2522,11 +2522,22 @@ function HostApp() {
     }
   }
 
+  /** Going to a pane shows its own chat, not one it opened that was left showing in its place. */
+  const showOwnChat = (paneId: string) => {
+    const targetId = paneMap.get(paneId)?.targetId
+    if (targetId) setOpenedChatViews((current) => current[targetId] ? { ...current, [targetId]: undefined } : current)
+  }
+  /** Goes to a pane from another area, waiting for it where it may still be starting. */
+  const openWorkspacePane = (paneId: string, waitForCreation: boolean) => {
+    showOwnChat(paneId)
+    setArea('workspace')
+    setPendingPaneFocus({ paneId, waitForCreation })
+  }
+
   const jumpToPane = (paneId: string, expectedTargetId?: string, highlight = false) => {
     const pane = paneMap.get(paneId)
     if (!pane) return
-    // A jump is to this chat, not to one it opened that was left showing in its place.
-    setOpenedChatViews((current) => current[pane.targetId] ? { ...current, [pane.targetId]: undefined } : current)
+    showOwnChat(paneId)
     setArea('workspace')
     setMaximizedBuiltinTab(null)
     setMaximizedPaneId(null)
@@ -3412,6 +3423,13 @@ function HostApp() {
   const openedChats = useMemo(() => openedChatsByParent({
     snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats: paneChats, relays, commanderPaneId: commanderState.paneId,
   }), [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId])
+  // An opened chat whose pane is gone is left for good; one only disconnected keeps its place.
+  useEffect(() => {
+    if (!snapshot) return
+    const targets = new Set(snapshot.panes.map((pane) => pane.targetId))
+    setOpenedChatViews((current) => Object.values(current).some((targetId) => targetId && !targets.has(targetId))
+      ? Object.fromEntries(Object.entries(current).filter(([, targetId]) => targetId && targets.has(targetId))) : current)
+  }, [snapshot])
   const commanderRepos = useMemo(() => commanderRepoOptions(snapshot, commanderState.repoFilter, commanderState.sessionId),
     [snapshot, commanderState.repoFilter, commanderState.sessionId])
   const commanderRows = useMemo(() => GROUP_ORDER.flatMap((group) => commanderGroups[group].map((row) => ({ row, group }))), [commanderGroups])
@@ -3512,21 +3530,28 @@ function HostApp() {
   }
   /** The chats this one opened, for its agents list. Commander lists every agent already. */
   const openedChatsFor = (parent: TmuxPane): Parameters<typeof ChatPane>[0]['opened'] => {
-    const entries = openedChats.get(parent.targetId)
-    if (!entries || parent.id === commanderState.paneId) return undefined
+    const listed = openedChats.get(parent.targetId) ?? []
+    if (parent.id === commanderState.paneId) return undefined
+    const viewed = openedChatViews[parent.targetId]
+    const viewedPane = viewed && !listed.some(({ row }) => row.targetId === viewed)
+      ? snapshot?.panes.find((pane) => pane.targetId === viewed && pane.openedBy === parent.targetId) : undefined
+    const entries = viewedPane ? [...listed, disconnectedChat(viewedPane, sessionMap.get(viewedPane.sessionId)?.name ?? '')] : listed
+    if (!entries.length) return undefined
     // One already on screen beside its opener is focused there: two composers for one chat would overwrite each other's draft.
-    const beside = (targetId: string | undefined) => entries.find(({ row }) => row.targetId === targetId && allVisiblePaneIds.includes(row.paneId))
-    const selected = openedChatViews[parent.targetId]
+    const beside = (targetId: string | undefined) => entries.find(({ row }) => row.targetId === targetId && subscribedPaneIds.includes(row.paneId))
     return {
       chats: entries,
-      selected: beside(selected) ? undefined : selected,
+      selected: beside(viewed) ? undefined : viewed,
       select: (targetId) => {
         const pane = beside(targetId)
         if (pane) { jumpToPane(pane.row.paneId, pane.row.targetId, true); return }
         setOpenedChatViews((current) => current[parent.targetId] === targetId ? current : { ...current, [parent.targetId]: targetId })
       },
       openSession: ({ row }: OpenedChat) => jumpToPane(row.paneId, row.targetId, true),
-      render: ({ row }, { aboveComposer, focused, onBack }) => agentView(row, {
+      render: ({ row, disconnected }, { aboveComposer, focused, onBack }) => disconnected ? <>
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted-foreground">This chat's agent isn't connected right now. The chat comes back here when it is.</div>
+        {aboveComposer}
+      </> : agentView(row, {
         aboveComposer, focused,
         // Its tabs live in its own session's side panel, so anything that opens one goes there.
         onOpenPr: (repo, number, tab) => openPrInSession(row.paneId, repo, number, tab),
@@ -4127,7 +4152,7 @@ function HostApp() {
     if (!conversationPane) return
     const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
     setPanePalette(null)
-    setPendingPaneFocus({ paneId, waitForCreation: true })
+    openWorkspacePane(paneId, true)
   }
   const conversationTargets: ConversationTargets | undefined = conversationPane ? {
     sessionIdentities: sessionTreePreferences.sessionIdentities,
@@ -5503,13 +5528,13 @@ function HostApp() {
           ) : null}
           {local && area === 'devices' ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening devices...</p></section>}>
-              <DevicesView token={token} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }} />
+              <DevicesView token={token} onOpenPane={(paneId) => openWorkspacePane(paneId, false)} />
             </Suspense>
           ) : null}
           {area === 'settings' ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening settings...</p></section>}>
               <HostsSettings token={token} />
-              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} askBriefs={askBriefsSettings} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
+              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} askBriefs={askBriefsSettings} onOpenPane={(paneId) => openWorkspacePane(paneId, true)}
                 commander={{ ...(commanderState.configDir ? { configDir: commanderState.configDir } : {}), open: Boolean(commanderState.sessionId), onSwitch: switchCommanderProfile }} />
             </Suspense>
           ) : null}
@@ -5572,7 +5597,7 @@ function HostApp() {
               api={schedulesApi}
               data={scheduleData}
               runPane={(run) => run.chat ? snapshot?.panes.find((pane) => pane.targetId === run.chat?.targetId)?.id : undefined}
-              onOpenChat={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }}
+              onOpenChat={(paneId) => openWorkspacePane(paneId, false)}
               renderChat={(paneId, targetId) => detachedChat(paneId, targetId)}
               loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
               loadModels={tmuxCreateApi.models}
@@ -5584,7 +5609,7 @@ function HostApp() {
             <CloudTasksSection
               api={cloudTasksApi}
               cursorAgents={cursorCloudAgents}
-              onFocusPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
+              onFocusPane={(paneId) => openWorkspacePane(paneId, true)}
               selectedTaskId={selectedCloudTaskId}
               onSelectTask={setSelectedCloudTaskId}
               onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {

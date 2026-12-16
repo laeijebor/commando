@@ -532,22 +532,18 @@ function ChatColumn({
     }
   }, [chat.items])
   const selectOpened = opened?.select
-  const followCaret = useRef(false)
+  // The chat (null for main) the user just picked, whose composer takes the caret once it shows.
+  const followCaret = useRef<string | null | undefined>(undefined)
   const selectAgent = (toolUseId: string | undefined) => {
-    followCaret.current = Boolean(openedChat)
+    followCaret.current = null
     selectOpened?.(undefined)
     select(toolUseId)
   }
   const selectChat = (targetId: string) => {
-    followCaret.current = true
+    followCaret.current = targetId
     select(undefined)
     selectOpened?.(targetId)
   }
-  // One that closed while on screen stays left, rather than coming back over main if its row returns.
-  useEffect(() => {
-    if (opened?.selected && !openedChat) selectOpened?.(undefined)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opened?.selected, openedChat])
   // A jump to one of this chat's own messages needs its timeline.
   useEffect(() => {
     if (focusMessage) selectOpened?.(undefined)
@@ -664,11 +660,12 @@ function ChatColumn({
   // The composer on screen changes with the opened chat, so the caret follows the user's pick. It stays
   // out of main when the opened chat closes by itself, so typing meant for that chat can't land in main.
   useEffect(() => {
-    if (!followCaret.current) return
-    followCaret.current = false
+    const picked = followCaret.current
+    followCaret.current = undefined
     // A terminal agent's view has no chat composer; the shell keeps Esc working there.
-    if (focused) shell.current?.focus()
-  }, [openedChat?.row.targetId, focused])
+    if (focused && picked === (openedChat?.row.targetId ?? null)) shell.current?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedChat?.row.targetId])
   useEffect(() => {
     const settle = () => {
       const node = shell.current
@@ -828,6 +825,7 @@ function ChatColumn({
       <AskTray onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} asks={asks} disabled={asksDisabled} anchored={anchored} draftKey={askDraftKey} openSignal={askTraySignal} onAnswer={answerAsks} {...(uploadAskImage ? { uploadImage: uploadAskImage } : {})} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
+        hidden={Boolean(openedChat)}
         quickAside={quickAside} onQuickAside={onQuickAside}
         reportSheet={reportSheet} reportDraft={reportDraft} onReportDraftTaken={onReportDraftTaken}
         reportReferences={reportReferences} onRemoveReportReference={onRemoveReportReference} onReportsSent={onReportsSent}
