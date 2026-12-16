@@ -3259,6 +3259,39 @@ describe('Commander integration', () => {
     await waitFor(() => expect((appMocks.sessionTree.mock.lastCall![0] as { selectedSessionId: string }).selectedSessionId).toBe(remotePane.sessionId))
   })
 
+  it('jumps to an opened chat already beside its opener, and a jump to the opener shows its own chat', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    await renderAppWithSnapshot()
+    const across = snapshotAcrossSessions(), beside = snapshotWith([pane, { ...adjacentPane, openedBy: pane.targetId }])
+    const snapshot: CommandoSnapshot = {
+      ...across,
+      windows: [...beside.windows, ...across.windows.filter((window) => window.id === remotePane.windowId)],
+      panes: [...beside.panes, { ...remotePane, openedBy: pane.targetId }],
+    }
+    const chat = (id: string, text: string) => ({ type: 'chat_state' as const, chat: { paneId: id, hostConnected: true,
+      items: [{ id: `${id}-a`, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1, kind: 'assistant_message' as const, text }],
+      session: { paneId: id, provider: 'codex' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 1 } } })
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot })
+      daemonMessage?.(chat(pane.id, 'Main here'))
+      daemonMessage?.(chat(adjacentPane.id, 'Beside it'))
+      daemonMessage?.(chat(remotePane.id, 'Elsewhere'))
+    })
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-pane-id="${id}"]`)!
+    fireEvent.click(await within(card(pane.id)).findByRole('button', { name: /^Agents/ }))
+    fireEvent.click(within(card(pane.id)).getByRole('option', { name: /worker/ }))
+    await waitFor(() => expect(card(adjacentPane.id)).toHaveClass('is-focused'))
+    // Shown once, in its own pane.
+    expect(screen.getAllByText('Beside it')).toHaveLength(1)
+    expect(within(card(pane.id)).getByText('Main here')).toBeInTheDocument()
+
+    fireEvent.click(within(card(pane.id)).getByRole('option', { name: /review-agent/ }))
+    expect(await within(card(pane.id)).findByText('Elsewhere')).toBeInTheDocument()
+    act(() => (appMocks.sessionTree.mock.lastCall![0] as { onSelectPane: (id: string) => void }).onSelectPane(pane.id))
+    expect(await within(card(pane.id)).findByText('Main here')).toBeInTheDocument()
+    expect(within(card(pane.id)).queryByText('Elsewhere')).toBeNull()
+  })
+
   it('reads another agent in the reading pane and sends what you type straight to it', async () => {
     await renderAppWithSnapshot()
     const now = Date.now()

@@ -18,10 +18,12 @@ function ThreadStatus({ chat, stopped = false }: { chat?: ChatState; stopped?: b
   return <span className={`chat-aside-dot is-${status.replace(' ', '-')}`} role="img" aria-label={status} />
 }
 
-export function AsideTabs({ main, chats, selected, onSelect, onAction, disabled, pending }: {
+export function AsideTabs({ main, chats, selected, mainHidden = false, onSelect, onAction, disabled, pending }: {
   main: ChatState
   chats: Readonly<Record<string, ChatState>>
   selected: string | undefined
+  /** Main shows a chat it opened in its place, so no tab is the one on screen. */
+  mainHidden?: boolean
   onSelect: (id: string | undefined) => void
   onAction: (action: ChatAsideAction) => void
   disabled: boolean
@@ -42,7 +44,7 @@ export function AsideTabs({ main, chats, selected, onSelect, onAction, disabled,
       tabs[next]?.focus()
       tabs[next]?.click()
     }}>
-      <button type="button" role="tab" aria-selected={!selected} onClick={() => onSelect(undefined)}><ThreadStatus chat={main} />Main</button>
+      <button type="button" role="tab" aria-selected={!selected && !mainHidden} onClick={() => onSelect(undefined)}><ThreadStatus chat={main} />Main</button>
       {records.filter((aside) => aside.status === 'open').map((aside) => {
         const chat = chats[asideKey(main.paneId, aside.id)]
         const title = asideTitle(aside, chat, main.session.title)

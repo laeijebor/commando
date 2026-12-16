@@ -161,6 +161,12 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
   const selected = available ? asides.selected : undefined
   // An opened chat on screen has its own shortcuts and quick answers; an aside covers it.
   const showsOpened = !selected && Boolean(props.opened?.chats.some((entry) => entry.row.targetId === props.opened?.selected))
+  // Leaving an aside (Main, Esc, a report) always lands on main, never on an opened chat left behind it.
+  const leaveOpened = props.opened?.select
+  useEffect(() => {
+    if (selected) leaveOpened?.(undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected])
   const latestSelected = useRef(selected)
   latestSelected.current = selected
   const awaitingRecord = useRef<string | undefined>(undefined)
@@ -287,7 +293,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
       event.preventDefault()
       asides?.select(undefined)
     }}>
-      {showStrip ? <AsideTabs main={props.chat} chats={asides.chats} selected={selected} onSelect={(id) => { if (id === 'new') setAnchor(undefined); asides.select(id) }} onAction={(action) => { void request(action) }} pending={pending} disabled={busy || !props.connected || !props.chat.hostConnected} /> : null}
+      {showStrip ? <AsideTabs main={props.chat} chats={asides.chats} selected={selected} mainHidden={showsOpened} onSelect={(id) => { if (id === 'new') setAnchor(undefined); if (showsOpened) { leaveOpened?.(undefined); setFocusMain(true) } asides.select(id) }} onAction={(action) => { void request(action) }} pending={pending} disabled={busy || !props.connected || !props.chat.hostConnected} /> : null}
       {record ? <AsideBanner aside={record} readOnlyAllowed={takesReadOnlyAsides(props.chat.session)} disabled={busy || !props.connected || !props.chat.hostConnected} onAction={(action) => { void request(action) }} onReport={() => reporting.start(record)} reportDisabled={!selectedChat?.hostConnected || selectedChat?.session.status !== 'idle' || Boolean(report)} /> : null}
       {reportSource && !selected ? <div className="chat-aside-banner" role="region" aria-label="Report source">
         <span>From aside “{reportSource.title}” · closed or unavailable</span>
@@ -526,14 +532,22 @@ function ChatColumn({
     }
   }, [chat.items])
   const selectOpened = opened?.select
+  const followCaret = useRef(false)
   const selectAgent = (toolUseId: string | undefined) => {
+    followCaret.current = Boolean(openedChat)
     selectOpened?.(undefined)
     select(toolUseId)
   }
   const selectChat = (targetId: string) => {
+    followCaret.current = true
     select(undefined)
     selectOpened?.(targetId)
   }
+  // One that closed while on screen stays left, rather than coming back over main if its row returns.
+  useEffect(() => {
+    if (opened?.selected && !openedChat) selectOpened?.(undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened?.selected, openedChat])
   // A jump to one of this chat's own messages needs its timeline.
   useEffect(() => {
     if (focusMessage) selectOpened?.(undefined)
@@ -647,14 +661,13 @@ function ChatColumn({
   useEffect(() => {
     if (focused && !pressing.current) focusComposer()
   }, [focused])
-  // The composer on screen changes with the opened chat, so the caret follows it.
-  const shownChat = useRef(openedChat?.row.targetId)
+  // The composer on screen changes with the opened chat, so the caret follows the user's pick. It stays
+  // out of main when the opened chat closes by itself, so typing meant for that chat can't land in main.
   useEffect(() => {
-    if (shownChat.current === openedChat?.row.targetId) return
-    shownChat.current = openedChat?.row.targetId
-    if (!focused) return
+    if (!followCaret.current) return
+    followCaret.current = false
     // A terminal agent's view has no chat composer; the shell keeps Esc working there.
-    shell.current?.focus()
+    if (focused) shell.current?.focus()
   }, [openedChat?.row.targetId, focused])
   useEffect(() => {
     const settle = () => {
@@ -747,7 +760,8 @@ function ChatColumn({
             {opened.render(openedChat, { aboveComposer: switcher, focused, onBack: () => selectAgent(undefined) })}
           </div>
         </>
-      ) : <>
+      ) : null}
+      {openedChat ? null : <>
       {agent ? (
         <>
           <SubagentHeader
@@ -799,6 +813,9 @@ function ChatColumn({
       ) : null}
       {aboveComposer}
       {switcher}
+      </>}
+      {/* Main's composer only hides behind an opened chat: half-given answers, refused sends and uploads live in it. */}
+      <div hidden={Boolean(openedChat)} className={openedChat ? undefined : 'contents'}>
       {chat.session.provider !== 'cursor' && chat.session.claudeCodeSwitch ? (
         <ClaudeCodeSwitchBanner
           state={chat.session.claudeCodeSwitch}
@@ -839,7 +856,7 @@ function ChatColumn({
         {...(flow?.registerDraft ? { registerDraft: flow.registerDraft } : {})}
         {...(flow?.setUploading ? { onUploadingChange: flow.setUploading } : {})}
       />
-      </>}
+      </div>
       </RichLinksContext>
     </section>
   )

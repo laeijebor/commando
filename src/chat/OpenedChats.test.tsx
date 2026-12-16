@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatItem, ChatSessionInfo, ChatState } from '../../shared/agent-chat'
+import type { ChatAsideRecord, ChatItem, ChatSessionInfo, ChatState } from '../../shared/agent-chat'
 import type { OpenedChat } from '../openedChats'
 import { ChatPane, type ChatFlowServices } from './ChatPane'
 
@@ -21,13 +21,16 @@ const opened = (paneId: string, title: string, overrides: Partial<OpenedChat['ro
 })
 const review: ChatItem = { ...base, id: 'a1', kind: 'subagent', toolUseId: 'a1', description: 'review35492', state: 'running', status: 'running', background: true, agentId: 'thread-1' }
 
-function Harness({ chats, items = [say('m1', 'Main says hello')], childItems = [say('c1', 'Timers look fine')], childStatus = 'running', mainSession, ...handlers }: {
-  chats: OpenedChat[]; items?: ChatItem[]; childItems?: ChatItem[]; childStatus?: ChatSessionInfo['status']; mainSession?: Partial<ChatSessionInfo>
+function Harness({ chats, items = [say('m1', 'Main says hello')], childItems = [say('c1', 'Timers look fine')], childStatus = 'running', mainSession, asides, ...handlers }: {
+  chats: OpenedChat[]; items?: ChatItem[]; childItems?: ChatItem[]; childStatus?: ChatSessionInfo['status']; mainSession?: Partial<ChatSessionInfo>; asides?: ChatAsideRecord[]
   onSend?: (text: string) => void; onChildSend?: (text: string) => void; openSession?: (chat: OpenedChat) => void
 }) {
   const [selected, select] = useState<string>()
+  const [aside, selectAside] = useState<string>()
   const shared = { connected: true, onInterrupt: vi.fn(), onAnswer: vi.fn(), onConfigure: vi.fn(), onFocus: vi.fn(), flow }
-  return <ChatPane {...shared} focused paneId="%95" chat={chatState('%95', items, mainSession)} onSend={(text) => handlers.onSend?.(text)} opened={{
+  return <ChatPane {...shared} focused paneId="%95" chat={{ ...chatState('%95', items, { hostVersion: 99, ...mainSession }), ...(asides ? { asides } : {}) }}
+    {...(asides ? { asides: { chats: { '%95~as1': chatState('%95~as1', [say('x', 'Aside text')]) }, selected: aside, select: selectAside, request: vi.fn(async () => ({ ok: true })), bindings: () => ({ onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onConfigure: vi.fn() }) } } : {})}
+    onSend={(text) => handlers.onSend?.(text)} opened={{
     chats, selected, select, openSession: (chat) => handlers.openSession?.(chat),
     render: ({ row }, { aboveComposer, focused }) => <ChatPane key={row.targetId} {...shared} paneId={row.paneId} focused={focused} aboveComposer={aboveComposer}
       chat={chatState(row.paneId, childItems, { status: childStatus })} onSend={(text) => handlers.onChildSend?.(text)} />,
@@ -103,18 +106,52 @@ describe('chats a chat opened', () => {
   })
 
   it('marks main as waiting on you while its approval is off screen', () => {
-    const request: ChatItem = { ...base, id: 'r1', kind: 'request', status: 'running', requestId: 'r1', requestType: 'permission', toolName: 'Bash', title: 'Run tests' } as unknown as ChatItem
+    const request: ChatItem = { ...base, id: 'r1', kind: 'request', status: 'running', requestId: 'r1', requestKind: 'approval', toolName: 'Bash', title: 'Run tests' }
     render(<Harness items={[say('m1', 'Main says hello'), request]} mainSession={{ status: 'waiting' }} chats={[opened('%113', 'Engine timers')]} />)
     expect(option(/^Main/)).toHaveTextContent(/^Main$/)
     fireEvent.click(option(/Engine timers/))
     expect(option(/Main/)).toHaveTextContent('MainNeeds you')
   })
 
-  it('returns to main when the opened chat closes', () => {
+  it('returns to main for good when the opened chat closes, without moving the caret into main', () => {
     const { rerender } = render(<Harness chats={[opened('%113', 'Engine timers')]} />)
     fireEvent.click(option(/Engine timers/))
     act(() => rerender(<Harness chats={[]} />))
     expect(screen.getByText('Main says hello')).toBeInTheDocument()
     expect(screen.queryByTestId('agent-switcher')).not.toBeInTheDocument()
+    expect(composer()).not.toHaveFocus()
+    act(() => rerender(<Harness chats={[opened('%113', 'Engine timers')]} />))
+    expect(screen.getByText('Main says hello')).toBeInTheDocument()
+  })
+
+  it("keeps main's half-answered question while an opened chat is on screen", () => {
+    const question: ChatItem = { ...base, id: 'r1', kind: 'request', status: 'running', requestId: 'r1', requestKind: 'question', toolName: 'AskUserQuestion', title: 'Question', questions: [
+      { question: 'Which phone?', header: 'Phone', multiSelect: false, options: [{ label: 'Moto', description: '' }, { label: 'Pixel', description: '' }] },
+      { question: 'How many runs?', header: 'Runs', multiSelect: false, options: [{ label: 'Four', description: '' }, { label: 'Eight', description: '' }] },
+    ] }
+    render(<Harness items={[say('m1', 'Main says hello'), question]} mainSession={{ status: 'waiting' }} chats={[opened('%113', 'Engine timers')]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Moto' }))
+    fireEvent.change(screen.getAllByPlaceholderText('Or type an answer')[1]!, { target: { value: 'twelve' } })
+    fireEvent.click(option(/Engine timers/))
+    expect(screen.queryByRole('button', { name: 'Moto' })).not.toBeInTheDocument()
+    fireEvent.click(option(/Main/))
+    expect(screen.getByRole('button', { name: 'Moto' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getAllByPlaceholderText('Or type an answer')[1]).toHaveValue('twelve')
+  })
+
+  it("leaves the opened chat from the aside strip's Main tab, and when an aside opens", () => {
+    const aside = { id: 'as1', title: 'Side question', status: 'open', createdAt: 1, forkedFrom: {}, mode: 'inherit' } as unknown as ChatAsideRecord
+    render(<Harness asides={[aside]} chats={[opened('%113', 'Engine timers')]} />)
+    const tab = (name: RegExp) => screen.getByRole('tab', { name })
+    fireEvent.click(option(/Engine timers/))
+    expect(tab(/Main/)).toHaveAttribute('aria-selected', 'false')
+    fireEvent.click(tab(/Main/))
+    expect(screen.getByText('Main says hello')).toBeInTheDocument()
+    expect(composer()).toHaveFocus()
+    fireEvent.click(option(/Engine timers/))
+    fireEvent.click(tab(/Side question/))
+    fireEvent.click(tab(/Main/))
+    expect(screen.getByText('Main says hello')).toBeInTheDocument()
+    expect(screen.queryByTestId('opened-chat-header')).not.toBeInTheDocument()
   })
 })

@@ -2525,6 +2525,8 @@ function HostApp() {
   const jumpToPane = (paneId: string, expectedTargetId?: string, highlight = false) => {
     const pane = paneMap.get(paneId)
     if (!pane) return
+    // A jump is to this chat, not to one it opened that was left showing in its place.
+    setOpenedChatViews((current) => current[pane.targetId] ? { ...current, [pane.targetId]: undefined } : current)
     setArea('workspace')
     setMaximizedBuiltinTab(null)
     setMaximizedPaneId(null)
@@ -3512,10 +3514,17 @@ function HostApp() {
   const openedChatsFor = (parent: TmuxPane): Parameters<typeof ChatPane>[0]['opened'] => {
     const entries = openedChats.get(parent.targetId)
     if (!entries || parent.id === commanderState.paneId) return undefined
+    // One already on screen beside its opener is focused there: two composers for one chat would overwrite each other's draft.
+    const beside = (targetId: string | undefined) => entries.find(({ row }) => row.targetId === targetId && allVisiblePaneIds.includes(row.paneId))
+    const selected = openedChatViews[parent.targetId]
     return {
       chats: entries,
-      selected: openedChatViews[parent.targetId],
-      select: (targetId) => setOpenedChatViews((current) => current[parent.targetId] === targetId ? current : { ...current, [parent.targetId]: targetId }),
+      selected: beside(selected) ? undefined : selected,
+      select: (targetId) => {
+        const pane = beside(targetId)
+        if (pane) { jumpToPane(pane.row.paneId, pane.row.targetId, true); return }
+        setOpenedChatViews((current) => current[parent.targetId] === targetId ? current : { ...current, [parent.targetId]: targetId })
+      },
       openSession: ({ row }: OpenedChat) => jumpToPane(row.paneId, row.targetId, true),
       render: ({ row }, { aboveComposer, focused, onBack }) => agentView(row, {
         aboveComposer, focused,
