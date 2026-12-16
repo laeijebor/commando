@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CODEX_HOOK_CLI_FILENAMES, CODEX_HOOK_RULES_FILENAME, codexHookRules, syncCodexHookRules } from './hook-rules.js'
+import { CODEX_HOOK_CLI_FILENAMES, CODEX_HOOK_RULES_FILENAME, codexHookRules, codexSandboxWritableDirs, syncCodexHookRules } from './hook-rules.js'
 
 const HOOKS = '/Users/me/.commando/hooks'
 
@@ -129,6 +129,18 @@ describe('syncCodexHookRules', () => {
     await writeFile(rulesPath, '# mine\n')
     expect(await sync()).toMatchObject({ action: 'skipped' })
     expect(await readFile(rulesPath, 'utf8')).toBe('# mine\n')
+  })
+
+  it('counts the chat\'s workspace as sandbox-writable, alongside /tmp and TMPDIR', () => {
+    expect(codexSandboxWritableDirs('/Users/dev/repo', '/var/tmp/x')).toEqual(['/tmp', '/var/tmp/x', '/Users/dev/repo'])
+  })
+
+  // `/tmp` itself is left out here: on Linux the test home lives under it.
+  it('writes no rule for a chat started in the home folder, whose workspace holds the hooks', async () => {
+    await writeFile(join(hooks, 'commando-session-update.mjs'), '')
+    expect(await sync({ writableDirs: [writable, join(root, 'repo')] })).toMatchObject({ action: 'written' })
+    expect(await sync({ writableDirs: [writable, home] })).toEqual({ action: 'removed', path: rulesPath })
+    expect(await sync({ writableDirs: [writable, hooks] })).toMatchObject({ action: 'skipped', reason: expect.stringContaining('sandbox-writable') })
   })
 
   it('writes no rule for a hooks folder the sandbox can write, and drops an old one', async () => {

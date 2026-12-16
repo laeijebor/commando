@@ -67,8 +67,18 @@ export interface CodexHookRulesOptions {
   codexHome: string
   /** The HOME whose `.commando/hooks` the chat's instructions name. */
   home: string
-  /** Directories the sandbox can write whatever the chat's cwd: `/tmp` and `$TMPDIR`. */
+  /** Directories the chat's sandbox can write: see `codexSandboxWritableDirs`. */
   writableDirs: readonly string[]
+}
+
+/**
+ * Every directory a workspace-write sandbox can write: `/tmp`, `$TMPDIR` and the chat's cwd, its
+ * workspace root. A hooks folder under any of them could have an allowed script swapped, say by a
+ * chat started in `$HOME`. Plan mode is read-only, but a chat can switch modes between turns, so the
+ * cwd always counts.
+ */
+export function codexSandboxWritableDirs(cwd: string, tmpdir: string): string[] {
+  return ['/tmp', tmpdir, cwd]
 }
 
 export type CodexHookRulesResult =
