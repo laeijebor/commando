@@ -99,7 +99,7 @@ export function useComposerStash({ session, draft, images, uploading, clear, bri
   }
 
   /** Handles the stash's keys; true when the composer should do nothing else with this one. */
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>): boolean => {
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 's') {
       // Never the browser's Save dialog.
       event.preventDefault()

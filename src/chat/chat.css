@@ -523,3 +523,61 @@
 .commando-chat .chat-turn-card-file .chat-resource-inline { min-width: 0; flex: 0 1 auto; }
 .commando-chat .chat-turn-card-more { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
 .commando-chat .chat-turn-card-path { min-width: 0; overflow: hidden; color: var(--text-soft); font: 12px/1.3 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+
+.chat-reply-editor {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  cursor: text;
+}
+.chat-reply-pill {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 5px;
+  margin-inline: 0.25em;
+  max-width: min(24em, 95%);
+  padding: 0 3px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  color: var(--accent);
+  font-size: 0.85em;
+  line-height: 1.55;
+  cursor: grab;
+  user-select: none;
+}
+.chat-reply-pill.ProseMirror-selectednode { outline: 2px solid var(--accent); }
+.chat-reply-excerpt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-reply-pill button {
+  flex: none;
+  width: 1.35em;
+  border-radius: 50%;
+  color: inherit;
+  cursor: pointer;
+}
+.chat-reply-pill button:hover { background: var(--hover); }
+
+.chat-selection-menu {
+  position: fixed;
+  z-index: 180;
+  min-width: 150px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 30px #0006;
+  color: var(--text);
+}
+.chat-selection-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.chat-selection-menu button:hover { background: var(--hover, #ffffff15); }
