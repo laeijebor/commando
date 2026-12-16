@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft, Bot, ChevronDown, CircleAlert, CircleCheck, CircleSlash, CircleX, LoaderCircle, MessageSquareShare, MoveDownRight, Square, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Bot, ChevronDown, CircleAlert, CircleCheck, CircleSlash, CircleX, LoaderCircle, MessageSquareShare, MoveDownRight, Square, SquareTerminal } from 'lucide-react'
 import type { ChatItem, ChatTaskAction } from '../../shared/agent-chat'
 import { cn } from './cn'
 import type { SubagentItem, TimelineRow } from '../../shared/chat-timeline'
-import { subagentMetrics, type SubagentMetrics } from '../../shared/chat-subagents'
+import { elapsedLabel, subagentMetrics, type SubagentMetrics } from '../../shared/chat-subagents'
+import type { OpenedChat } from '../openedChats'
+import { relativeTime } from '../relativeTime'
 import { relayAvailability, subagentLabel, subagentTypeLabel } from './turnFlow'
 import { Button } from './ui/button'
 
@@ -110,29 +112,63 @@ export function SubagentControls({ provider = 'Claude', agent, onTask, disabled 
   )
 }
 
+/** An opened chat's state in the words and icons subagents use: one that ended its turn reads as done. */
+function OpenedChatStateIcon({ chat: { group, row } }: { chat: OpenedChat }) {
+  const base = 'size-3.5 shrink-0'
+  if (group === 'needs_you') return <CircleAlert className={cn(base, 'text-warning')} aria-label="Needs you" />
+  if (group === 'working') return <LoaderCircle className={cn(base, 'animate-spin text-primary')} aria-label="Running" />
+  if (row.briefTone === 'warn') return <CircleAlert className={cn(base, 'text-warning')} aria-label="Stalled" />
+  return <CircleCheck className={cn(base, 'text-success')} aria-label="Done" />
+}
+
+function openedChatMetrics({ group, row }: OpenedChat, now: number): string {
+  if (group === 'needs_you') return `needs you · ${relativeTime(row.time, now)}`
+  if (group !== 'working') return `${row.briefTone === 'warn' ? 'stalled' : 'done'} · ${relativeTime(row.time, now)}`
+  return ['running', row.toolCount ? `${row.toolCount} ${row.toolCount === 1 ? 'tool' : 'tools'}` : '', elapsedLabel(now - row.time)].filter(Boolean).join(' · ')
+}
+
+type SwitcherEntry = { key: string; agent?: SubagentItem; chat?: OpenedChat }
+
 /**
- * Main Claude plus each subagent, like the Claude Code TUI's agent list:
- * ↑/↓ move, Enter opens. Shows which one the pane is viewing.
+ * Main plus each subagent and each chat this one opened, like the Claude Code
+ * TUI's agent list: ↑/↓ move, Enter opens. Shows which one the pane is viewing.
  */
-export function AgentSwitcher({ provider = 'Claude', agents, items, viewing, now, disabled, externalDisabled, onSelect, onTask }: {
+export function AgentSwitcher({ provider = 'Claude', title = 'Agents', agents, opened = [], items, viewing, viewingChat, mainNeedsYou, now, disabled, externalDisabled, userOpen, onUserOpen, onSelect, onSelectChat, onTask }: {
   provider?: string
+  title?: string
   agents: SubagentItem[]
+  /** Chats this chat opened. */
+  opened?: readonly OpenedChat[]
   items: readonly ChatItem[]
-  /** The viewed subagent's id, or undefined for main. */
+  /** The viewed subagent's id; with no viewed chat either, the pane shows main. */
   viewing: string | undefined
+  /** The viewed opened chat's target id. */
+  viewingChat?: string
+  /** Main waits on the user while its own composer is off screen. */
+  mainNeedsYou?: boolean
   now: number
   disabled?: boolean
   externalDisabled?: boolean
+  /** Whether the user opened or closed the list; null leaves it to what is running. */
+  userOpen: boolean | null
+  onUserOpen: (open: boolean) => void
   onSelect: (toolUseId: string | undefined) => void
+  onSelectChat?: (targetId: string) => void
   onTask: (action: ChatTaskAction, agent: SubagentItem) => void
 }) {
-  const entries: (SubagentItem | undefined)[] = [undefined, ...agents]
+  const entries: SwitcherEntry[] = [{ key: 'main' }, ...agents.map((agent) => ({ key: agent.id, agent })), ...opened.map((chat) => ({ key: chat.row.targetId, chat }))]
+  const viewingKey = viewingChat ?? viewing ?? 'main'
   const list = useRef<HTMLUListElement>(null)
-  const [focusIndex, setFocusIndex] = useState(() => Math.max(0, entries.findIndex((entry) => entry?.id === viewing)))
+  const [focusIndex, setFocusIndex] = useState(() => Math.max(0, entries.findIndex((entry) => entry.key === viewingKey)))
   const focusRow = (index: number) => {
     const next = (index + entries.length) % entries.length
     setFocusIndex(next)
     list.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.focus()
+  }
+  const choose = (entry: SwitcherEntry | undefined) => {
+    if (!entry || entry.agent?.runtime) return
+    if (entry.chat) onSelectChat?.(entry.chat.row.targetId)
+    else onSelect(entry.agent?.id)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if ((event.target as HTMLElement).closest('button')) return
@@ -141,57 +177,90 @@ export function AgentSwitcher({ provider = 'Claude', agents, items, viewing, now
       focusRow(focusIndex + (event.key === 'ArrowDown' ? 1 : -1))
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      if (!entries[focusIndex]?.runtime) onSelect(entries[focusIndex]?.id)
-    } else if (event.key === 'Escape' && viewing) {
+      choose(entries[focusIndex])
+    } else if (event.key === 'Escape' && viewingKey !== 'main') {
       event.preventDefault()
       onSelect(undefined)
     }
   }
-  const running = agents.filter((agent) => agent.state === 'running' || agent.state === 'quiet').length
-  // Open while something runs or a subagent is on screen, so a short pane keeps its timeline otherwise.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null)
-  const open = userOpen ?? (running > 0 || viewing !== undefined)
-  const viewed = agents.find((agent) => agent.id === viewing)
+  const running = agents.filter((agent) => agent.state === 'running' || agent.state === 'quiet').length + opened.filter((chat) => chat.group === 'working').length
+  const needYou = opened.filter((chat) => chat.group === 'needs_you').length
+  // Open while something runs, waits on the user or is on screen, so a short pane keeps its timeline otherwise.
+  const open = userOpen ?? (running > 0 || needYou > 0 || viewingKey !== 'main')
+  const viewed = entries.find((entry) => entry.key === viewingKey)
+  const viewedLabel = viewed?.agent ? subagentLabel(viewed.agent) : viewed?.chat?.row.title ?? 'Main'
   return (
     <div className="mx-auto mb-1.5 w-full max-w-[var(--chat-content-max-width)] rounded-lg border border-border bg-card" data-testid="agent-switcher">
       <button
         type="button"
         className="flex w-full cursor-pointer items-center gap-1.5 px-2.5 py-1 text-left text-2xs text-muted-foreground hover:text-foreground"
         aria-expanded={open}
-        onClick={() => setUserOpen(!open)}
+        onClick={() => onUserOpen(!open)}
       >
         <Bot className="size-3" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
-          Agents · viewing {viewed ? subagentLabel(viewed) : 'Main'}{running ? ` · ${running} running` : ''}
+          {title} · viewing {viewedLabel}{running ? ` · ${running} running` : ''}{needYou ? <> · <span className="text-warning">{needYou} {needYou === 1 ? 'needs' : 'need'} you</span></> : null}
         </span>
         {open ? <span className="hidden sm:inline">↑↓ to choose · Enter to open</span> : null}
         <ChevronDown className={cn('size-3 shrink-0 transition-transform', !open && '-rotate-90')} aria-hidden="true" />
       </button>
       {open ? (
-      <ul ref={list} role="listbox" aria-label="Agents" className="flex max-h-28 flex-col overflow-y-auto px-1 pb-1" onKeyDown={onKeyDown}>
-        {entries.map((agent, index) => {
-          const selected = (agent?.id ?? undefined) === viewing
+      <ul ref={list} role="listbox" aria-label={title} className={cn('flex flex-col overflow-y-auto px-1 pb-1', opened.length ? 'max-h-44' : 'max-h-28')} onKeyDown={onKeyDown}>
+        {entries.map((entry, index) => {
+          const { agent, chat } = entry
+          const selected = entry.key === viewingKey
           const info = agent ? metrics(agent, items, now) : null
+          const type = agent ? subagentTypeLabel(agent) : chat ? 'chat' : undefined
           return (
             <li
-              key={agent?.id ?? 'main'}
+              key={entry.key}
               role="option"
               aria-selected={selected}
               tabIndex={index === focusIndex ? 0 : -1}
               onFocus={() => setFocusIndex(index)}
               aria-disabled={agent?.runtime ? true : undefined}
-              onClick={() => { if (!agent?.runtime) onSelect(agent?.id) }}
-              className={cn('flex min-h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring', agent?.runtime ? 'cursor-default' : 'cursor-pointer', selected ? 'bg-accent text-foreground' : 'text-secondary-label hover:bg-accent')}
+              onClick={() => choose(entry)}
+              className={cn('flex min-h-7 min-w-0 shrink-0 items-center gap-2 rounded-md px-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring', agent?.runtime ? 'cursor-default' : 'cursor-pointer', selected ? 'bg-accent text-foreground' : 'text-secondary-label hover:bg-accent')}
             >
-              {agent ? <SubagentStateIcon agent={agent} /> : <span className="flex size-3.5 shrink-0 items-center justify-center"><span className="size-2 rounded-full bg-primary" /></span>}
-              <span className="min-w-0 flex-1 truncate">{agent ? subagentLabel(agent) : 'Main'}{agent && subagentTypeLabel(agent) ? <span className="ml-1.5 text-2xs text-muted-foreground">{subagentTypeLabel(agent)}</span> : null}</span>
+              {agent ? <SubagentStateIcon agent={agent} /> : chat ? <OpenedChatStateIcon chat={chat} />
+                : mainNeedsYou ? <CircleAlert className="size-3.5 shrink-0 text-warning" aria-label="Needs you" />
+                : <span className="flex size-3.5 shrink-0 items-center justify-center"><span className="size-2 rounded-full bg-primary" /></span>}
+              <span className={cn('min-w-0 flex-1 truncate', chat?.row.unread && !selected && 'font-semibold text-foreground')}>{agent ? subagentLabel(agent) : chat ? chat.row.title : 'Main'}{type ? <span className="ml-1.5 text-2xs font-normal text-muted-foreground">{type}</span> : null}</span>
               {info ? <span className="min-w-0 truncate text-2xs tabular-nums text-muted-foreground"><MetricsLine info={info} showLastAction={Boolean(agent?.runtime || agent?.shell)} /></span> : null}
+              {chat ? <span className={cn('min-w-0 max-w-[60%] truncate text-2xs tabular-nums', chat.group === 'needs_you' ? 'text-warning' : 'text-muted-foreground')}>{chat.group === 'needs_you' ? chat.row.brief || 'Needs you' : openedChatMetrics(chat, now)}</span> : null}
+              {!agent && !chat && mainNeedsYou ? <span className="text-2xs text-warning">Needs you</span> : null}
               {agent ? <SubagentControls provider={provider} agent={agent} onTask={onTask} disabled={agent.runtime ? externalDisabled : disabled} /> : null}
             </li>
           )
         })}
       </ul>
       ) : null}
+    </div>
+  )
+}
+
+/** The top of an opened chat shown in its opener's pane: back to main, what it is, and the way to its own session. */
+export function OpenedChatHeader({ chat, now, onBack, onOpenSession }: {
+  chat: OpenedChat
+  now: number
+  onBack: () => void
+  onOpenSession: () => void
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 border-b border-border bg-card px-2 py-1.5" data-testid="opened-chat-header">
+      <Button size="xs" variant="ghost-muted" onClick={onBack} aria-label="Back to main" title="Back to main (Esc)">
+        <ArrowLeft aria-hidden="true" />
+        Main
+      </Button>
+      <OpenedChatStateIcon chat={chat} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm text-foreground">{chat.row.title}</span>
+        <span className="block truncate text-2xs tabular-nums text-muted-foreground">{[chat.row.sessionName, openedChatMetrics(chat, now)].filter(Boolean).join(' · ')}</span>
+      </span>
+      <Button size="xs" variant="outline" onClick={onOpenSession} title="Open its own session">
+        <ArrowUpRight aria-hidden="true" />
+        Open in session
+      </Button>
     </div>
   )
 }

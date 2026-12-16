@@ -1,10 +1,11 @@
 import { chatMessageSummary } from '../shared/agent-chat'
 import { HostProvider, HostWorkspace, useHost } from './HostContext'
 import { HostSwitcher, HostsSettings } from './HostSwitcher'
-import { commanderInbox, commanderRepoOptions, keepNeedsYouOrder, type NeedsYouOrder } from './commanderInbox'
+import { commanderInbox, commanderRepoOptions, keepNeedsYouOrder, type CommanderInboxRow, type NeedsYouOrder } from './commanderInbox'
 import { GROUP_ORDER } from './chat/AgentsInbox'
 import { CommanderTranscriptView, type CommanderPeek } from './chat/CommanderReadingPane'
 import { createCommanderApi } from './commanderApi'
+import { openedChatsByParent, type OpenedChat } from './openedChats'
 import { initialCommanderClientState, reduceCommanderMessage } from './commanderClientState'
 import { PairPhoneDialog } from './PairPhoneDialog'
 import { isSessionName } from '../shared/session-identity'
@@ -440,6 +441,7 @@ type TerminalPaneProps = {
   lineageSnapshot?: LineageSnapshot
   lineageStatuses?: Record<string, AgentStatus>
   commander?: Parameters<typeof ChatPane>[0]['commander']
+  openedChats?: Parameters<typeof ChatPane>[0]['opened']
   onSelectPane?: (id: string) => void
   attributionVisible?: boolean
   agentChatRequests?: AgentChatRequest[]
@@ -560,6 +562,7 @@ export function TerminalPaneCard({
   lineageSnapshot,
   lineageStatuses = {},
   commander,
+  openedChats,
   onSelectPane,
   attributionVisible,
   agentChatRequests = [],
@@ -909,6 +912,7 @@ export function TerminalPaneCard({
             snapshot={lineageSnapshot}
             statuses={lineageStatuses}
             commander={commander}
+            {...(openedChats ? { opened: openedChats } : {})}
             onSelectPane={onSelectPane}
             {...(prsApi ? { prsApi } : {})}
             chat={chat}
@@ -1286,6 +1290,8 @@ function HostApp() {
   const [tileEvents, setTileEvents] = useState<Record<string, ChatCardEvent[]>>({})
   const [chats, setChats] = useState<Record<string, ChatState>>({})
   const [asideViews, setAsideViews] = useState<Record<string, string | undefined>>({})
+  // The opened chat each chat shows in place of its own, both by target id.
+  const [openedChatViews, setOpenedChatViews] = useState<Record<string, string | undefined>>({})
   const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
   // Pane consumers only see main chats. Aside states remain available to their chat column.
   const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
@@ -2217,8 +2223,13 @@ function HostApp() {
   const statusSubscriptionKey = statusOnlyPaneIds.join('\u0000')
   // The selected session's panes are in front of the user while the window is
   // active, so a turn that ended there is seen rather than left to review.
+  const viewedOpenedPaneIds = subscribedPaneIds.flatMap((paneId) => {
+    const pane = paneMap.get(paneId)
+    const viewed = pane && chats[paneId] && (chatViews[paneId] ?? 'chat') === 'chat' && !asideViews[paneId] ? openedChatViews[pane.targetId] : undefined
+    return viewed ? (snapshot?.panes ?? []).filter((entry) => entry.targetId === viewed && entry.openedBy === pane!.targetId).map((entry) => entry.id) : []
+  })
   const unseenViewedPaneKey = desktopWindowActive && !tilesWindow
-    ? [...subscribedPaneIds, ...statusOnlyPaneIds]
+    ? [...new Set([...subscribedPaneIds, ...statusOnlyPaneIds, ...viewedOpenedPaneIds])]
         .filter((paneId) => {
           const settledAt = agentStatuses[paneId]?.settledAt
           return settledAt !== undefined && settledAt > (paneSeen[paneId] ?? -Infinity)
@@ -3396,6 +3407,9 @@ function HostApp() {
     needsYouOrder.current = kept.order
     return kept.groups
   }, [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId, commanderState.repoFilter])
+  const openedChats = useMemo(() => openedChatsByParent({
+    snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats: paneChats, relays, commanderPaneId: commanderState.paneId,
+  }), [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId])
   const commanderRepos = useMemo(() => commanderRepoOptions(snapshot, commanderState.repoFilter, commanderState.sessionId),
     [snapshot, commanderState.repoFilter, commanderState.sessionId])
   const commanderRows = useMemo(() => GROUP_ORDER.flatMap((group) => commanderGroups[group].map((row) => ({ row, group }))), [commanderGroups])
@@ -3451,7 +3465,7 @@ function HostApp() {
     ]
   }
   /** A chat outside its own pane (Commander's peek, a schedule run); undefined when the pane isn't a Commando chat. */
-  const detachedChat = (paneId: string, targetId: string): ReactNode => {
+  const detachedChat = (paneId: string, targetId: string, overrides?: Partial<Parameters<typeof ChatPane>[0]>): ReactNode => {
     const chat = chats[paneId], pane = paneMap.get(paneId)
     if (!chat) return undefined
     // Not given registerFocusable: the agent's own pane keeps that.
@@ -3475,16 +3489,52 @@ function HostApp() {
         {...(chatSendErrors[paneId] ? { sendError: chatSendErrors[paneId] } : {})}
         onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
         {...(chatActionErrors[paneId] ? { actionError: chatActionErrors[paneId] } : {})}
-        onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[paneId]; return next })} />
+        onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
+        {...overrides} />
+  }
+  /** An agent's live chat, or a terminal agent's transcript with messages relayed to it. */
+  const agentView = (row: CommanderInboxRow, overrides?: Partial<Parameters<typeof ChatPane>[0]>): ReactNode => {
+    const status = agentStatuses[row.paneId]
+    return detachedChat(row.paneId, row.targetId, overrides)
+      ?? <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={paneMap.get(row.paneId)?.path ?? ''}
+          refreshKey={`${status?.status ?? ''}:${status?.settledAt ?? ''}`} disabled={!connected} aboveComposer={overrides?.aboveComposer}
+          onRelay={(relay) => dispatchCommander({ type: 'commander_relay', relay })} />
+  }
+  /** Jumps to a pane and brings one of its PRs forward there. */
+  const openPrInSession = (paneId: string, repo: string, number: number, tab: PrQuickLookTab) => {
+    if (!paneMap.has(paneId)) return
+    jumpToPane(paneId)
+    const key = prPanelKey(repo, number)
+    setOpenedPrTabs((current) => current[paneId]?.includes(key) ? current : { ...current, [paneId]: [...current[paneId] ?? [], key] })
+    void revealPrTab(paneId, repo, number, tab)
+  }
+  /** The chats this one opened, for its agents list. Commander lists every agent already. */
+  const openedChatsFor = (parent: TmuxPane): Parameters<typeof ChatPane>[0]['opened'] => {
+    const entries = openedChats.get(parent.targetId)
+    if (!entries || parent.id === commanderState.paneId) return undefined
+    return {
+      chats: entries,
+      selected: openedChatViews[parent.targetId],
+      select: (targetId) => setOpenedChatViews((current) => current[parent.targetId] === targetId ? current : { ...current, [parent.targetId]: targetId }),
+      openSession: ({ row }: OpenedChat) => jumpToPane(row.paneId, row.targetId, true),
+      render: ({ row }, { aboveComposer, focused, onBack }) => agentView(row, {
+        aboveComposer, focused,
+        // Its tabs live in its own session's side panel, so anything that opens one goes there.
+        onOpenPr: (repo, number, tab) => openPrInSession(row.paneId, repo, number, tab),
+        onOpenTile: (webPaneId) => {
+          if (!webPanes.some((tile) => tile.id === webPaneId)) return false
+          jumpToPane(row.paneId)
+          return revealWebPaneTab(webPaneId)
+        },
+        onSelectPane: (paneId) => { if (paneId === parent.id) onBack(); else jumpToPane(paneId) },
+      }),
+    }
   }
   const commanderPeekView = (): CommanderPeek | undefined => {
     if (!commanderPeekEntry) return undefined
     const { row, group } = commanderPeekEntry
-    const pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
-    const view = detachedChat(row.paneId, row.targetId)
-      ?? <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={pane?.path ?? ''}
-          refreshKey={`${status?.status ?? ''}:${status?.settledAt ?? ''}`} disabled={!connected}
-          onRelay={(relay) => dispatchCommander({ type: 'commander_relay', relay })} />
+    const pane = paneMap.get(row.paneId)
+    const view = agentView(row)
     const sessionActions = pane ? commanderPeekSessionActions(pane.sessionId) : undefined
     return {
       row, group,
@@ -5227,6 +5277,7 @@ function HostApp() {
                                 peek: commanderPeekView(),
                               } : {}),
                             }}
+                            openedChats={openedChatsFor(pane)}
                             onSelectPane={jumpToPane}
                             attributionVisible={attributionTargets.has(pane.targetId)}
                             agentChatRequests={Object.values(agentChatRequests).filter((request) => request.callerPaneId === pane.id && request.callerTargetId === pane.targetId)}
@@ -5503,13 +5554,7 @@ function HostApp() {
               onAnswer={answerFromDigest}
               sendErrors={chatSendErrors}
               onOpenPane={(paneId) => jumpToPane(paneId, paneMap.get(paneId)?.targetId, true)}
-              onOpenPr={(paneId, repo, number) => {
-                if (!paneMap.has(paneId)) return
-                jumpToPane(paneId)
-                const key = prPanelKey(repo, number)
-                setOpenedPrTabs((current) => current[paneId]?.includes(key) ? current : { ...current, [paneId]: [...current[paneId] ?? [], key] })
-                void revealPrTab(paneId, repo, number, 'Description')
-              }}
+              onOpenPr={(paneId, repo, number) => openPrInSession(paneId, repo, number, 'Description')}
               onOpenScreenshot={(paneId, folder, file, restoreFocus) => setScreenshotLightbox({ paneId, folder, file, restoreFocus })}
             />
           ) : null}
@@ -5519,7 +5564,7 @@ function HostApp() {
               data={scheduleData}
               runPane={(run) => run.chat ? snapshot?.panes.find((pane) => pane.targetId === run.chat?.targetId)?.id : undefined}
               onOpenChat={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }}
-              renderChat={detachedChat}
+              renderChat={(paneId, targetId) => detachedChat(paneId, targetId)}
               loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
               loadModels={tmuxCreateApi.models}
               selectedId={selectedScheduleId}

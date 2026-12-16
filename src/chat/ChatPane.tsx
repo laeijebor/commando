@@ -36,6 +36,7 @@ import {
 } from '../../shared/agent-chat'
 import type { AgentStatus, SessionAsk, TmuxPane } from '../../shared/protocol'
 import { chatParent, parentLabel, stripTaskPreamble, type LineageSnapshot } from '../chatLineage'
+import type { OpenedChat } from '../openedChats'
 import type { PrQuickLookTab } from '../PrQuickLook'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { PrStrip } from './PrStrip'
@@ -52,7 +53,7 @@ import { ChatComposer, type ChatDraft, type ChatInputServices, type ChatSendErro
 import { providerLabel, type ChatHandoffTarget } from './ComposerControls'
 import { ChatTimeline, Markdown, type ChatFocusMessageRequest } from './ChatTimeline'
 import type { SavePlan } from './PlanCard'
-import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
+import { AgentSwitcher, OpenedChatHeader, SubagentHeader, useNow } from './Subagents'
 import { Button } from './ui/button'
 import { latestTodos, pendingRequests, withExternalAgentRuns, type SubagentItem } from '../../shared/chat-timeline'
 import { withTileEvents, type ChatCardEvent } from '../../shared/chat-tile-events'
@@ -82,9 +83,21 @@ export interface ChatFlowServices {
   setUploading?: (uploading: boolean) => void
 }
 
+/** The chats this chat opened, which its pane can show in place of its own timeline and composer. */
+export interface OpenedChatServices {
+  chats: readonly OpenedChat[]
+  /** The target id of the one on screen. */
+  selected: string | undefined
+  select: (targetId: string | undefined) => void
+  /** The live chat, with its own composer; `aboveComposer` holds this chat's agents list. */
+  render: (chat: OpenedChat, view: { aboveComposer: ReactNode; focused: boolean; onBack: () => void }) => ReactNode
+  openSession: (chat: OpenedChat) => void
+}
+
 const EMPTY_EXTERNAL_RUNS: readonly ExternalAgentRun[] = []
 const EMPTY_TILE_EVENTS: readonly ChatCardEvent[] = []
 const NO_ASKS: readonly SessionAsk[] = []
+const NO_OPENED_CHATS: readonly OpenedChat[] = []
 
 type TranscriptState = { loading: true } | ({ loading: false } & ChatSubagentTranscript)
 
@@ -146,6 +159,8 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
   useEffect(() => { setAnchor(undefined); setQuickOpen(false); setQuickId(undefined) }, [props.chat.session.sessionId])
   const available = asides && hostTakesAsides(props.chat.session)
   const selected = available ? asides.selected : undefined
+  // An opened chat on screen has its own shortcuts and quick answers; an aside covers it.
+  const showsOpened = !selected && Boolean(props.opened?.chats.some((entry) => entry.row.targetId === props.opened?.selected))
   const latestSelected = useRef(selected)
   latestSelected.current = selected
   const awaitingRecord = useRef<string | undefined>(undefined)
@@ -223,7 +238,7 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
   const columnProps = selectedChat && asides ? {
     ...props, ...asides.bindings(selectedChat.paneId), chat: selectedChat,
     externalRuns: EMPTY_EXTERNAL_RUNS, tileEvents: EMPTY_TILE_EVENTS, asks: NO_ASKS,
-    commander: undefined, prsApi: undefined, focusMessage: undefined, onAsideFromHere: undefined, asideMarkers: undefined, onQuickAside: undefined, quickAside: undefined,
+    commander: undefined, opened: undefined, prsApi: undefined, focusMessage: undefined, onAsideFromHere: undefined, asideMarkers: undefined, onQuickAside: undefined, quickAside: undefined,
   } : { ...props,
     reportDraft: reporting.draft, onReportDraftTaken: reporting.consumeDraft,
     ...(available ? {
@@ -260,13 +275,13 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
     }} /> : undefined
   const column = <ChatErrorBoundary>
     <div ref={shell} onKeyDownCapture={(event) => {
-      if (available && !selected && event.key === '/' && !event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
+      if (available && !selected && !showsOpened && event.key === '/' && !event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
         event.preventDefault(); event.stopPropagation(); void askQuick(); return
       }
     }} tabIndex={-1} className="terminal-chat-shell commando-chat chat-aside-column" onFocus={(event) => {
       if (event.target === event.currentTarget) shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
     }} onMouseDown={() => { if (selected === 'new' || (selected && !selectedChat)) props.onFocus() }} onKeyDown={(event) => {
-      if (event.key === 'Escape' && (quickOpen || quickRecord) && !selected && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('[data-chat-composer]'))) { event.preventDefault(); if (!busy) void dismissQuick(); return }
+      if (event.key === 'Escape' && (quickOpen || quickRecord) && !selected && !showsOpened && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('[data-chat-composer]'))) { event.preventDefault(); if (!busy) void dismissQuick(); return }
       if (event.key !== 'Escape' || !selected || event.defaultPrevented) return
       if (event.target instanceof HTMLTextAreaElement && (event.target.value || selectedChat?.session.status === 'running')) return
       event.preventDefault()
@@ -313,6 +328,8 @@ function ChatColumn({
   snapshot,
   statuses = {},
   commander,
+  opened,
+  aboveComposer,
   onSelectPane,
   registerFocusable,
   prsApi,
@@ -381,6 +398,9 @@ function ChatColumn({
   snapshot?: LineageSnapshot
   statuses?: Record<string, AgentStatus>
   commander?: AgentsInboxProps & { state: CommanderState; peek?: CommanderPeek }
+  opened?: OpenedChatServices
+  /** The opener's agents list, when this chat shows inside the chat that opened it. */
+  aboveComposer?: ReactNode
   onSelectPane?: (id: string) => void
   /** Lets pane jumps find and focus this chat, like terminal panes do. */
   registerFocusable?: (paneId: string, node: HTMLElement | null) => void
@@ -455,7 +475,11 @@ function ChatColumn({
   const [flowError, setFlowError] = useState<string | null>(null)
   const agent = viewing ? findSubagent(chat.items, viewing) : undefined
   const agents = useMemo(() => (flow ? switcherSubagents(chat.items, viewing).filter((item) => turnFlow || item.runtime) : []), [turnFlow, flow, chat.items, viewing])
-  const now = useNow(agents.some((entry) => entry.state === 'running' || entry.state === 'quiet'))
+  const openedChats = opened?.chats ?? NO_OPENED_CHATS
+  const openedChat = opened?.selected ? openedChats.find((entry) => entry.row.targetId === opened.selected) : undefined
+  const now = useNow(agents.some((entry) => entry.state === 'running' || entry.state === 'quiet') || openedChats.some((entry) => entry.group === 'working'))
+  // Kept here, since the list moves into an opened chat's column while one is on screen.
+  const [agentsOpen, setAgentsOpen] = useState<boolean | null>(null)
   // Implement goes once per plan; the banner stays until Claude's turn starts.
   const [implemented, setImplemented] = useState<{ planId: string; itemCount: number } | null>(null)
   const awaiting = turnFlow && !viewing ? planAwaitingFollowUp(chat.items, chat.session) : null
@@ -501,6 +525,20 @@ function ChatColumn({
       })
     }
   }, [chat.items])
+  const selectOpened = opened?.select
+  const selectAgent = (toolUseId: string | undefined) => {
+    selectOpened?.(undefined)
+    select(toolUseId)
+  }
+  const selectChat = (targetId: string) => {
+    select(undefined)
+    selectOpened?.(targetId)
+  }
+  // A jump to one of this chat's own messages needs its timeline.
+  useEffect(() => {
+    if (focusMessage) selectOpened?.(undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMessage?.seq])
   const task = (action: ChatTaskAction, target: SubagentItem) => {
     if (target.runtime) {
       if (action === 'stop') flow?.stopExternal?.(target.id)
@@ -533,13 +571,12 @@ function ChatColumn({
       }
     : undefined
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    // Esc in a subagent's view goes back to main, unless the composer has a use for it.
-    if (event.key !== 'Escape' || !viewing || event.defaultPrevented) return
-    if (event.target instanceof HTMLTextAreaElement && (event.target.value || working)) return
+    // Esc in a subagent's or opened chat's view goes back to main, unless the composer has a use for it.
+    if (event.key !== 'Escape' || (!viewing && !openedChat) || event.defaultPrevented) return
+    if (event.target instanceof HTMLTextAreaElement && (event.target.value || (openedChat ? openedChat.group === 'working' : working))) return
     // Handled here, so an enclosing view (Commander's reading pane) leaves it alone.
     event.preventDefault()
-    setViewing(undefined)
-    setRelay(undefined)
+    selectAgent(undefined)
   }
   const shownActionError = flowError ?? actionError
   const dismissActionError = () => {
@@ -610,6 +647,15 @@ function ChatColumn({
   useEffect(() => {
     if (focused && !pressing.current) focusComposer()
   }, [focused])
+  // The composer on screen changes with the opened chat, so the caret follows it.
+  const shownChat = useRef(openedChat?.row.targetId)
+  useEffect(() => {
+    if (shownChat.current === openedChat?.row.targetId) return
+    shownChat.current = openedChat?.row.targetId
+    if (!focused) return
+    // A terminal agent's view has no chat composer; the shell keeps Esc working there.
+    shell.current?.focus()
+  }, [openedChat?.row.targetId, focused])
   useEffect(() => {
     const settle = () => {
       const node = shell.current
@@ -643,6 +689,20 @@ function ChatColumn({
     delete next[id]
     return next
   })
+  const switcher = agents.length || openedChats.length ? (
+    <div className="px-4">
+      <AgentSwitcher
+        provider={providerLabel(chat.session)}
+        {...(aboveComposer ? { title: 'Its agents' } : {})}
+        agents={agents} opened={openedChats} items={chat.items} now={now}
+        viewing={viewing} {...(openedChat ? { viewingChat: openedChat.row.targetId } : {})}
+        mainNeedsYou={Boolean(openedChat) && (requests.length > 0 || asks.length > 0)}
+        disabled={!connected || !chat.hostConnected} externalDisabled={!connected || !flow?.stopExternal}
+        userOpen={agentsOpen} onUserOpen={setAgentsOpen}
+        onSelect={selectAgent} onSelectChat={selectChat} onTask={task}
+      />
+    </div>
+  ) : null
   return (
     <section ref={shell} tabIndex={-1} style={{ height: 'auto', flex: '1 1 0%' }} className="terminal-chat-shell commando-chat flex min-h-0 min-w-0 flex-col outline-none" onFocus={(event) => {
       // A pane jump focuses the shell; hand the caret to the composer.
@@ -656,7 +716,7 @@ function ChatColumn({
       onFocus()
     }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane" data-chat-overlay-root="">
       <RichLinksContext value={richLinks}>
-      {!connected ? (
+      {openedChat ? null : !connected ? (
         <div className="flex items-center gap-1.5 border-b border-border bg-warning-surface px-3 py-1.5 text-xs text-warning" role="status">
           <PlugZap className="size-3.5" aria-hidden="true" />
           Reconnecting to Commando… The agent keeps working in its pane.
@@ -667,7 +727,7 @@ function ChatColumn({
           The agent host is disconnected. It keeps working in its pane and will reconnect.
         </div>
       ) : null}
-      {connected && chat.hostConnected && chat.updateAvailable && onRestart ? (
+      {!openedChat && connected && chat.hostConnected && chat.updateAvailable && onRestart ? (
         <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs text-muted-foreground" role="status">
           <RefreshCw className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span className="min-w-0 flex-1">Commando has updated since this chat started.</span>
@@ -676,10 +736,18 @@ function ChatColumn({
           </Button>
         </div>
       ) : null}
-      {chat.session.status === 'error' && chat.session.error ? (
+      {!openedChat && chat.session.status === 'error' && chat.session.error ? (
         <div className="border-b border-border px-3 py-1.5 text-xs text-destructive" role="alert">{chat.session.error}</div>
       ) : null}
-      {chat.session.cloud ? <CursorCloudStrip key={chat.session.cloud.branch} cloud={chat.session.cloud} cwd={chat.session.cwd} checkout={cloudCheckout} disabled={!connected} {...(onOpenPr ? { onOpenPr } : {})} /> : null}
+      {!openedChat && chat.session.cloud ? <CursorCloudStrip key={chat.session.cloud.branch} cloud={chat.session.cloud} cwd={chat.session.cwd} checkout={cloudCheckout} disabled={!connected} {...(onOpenPr ? { onOpenPr } : {})} /> : null}
+      {openedChat && opened ? (
+        <>
+          <OpenedChatHeader chat={openedChat} now={now} onBack={() => selectAgent(undefined)} onOpenSession={() => opened.openSession(openedChat)} />
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="opened-chat">
+            {opened.render(openedChat, { aboveComposer: switcher, focused, onBack: () => selectAgent(undefined) })}
+          </div>
+        </>
+      ) : <>
       {agent ? (
         <>
           <SubagentHeader
@@ -729,11 +797,8 @@ function ChatColumn({
       {commander?.state.paneId && commander.state.paneId === paneId ? (
         <div className="px-4"><AgentsInbox {...commander} /></div>
       ) : null}
-      {agents.length ? (
-        <div className="px-4">
-          <AgentSwitcher provider={providerLabel(chat.session)} agents={agents} items={chat.items} viewing={viewing} now={now} disabled={!connected || !chat.hostConnected} externalDisabled={!connected || !flow?.stopExternal} onSelect={select} onTask={task} />
-        </div>
-      ) : null}
+      {aboveComposer}
+      {switcher}
       {chat.session.provider !== 'cursor' && chat.session.claudeCodeSwitch ? (
         <ClaudeCodeSwitchBanner
           state={chat.session.claudeCodeSwitch}
@@ -774,6 +839,7 @@ function ChatColumn({
         {...(flow?.registerDraft ? { registerDraft: flow.registerDraft } : {})}
         {...(flow?.setUploading ? { onUploadingChange: flow.setUploading } : {})}
       />
+      </>}
       </RichLinksContext>
     </section>
   )
