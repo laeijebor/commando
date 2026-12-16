@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { PERMISSION_RANK } from '../shared/chat-handoff.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
 import { TmuxAgentLaunchCompatibilityError, type CreateTmuxSessionRequest, type TmuxCreateResponse } from '../shared/tmux-create.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
+import { ensureCommandoNode } from './commando-node.js'
 import { AgentChatsApi, callerPermissionRank, codexPolicyRank, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
 import type { AgentLaunch } from './agent-resume-command.js'
 import { ChatPlanStore } from './chat-plans.js'
@@ -19,7 +20,7 @@ import { RepoPrepareCommands } from './repo-prepare-commands.js'
 
 const TOKEN = 'agent-hook-token-with-at-least-32-characters'
 const directories: string[] = []
-afterEach(async () => { await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
+afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), 'commando-agent-chats-'))
@@ -89,6 +90,9 @@ describe('AgentChatsApi', () => {
   })
 
   it('creates a default session on a worktree, dedupes names and prepends the literal brief', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'commando-chats-home-'))
+    directories.push(home)
+    vi.stubEnv('HOME', home)
     const s = await setup()
     await s.prepareCommands.set('/repo', 'npm ci\nnpm run build')
     const { status, result } = await s.call('POST', '', s.input)
@@ -101,6 +105,10 @@ describe('AgentChatsApi', () => {
     expect(prompt.endsWith(`\n---\n${s.input.prompt}`)).toBe(true)
     expect(s.setChatLineage).toHaveBeenCalledWith('%10', 'parent-target', 'Fix bug')
     expect(s.refreshSnapshot).toHaveBeenCalledTimes(2)
+    // Once Commando's Node link exists, a Codex child reports through it (its execpolicy rule names the link).
+    const link = await ensureCommandoNode(home, await realpath(process.execPath))
+    await s.call('POST', '', s.input)
+    expect(s.createSession.mock.calls[1][0].agent!.prompt!).toContain(`${link} "/test/hooks/commando-chat.mjs" report "<message>"`)
   })
 
   it('uses the main checkout for no-worktree and the caller cwd for non-repositories', async () => {

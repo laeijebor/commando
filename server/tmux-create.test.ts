@@ -1129,12 +1129,12 @@ describe('Claude chat launches', () => {
     try {
       await mkdir(`${dir}/.claudep/projects`, { recursive: true })
       await mkdir(`${dir}/.claudew`)
-      await writeFile(`${dir}/.claudew/settings.json`, '{}')
+      await writeFile(`${dir}/.claudew/settings.json`, '{"model":"fable"}')
       await mkdir(`${dir}/.claude-empty`)
       await mkdir(`${dir}/.config`)
       expect(await listClaudeProfiles(dir)).toEqual([
         { name: 'claudep', configDir: `${dir}/.claudep`, lastUsedAt: expect.any(Number) },
-        { name: 'claudew', configDir: `${dir}/.claudew` },
+        { name: 'claudew', configDir: `${dir}/.claudew`, defaultModel: 'fable' },
       ])
     } finally {
       await rm(dir, { recursive: true, force: true })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  retargetChatResumeCommand,
   shellQuote,
   buildChatResumeCommand,
   buildChatReturnCommand as chatReturnCommand,
@@ -263,6 +264,20 @@ describe('Codex chat resume and return', () => {
       .toBe('env COMMANDO_PORT=4410 CODEX_HOME=/Users/dev/.codex-work /c/launcher codex --permission-mode default --resume abcdef12-3456')
     expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', { ...launch, env: { CODEX_HOME: '/Users/dev/Codex work' } }))
       .toBe("env 'CODEX_HOME=/Users/dev/Codex work' /c/launcher codex --permission-mode default --resume abcdef12-3456")
+  })
+
+  it('leaves the allow-bypass flag off a Codex chat, which may always switch to Full access', () => {
+    const args = 'node /c/server/agent-host/main.ts codex --permission-mode default --allow-dangerously-skip-permissions'.split(' ')
+    expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', { args, env: {} }, {}, { permissionMode: 'auto', bypassAllowed: true }))
+      .toBe('/c/launcher codex --permission-mode auto --resume abcdef12-3456')
+  })
+
+  it('leaves the allow-bypass flag off a promoted Codex aside, but keeps it for Claude', () => {
+    const settings = { permissionMode: 'default', bypassAllowed: true }
+    expect(retargetChatResumeCommand('/c/commando-agent codex --permission-mode default', 'codex', 'abcdef12-3456', settings))
+      .toBe('/c/commando-agent codex --permission-mode default --resume abcdef12-3456')
+    expect(retargetChatResumeCommand('/c/commando-agent claude --permission-mode default', 'claude', 'abcdef12-3456', settings))
+      .toBe('/c/commando-agent claude --permission-mode default --allow-dangerously-skip-permissions --resume abcdef12-3456')
   })
 
   it('keeps Claude chat resume byte-identical when CODEX_HOME is present', () => {

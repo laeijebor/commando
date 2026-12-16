@@ -26,11 +26,13 @@ import {
   type ChatSwitchAction,
   type ChatTaskAction,
 } from '../../../shared/agent-chat.js'
+import { realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { resumeInstruction } from '../../agent-instructions.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../../shared/chat-mcp.js'
 import { shellQuote } from '../../agent-resume-command.js'
 import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
+import { hookNodeCommand } from '../../commando-node.js'
 import { WorkspaceFileIndex } from '../file-index.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from '../provider.js'
 import { applyCodexRateLimits } from '../plan-usage.js'
@@ -38,7 +40,7 @@ import { codexHomeOf } from '../../codex-home.js'
 import { hasInitialTurn, type AgentSessionSpec } from '../session.js'
 import { CodexRpcClient, type CodexTransport } from './client.js'
 import { RpcError } from '../rpc-client.js'
-import { syncCodexHookRules } from './hook-rules.js'
+import { codexSandboxWritableDirs, syncCodexHookRules } from './hook-rules.js'
 import { CODEX_COMPACTING, codexBuiltinCommand, codexCommands, codexSkillInputs, codexSkills, type CodexBuiltinCommand, type CodexSkill } from './commands.js'
 import { codexCompactConfig, codexContextUsage, type CodexCompactConfig } from './context.js'
 import { CodexItemMapper } from './items.js'
@@ -127,6 +129,10 @@ export function codexAsideContext(instructions: string): AdditionalContext {
   return { commando_aside: { kind: 'application', value: instructions } }
 }
 
+function hostNodePath(): string {
+  try { return realpathSync(process.execPath) } catch { return process.execPath }
+}
+
 export class CodexChatSession implements ChatProviderSession {
   readonly tui: ChatProviderTui
   private readonly client: CodexTransport
@@ -159,19 +165,21 @@ export class CodexChatSession implements ChatProviderSession {
   private closed = false
   private interrupting = false
   /** The pane instructions for a main chat; an aside gets its aside instructions instead. */
-  private readonly instructions: string
+  private instructions: string
   /** The `/` menu, once Codex has started; skills come from `skills/list`. */
   private commandList: ChatCommand[] | null = null
   private skills: CodexSkill[] = []
   private skillsRead = 0
   private compactConfig: CodexCompactConfig = {}
+  /** The Node binary running this host, by its real path: the pane CLIs run with it, and the hook rules name it. */
+  private readonly nodePath = hostNodePath()
   /** The app-server's environment, when this session spawns it (rather than a test's transport). */
   private readonly serverEnv?: Record<string, string | undefined>
 
   constructor(private readonly spec: AgentSessionSpec, client?: CodexTransport, executable = 'codex') {
     this.asideTimeline = new AsideTimeline(spec.aside)
     codexPermissions(spec.permissionMode, spec.cwd)
-    this.instructions = spec.aside ? asideInstructions(spec.aside.mode, spec.aside.ephemeral) : commandoChatInstructions(spec.env.HOME || homedir())
+    this.instructions = this.commandoInstructions()
     if (!client) this.serverEnv = { ...(spec.aside ? asideEnv(spec.env, spec.aside.id) : spec.env), ...(!spec.aside && spec.resumeCommand ? { COMMANDO_CHAT_RESUME: spec.resumeCommand } : {}) }
     this.client = client ?? new CodexRpcClient({ cwd: spec.cwd, env: this.serverEnv, executable, log: spec.log })
     const imageForPath = (path: string) => {
@@ -192,7 +200,9 @@ export class CodexChatSession implements ChatProviderSession {
       hostVersion: AGENT_HOST_PROTOCOL_VERSION,
       ...(spec.resume ? { sessionId: spec.resume } : {}),
       permissionMode: spec.permissionMode === 'acceptEdits' ? 'default' : spec.permissionMode,
-      bypassAllowed: spec.bypassAllowed || spec.permissionMode === 'bypassPermissions',
+      // Unlike Claude Code, which needs bypass allowed when it starts, Codex takes its sandbox and
+      // approval policy on every turn, so any chat but a read-only one may switch to Full access.
+      bypassAllowed: !spec.readOnly,
       ...(spec.model ? { selectedModel: spec.model } : {}),
       ...(spec.effort ? { effort: spec.effort } : {}),
       ...(spec.fast ? { fast: true } : {}),
@@ -250,13 +260,20 @@ export class CodexChatSession implements ChatProviderSession {
    * Before Codex loads its rules: let the pane CLIs the instructions name (same HOME) reach the
    * daemon from a workspace-write sandbox. A failure only costs those CLIs their sandbox exemption.
    */
+  /** The pane CLIs run with Commando's Node link once it exists: the path the hook rules name. */
+  private commandoInstructions(): string {
+    const home = this.spec.env.HOME || homedir()
+    return this.spec.aside ? asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral) : commandoChatInstructions(home, hookNodeCommand('codex', home))
+  }
   private async syncHookRules(): Promise<void> {
     const env = this.serverEnv
     const codexHome = env && codexHomeOf(env)
     if (!codexHome) return
     try {
-      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), writableDirs: ['/tmp', env.TMPDIR || tmpdir()] })
+      const result = await syncCodexHookRules({ codexHome, home: this.spec.env.HOME || homedir(), nodePath: this.nodePath, writableDirs: codexSandboxWritableDirs(this.spec.cwd, env.TMPDIR || tmpdir()) })
       if (result.action === 'skipped') this.spec.log?.(`Commando's Codex rules not written: ${result.reason}`)
+      // The first sync may have just made Commando's Node link.
+      this.instructions = this.commandoInstructions()
     } catch (error) {
       this.spec.log?.(`Couldn't update Commando's Codex rules: ${errorText(error)}`)
     }
@@ -496,6 +513,8 @@ export class CodexChatSession implements ChatProviderSession {
   }
   /** Starts a new thread on the same settings; the chat shows it from empty, as Claude's /clear does. */
   private async clearThread(previous: string): Promise<void> {
+    // Codex reads its rules for the new thread, and another chat may have rewritten them since.
+    await this.syncHookRules()
     const response = record(await this.client.request('thread/start', this.threadSettings()))
     const thread = parseThread(response.thread)
     if (this.closing) return
@@ -754,7 +773,7 @@ export class CodexChatSession implements ChatProviderSession {
     if (change.fast && !model?.supportsFast) throw new Error('This Codex model does not offer fast mode')
     if (change.permissionMode) {
       codexPermissions(change.permissionMode, this.spec.cwd)
-      if (change.permissionMode === 'bypassPermissions' && !this.info.bypassAllowed) throw new Error('Full access must be allowed at launch')
+      if (change.permissionMode === 'bypassPermissions' && !this.info.bypassAllowed) throw new Error('A read-only chat cannot switch to Full access')
     }
     const mode = change.permissionMode === 'acceptEdits' ? 'default' : change.permissionMode
     const prePlan = mode === 'plan'
@@ -870,6 +889,8 @@ export class CodexChatSession implements ChatProviderSession {
     if (this.closing || this.info.claudeCodeSwitch === 'switching') return
     this.update({ claudeCodeSwitch: action })
     if (action === 'now') await this.interrupt()
+    // The TUI loads the rules afresh, and another chat may have rewritten them since this one started.
+    await this.syncHookRules()
     this.switchReady()
   }
   private endSwitch(notice?: string): void {

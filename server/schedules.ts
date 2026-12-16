@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises'
+import { hookNodeCommand } from './commando-node.js'
 import type { AgentStatusKind } from '../shared/protocol.js'
 import {
   defaultSchedulePermissionMode, describeTrigger, isLiveRun, newestRunFirst, parseOnceAt, SCHEDULE_RETENTION_DAYS, schedulePermissionModes, ScheduleInputError,
@@ -101,15 +102,15 @@ export function scheduleRunPrompt(input: { schedule: Schedule; run: ScheduleRun;
   const before = previous
     ? `Previous run: #${previous.number}, started ${formatWhen(previous.startedAt ?? previous.dueAt, schedule.trigger)} (${previous.status}${previous.verdict ? `, ${previous.verdict}` : ''})${previous.summary ? ` — "${previous.summary}"` : ''}. Treat "since last time" as since then.`
     : 'This is the first run of this schedule.'
-  const cli = JSON.stringify(cliPath)
+  const cli = `${hookNodeCommand(schedule.agent.provider)} ${JSON.stringify(cliPath)}`
   return [
     `You are running a scheduled task in Commando. Schedule "${schedule.name}" (${describeTrigger(schedule.trigger)}), run #${run.number}, ${why}.`,
     before,
     `Save any files you produce (briefs, decks, data) in ${outputDir}.`,
     'Nobody is watching when this run starts: work on your own, and only stop to ask the user when you truly cannot continue.',
     'When you have finished, report the outcome once, in one line:',
-    `- node ${cli} report --flag "<what the user should look at>"  when you found something that needs the user's attention (this notifies their phone)`,
-    `- node ${cli} report --quiet "<summary>"  when there is nothing to act on`,
+    `- ${cli} report --flag "<what the user should look at>"  when you found something that needs the user's attention (this notifies their phone)`,
+    `- ${cli} report --quiet "<summary>"  when there is nothing to act on`,
     '---',
     schedule.prompt,
   ].join('\n')
@@ -201,7 +202,7 @@ export class ScheduleService {
     const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
     // Set only from the agent that made it: no one picks a CODEX_HOME yet.
     const codexHome = provider !== 'codex-chat' || providerChanged ? undefined : base.codexHome
-    const model = input.model ?? (providerChanged ? undefined : base.model)
+    const model = input.model === null ? undefined : input.model ?? (providerChanged ? undefined : base.model)
     if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 100 || /[\s\u0000-\u001f]/u.test(model))) throw new ScheduleInputError('Invalid model')
     const stored = providerChanged ? undefined : base.permissionMode
     const permissionMode = input.permissionMode ?? stored ?? defaultSchedulePermissionMode(provider)

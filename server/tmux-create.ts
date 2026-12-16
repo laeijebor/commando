@@ -1,7 +1,7 @@
 import { isCursorEnvironmentName } from '../shared/cursor-cloud-agents.js'
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, readdir, realpath, stat } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -114,6 +114,15 @@ async function lastClaudeActivity(projectsDir: string): Promise<number | undefin
   return latest
 }
 
+/** The model a profile's settings.json picks; undefined when it sets none or can't be read. */
+async function settingsModel(configDir: string): Promise<string | undefined> {
+  try {
+    const settings: unknown = JSON.parse(await readFile(join(configDir, 'settings.json'), 'utf8'))
+    const model = settings && typeof settings === 'object' ? (settings as { model?: unknown }).model : undefined
+    return typeof model === 'string' && model.trim() ? model.trim() : undefined
+  } catch { return undefined }
+}
+
 /** Claude config dirs in the home folder that have been used (they hold settings or sessions). */
 export async function listClaudeProfiles(home = homedir()): Promise<ClaudeProfile[]> {
   const entries = await readdir(home, { withFileTypes: true }).catch(() => [])
@@ -128,7 +137,8 @@ export async function listClaudeProfiles(home = homedir()): Promise<ClaudeProfil
     if (!used) continue
     // Sessions write to projects/, so its newest transcript says which login is in use.
     const lastUsedAt = await lastClaudeActivity(join(configDir, 'projects'))
-    profiles.push({ name: entry.name.slice(1), configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }) })
+    const defaultModel = await settingsModel(configDir)
+    profiles.push({ name: entry.name.slice(1), configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }), ...(defaultModel ? { defaultModel } : {}) })
   }
   return profiles.sort((a, b) => a.name.localeCompare(b.name))
 }

@@ -7,14 +7,14 @@ const usage = `usage: commando-cron list [--json]
        commando-cron create --name N (--cron "M H DoM Mon DoW" [--tz Area/City] | --at ISO-8601)
                             (--prompt TEXT | --prompt-file PATH)
                             [--cwd DIR | --no-cwd] [--worktree] [--agent claude-chat|codex-chat|...]
-                            [--config-dir ~/.claude…] [--model M] [--permission-mode MODE] [--paused]
+                            [--config-dir ~/.claude…] [--model M | --no-model] [--permission-mode MODE] [--paused]
        commando-cron update <id> [any create flag] [--enable | --pause]
        commando-cron run <id>
        commando-cron delete <id>
        commando-cron report (--flag | --quiet) "one-line summary"`
 
 const VALUE_FLAGS = { name: 'name', cron: 'cron', tz: 'timezone', at: 'at', prompt: 'prompt', 'prompt-file': null, cwd: 'cwd', agent: 'provider', 'config-dir': 'configDir', model: 'model', 'permission-mode': 'permissionMode' }
-const BOOLEAN_FLAGS = new Set(['no-cwd', 'worktree', 'paused', 'enable', 'pause', 'json', 'flag', 'quiet'])
+const BOOLEAN_FLAGS = new Set(['no-cwd', 'no-model', 'worktree', 'paused', 'enable', 'pause', 'json', 'flag', 'quiet'])
 
 export class UsageError extends Error {}
 
@@ -38,14 +38,16 @@ export function parseCronArgs(args, readText = (path) => readFileSync(path, 'utf
     if (positional.length !== 1 || !/^sch-[0-9a-f]{12}$/.test(positional[0])) throw new UsageError(`${command} needs a schedule id (sch-…); see commando-cron list`)
     return positional[0]
   }
-  const editable = ['name', 'cron', 'tz', 'at', 'prompt', 'prompt-file', 'cwd', 'no-cwd', 'worktree', 'agent', 'config-dir', 'model', 'permission-mode']
+  const editable = ['name', 'cron', 'tz', 'at', 'prompt', 'prompt-file', 'cwd', 'no-cwd', 'worktree', 'agent', 'config-dir', 'model', 'no-model', 'permission-mode']
   const scheduleBody = () => {
     if (flags.prompt !== undefined && flags['prompt-file'] !== undefined) throw new UsageError('use --prompt or --prompt-file, not both')
     if (flags.cwd !== undefined && flags['no-cwd']) throw new UsageError('use --cwd or --no-cwd, not both')
+    if (flags.model !== undefined && flags['no-model']) throw new UsageError('use --model or --no-model, not both')
     const body = {}
     for (const [flag, field] of Object.entries(VALUE_FLAGS)) if (field && flags[flag] !== undefined) body[field] = flags[flag]
     if (flags['prompt-file'] !== undefined) body.prompt = readText(flags['prompt-file'])
     if (flags['no-cwd']) body.cwd = null
+    if (flags['no-model']) body.model = null
     if (flags.worktree) body.worktree = true
     return body
   }

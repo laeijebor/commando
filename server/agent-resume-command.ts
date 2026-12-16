@@ -312,6 +312,11 @@ export type ChatResumeSettings = {
   codexHome?: string
 }
 
+/** Cursor and Codex chats may always switch to full access, so the flag that allows it would only be noise. */
+function providerSettings(provider: ChatProvider, settings: ChatResumeSettings): ChatResumeSettings {
+  return provider === 'cursor' || provider === 'codex' ? { ...settings, bypassAllowed: false } : settings
+}
+
 function withChatSettings(flags: readonly string[], settings: ChatResumeSettings): string[] {
   const kept: string[] = []
   for (let index = 0; index < flags.length; index += 1) {
@@ -397,7 +402,7 @@ export function buildChatResumeCommand(
   const promptAt = rest.indexOf('--prompt')
   const chatFlags = provider === 'cursor' ? { bare: ['--fast'], single: ['--model', '--effort', '--permission-mode', '--pre-plan-permission-mode', '--runtime', '--cloud-repo', '--cloud-ref', '--cloud-env'], dropped: ['--resume'] } : CHAT_FLAGS
   const launched = carriedFlags(chatFlags, promptAt < 0 ? rest : rest.slice(0, promptAt))
-  const flags = settings ? withChatSettings(launched, provider === 'cursor' ? { ...settings, bypassAllowed: false } : settings) : launched
+    const flags = settings ? withChatSettings(launched, providerSettings(provider, settings)) : launched
   if (environment) flags[flags.indexOf('--cloud-env') + 1] = environment
   if (provider === 'claude' && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
   // A shell restored by tmux may not know which daemon to report to.
@@ -480,7 +485,7 @@ export function retargetChatResumeCommand(command: string, provider: ChatProvide
   const rest = words.slice(host + 2)
   const flags = carriedFlags(CHAT_FLAGS, rest)
   return [...withCodexHome(words.slice(0, host), settings.codexHome), ...words.slice(host, host + 2),
-    ...withChatSettings(flags, settings), '--resume', sessionId].map(shellQuote).join(' ')
+    ...withChatSettings(flags, providerSettings(provider, settings)), '--resume', sessionId].map(shellQuote).join(' ')
 }
 
 /**

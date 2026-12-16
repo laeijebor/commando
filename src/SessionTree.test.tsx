@@ -677,6 +677,31 @@ describe('SessionTree', () => {
     expect(container.querySelector('.session-group-counts')).toHaveAttribute('aria-label', '1 needs you · 1 finished since you looked')
   })
 
+  it('points to a pane in another window whose agent could not be resumed', async () => {
+    const panes = [pane('%1', 0, 'Shell'), { ...pane('%2', 1, 'Agent'), windowId: '@2' }]
+    const onSelectPane = vi.fn()
+    render(
+      <SessionTree
+        token="token"
+        sessions={[{ id: '$1', name: 'native next', attached: true, activeWindowId: '@1', windowIds: ['@1', '@2'] }]}
+        panes={panes}
+        displayedPaneIds={[]}
+        statuses={{}}
+        resumes={{ [panes[1].targetId]: { targetId: panes[1].targetId, paneId: '%2', provider: 'claude', command: 'claude --resume x', state: 'failed', error: 'The agent did not start.', updatedAt: 1 } }}
+        selectedSessionId={null}
+        onSelectSession={vi.fn()}
+        onSelectPane={onSelectPane}
+        onSessionsChanged={vi.fn()}
+        onPreferencesChanged={vi.fn()}
+      />,
+    )
+    // The tree re-renders once its preferences load: click the pill it settles on.
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Resume failed' }))
+      expect(onSelectPane).toHaveBeenCalledWith('%2')
+    })
+  })
+
   it('folds pane marks into the status indicator', () => {
     const panes = [pane('%1', 0, 'Release pane'), pane('%2', 1, 'API pane')]
     const onSelectPane = vi.fn()

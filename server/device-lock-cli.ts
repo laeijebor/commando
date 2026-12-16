@@ -173,8 +173,9 @@ export async function deviceRequest(env = process.env, fetchRequest = fetch, rea
   }
 }
 
+// Hints repeat Commando's Node link when that ran the CLI, as Codex's sandbox rules need.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  try { process.exitCode = await runDeviceCli(process.argv.slice(2), await deviceRequest(), { cli: 'node ' + JSON.stringify(realpathSync(process.argv[1])) }) }
+  try { process.exitCode = await runDeviceCli(process.argv.slice(2), await deviceRequest(), { cli: (process.argv0.endsWith('/.commando/bin/node') ? process.argv0 : 'node') + ' ' + JSON.stringify(realpathSync(process.argv[1])) }) }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1 }
 }
 `

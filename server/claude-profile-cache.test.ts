@@ -34,7 +34,7 @@ describe('ClaudeProfileCache', () => {
 
   it('answers a restarted daemon from disk when the rescan is slow, then keeps the rescan', async () => {
     const { profile, discover, cache } = await setup()
-    const [work, personal] = [profile('claudew'), profile('claudep')]
+    const [work, personal] = [{ ...profile('claudew'), defaultModel: 'fable' }, profile('claudep')]
     discover.mockResolvedValueOnce([work])
     const first = cache()
     await first.refresh()
