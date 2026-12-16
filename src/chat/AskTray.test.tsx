@@ -294,6 +294,20 @@ describe('AskTray', () => {
     expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('hands over the latest picks when a second tray on the chat had put older ones away', () => {
+    const view = (tile: boolean, place: string) => <>
+      {tile ? <section aria-label="tile"><AskTray asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section> : null}
+      <section aria-label="peek"><AskTray key={place} asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section>
+    </>
+    const { rerender } = render(view(true, 'split'))
+    fireEvent.click(within(screen.getByRole('region', { name: 'tile' })).getByRole('button', { name: 'Leave them' }))
+    rerender(view(false, 'split'))
+    fireEvent.click(screen.getByRole('button', { name: /^Push as round 4/ }))
+    rerender(view(false, 'maximized'))
+    expect(screen.getByRole('button', { name: /^Push as round 4/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('gives a typed reply back when its send never closed the ask', () => {
     vi.useFakeTimers()
     const { onAnswer } = renderTray({ asks: [decline] })

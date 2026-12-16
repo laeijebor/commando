@@ -95,8 +95,8 @@ export function AskTray({ asks, disabled, anchored, draftKey, openSignal, onAnsw
     const draft = trayDrafts.get(draftKey)
     trayDrafts.delete(draftKey)
     if (draft && draft !== saved) {
-      setPicked((current) => new Map([...draft.picked, ...current]))
-      setReplies((current) => new Map([...draft.replies, ...current]))
+      setPicked(draft.picked)
+      setReplies(draft.replies)
     }
     return () => {
       const { picked: picks, replies: typed } = latest.current
