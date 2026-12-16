@@ -268,6 +268,7 @@ describe('agent hook installer', () => {
     expect(output.system[1]).toContain(paths.simCliPath)
     expect(output.system[1]).toContain(paths.chatCliPath)
     expect(output.system[1]).toContain('Never open chats the user did not ask for')
+    expect(output.system[1]).toContain('Never close on your own initiative')
     expect(output.system[1]).toContain('default location is a new session on its own worktree')
     expect(output.system[1]).toContain('--metro <port> --backend <port>')
     expect(output.system[1]).toContain('update when purpose, ports, or branch change')
@@ -2795,7 +2796,8 @@ describe('generated chat CLI', () => {
     expect(read).toHaveBeenCalledWith('/tmp/brief.md', 'utf8')
     expect(await cli.parseChatArgs(['open', '--title', 'Fix', '--prompt', '--literal\nbrief'])).toMatchObject({ body: { prompt: '--literal\nbrief' } })
     expect(await cli.parseChatArgs(['report', 'Finished'])).toEqual({ method: 'POST', path: '/report', body: { message: 'Finished' } })
-    for (const args of [['open'], ['list', 'extra'], ['report'], ['open', '--title', 'Fix'], ['open', '--title', 'Fix', '--prompt', 'one', '--prompt-file', 'two'], ['open', '--title', 'Fix', '--prompt', 'one', '--unknown'], ['open', '--title', 'Fix', '--title', 'Other', '--prompt', 'one']]) {
+    expect(await cli.parseChatArgs(['close'])).toEqual({ method: 'POST', path: '/close', body: {} })
+    for (const args of [['open'], ['list', 'extra'], ['report'], ['close', 'now'], ['open', '--title', 'Fix'], ['open', '--title', 'Fix', '--prompt', 'one', '--prompt-file', 'two'], ['open', '--title', 'Fix', '--prompt', 'one', '--unknown'], ['open', '--title', 'Fix', '--title', 'Other', '--prompt', 'one']]) {
       await expect(cli.parseChatArgs(args)).rejects.toThrow()
     }
   })

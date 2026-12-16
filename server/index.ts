@@ -132,7 +132,8 @@ import { SessionIdeService } from './session-ides.js'
 import { idePathId, SessionIdeApi } from './session-ides-api.js'
 import { PaneManagementApi } from './pane-management-api.js'
 import { PortManagementApi } from './port-management-api.js'
-import { ProcessTracker } from './tracked-processes.js'
+import { ProcessTracker, type ProcessSelection } from './tracked-processes.js'
+import { stopsByDefault } from '../shared/tracked-processes.js'
 import { TrackedProcessesApi } from './tracked-processes-api.js'
 import { COMMANDO_AGENT_LAUNCHER, runTmuxCreateCommand, tmuxSocketArgsFromEnv, TmuxCreator } from './tmux-create.js'
 import { GitWorktreeService, stopRunningGit, worktreesParentFromEnv } from './git-worktree.js'
@@ -2525,6 +2526,16 @@ async function main(): Promise<void> {
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
+    // Stops what the sidebar's close dialog ticks by default, so no dev server outlives its worktree.
+    // A failed process scan only leaves them running; the user asked for the chat to close.
+    archiveSession: async (sessionId) => {
+      let toStop: ProcessSelection | undefined
+      try {
+        const keys = (await processTracker.list()).filter((process) => process.sessionId === sessionId && stopsByDefault(process)).map((process) => process.key)
+        if (keys.length) toStop = await processTracker.select(keys, (process) => process.sessionId === sessionId)
+      } catch (error) { console.warn('[commando] Closing a chat could not list its session’s processes; they keep running', error) }
+      return sessionManagement.archiveSession(sessionId, { toStop })
+    },
   })
   const scheduleService = new ScheduleService({
     store: new ScheduleStore(),

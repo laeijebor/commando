@@ -51,6 +51,12 @@ type Dependencies = {
   /** A terminal Codex conversation's newest turn policy, from its rollout under `codexHome`. */
   codexPolicy?: (sessionId: string, codexHome: string | undefined) => Promise<CodexTurnPolicy | undefined>
   chatCliPath?: string
+  /**
+   * Archives a session as the sidebar's Archive does with its default choices: uncommitted work is
+   * saved as a wip commit, the session's processes stop and the worktree is removed with its ignored
+   * files. Closing a chat archives its own session this way.
+   */
+  archiveSession?: (sessionId: string) => Promise<{ archive: { id: string; name: string }; worktreeKept?: string }>
   now?: () => number
 }
 
@@ -354,9 +360,31 @@ export class AgentChatsApi {
           try { await this.dependencies.sendTerminal(parent.id, text) } catch (error) { throw new HttpError(502, error instanceof Error ? error.message : 'Parent agent is unavailable') }
         }
         json(response, 200, { ok: true })
+      } else if (url.pathname === `${ROOT}/close` && request.method === 'POST') {
+        json(response, 200, { ok: true, ...await this.close(caller) })
       } else throw new HttpError(404, 'Not found')
     } catch (error) { const result = failure(error); json(response, result.status, result) }
     return true
+  }
+
+  /**
+   * Archives the caller's own session, which ends the caller. Only a session that holds just this
+   * chat closes; one with other panes is the user's to archive, as nothing else there was asked about.
+   * The archive finishes even though the caller dies on the way, so the reply is only seen on failure.
+   */
+  private async close(caller: TmuxPane): Promise<{ archive: { id: string; name: string }; worktreeKept?: string }> {
+    if (!this.dependencies.archiveSession) throw new HttpError(501, 'Closing a chat is not available')
+    await this.dependencies.refreshSnapshot()
+    const snapshot = this.dependencies.snapshot()
+    const session = snapshot.sessions.find((entry) => entry.id === caller.sessionId)
+    if (!session) throw new HttpError(404, 'This chat\'s session no longer exists')
+    const others = snapshot.panes.filter((pane) => pane.sessionId === caller.sessionId && pane.id !== caller.id).length
+    if (others) throw new HttpError(409, `Session "${session.name}" holds ${others} other pane${others === 1 ? '' : 's'}; ask the user to archive it from the sidebar`)
+    try { return await this.dependencies.archiveSession(session.id) }
+    catch (error) {
+      const status = typeof (error as { status?: unknown }).status === 'number' ? (error as { status: number }).status : 500
+      throw new HttpError(status, error instanceof Error ? error.message : 'Archiving failed')
+    }
   }
 
   private async writeDecision(response: ServerResponse, id: string, waitMs: number): Promise<void> {
