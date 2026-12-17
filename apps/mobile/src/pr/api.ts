@@ -36,6 +36,8 @@ export type PrPreview = {
   baseRefOid?: string
   createdAt?: string
   updatedAt?: string
+  /** The GitHub stack it belongs to, read by `prMergeAction`. */
+  stack?: { number: number; position: number; size: number; baseRefName: string } | null
 }
 
 /** The daemon's `{ error }` message for a failed response, or `fallback` with the status. */
@@ -104,13 +106,14 @@ export async function fetchPrPreview(host: Host, repo: string, number: number, o
  * `POST /api/prs/merge` — the desktop panel's Merge PR. The daemon re-reads
  * the PR first and refuses if it is no longer mergeable, has new commits
  * (`headRefOid`) or now targets another branch (`baseRefName`), then merges
- * with the first method the repository allows (merge, squash, rebase).
+ * with the first method the repository allows (merge, squash, rebase). A stacked
+ * PR merges with the open ones below it, which GitHub can take minutes over.
  */
 export async function mergePr(host: Host, repo: string, number: number, headRefOid: string, baseRefName?: string): Promise<void> {
   const response = await daemonFetch(host, '/api/prs/merge', {
     method: 'POST',
     body: { repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) },
-    timeoutMs: 60_000,
+    timeoutMs: 5 * 60_000,
   })
   if (!response.ok) throw await failure(response, 'Merge failed')
 }

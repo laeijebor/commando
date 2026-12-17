@@ -184,6 +184,7 @@ describe('merging pull requests', () => {
     const runner = vi.fn()
       .mockResolvedValueOnce(JSON.stringify(ready))
       .mockResolvedValueOnce(JSON.stringify(settings))
+      .mockResolvedValueOnce(JSON.stringify({ stack: null }))
       .mockResolvedValueOnce(JSON.stringify({ merged: true }))
     const service = new PrService({ runner })
     await expect(service.mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
@@ -215,13 +216,14 @@ describe('merging pull requests', () => {
     const runner = vi.fn()
       .mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve }))
       .mockResolvedValueOnce(JSON.stringify({ allow_merge_commit: true }))
+      .mockResolvedValueOnce(JSON.stringify({ stack: null }))
       .mockResolvedValueOnce(JSON.stringify({ merged: true }))
     const service = new PrService({ runner })
     const pending = service.mergePullRequest('acme/widgets', 12, head)
     await expect(service.mergePullRequest('ACME/Widgets', 12, head)).rejects.toMatchObject({ code: 'merge_in_progress' })
     finish(JSON.stringify(ready))
     await expect(pending).resolves.toEqual({ merged: true })
-    expect(runner).toHaveBeenCalledTimes(3)
+    expect(runner).toHaveBeenCalledTimes(4)
   })
 
   it.each(['null', '[]', 'not json'])('rejects malformed GitHub output %s', async (output) => {
@@ -245,7 +247,7 @@ describe('merging pull requests', () => {
     const service = new PrService({ runner })
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
-    expect(runner).toHaveBeenCalledTimes(6)
+    expect(runner).toHaveBeenCalledTimes(8)
   })
 
   describe('when the merge write fails', () => {
@@ -324,6 +326,63 @@ describe('merging pull requests', () => {
       await expect(new PrService({ runner, sleep }).mergePullRequest('acme/widgets', 12, head)).rejects.toBe(failure)
       expect(writes(runner)).toBe(1)
       expect(sleep).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a stacked PR', () => {
+    const refusal = (body: unknown, status: number) => Object.assign(new PrServiceError(502, 'github_failed', `GitHub request failed: gh: HTTP ${status}`), { output: JSON.stringify(body) })
+    const pending = (details = {}) => ({ status: 'pending', details: { message: 'Merge request enqueued.', uuid: 'abc-1', expected_head_sha: head, ...details } })
+    const member = (number: number, state = 'open', mergedAt: string | null = null) => ({ number, state, draft: false, merged_at: mergedAt, head: { ref: `b${number}` } })
+    // 10 has merged already, 11 and 12 are open, 13 sits above the PR being merged.
+    const stack = { number: 7, base: { ref: 'main' }, open: true, pull_requests: [member(10, 'closed', '2026-10-01'), member(11), member(12), member(13)] }
+    const stackRunner = (submits: Array<() => unknown>, polls: Array<() => unknown> = [], reads: Array<Record<string, unknown>> = [ready]) => {
+      const take = <T,>(list: T[]) => list.length > 1 ? list.shift()! : list[0]!
+      return vi.fn(async (args: string[]) => {
+        if (args[0] === 'pr') return JSON.stringify(take(reads))
+        if (args.includes('PUT')) return JSON.stringify(take(submits)())
+        if (args[1].includes('/merge-async/')) return JSON.stringify(take(polls)())
+        if (args[1] === 'repos/acme/widgets/stacks/7') return JSON.stringify(stack)
+        if (args[1] === 'repos/acme/widgets/pulls/12') return JSON.stringify({ stack: { number: 7 } })
+        return JSON.stringify({ allow_squash_merge: true })
+      })
+    }
+    const merge = (runner: ReturnType<typeof stackRunner>, now?: () => number) =>
+      new PrService({ runner, sleep: async () => undefined, ...(now ? { now } : {}) }).mergePullRequest('acme/widgets', 12, head)
+
+    it('merges it with the open PRs below through the stack endpoint, waiting for the result', async () => {
+      const runner = stackRunner([() => pending()], [() => pending(), () => ({ status: 'merged', details: { message: 'Pull request was merged.', sha: head } })])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+      expect(runner.mock.calls.filter(([args]) => args.includes('PUT'))).toEqual([
+        [['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge-async', '-f', `sha=${head}`, '-f', 'merge_method=squash']],
+      ])
+      expect(runner).toHaveBeenLastCalledWith(['api', 'repos/acme/widgets/pulls/12/merge-async/abc-1'])
+    })
+
+    it.each([
+      ['a rule fails while it runs', [() => pending()], [() => ({ status: 'failed', details: { message: 'Required checks failed on #11.' } })], { code: 'merge_failed', message: 'Nothing in the stack was merged. Required checks failed on #11.' }],
+      ['GitHub refuses the request', [() => { throw refusal({ status: 'failed', details: { message: 'Pull request is a draft.' } }, 400) }], [], { code: 'merge_failed', message: 'Nothing in the stack was merged. Pull request is a draft.' }],
+      ['the base branch uses a merge queue', [() => ({ status: 'enqueued', details: { message: 'Queued' } })], [], { code: 'merge_queued' }],
+      ['an earlier commit is already merging', [() => { throw refusal(pending({ expected_head_sha: '1'.repeat(40) }), 409) }], [], { code: 'merge_in_progress' }],
+    ])('reports why when %s', async (_case, submits, polls, expected) => {
+      await expect(merge(stackRunner(submits, polls))).rejects.toMatchObject(expected)
+    })
+
+    it('follows a request GitHub already has, and repeats one that timed out', async () => {
+      const runner = stackRunner([
+        () => { throw new PrServiceError(504, 'github_timeout', 'GitHub request timed out') },
+        () => { throw refusal(pending(), 409) },
+      ], [() => ({ status: 'merged', details: {} })])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+    })
+
+    it('reads the PR itself when the result lookup fails', async () => {
+      const runner = stackRunner([() => pending()], [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: gh: Not Found (HTTP 404)') }], [ready, ready, { ...ready, state: 'MERGED' }])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+    })
+
+    it('stops waiting after a few minutes without claiming it merged', async () => {
+      let time = 0
+      await expect(merge(stackRunner([() => pending()], [() => pending()]), () => { time += 30_000; return time })).rejects.toMatchObject({ status: 504, code: 'merge_pending' })
     })
   })
 

@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import type { PrAutofixSnapshot } from './pr-autofix.js'
-import { GH_WORKFLOW_SCOPE_FIX, PR_MERGE_STILL_CHECKING, prMergeDisabledReason } from '../shared/pr-merge.js'
+import { GH_WORKFLOW_SCOPE_FIX, PR_MERGE_STILL_CHECKING, prMergeDisabledReason, type PrMergeResult } from '../shared/pr-merge.js'
 import { PrConflictInspector } from './pr-conflicts.js'
 import { PrStackService } from './pr-stacks.js'
 import { PrReadCache } from './pr-read-cache.js'
@@ -317,7 +317,7 @@ export function classifyGhFailure(error: import('node:child_process').ExecFileEx
 }
 
 /** Merge write failures that can pass on a second try, and may hide a merge that landed. */
-function isRetryableMergeFailure(error: unknown): boolean {
+export function isRetryableMergeFailure(error: unknown): boolean {
   if (!(error instanceof PrServiceError)) return false
   if (error.code === 'github_timeout' || error.code === 'workflow_check_timeout') return true
   return error.code === 'github_failed' && /HTTP 50[0234]|Base branch was modified/i.test(error.message)
@@ -892,7 +892,7 @@ export class PrService {
       for (const key of this.listCache.keys()) if (key.toLowerCase().startsWith(`${repo.toLowerCase()}::`)) this.listCache.delete(key)
       for (const key of this.impactedSummaries.keys()) if (key.startsWith(`${repo.toLowerCase()}#`)) this.impactedSummaries.delete(key)
       this.paneListCache.clear()
-    })
+    }, { now: () => this.now(), sleep: (ms) => this.sleep(ms) })
     this.gitRunner = options?.gitRunner ?? defaultGitRunner
     this.preferences = new PrPreferencesStore(options?.preferencesPath)
     this.listTtlMs = options?.listTtlMs ?? LIST_CACHE_TTL_MS
@@ -908,7 +908,7 @@ export class PrService {
     this.checksCache = new PrReadCache(PR_CHECKS_TTL_MS, this.now)
   }
 
-  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown): Promise<{ merged: true }> {
+  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown): Promise<PrMergeResult> {
     const repo = validateRepo(repoInput)
     const number = validatePrNumber(numberInput)
     if (typeof headInput !== 'string' || !/^[a-f0-9]{40}$/i.test(headInput)) {
@@ -918,7 +918,7 @@ export class PrService {
     const key = `${repo.toLowerCase()}::${number}`
     if (this.merging.has(key)) throw new PrServiceError(409, 'merge_in_progress', 'This pull request is already being merged')
     this.merging.add(key)
-    let merged = false
+    let merged: number[] = []
     // After a failed write, a MERGED PR at the same head means that write landed.
     const readyToMerge = async (afterWrite: boolean): Promise<'ready' | 'merged'> => {
       const current = parseGhObject(await this.runner([
@@ -946,6 +946,12 @@ export class PrService {
         : settings.allow_squash_merge === true ? 'squash'
         : settings.allow_rebase_merge === true ? 'rebase' : null
       if (!method) throw new PrServiceError(409, 'not_mergeable', 'No merge method is enabled for this repository')
+      const { stack } = parseGhObject(await this.runner(['api', `repos/${repo}/pulls/${number}`]))
+      if (isRecord(stack)) {
+        merged = await this.stacks.merge(repo, stack.number, number, headInput, method,
+          async () => await readyToMerge(true).catch(() => null) === 'merged')
+        return { merged: true, numbers: merged }
+      }
       // The write is pinned to the head SHA, so a retry can only merge what was reviewed.
       const mergeArgs = [
         'api', '--method', 'PUT', `repos/${repo}/pulls/${number}/merge`,
@@ -955,7 +961,7 @@ export class PrService {
         try {
           const result = parseGhObject(await this.runner(mergeArgs, { timeoutMs: MERGE_TIMEOUT_MS }))
           if (result.merged !== true) throw new PrServiceError(409, 'merge_failed', typeof result.message === 'string' ? result.message : 'GitHub did not merge this pull request')
-          merged = true
+          merged = [number]
           return { merged: true }
         } catch (error) {
           const retryable = isRetryableMergeFailure(error)
@@ -964,7 +970,7 @@ export class PrService {
           if (retryable) await this.sleep(MERGE_RETRY_DELAYS_MS[attempt - 1] ?? 0)
           const state = await readyToMerge(true).catch(() => null)
           if (state === 'merged') {
-            merged = true
+            merged = [number]
             return { merged: true }
           }
           if (!retryable || state !== 'ready' || attempt >= MERGE_RETRY_DELAYS_MS.length) throw error
@@ -972,10 +978,12 @@ export class PrService {
       }
     } finally {
       this.merging.delete(key)
-      this.impactedSummaries.delete(prKey({ repo, number }))
-      this.invalidateDetailCaches(repo, number)
       this.entities.invalidate(repo)
-      if (merged) this.entities.markMerged(repo, number, this.now())
+      for (const changed of new Set([number, ...merged])) {
+        this.impactedSummaries.delete(prKey({ repo, number: changed }))
+        this.invalidateDetailCaches(repo, changed)
+      }
+      for (const landed of merged) this.entities.markMerged(repo, landed, this.now())
       // A failed/ambiguous write can still have changed GitHub state.
       for (const cacheKey of this.listCache.keys()) {
         if (cacheKey.toLowerCase().startsWith(`${repo.toLowerCase()}::`)) this.listCache.delete(cacheKey)

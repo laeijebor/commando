@@ -1,3 +1,4 @@
+import type { PrMergeResult } from '../shared/pr-merge.js'
 import type { NewStackedPr, PrStack, StackedPrResult } from '../shared/pr-stacks.js'
 import type { PanePrList, PrAutofixStatus, PrList, PrScope, PrStateFilter } from '../shared/pr-types.js'
 import { parsePrChipSummary } from '../shared/rich-links.js'
@@ -114,7 +115,7 @@ export function createPrsApi(token: string, fetcher: typeof fetch = fetch) {
       return Array.isArray(missingScopes) ? missingScopes.filter((scope): scope is string => typeof scope === 'string') : []
     },
     merge: async (repo: string, number: number, headRefOid: string, baseRefName?: string) =>
-      request<{ merged: true }>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) }) }),
+      request<PrMergeResult>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) }) }),
     list: async (repo: string, state: PrStateFilter, options?: { refresh?: boolean; scope?: PrScope }) =>
       (await request<{ list: PrList }>(
         `?repo=${encodeURIComponent(repo)}&state=${encodeURIComponent(state)}&scope=${encodeURIComponent(options?.scope ?? 'mine')}${options?.refresh ? '&refresh=1' : ''}`,

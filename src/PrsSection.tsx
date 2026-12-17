@@ -15,7 +15,7 @@ import type { PrQuickLookTab } from './PrQuickLook'
 import { markPrMerged, useRepoPrs } from './prStore'
 import { PrBadges } from './PrBadges'
 import { PrStackComposer } from './PrStackComposer'
-import { prMergeDisabledReason } from '../shared/pr-merge'
+import { prMergeAction, prMergeDisabledReason } from '../shared/pr-merge'
 import { MergeScopeNotice } from './MergeScopeNotice'
 import './prs-section.css'
 
@@ -178,9 +178,9 @@ function PrPopover({ pr, api, position, threads, threadsFailed, onEnter, onLeave
             type="button"
             className="pr-pop-btn primary pr-merge-btn"
             disabled={merging || Boolean(mergeDisabledReason)}
-            title={mergeDisabledReason ?? 'Merge this pull request on GitHub'}
+            title={mergeDisabledReason ?? prMergeAction(pr.stack).title}
             onClick={onMerge}
-          >{merging ? 'Merging…' : 'Merge PR'}</button>
+          >{merging ? 'Merging…' : prMergeAction(pr.stack).label}</button>
         ) : null}
       </div>
       {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
@@ -297,9 +297,9 @@ export function PrCard({ pr: sourcePr, viewer, repo, api, liveTargetIds, targetS
     setMerging(true)
     setMergeError('')
     try {
-      await api.merge(repo, pr.number, pr.headRefOid, pr.baseRefName || undefined)
+      const { numbers = [pr.number] } = await api.merge(repo, pr.number, pr.headRefOid, pr.baseRefName || undefined)
       setMerged(true)
-      markPrMerged(api, repo, pr.number)
+      for (const number of numbers) markPrMerged(api, repo, number)
       await onMerged()
     } catch (cause) {
       setMergeError(cause instanceof Error ? cause.message : 'Unable to merge pull request')
@@ -376,9 +376,9 @@ export function PrCard({ pr: sourcePr, viewer, repo, api, liveTargetIds, targetS
                   type="button"
                   className="pr-pop-btn primary"
                   disabled={merging || Boolean(prMergeDisabledReason(pr))}
-                  title={prMergeDisabledReason(pr) ?? 'Merge this pull request on GitHub'}
+                  title={prMergeDisabledReason(pr) ?? prMergeAction(pr.stack).title}
                   onClick={() => { void merge() }}
-                >{merging ? 'Merging…' : 'Merge PR'}</button>
+                >{merging ? 'Merging…' : prMergeAction(pr.stack).label}</button>
               ) : null}
               {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} as="span" errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
             </>}

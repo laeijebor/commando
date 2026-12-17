@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import type { PrAutofixStatus, PrSummary } from '../../shared/pr-types'
+import type { PrMergeResult } from '../../shared/pr-merge'
 import { refreshPanePrs } from '../prStore'
 import { DISMISSED_PRS_STORAGE_KEY, fixAndMergePrompt, fixConflictsPrompt, MINIMISED_PR_STRIPS_STORAGE_KEY, PrStrip, resetFixRequests } from './PrStrip'
 
@@ -29,7 +30,7 @@ function setup(prs = [pr(12)], current: PrAutofixStatus | null = null, onOpenPr?
     autofixStatus: vi.fn(async () => current),
     setAutofix: vi.fn(async (_repo: string, _number: number, enabled: boolean, _pane: string) => status({ enabled, status: enabled ? 'watching' : 'stopped', ...(!enabled ? { reason: 'Disabled' } : {}) })),
     list: vi.fn(async () => { throw new Error('unused') }),
-    merge: vi.fn(async (_repo: string, _number: number, _head: string, _base?: string) => ({ merged: true as const })),
+    merge: vi.fn(async (_repo: string, _number: number, _head: string, _base?: string): Promise<PrMergeResult> => ({ merged: true })),
   } satisfies Pick<PrsApiClient, 'pane' | 'list' | 'merge' | 'autofixStatus' | 'setAutofix'>
   const view = render(<PrStrip paneId="%1" api={api} connected {...(onOpenPr ? { onOpenPr } : {})} {...agent} />)
   return Object.assign(api, { view })
@@ -278,6 +279,22 @@ describe('chat PR strip', () => {
     expect(screen.getByText(reason)).toBeInTheDocument()
     fireEvent.click(button)
     expect(api.merge).not.toHaveBeenCalled()
+  })
+
+  it('says a stacked PR merges with the ones below it, and tells the agent how', async () => {
+    const onSend = vi.fn()
+    const stacked = (number: number, position: number) => ({ ...mergeable(number), stack: { number: 7, position, size: 3, baseRefName: 'main' } })
+    const api = setup([stacked(11, 1), stacked(12, 2)], null, undefined, { onSend })
+    api.merge.mockResolvedValue({ merged: true, numbers: [11, 12] })
+    const dialog = await openCi()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fix & merge' }))
+    expect(onSend.mock.calls[0]![0]).toContain('2 of 3 in GitHub stack #7')
+    expect(onSend.mock.calls[0]![0]).toContain('repos/acme/widgets/pulls/12/merge-async')
+    expect(onSend.mock.calls[0]![0]).not.toContain('--match-head-commit')
+    const merge = within(dialog).getByRole('button', { name: 'Merge PR & stack below' })
+    expect(merge).toHaveAttribute('title', 'Merge this pull request and the open ones below it in stack #7')
+    fireEvent.click(merge)
+    await waitFor(() => expect(screen.getAllByText('Merged')).toHaveLength(2))
   })
 
   it('asks the chat\'s agent to fix merge conflicts, once per head commit', async () => {
