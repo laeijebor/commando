@@ -908,7 +908,7 @@ export class PrService {
     this.checksCache = new PrReadCache(PR_CHECKS_TTL_MS, this.now)
   }
 
-  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown): Promise<PrMergeResult> {
+  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown, shownStack?: unknown): Promise<PrMergeResult> {
     const repo = validateRepo(repoInput)
     const number = validatePrNumber(numberInput)
     if (typeof headInput !== 'string' || !/^[a-f0-9]{40}$/i.test(headInput)) {
@@ -948,7 +948,7 @@ export class PrService {
       if (!method) throw new PrServiceError(409, 'not_mergeable', 'No merge method is enabled for this repository')
       const { stack } = parseGhObject(await this.runner(['api', `repos/${repo}/pulls/${number}`]))
       if (isRecord(stack)) {
-        merged = await this.stacks.merge(repo, stack.number, number, headInput, method,
+        merged = await this.stacks.merge(repo, stack.number, number, headInput, method, shownStack,
           async () => await readyToMerge(true).catch(() => null) === 'merged')
         return { merged: true, numbers: merged }
       }

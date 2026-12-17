@@ -107,12 +107,13 @@ export async function fetchPrPreview(host: Host, repo: string, number: number, o
  * the PR first and refuses if it is no longer mergeable, has new commits
  * (`headRefOid`) or now targets another branch (`baseRefName`), then merges
  * with the first method the repository allows (merge, squash, rebase). A stacked
- * PR merges with the open ones below it, which GitHub can take minutes over.
+ * PR merges with the open ones below it, which GitHub can take minutes over; the
+ * daemon refuses if that isn't the `stack` place shown here.
  */
-export async function mergePr(host: Host, repo: string, number: number, headRefOid: string, baseRefName?: string): Promise<void> {
+export async function mergePr(host: Host, repo: string, number: number, headRefOid: string, baseRefName?: string, stack?: PrPreview['stack']): Promise<void> {
   const response = await daemonFetch(host, '/api/prs/merge', {
     method: 'POST',
-    body: { repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) },
+    body: { repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}), ...(stack ? { stack: { number: stack.number, position: stack.position } } : {}) },
     timeoutMs: 5 * 60_000,
   })
   if (!response.ok) throw await failure(response, 'Merge failed')

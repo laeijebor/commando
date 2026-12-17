@@ -226,7 +226,7 @@ function MergeButton({ host, source, preview, merged, head, base, onSettled }: {
     setError('')
     let ok = false
     try {
-      await mergePr(host, source.repo, source.number, headRefOid, base)
+      await mergePr(host, source.repo, source.number, headRefOid, base, preview?.stack)
       ok = true
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
     } catch (cause) {

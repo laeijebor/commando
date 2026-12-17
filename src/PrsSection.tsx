@@ -297,7 +297,7 @@ export function PrCard({ pr: sourcePr, viewer, repo, api, liveTargetIds, targetS
     setMerging(true)
     setMergeError('')
     try {
-      const { numbers = [pr.number] } = await api.merge(repo, pr.number, pr.headRefOid, pr.baseRefName || undefined)
+      const { numbers = [pr.number] } = await api.merge(repo, pr.number, pr.headRefOid, pr.baseRefName || undefined, pr.stack)
       setMerged(true)
       for (const number of numbers) markPrMerged(api, repo, number)
       await onMerged()

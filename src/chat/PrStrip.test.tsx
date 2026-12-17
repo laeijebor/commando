@@ -263,7 +263,7 @@ describe('chat PR strip', () => {
     expect(button).toBeEnabled()
     const calls = api.pane.mock.calls.length
     fireEvent.click(button)
-    await waitFor(() => expect(api.merge).toHaveBeenCalledWith('acme/widgets', 12, head, 'main'))
+    await waitFor(() => expect(api.merge).toHaveBeenCalledWith('acme/widgets', 12, head, 'main', undefined))
     await waitFor(() => expect(api.pane.mock.calls.length).toBeGreaterThan(calls))
   })
 
@@ -294,6 +294,7 @@ describe('chat PR strip', () => {
     const merge = within(dialog).getByRole('button', { name: 'Merge PR & stack below' })
     expect(merge).toHaveAttribute('title', 'Merge this pull request and the open ones below it in stack #7')
     fireEvent.click(merge)
+    expect(api.merge).toHaveBeenCalledWith('acme/widgets', 12, head, 'main', expect.objectContaining({ number: 7, position: 2 }))
     await waitFor(() => expect(screen.getAllByText('Merged')).toHaveLength(2))
   })
 

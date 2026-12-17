@@ -179,7 +179,7 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
     setMerging(true)
     setMergeError('')
     try {
-      const { numbers = [pr.number] } = await api.merge(pr.repo, pr.number, mergeTarget.headRefOid, mergeTarget.baseRefName || undefined)
+      const { numbers = [pr.number] } = await api.merge(pr.repo, pr.number, mergeTarget.headRefOid, mergeTarget.baseRefName || undefined, pr.stack)
       for (const number of numbers) markPrMerged(api, pr.repo, number)
     } catch (error) {
       setMergeError(error instanceof Error ? error.message : 'Unable to merge pull request')

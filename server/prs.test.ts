@@ -346,8 +346,8 @@ describe('merging pull requests', () => {
         return JSON.stringify({ allow_squash_merge: true })
       })
     }
-    const merge = (runner: ReturnType<typeof stackRunner>, now?: () => number) =>
-      new PrService({ runner, sleep: async () => undefined, ...(now ? { now } : {}) }).mergePullRequest('acme/widgets', 12, head)
+    const merge = (runner: ReturnType<typeof stackRunner>, now?: () => number, shown: unknown = { number: 7, position: 3 }) =>
+      new PrService({ runner, sleep: async () => undefined, ...(now ? { now } : {}) }).mergePullRequest('acme/widgets', 12, head, undefined, shown)
 
     it('merges it with the open PRs below through the stack endpoint, waiting for the result', async () => {
       const runner = stackRunner([() => pending()], [() => pending(), () => ({ status: 'merged', details: { message: 'Pull request was merged.', sha: head } })])
@@ -365,6 +365,12 @@ describe('merging pull requests', () => {
       ['an earlier commit is already merging', [() => { throw refusal(pending({ expected_head_sha: '1'.repeat(40) }), 409) }], [], { code: 'merge_in_progress' }],
     ])('reports why when %s', async (_case, submits, polls, expected) => {
       await expect(merge(stackRunner(submits, polls))).rejects.toMatchObject(expected)
+    })
+
+    it.each([[null], [{ number: 6, position: 3 }], [{ number: 7, position: 1 }]])('refuses to merge PRs below that the user was not shown (%j)', async (shown) => {
+      const runner = stackRunner([() => pending()])
+      await expect(merge(runner, undefined, shown)).rejects.toMatchObject({ status: 409, code: 'stack_changed', message: expect.stringContaining('also merges #11.') })
+      expect(runner.mock.calls.some(([args]) => args.includes('PUT'))).toBe(false)
     })
 
     it('follows a request GitHub already has, and repeats one that timed out', async () => {

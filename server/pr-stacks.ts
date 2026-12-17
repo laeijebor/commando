@@ -80,13 +80,19 @@ export class PrStackService {
   /**
    * Merges a stacked PR and every open PR below it, all or nothing, and returns their numbers.
    * GitHub's ordinary merge endpoint can't merge a stacked PR. This one works in the background:
-   * submit, then poll. `landed` re-reads the PR for when the poll can't say.
+   * submit, then poll. `landed` re-reads the PR for when the poll can't say. `shown` is the place
+   * in a stack the user saw when they chose to merge; a different one could merge PRs they never saw.
    */
-  async merge(repo: string, stackNumber: unknown, prNumber: number, head: string, method: string, landed: () => Promise<boolean>): Promise<number[]> {
+  async merge(repo: string, stackNumber: unknown, prNumber: number, head: string, method: string, shown: unknown, landed: () => Promise<boolean>): Promise<number[]> {
     const stack = await this.get(repo, stackNumber)
     const index = stack.pullRequests.findIndex((pr) => pr.number === prNumber)
     if (index < 0) throw new PrServiceError(409, 'stack_changed', 'This pull request left its stack. Resync and try again.')
     const numbers = stack.pullRequests.slice(0, index + 1).filter((pr) => pr.state === 'open' || pr.number === prNumber).map((pr) => pr.number)
+    const below = numbers.filter((value) => value !== prNumber)
+    const seen = shown && typeof shown === 'object' ? shown as RecordValue : null
+    if (below.length && (seen?.number !== stack.number || seen.position !== index + 1)) {
+      throw new PrServiceError(409, 'stack_changed', `This pull request's stack changed. Merging it now also merges ${below.map((value) => `#${value}`).join(', ')}. Check them, then merge again.`)
+    }
     const endpoint = `repos/${repo}/pulls/${prNumber}/merge-async`
     const deadline = this.clock.now() + STACK_MERGE_WAIT_MS
     let result = await this.submitMerge(endpoint, head, method)
