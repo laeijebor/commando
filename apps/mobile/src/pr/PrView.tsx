@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
-import { prMergeDisabledReason } from '@commando/pr-merge'
+import { prMergeAction, prMergeDisabledReason } from '@commando/pr-merge'
 
 import { Markdown } from '../chat/Markdown'
 import type { PanePrSummary } from '../daemon/paneApi'
@@ -226,7 +226,7 @@ function MergeButton({ host, source, preview, merged, head, base, onSettled }: {
     setError('')
     let ok = false
     try {
-      await mergePr(host, source.repo, source.number, headRefOid, base)
+      await mergePr(host, source.repo, source.number, headRefOid, base, preview?.stack)
       ok = true
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
     } catch (cause) {
@@ -241,7 +241,8 @@ function MergeButton({ host, source, preview, merged, head, base, onSettled }: {
   const confirm = () => {
     if (!head) return
     const branches = preview?.headRefName && base ? `${preview.headRefName} into ${base}` : base ? `into ${base}` : 'this pull request'
-    Alert.alert(`Merge #${source.number}?`, `This merges ${branches} on GitHub.`, [
+    const below = preview?.stack && preview.stack.position > 1 ? ' The open pull requests below it in the stack merge too.' : ''
+    Alert.alert(`Merge #${source.number}?`, `This merges ${branches} on GitHub.${below}`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Merge', onPress: () => void merge(head) },
     ])
@@ -260,7 +261,7 @@ function MergeButton({ host, source, preview, merged, head, base, onSettled }: {
         style={[styles.action, { borderColor: 'transparent', backgroundColor: theme.accent, opacity: reason ? 0.5 : 1 }]}
       >
         {busy ? <ActivityIndicator size="small" color={theme.accentInk} /> : <Feather name="git-merge" size={14} color={theme.accentInk} />}
-        <Text style={[styles.actionLabel, { color: theme.accentInk }]}>{busy ? 'Merging…' : 'Merge PR'}</Text>
+        <Text style={[styles.actionLabel, { color: theme.accentInk }]}>{busy ? 'Merging…' : prMergeAction(preview?.stack).label}</Text>
       </Pressable>
       {reason && !busy ? <Meta style={styles.fullRow}>{reason}</Meta> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, styles.fullRow, { color: theme.red }]}>{error}</Text> : null}

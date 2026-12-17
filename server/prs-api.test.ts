@@ -200,7 +200,7 @@ describe('PR pane repository API', () => {
     })
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ merged: true })
-    expect(merge).toHaveBeenCalledExactlyOnceWith('acme/widgets', 12, headRefOid)
+    expect(merge).toHaveBeenCalledExactlyOnceWith('acme/widgets', 12, headRefOid, undefined, undefined)
   })
 
   it('resolves the tracking repository for a daemon-known pane', async () => {
