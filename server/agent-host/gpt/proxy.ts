@@ -35,6 +35,7 @@ function upstreamError(status: number, code: string, message: string): ProxyErro
     case 'subscription_sharing_usage_unavailable':
     case 'subscription_sharing_user_unavailable':
     case 'server_error':
+    case 'slow_down':
     case 'server_is_overloaded': return new ProxyError(529, 'overloaded_error', `OpenAI is busy. ${detail}`)
     case 'rate_limit_exceeded': return new ProxyError(429, 'rate_limit_error', `OpenAI: ${detail}`)
   }

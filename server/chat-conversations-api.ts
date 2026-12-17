@@ -292,7 +292,7 @@ export class ChatConversationsApi {
         }
       }
       // Session ownership is daemon metadata, never supplied by the requester.
-      const brief = this.dependencies.briefs.conversationRecords().find((entry) => entry.provider === provider && entry.id === sessionId)
+      const brief = this.dependencies.briefs.conversationRecords().find((entry) => isChatConversationProvider(entry.provider) && chatConversationKey(entry.provider, entry.id) === key)
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
       // A terminal pane back at its shell takes the conversation in place, typed like a restored
       // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.

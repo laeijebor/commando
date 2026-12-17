@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, randomBytes, randomUUID, verify, type JsonWebKey } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 /**
  * OpenAI's "Sign in with ChatGPT" for open-source and locally hosted apps, which lets
@@ -16,9 +17,8 @@ const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE
 const REGISTER_CLIENT = 'dynamic_agent_client'
 /** Renewed this long before it expires, so a request never starts on a token about to lapse. */
 const RENEW_BEFORE_MS = 120_000
-/** Longer than a renewal can take, so an older lock was left by a chat that died. */
-const LOCK_STALE_MS = 60_000
 const LOCK_WAIT_MS = 120_000
+const SQLITE_BUSY = 5
 /** Refresh answers that mean the saved sign-in is finished, not that the network hiccuped. */
 const SIGN_IN_ENDED = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 
@@ -141,29 +141,28 @@ export class GptCredentialStore {
     return next.access_token!
   }
 
-  /** One change at a time across every chat on this machine (each runs in its own process). */
+  /**
+   * One change at a time across every chat on this machine (each runs in its own process).
+   * An SQLite transaction, because the system ends it when a process dies: no lock is left behind.
+   */
   private async locked<T>(run: () => Promise<T>): Promise<T> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
-    const lock = join(this.dir, 'renew.lock')
-    const owner = randomUUID()
+    const lock = new DatabaseSync(join(this.dir, 'lock.db'), { timeout: 0 })
     const deadline = Date.now() + LOCK_WAIT_MS
-    for (;;) {
-      try {
-        await writeFile(lock, owner, { flag: 'wx', mode: 0o600 })
-        break
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        const age = await stat(lock).then((entry) => Date.now() - entry.mtimeMs, () => 0)
-        if (age > LOCK_STALE_MS) await rm(lock, { force: true })
-        else if (Date.now() > deadline) throw new Error('Another chat is still renewing the ChatGPT sign-in')
-        else await new Promise((resolve) => setTimeout(resolve, 100))
-      }
-    }
     try {
+      for (;;) {
+        try {
+          lock.exec('BEGIN IMMEDIATE')
+          break
+        } catch (error) {
+          if ((error as { errcode?: number }).errcode !== SQLITE_BUSY) throw error
+          if (Date.now() > deadline) throw new Error('Another chat is still renewing the ChatGPT sign-in')
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
       return await run()
     } finally {
-      // Only its own: after a long sleep another chat may hold the lock by now.
-      if (await readFile(lock, 'utf8').catch(() => '') === owner) await rm(lock, { force: true })
+      lock.close()
     }
   }
 
