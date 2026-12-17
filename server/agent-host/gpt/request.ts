@@ -26,8 +26,8 @@ const isWebSearch = (tool: Json) => str(tool.type).startsWith('web_search_')
 
 function topLevelTool(tool: Json): Json[] {
   if (isWebSearch(tool)) {
-    const domains = Array.isArray(tool.allowed_domains) && tool.allowed_domains.length ? tool.allowed_domains : undefined
-    return [{ type: 'web_search', ...(domains ? { filters: { allowed_domains: domains } } : {}) }]
+    const filters = Object.fromEntries(['allowed_domains', 'blocked_domains'].flatMap((key) => Array.isArray(tool[key]) && tool[key].length ? [[key, tool[key]]] : []))
+    return [{ type: 'web_search', ...(Object.keys(filters).length ? { filters } : {}) }]
   }
   // Anthropic's other hosted tools have no equivalent here.
   if (tool.type !== undefined && tool.type !== 'custom') return []

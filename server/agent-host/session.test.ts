@@ -595,8 +595,13 @@ describe('AgentSession settings', () => {
 
   it('offers GPT models and a ChatGPT sign-in link, keeping the Claude profile it started on', async () => {
     const signInUrl = vi.fn(async () => 'http://127.0.0.1:1/sign-in')
-    const { session, sessions, items, fake } = started({ claudeProvider: 'gpt', configDir: '/home/me/.claudew', model: 'gpt-6.3-astra', signInUrl })
+    const onSessionId = vi.fn()
+    const { session, sessions, items, fake } = started({ claudeProvider: 'gpt', configDir: '/home/me/.claudew', model: 'gpt-6.3-astra', signInUrl, settingsFile: '/private/settings.json', onSessionId })
     await tick()
+    expect(fake.options?.settings).toBe('/private/settings.json')
+    fake.push({ type: 'system', subtype: 'status', session_id: 'gpt-conversation' } as unknown as SDKMessage)
+    await tick()
+    expect(onSessionId).toHaveBeenCalledWith('gpt-conversation')
     expect(session.snapshot().session).toMatchObject({ provider: 'gpt', models: GPT_MODELS, configDir: '/home/me/.claudew' })
     expect(fake.options?.env).toMatchObject({ CLAUDE_CONFIG_DIR: '/home/me/.claudew' })
     expect([...items.values()].some((item) => item.kind === 'notice' && item.text.endsWith('http://127.0.0.1:1/sign-in'))).toBe(true)

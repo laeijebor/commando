@@ -10,6 +10,9 @@ const API = 'https://api.openai.com/v1'
 const MAX_BODY_BYTES = 64 * 1024 * 1024
 /** Long thinking can be silent; Claude Code gives up on a stream that says nothing at all. */
 const PING_MS = 15_000
+/** Sign-in pages opened and not finished yet: how long each stays good, and how many are kept. */
+const ATTEMPT_MS = 30 * 60_000
+const MAX_ATTEMPTS = 20
 const USAGE_URL = 'https://chatgpt.com/settings/usage'
 
 type Json = Record<string, unknown>
@@ -89,7 +92,8 @@ export class GptProxy {
   /** Keeps other programs on this machine from using the plan through this port. */
   private readonly secret = randomBytes(24).toString('base64url')
   private server: Server | undefined
-  private attempt: SignInAttempt | undefined
+  /** By state, so the sign-in link works from more than one tab. */
+  private readonly attempts = new Map<string, { attempt: SignInAttempt; until: number }>()
   private readonly fallbackConversation = randomUUID()
 
   constructor(options: GptProxyOptions = {}) {
@@ -158,7 +162,7 @@ export class GptProxy {
   private fail(response: ServerResponse, error: unknown): void {
     if (response.destroyed || response.writableEnded) return
     const known = error instanceof ProxyError ? error
-      : error instanceof ResponseFailed ? upstreamError(500, error.code, error.message)
+      : error instanceof ResponseFailed ? (error.code ? upstreamError(400, error.code, error.message) : new ProxyError(529, 'overloaded_error', error.message))
       : error instanceof GptSignInRequired ? new ProxyError(400, 'invalid_request_error', `${error.message}. Sign in with ChatGPT at ${this.signInUrl}, then send your message again.`)
       : new ProxyError(529, 'overloaded_error', `Couldn't reach OpenAI: ${error instanceof Error ? error.message : String(error)}`)
     const body = { type: 'error', error: { type: known.type, message: known.message } }
@@ -221,14 +225,16 @@ export class GptProxy {
 
   private async startSignIn(response: ServerResponse): Promise<void> {
     const { url, attempt } = await this.credentials.startSignIn(`${this.origin}/auth/callback`)
-    this.attempt = attempt
+    for (const [state, { until }] of this.attempts) if (until < Date.now() || this.attempts.size >= MAX_ATTEMPTS) this.attempts.delete(state)
+    this.attempts.set(attempt.state, { attempt, until: Date.now() + ATTEMPT_MS })
     response.writeHead(302, { location: url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end()
   }
 
   private async finishSignIn(callback: URLSearchParams, response: ServerResponse): Promise<void> {
-    const attempt = this.attempt
-    if (!attempt || callback.get('state') !== attempt.state) return this.page(response, 400, 'This sign-in link is out of date.', true)
-    this.attempt = undefined
+    const state = callback.get('state') ?? ''
+    const { attempt, until = 0 } = this.attempts.get(state) ?? {}
+    this.attempts.delete(state)
+    if (!attempt || until < Date.now()) return this.page(response, 400, 'This sign-in link is out of date.', true)
     try {
       await this.credentials.finishSignIn(attempt, callback)
       this.page(response, 200, 'Signed in with ChatGPT. You can close this tab and go back to your chat.')

@@ -58,6 +58,7 @@ it('adds tools where the conversation found them, keeping the start of the promp
 it('maps web search, tool choice and structured answers', () => {
   const search = request({ tools: [{ type: 'web_search_20250305', name: 'web_search', allowed_domains: ['nodejs.org'] }], tool_choice: { type: 'tool', name: 'web_search' } })
   expect(search).toMatchObject({ tools: [{ type: 'web_search', filters: { allowed_domains: ['nodejs.org'] } }], tool_choice: { type: 'web_search' } })
+  expect(request({ tools: [{ type: 'web_search_20250305', name: 'web_search', blocked_domains: ['example.com'] }] })).toMatchObject({ tools: [{ type: 'web_search', filters: { blocked_domains: ['example.com'] } }] })
   expect(request({ tools: [tool('Read')], tool_choice: { type: 'tool', name: 'Read', disable_parallel_tool_use: true } })).toMatchObject({ tool_choice: { type: 'function', name: 'Read' }, parallel_tool_calls: false })
   expect(request({ output_config: { format: { type: 'json_schema', schema: { type: 'object' } } } }).text.format).toMatchObject({ type: 'json_schema', schema: { type: 'object' } })
 })

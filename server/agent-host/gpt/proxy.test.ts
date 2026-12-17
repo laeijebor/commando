@@ -93,6 +93,10 @@ it('reports a failure mid-reply, and one before it as a proper error', async () 
   expect(await (await post({ stream: true })).text()).toMatch(/event: error\ndata: .*Oops/)
   upstream.mockResolvedValue(sse({ type: 'response.output_text.delta', item_id: 'm', delta: 'Hel' }))
   expect(await (await post({ stream: true })).text()).toMatch(/event: error\ndata: .*ended the reply early/)
+  // Retrying can't help these, so Claude Code must not be told to.
+  upstream.mockResolvedValue(sse({ type: 'response.failed', response: { error: { code: 'invalid_prompt', message: 'Blocked' } } }))
+  const refused = await post({ stream: true })
+  expect([refused.status, (await refused.json() as any).error.message]).toEqual([400, 'OpenAI refused the request: Blocked (invalid_prompt)'])
 })
 
 it('renews an ageing token once for requests arriving together, across chats', async () => {
@@ -154,6 +158,8 @@ it('signs in from the chat’s own link, checking what comes back', async () => 
   expect(await proxy.credentials.signedIn()).toBe(false)
 
   const again = await open()
+  // A second tab doesn't spoil the first.
+  await open()
   claims = good(again.get('nonce'))
   expect((await callback({ code: 'x', state: again.get('state')!, client_id: 'oaiapp_1' })).status).toBe(200)
   expect(createHash('sha256').update(exchanged.get('code_verifier')!).digest('base64url')).toBe(again.get('code_challenge'))
@@ -167,6 +173,9 @@ it('runs Claude Code on the chosen profile with no other Anthropic credential', 
   expect(spec).toMatchObject({ claudeProvider: 'gpt', configDir: '/home/me/.claudew', model: 'gpt-6.3-astra', fast: false })
   expect(spec.env).toMatchObject({ ANTHROPIC_BASE_URL: proxy.baseUrl, ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '272000' })
   expect(await spec.signInUrl!()).toBe(proxy.signInUrl)
+  // A profile's own settings.json beats the environment, so the routing is repeated as settings, out of the process list.
+  expect((await stat(spec.settingsFile!)).mode & 0o777).toBe(0o600)
+  expect(JSON.parse(await readFile(spec.settingsFile!, 'utf8'))).toMatchObject({ fastMode: false, env: { ANTHROPIC_BASE_URL: proxy.baseUrl, ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_USE_BEDROCK: '' } })
   await signIn()
   expect(await spec.signInUrl!()).toBeUndefined()
 })

@@ -53,6 +53,10 @@ export interface AgentSessionSpec {
   cursorCloud?: { repoUrl: string; startingRef?: string; environment?: string }
   /** The model provider when reusing Claude Code as the runtime. */
   claudeProvider?: 'deepseek' | 'gpt'
+  /** GPT only: Claude Code settings that outrank the profile's own. */
+  settingsFile?: string
+  /** Told each conversation id the chat takes on. */
+  onSessionId?: (sessionId: string) => void
   /** GPT only: the page to sign in with ChatGPT on, while there is no sign-in. */
   signInUrl?: () => Promise<string | undefined>
   paneId: string
@@ -540,7 +544,7 @@ export class AgentSession implements ChatProviderSession {
         ...(this.spec.claudeProvider === 'deepseek' ? { settings: {
           fastMode: false,
           env: DEEPSEEK_RUNTIME_ENV,
-        } } : this.spec.claudeProvider === 'gpt' ? { settings: { fastMode: false } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
+        } } : this.spec.claudeProvider === 'gpt' ? { settings: this.spec.settingsFile ?? { fastMode: false } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
         // Summaries make the reasoning rows readable; Claude omits thinking text otherwise.
         thinking: { type: 'adaptive', display: 'summarized' },
         // Read-only blocks edit tools and drops bypass/acceptEdits to default; Bash still follows the user's permission rules and prompts.
@@ -1332,6 +1336,7 @@ export class AgentSession implements ChatProviderSession {
       this.lastAssistant = undefined
       this.lastAssistantTurn = undefined
       this.info = { ...this.info, sessionId: message.session_id }
+      this.spec.onSessionId?.(message.session_id)
       this.emitSession()
     }
     if (message.type === 'system' && message.subtype === 'session_state_changed') {

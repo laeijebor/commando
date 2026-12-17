@@ -16,7 +16,9 @@ const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE
 const REGISTER_CLIENT = 'dynamic_agent_client'
 /** Renewed this long before it expires, so a request never starts on a token about to lapse. */
 const RENEW_BEFORE_MS = 120_000
+/** Longer than a renewal can take, so an older lock was left by a chat that died. */
 const LOCK_STALE_MS = 60_000
+const LOCK_WAIT_MS = 120_000
 /** Refresh answers that mean the saved sign-in is finished, not that the network hiccuped. */
 const SIGN_IN_ENDED = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 
@@ -61,7 +63,7 @@ function oauthError(body: unknown): string {
 }
 
 export class GptCredentialStore {
-  private readonly dir: string
+  readonly dir: string
   private readonly file: string
   private readonly fetch: typeof fetch
   private readonly now: () => number
@@ -127,7 +129,11 @@ export class GptCredentialStore {
     try {
       tokens = await this.token({ grant_type: 'refresh_token', client_id: record.client_id!, refresh_token: record.refresh_token!, resource: RESOURCE })
     } catch (error) {
-      if (error instanceof GptSignInRequired) await this.save({ ...record, access_token: undefined, refresh_token: undefined, expires_at: undefined })
+      if (!(error instanceof GptSignInRequired)) throw error
+      // Refused because something else already used it: what that saved is the sign-in now.
+      const current = await this.load()
+      if (current.refresh_token && current.refresh_token !== record.refresh_token) return this.renew(rejected)
+      await this.save({ ...current, access_token: undefined, refresh_token: undefined, expires_at: undefined })
       throw error
     }
     const next = this.withTokens(record, tokens)
@@ -135,25 +141,29 @@ export class GptCredentialStore {
     return next.access_token!
   }
 
-  /** One renewal at a time across every chat on this machine (each runs in its own process). */
+  /** One change at a time across every chat on this machine (each runs in its own process). */
   private async locked<T>(run: () => Promise<T>): Promise<T> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
     const lock = join(this.dir, 'renew.lock')
-    const deadline = Date.now() + LOCK_STALE_MS
+    const owner = randomUUID()
+    const deadline = Date.now() + LOCK_WAIT_MS
     for (;;) {
       try {
-        await mkdir(lock)
+        await writeFile(lock, owner, { flag: 'wx', mode: 0o600 })
         break
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         const age = await stat(lock).then((entry) => Date.now() - entry.mtimeMs, () => 0)
-        if (age > LOCK_STALE_MS || Date.now() > deadline) await rm(lock, { recursive: true, force: true })
+        if (age > LOCK_STALE_MS) await rm(lock, { force: true })
+        else if (Date.now() > deadline) throw new Error('Another chat is still renewing the ChatGPT sign-in')
         else await new Promise((resolve) => setTimeout(resolve, 100))
       }
     }
     try {
       return await run()
     } finally {
-      await rm(lock, { recursive: true, force: true })
+      // Only its own: after a long sleep another chat may hold the lock by now.
+      if (await readFile(lock, 'utf8').catch(() => '') === owner) await rm(lock, { force: true })
     }
   }
 
@@ -181,8 +191,12 @@ export class GptCredentialStore {
   async startSignIn(redirectUri: string): Promise<{ url: string; attempt: SignInAttempt }> {
     let record = await this.load()
     if (!record.ext_agent_host_id) {
-      record = { ...record, ext_agent_host_id: `urn:uuid:${randomUUID()}` }
-      await this.save(record)
+      record = await this.locked(async () => {
+        const current = await this.load()
+        const named = { ...current, ext_agent_host_id: current.ext_agent_host_id ?? `urn:uuid:${randomUUID()}` }
+        await this.save(named)
+        return named
+      })
     }
     const attempt: SignInAttempt = {
       state: base64url(randomBytes(32)), nonce: base64url(randomBytes(32)), verifier: base64url(randomBytes(48)), redirectUri,
@@ -212,9 +226,11 @@ export class GptCredentialStore {
       redirect_uri: attempt.redirectUri, resource: RESOURCE,
     })
     const claims = await this.verifiedClaims(tokens.id_token ?? '', clientId, attempt.nonce)
-    const record = await this.load()
-    if (record.subject && record.subject !== claims.sub) throw new Error('That is a different ChatGPT account from the one Commando uses')
-    await this.save(this.withTokens({ ...record, issuer: ISSUER, client_id: clientId, subject: claims.sub, ...(claims.email ? { email: claims.email } : {}) }, tokens))
+    await this.locked(async () => {
+      const record = await this.load()
+      if (record.subject && record.subject !== claims.sub) throw new Error('That is a different ChatGPT account from the one Commando uses')
+      await this.save(this.withTokens({ ...record, issuer: ISSUER, client_id: clientId, subject: claims.sub, ...(claims.email ? { email: claims.email } : {}) }, tokens))
+    })
   }
 
   private async verifiedClaims(idToken: string, clientId: string, nonce: string): Promise<{ sub: string; email?: string }> {
