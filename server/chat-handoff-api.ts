@@ -16,9 +16,11 @@ import {
 import {
   chatLaunchPermission,
   chatLaunchProvider,
+  chatUsesClaudeProfile,
   type ChatPermissionMode,
   type SessionAgentLaunch,
 } from '../shared/tmux-create.js'
+import { claudeConfigDirOf } from './agent-host/claude-profile-move.js'
 import type { ChatPlanStore } from './chat-plans.js'
 import type { TmuxCreator } from './tmux-create.js'
 
@@ -203,6 +205,8 @@ export class ChatHandoffApi {
         provider: targetLaunch,
         ...chatLaunchPermission(targetLaunch, permissionMode),
         ...(input.model ? { model: input.model } : {}),
+        // Claude and GPT chats both run on a Claude profile, so the MCP servers and skills stay the same.
+        ...(chatUsesClaudeProfile(chatLaunchProvider(session.provider)) && chatUsesClaudeProfile(targetLaunch) ? { configDir: claudeConfigDirOf(session.configDir) } : {}),
         prompt,
         ...(readableDir ? { readableDir } : {}),
       }

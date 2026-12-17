@@ -99,6 +99,11 @@ type RepoProbe = { directory: string; info: GitRepoInfo } | null
 const START_WITH_VALUES: readonly StartWith[] = ['none', 'shell', 'claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat', 'gpt-chat', 'claude', 'codex', 'opencode', 'cursor']
 /** Before anything is remembered, a new session is a quick Claude chat. */
 const DEFAULT_START_WITH: StartWith = 'claude-chat'
+
+/** GPT chats remember their own profile; Claude chat and Claude terminal share one. */
+function rememberedProfile(repoKey: string | undefined, startWith: StartWith, host: string): string | undefined {
+  return (startWith === 'gpt-chat' ? loadChatLaunch(repoKey, 'gpt-chat', host).configDir : undefined) ?? loadChatLaunch(repoKey, 'claude-chat', host).configDir
+}
 const LAST_START_WITH = '*'
 
 function knownRepoProbe(request: SessionCreateRequest | null): RepoProbe {
@@ -281,8 +286,8 @@ export function TmuxCreateControls({
   ))
   const [openingPrompt, setOpeningPrompt] = useState('')
   const [claudeProfiles, setClaudeProfiles] = useState<ClaudeProfile[] | null>(() => cachedClaudeProfiles(host))
-  /** The Claude login, shared by Claude chat and Claude terminal. */
-  const [claudeProfile, setClaudeProfile] = useState<string | undefined>(() => loadChatLaunch(undefined, 'claude-chat', host).configDir)
+  /** The Claude profile, for every agent that runs on one. */
+  const [claudeProfile, setClaudeProfile] = useState<string | undefined>(() => rememberedProfile(undefined, agentProvider, host))
   const [chatLaunch, setChatLaunch] = useState<ChatLaunchPreference>(() => loadChatLaunch(undefined, 'claude-chat', host))
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   const [modelPick, setModelPick] = useState<{ key: string; value: string } | null>(null)
@@ -396,8 +401,9 @@ export function TmuxCreateControls({
   // The starting agent is remembered per repository; each chat provider keeps its own settings.
   const preferenceProvider = isChatLaunchProvider(agentProvider) ? agentProvider : 'claude-chat'
   useEffect(() => {
-    setAgentProvider(loadStartWith(repoKey))
-    setClaudeProfile(loadChatLaunch(repoKey, 'claude-chat', host).configDir)
+    const startWith = loadStartWith(repoKey)
+    setAgentProvider(startWith)
+    setClaudeProfile(rememberedProfile(repoKey, startWith, host))
     // A model picked for one repository is not a choice for the next.
     setModelPick(null)
   }, [repoKey])
@@ -1180,7 +1186,7 @@ export function TmuxCreateControls({
           setOpenVersion((value) => value + 1)
           const startWith = loadStartWith(repoKey)
           setAgentProvider(startWith)
-          setClaudeProfile(loadChatLaunch(repoKey, 'claude-chat', host).configDir)
+          setClaudeProfile(rememberedProfile(repoKey, startWith, host))
           setChatLaunch(loadChatLaunch(repoKey, isChatLaunchProvider(startWith) ? startWith : 'claude-chat', host))
           return
         }

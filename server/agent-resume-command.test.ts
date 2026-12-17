@@ -288,6 +288,13 @@ describe('Codex chat resume and return', () => {
       .toBe('env COMMANDO_PORT=4410 /c/launcher claude --config-dir /Users/dev/.claudep --permission-mode default --resume abcdef12-3456')
   })
 
+  it('resumes a GPT chat on the profile its process was started with', () => {
+    const args = 'node /c/server/agent-host/main.ts gpt --permission-mode default'
+    const launch = launchFromProcess('gpt', args, `${args} CLAUDE_CONFIG_DIR=/Users/dev/.claudew`)
+    expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', launch))
+      .toBe('/c/launcher gpt --config-dir /Users/dev/.claudew --permission-mode default --resume abcdef12-3456')
+  })
+
   it('carries fast mode only while the chat still has it on', () => {
     const args = 'node /c/server/agent-host/main.ts codex --model gpt-6.1-sol --fast --permission-mode default'.split(' ')
     expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', { args, env: {} }))

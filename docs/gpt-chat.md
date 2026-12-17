@@ -18,6 +18,7 @@ The first GPT chat shows a **sign in with ChatGPT** link. Open it on the machine
 - The model menu offers GPT-6.3 Astra (the default), GPT-6.2 Sol and GPT-6 Luna. Where Claude Code asks for a Claude model, such as for a subagent, Opus becomes Astra, Sonnet becomes Sol and Haiku becomes Luna.
 - The conversation compacts in time for a 272,000-token context window, the smallest of the three.
 - Transcripts stay in the Claude profile. Saved conversations appear as **GPT** and reopen as GPT chats.
+- Handing a chat between Claude and GPT keeps its Claude profile.
 - Fast mode, changing profile mid-chat and the Claude Code terminal UI are not available.
 
 ## How it works

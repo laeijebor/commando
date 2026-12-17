@@ -696,6 +696,25 @@ describe('Claude chat launches', () => {
     expect(onCreateSession.mock.calls[0]![0]).toMatchObject({ name: '', autoName: true, agent: { provider: 'claude', configDir: '/Users/dev/.claudep', prompt: 'Fix it' } })
   })
 
+  it('remembers a GPT chat’s own profile, apart from the Claude one', async () => {
+    window.localStorage.setItem('commando.chat-launch.by-repo', JSON.stringify({ '*': { configDir: '/Users/dev/.claudep', permissionMode: 'default' } }))
+    const onCreateSession = vi.fn(async (input: CreateTmuxSessionRequest) => chatResponse(input))
+    const open = () => render(<TmuxCreateControls variant="dialog" onCreateSession={onCreateSession} probeRepo={probeFor({ [MAIN]: repo })} loadClaudeProfiles={async () => profiles} />)
+    const view = open()
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'work' } })
+    fireEvent.change(screen.getByLabelText(/Working directory/), { target: { value: MAIN } })
+    await screen.findByLabelText(/Create a worktree and branch/)
+    chooseAgent('gpt-chat', 'claudew')
+    fireEvent.click(await screen.findByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(onCreateSession).toHaveBeenCalledOnce())
+    expect(onCreateSession.mock.calls[0]![0].agent).toMatchObject({ provider: 'gpt-chat', configDir: '/Users/dev/.claudew' })
+
+    view.unmount()
+    open()
+    fireEvent.change(screen.getByLabelText(/Working directory/), { target: { value: MAIN } })
+    await waitFor(() => expectAgent('gpt-chat', 'claudew'))
+  })
+
   it('names profiles by their Settings label and starts on the chosen default', async () => {
     window.localStorage.clear()
     const labelled = [profiles[0]!, { ...profiles[1]!, label: 'Personal' }, { ...profiles[2]!, label: 'Work', isDefault: true }]

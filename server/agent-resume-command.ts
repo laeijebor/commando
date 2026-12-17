@@ -43,7 +43,7 @@ const MUSE_BINARY = /^muse-bin-\d[\w.-]*$/
 const PROVIDERS: Record<ResumableProvider, ProviderSpec> = {
   // DeepSeek and GPT have a chat host, never a standalone TUI to discover or resume.
   deepseek: { executables: [], env: [], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
-  gpt: { executables: [], env: [], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
+  gpt: { executables: [], env: ['CLAUDE_CONFIG_DIR'], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
   claude: {
     executables: ['claude'],
     env: ['CLAUDE_CONFIG_DIR'],
@@ -410,7 +410,7 @@ export function buildChatResumeCommand(
   const launched = carriedFlags(chatFlags, promptAt < 0 ? rest : rest.slice(0, promptAt))
     const flags = settings ? withChatSettings(launched, providerSettings(provider, settings)) : launched
   if (environment) flags[flags.indexOf('--cloud-env') + 1] = environment
-  if (provider === 'claude' && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
+  if ((provider === 'claude' || provider === 'gpt') && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
   // A shell restored by tmux may not know which daemon to report to.
   const env = Object.entries(daemonEnv)
     .filter(([name]) => provider !== 'cursor' || ['COMMANDO_PORT', 'COMMANDO_TOKEN', 'COMMANDO_AGENT_HOOK_TOKEN_PATH', 'COMMANDO_TMUX_SOCKET_NAME', 'COMMANDO_TMUX_SOCKET_PATH', 'COMMANDO_CHAT_IMAGES_DIR', 'COMMANDO_CHAT_PLANS_DIR'].includes(name))
