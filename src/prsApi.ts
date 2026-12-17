@@ -115,7 +115,7 @@ export function createPrsApi(token: string, fetcher: typeof fetch = fetch) {
       return Array.isArray(missingScopes) ? missingScopes.filter((scope): scope is string => typeof scope === 'string') : []
     },
     /** `stack` is the PR's place in a stack as shown to the user; the daemon refuses if merging would now take other PRs along. */
-    merge: async (repo: string, number: number, headRefOid: string, baseRefName?: string, stack?: PrStackMembership | null) =>
+    merge: async (repo: string, number: number, headRefOid: string, baseRefName: string | undefined, stack: PrStackMembership | null | undefined) =>
       request<PrMergeResult>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}), ...(stack ? { stack: { number: stack.number, position: stack.position } } : {}) }) }),
     list: async (repo: string, state: PrStateFilter, options?: { refresh?: boolean; scope?: PrScope }) =>
       (await request<{ list: PrList }>(

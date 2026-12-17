@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PanePrSummary, PrSummary, PrsApiClient } from './prsApi'
 import { cachedPrSummary, markPrMerged, refreshPanePrs } from './prStore'
 import { PrQuickLookView, type PrQuickLookTab } from './PrQuickLook'
-import { prMergeDisabledReason } from '../shared/pr-merge'
+import { prMergeAction, prMergeDisabledReason } from '../shared/pr-merge'
 import { MergeScopeNotice } from './MergeScopeNotice'
 import { GitDiffView } from './GitDiffView'
 import type { GitDiffApiClient } from './gitApi'
@@ -52,8 +52,8 @@ export function PrPanel({ paneId, panePath, source, api, gitApi, visible, select
     setMerging(true)
     setMergeError('')
     try {
-      await api.merge(source.repo, pr.number, pr.headRefOid, pr.baseRefName || undefined)
-      markPrMerged(api, source.repo, pr.number)
+      const { numbers = [pr.number] } = await api.merge(source.repo, pr.number, pr.headRefOid, pr.baseRefName || undefined, pr.stack)
+      for (const number of numbers) markPrMerged(api, source.repo, number)
       await refresh()
     } catch (cause) {
       setMergeError(cause instanceof Error ? cause.message : 'Unable to merge pull request')
@@ -80,7 +80,7 @@ export function PrPanel({ paneId, panePath, source, api, gitApi, visible, select
       <button type="button" className="pr-pop-btn" onClick={() => { void navigator.clipboard?.writeText(pr.headRefName).catch(() => undefined) }}>Copy branch</button>
       <button type="button" className="pr-pop-btn" onClick={() => { void navigator.clipboard?.writeText(pr.url).catch(() => undefined) }}>Copy URL</button>
       {pr.state === 'open' ? <button type="button" className="pr-pop-btn primary" disabled={merging || Boolean(prMergeDisabledReason(pr))}
-        title={prMergeDisabledReason(pr) ?? 'Merge this pull request on GitHub'} onClick={() => { void merge() }}>{merging ? 'Merging…' : 'Merge PR'}</button> : null}
+        title={prMergeDisabledReason(pr) ?? prMergeAction(pr.stack).title} onClick={() => { void merge() }}>{merging ? 'Merging…' : prMergeAction(pr.stack).label}</button> : null}
       {pr.state === 'open' ? <MergeScopeNotice api={api} error={mergeError} as="span" errorClassName="pr-pop-merge-error" warningClassName="pr-pop-merge-warning" /> : null}
     </>} /> : !error ? <p role="status" className="pr-quick-message">Loading quick look…</p> : null}
   </div>

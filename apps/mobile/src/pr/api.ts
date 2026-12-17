@@ -110,7 +110,7 @@ export async function fetchPrPreview(host: Host, repo: string, number: number, o
  * PR merges with the open ones below it, which GitHub can take minutes over; the
  * daemon refuses if that isn't the `stack` place shown here.
  */
-export async function mergePr(host: Host, repo: string, number: number, headRefOid: string, baseRefName?: string, stack?: PrPreview['stack']): Promise<void> {
+export async function mergePr(host: Host, repo: string, number: number, headRefOid: string, baseRefName: string | undefined, stack: PrPreview['stack']): Promise<void> {
   const response = await daemonFetch(host, '/api/prs/merge', {
     method: 'POST',
     body: { repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}), ...(stack ? { stack: { number: stack.number, position: stack.position } } : {}) },

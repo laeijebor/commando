@@ -228,3 +228,11 @@ it('keeps sub-tabs and accessibility targets independent across mounted PRs', as
   const ids = [...view.container.querySelectorAll('[id]')].map((node) => node.id)
   expect(new Set(ids).size).toBe(ids.length)
 })
+
+it('merges a stacked PR with the stack it showed', async () => {
+  const api = fixture()
+  const stack = { number: 7, position: 2, size: 2, baseRefName: 'main' }
+  render(<PrPanel panePath="/repo" gitApi={api.gitApi} paneId="%12" source={{ ...source, stack }} api={api as unknown as PrsApiClient} visible />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Merge PR & stack below' }))
+  await waitFor(() => expect(api.merge).toHaveBeenCalledWith('acme/widgets', 12, 'b', 'main', stack))
+})
