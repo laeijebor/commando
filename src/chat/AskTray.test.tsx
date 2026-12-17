@@ -267,6 +267,47 @@ describe('AskTray', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
+  it('hands unsent picks and replies to a tray that takes its place in the same step', async () => {
+    const image = { id: `${'c'.repeat(64)}.png`, name: 'shot.png' }
+    const uploadImage = vi.fn(async () => image)
+    const onAnswer = vi.fn()
+    // "Open in session" swaps one view of the chat for another in one commit: the new tray renders before the old one is gone.
+    const view = (place: string, asks = [push, decline]) => <AskTray key={place} asks={asks} disabled={false} anchored={new Set()} draftKey="local:swap" onAnswer={onAnswer} onJump={vi.fn()} uploadImage={uploadImage} />
+    const { rerender } = render(view('peek'))
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'not this week' } })
+    pasteImages(screen.getByRole('textbox'), 'shot.png')
+    await act(async () => {})
+    rerender(view('pane'))
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('textbox')).toHaveValue('not this week')
+    // And back again, with what changed since; an ask that closed on the way takes its pick with it.
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'next week' } })
+    rerender(view('peek', [decline]))
+    expect(screen.getByRole('textbox')).toHaveValue('next week')
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: decline, answer: 'next week [image 1]' }], [image])
+    // Once sent, nothing is left to hand over.
+    rerender(view('pane'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('hands over the latest picks when a second tray on the chat had put older ones away', () => {
+    const view = (tile: boolean, place: string) => <>
+      {tile ? <section aria-label="tile"><AskTray asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section> : null}
+      <section aria-label="peek"><AskTray key={place} asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section>
+    </>
+    const { rerender } = render(view(true, 'split'))
+    fireEvent.click(within(screen.getByRole('region', { name: 'tile' })).getByRole('button', { name: 'Leave them' }))
+    rerender(view(false, 'split'))
+    fireEvent.click(screen.getByRole('button', { name: /^Push as round 4/ }))
+    rerender(view(false, 'maximized'))
+    expect(screen.getByRole('button', { name: /^Push as round 4/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('gives a typed reply back when its send never closed the ask', () => {
     vi.useFakeTimers()
     const { onAnswer } = renderTray({ asks: [decline] })

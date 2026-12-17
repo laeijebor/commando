@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronRight, ExternalLink, X } from 'lucide-react'
 import { chatImageUrl, type ChatImageRef } from '../../shared/agent-chat'
 import { fitAttachments } from '../../shared/chat-composer'
@@ -88,14 +88,21 @@ export function AskTray({ asks, disabled, anchored, draftKey, openSignal, onAnsw
   // uploading when the tray goes is left behind.
   const latest = useRef({ picked, replies })
   latest.current = { picked, replies }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!draftKey) return
+    // A tray this one replaces in the same commit ("Open in session") puts its draft away only
+    // after this one has rendered, so the draft is read again here, before it is cleared.
+    const draft = trayDrafts.get(draftKey)
     trayDrafts.delete(draftKey)
+    if (draft && draft !== saved) {
+      setPicked(draft.picked)
+      setReplies(draft.replies)
+    }
     return () => {
       const { picked: picks, replies: typed } = latest.current
       if (picks.size || typed.size) trayDrafts.set(draftKey, { picked: picks, replies: new Map([...typed].map(([key, reply]) => [key, keepable(reply)])) })
     }
-  }, [draftKey])
+  }, [draftKey, saved])
   const [viewing, setViewing] = useState<ViewableImage | null>(null)
   const closeViewer = useCallback(() => setViewing(null), [])
   // Object URLs for previews, released as their images go or the tray unmounts.
