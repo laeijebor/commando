@@ -188,7 +188,7 @@ export function schedulePermissionModes(provider: ChatLaunchProvider): ChatPermi
 }
 
 export function validScheduleProvider(value: unknown): ChatLaunchProvider {
-  if (!isChatLaunchProvider(value)) throw new ScheduleInputError('provider must be one of claude-chat, codex-chat, muse-chat, cursor-chat, deepseek-chat')
+  if (!isChatLaunchProvider(value)) throw new ScheduleInputError('provider must be one of claude-chat, codex-chat, muse-chat, cursor-chat, deepseek-chat, gpt-chat')
   return value
 }
 

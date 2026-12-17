@@ -50,6 +50,7 @@ function providerName(provider: AgentProvider): string {
   if (provider === 'cursor') return 'Cursor'
   if (provider === 'muse') return 'Muse'
   if (provider === 'deepseek') return 'DeepSeek'
+  if (provider === 'gpt') return 'GPT'
   return 'Agent'
 }
 

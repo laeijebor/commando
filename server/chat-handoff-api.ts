@@ -193,7 +193,7 @@ export class ChatHandoffApi {
       if (Buffer.byteLength(brief, 'utf8') > maxBytes) {
         const file = await this.dependencies.plans.stash(brief)
         prompt = `Read the full handoff brief at ${JSON.stringify(file.path)} and continue this conversation seamlessly.`
-        if (input.targetProvider === 'claude' || input.targetProvider === 'cursor') {
+        if (input.targetProvider === 'claude' || input.targetProvider === 'gpt' || input.targetProvider === 'cursor') {
           readableDir = file.dir
         }
         stashed = true

@@ -8,6 +8,7 @@ import {
   autoSessionName,
   CHAT_PERMISSION_MODES,
   chatPermissionModes,
+  chatUsesClaudeProfile,
   isChatLaunchProvider,
   defaultWorktreePath,
   EMPTY_PANE_OPTION,
@@ -205,9 +206,9 @@ export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     if (permissionMode !== undefined && permissionMode !== 'bypassPermissions' && permissionMode !== 'plan') throw new Error('Cursor cloud supports only Full access and Plan')
     cloud = { repoUrl, ...(typeof ref === 'string' ? { ref } : {}), ...(isCursorEnvironmentName(environment) ? { environment } : {}) }
   }
-  const chatName = provider === 'deepseek-chat' ? 'DeepSeek' : provider === 'codex-chat' ? 'Codex' : provider === 'muse-chat' ? 'Muse' : provider === 'cursor-chat' ? 'Cursor' : 'Claude'
-  if (chatName !== 'Claude' && configDir !== undefined) throw new Error(`${chatName} chat does not accept a Claude profile`)
-  if (chatName !== 'Claude' && chatName !== 'Cursor' && readableDir !== undefined) throw new Error(`${chatName} chat does not accept a readable folder`)
+  const chatName = provider === 'gpt-chat' ? 'GPT' : provider === 'deepseek-chat' ? 'DeepSeek' : provider === 'codex-chat' ? 'Codex' : provider === 'muse-chat' ? 'Muse' : provider === 'cursor-chat' ? 'Cursor' : 'Claude'
+  if (isChatLaunchProvider(provider) && !chatUsesClaudeProfile(provider) && configDir !== undefined) throw new Error(`${chatName} chat does not accept a Claude profile`)
+  if (!['Claude', 'GPT', 'Cursor'].includes(chatName) && readableDir !== undefined) throw new Error(`${chatName} chat does not accept a readable folder`)
   if (isChatLaunchProvider(provider) && permissionMode !== undefined && !chatPermissionModes(provider).some((mode) => mode.value === permissionMode)) throw new Error(`Unsupported ${chatName} permission mode`)
   // Only one stashed plan's own folder: a chat must not be handed any other path.
   if (readableDir !== undefined && !isChatPlanDir(readableDir)) {
@@ -654,7 +655,7 @@ export class TmuxCreator {
 
   private async agentArgv(agent: SessionAgentLaunch): Promise<string[]> {
     // Without a profile, Claude would sign in with the bare ~/.claude login, which may not be the one in use.
-    const configDir = (agent.provider === 'claude-chat' || agent.provider === 'claude') && !agent.configDir ? await this.defaultClaudeConfigDir().catch(() => undefined) : undefined
+    const configDir = (chatUsesClaudeProfile(agent.provider) || agent.provider === 'claude') && !agent.configDir ? await this.defaultClaudeConfigDir().catch(() => undefined) : undefined
     const argv = sessionAgentArgv(configDir ? { ...agent, configDir } : agent)
     argv[0] = isChatLaunchProvider(agent.provider)
       ? COMMANDO_AGENT_LAUNCHER

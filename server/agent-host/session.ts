@@ -8,6 +8,7 @@ import {
   chatImageType,
   isChatVideoId,
   isChatEffort,
+  providerName,
   isChatPermissionMode,
   isModelValue,
   selectedModelOption,
@@ -44,13 +45,16 @@ import { hostedChatAllowedTools } from '../commander-tools.js'
 import { asideEnv, asideInstructions, QUICK_ANSWER_INTERACTION_DENIED } from './aside-brief.js'
 import { AsideTimeline, countTimelineMessages } from './aside-timeline.js'
 import { DEEPSEEK_MODELS, DEEPSEEK_RUNTIME_ENV } from './deepseek.js'
+import { GPT_MODELS } from './gpt/models.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from './provider.js'
 import { applyRateLimitEvent } from './plan-usage.js'
 
 export interface AgentSessionSpec {
   cursorCloud?: { repoUrl: string; startingRef?: string; environment?: string }
   /** The model provider when reusing Claude Code as the runtime. */
-  claudeProvider?: 'deepseek'
+  claudeProvider?: 'deepseek' | 'gpt'
+  /** GPT only: the page to sign in with ChatGPT on, while there is no sign-in. */
+  signInUrl?: () => Promise<string | undefined>
   paneId: string
   cwd: string
   /** Claude config dir; picks the login (`~/.claudep`, `~/.claudew`). */
@@ -173,6 +177,9 @@ const DEFAULT_MODEL = 'default'
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+/** The models offered where Claude Code runs another provider's. */
+const PROVIDER_MODELS = { deepseek: DEEPSEEK_MODELS, gpt: GPT_MODELS }
 
 export function toModelOption(model: ModelInfo): ChatModelOption[] {
   if (!isModelValue(model.value)) return []
@@ -413,7 +420,7 @@ export class AgentSession implements ChatProviderSession {
     private readonly now: () => number = Date.now,
     private readonly store: SessionStore = sdkSessionStore,
   ) {
-    if (spec.claudeProvider === 'deepseek') {
+    if (spec.claudeProvider) {
       this.tui = undefined
       this.planUsageOff = true
     }
@@ -426,7 +433,7 @@ export class AgentSession implements ChatProviderSession {
       ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId,
       provider: spec.claudeProvider ?? 'claude',
-      ...(spec.claudeProvider === 'deepseek' ? { models: DEEPSEEK_MODELS } : {}),
+      ...(spec.claudeProvider ? { models: PROVIDER_MODELS[spec.claudeProvider] } : {}),
       cwd: spec.cwd,
       status: 'starting',
       hostPid: process.pid,
@@ -533,7 +540,7 @@ export class AgentSession implements ChatProviderSession {
         ...(this.spec.claudeProvider === 'deepseek' ? { settings: {
           fastMode: false,
           env: DEEPSEEK_RUNTIME_ENV,
-        } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
+        } } : this.spec.claudeProvider === 'gpt' ? { settings: { fastMode: false } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
         // Summaries make the reasoning rows readable; Claude omits thinking text otherwise.
         thinking: { type: 'adaptive', display: 'summarized' },
         // Read-only blocks edit tools and drops bypass/acceptEdits to default; Bash still follows the user's permission rules and prompts.
@@ -556,6 +563,7 @@ export class AgentSession implements ChatProviderSession {
       },
     })
     this.setStatus('idle')
+    void this.offerSignIn()
     void this.consume(this.queryHandle)
     void this.loadModels(this.queryHandle)
     void this.loadStartingModel(this.queryHandle)
@@ -977,7 +985,7 @@ export class AgentSession implements ChatProviderSession {
     if (change.model !== undefined) {
       const option = this.info.models?.find((model) => model.value === change.model)
       if (this.info.models && !option) {
-        this.emitItems(this.mapper.notice('error', `${this.info.provider === 'deepseek' ? 'DeepSeek' : 'Claude'} doesn't offer the model ${change.model} here.`))
+        this.emitItems(this.mapper.notice('error', `${providerName(this.info.provider)} doesn't offer the model ${change.model} here.`))
       } else {
         try {
           // "default" means no explicit model, so a resume follows Claude Code's default too.
@@ -1052,8 +1060,8 @@ export class AgentSession implements ChatProviderSession {
    * chat and its asides are idle. Its current profile withdraws a waiting switch.
    */
   private requestProfileSwitch(configDir: string): void {
-    if (this.spec.aside || this.spec.claudeProvider === 'deepseek') {
-      this.emitItems(this.mapper.notice('error', this.spec.aside ? 'Switch the profile from Main: its asides move with it.' : 'DeepSeek chats use their own login.'))
+    if (this.spec.aside || this.spec.claudeProvider) {
+      this.emitItems(this.mapper.notice('error', this.spec.aside ? 'Switch the profile from Main: its asides move with it.' : this.spec.claudeProvider === 'deepseek' ? 'DeepSeek chats use their own login.' : "A GPT chat stays on the Claude profile it started with."))
       return
     }
     if (this.profileSwitching) return
@@ -1127,9 +1135,18 @@ export class AgentSession implements ChatProviderSession {
     this.fastNotice = notice
   }
 
+  private async offerSignIn(): Promise<void> {
+    try {
+      const url = await this.spec.signInUrl?.()
+      if (url) this.emitItems(this.mapper.notice('info', `To use your ChatGPT plan here, sign in with ChatGPT: ${url}`))
+    } catch (error) {
+      this.emitItems(this.mapper.notice('error', errorText(error)))
+    }
+  }
+
   private async loadModels(handle: Query): Promise<void> {
     try {
-      const models = this.spec.claudeProvider === 'deepseek' ? DEEPSEEK_MODELS : (await handle.supportedModels()).flatMap(toModelOption)
+      const models = this.spec.claudeProvider ? PROVIDER_MODELS[this.spec.claudeProvider] : (await handle.supportedModels()).flatMap(toModelOption)
       this.info = { ...this.info, models }
       this.emitSession()
     } catch (error) {

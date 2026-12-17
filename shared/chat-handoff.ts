@@ -33,7 +33,7 @@ const STASHED_HANDOFF_PREFIX = 'Read the full handoff brief at '
 export const HANDOFF_MARKER_PREFIX = 'Handed off from '
 
 /** Display order for providers in the handoff menu. */
-export const HANDOFF_PROVIDERS: readonly ChatProvider[] = ['claude', 'cursor', 'codex', 'muse', 'deepseek']
+export const HANDOFF_PROVIDERS: readonly ChatProvider[] = ['claude', 'cursor', 'codex', 'muse', 'deepseek', 'gpt']
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu
 const MAX_RECENT_USER_REQUESTS = 6

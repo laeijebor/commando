@@ -137,7 +137,7 @@ function validItem(value: unknown): value is BoardItem {
     if (!record(value.origin) || !Number.isSafeInteger(value.origin.at) || (value.origin.at as number) < 0) return false
     if (value.origin.prompt !== undefined && !safeText(value.origin.prompt)) return false
     const session = value.origin.agentSession
-    if (session !== undefined && (!record(session) || !['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek', 'unknown'].includes(session.provider as string) || typeof session.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(session.id))) return false
+    if (session !== undefined && (!record(session) || !['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek', 'gpt', 'unknown'].includes(session.provider as string) || typeof session.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(session.id))) return false
   }
   return true
 }

@@ -14,7 +14,7 @@ import {
 } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot } from '../shared/protocol.js'
 import { repositoryContainers } from '../shared/session-repositories.js'
-import { chatLaunchProvider, chatPermissionModes, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchProvider, chatPermissionModes, chatUsesClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
 import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand } from './agent-resume-command.js'
@@ -266,7 +266,7 @@ export class ChatConversationsApi {
       const record = this.dependencies.resumes.findConversation(provider, sessionId)
       // Cursor SDK chats (`agent-…`) have their own store: they resume as a Cursor chat, never in the CLI.
       const cursorChat = provider === 'cursor' && sessionId.startsWith('agent-')
-      const isTui = provider !== 'deepseek' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
+      const isTui = provider !== 'deepseek' && provider !== 'gpt' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
         || (record ? !isChatResumeCommand(record.command) : !chat))
       let agent: SessionAgentLaunch | undefined
       let command: string | undefined
@@ -287,7 +287,7 @@ export class ChatConversationsApi {
           provider: agentProvider,
           permissionMode,
           resume: sessionId,
-          ...(conversation.configDir && agentProvider === 'claude-chat' ? { configDir: conversation.configDir } : {}),
+          ...(conversation.configDir && chatUsesClaudeProfile(agentProvider) ? { configDir: conversation.configDir } : {}),
         }
       }
       // Session ownership is daemon metadata, never supplied by the requester.

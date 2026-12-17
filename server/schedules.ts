@@ -7,7 +7,7 @@ import {
   type Schedule, type ScheduleAgent, type ScheduleCreator, type ScheduleInput, type ScheduleReportInput, type ScheduleRun,
   type ScheduleRunReason, type SchedulesResponse, type ScheduleTrigger,
 } from '../shared/schedules.js'
-import type { ChatLaunchProvider } from '../shared/tmux-create.js'
+import { chatUsesClaudeProfile, type ChatLaunchProvider } from '../shared/tmux-create.js'
 import { cronCliPath } from './commander-tools.js'
 import { newScheduleId, newScheduleRunId, type ScheduleStore } from './schedule-store.js'
 import { nextOccurrence, occurrencesBetween, validCronTrigger } from './schedule-timing.js'
@@ -199,7 +199,7 @@ export class ScheduleService {
   private agent(input: ScheduleInput, base: Omit<ScheduleAgent, 'permissionMode'> & { permissionMode?: ScheduleAgent['permissionMode'] }, check?: ScheduleAgentCheck): ScheduleAgent {
     const provider: ChatLaunchProvider = input.provider !== undefined ? validScheduleProvider(input.provider) : base.provider
     const providerChanged = provider !== base.provider
-    const configDir = provider !== 'claude-chat' ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
+    const configDir = !chatUsesClaudeProfile(provider) ? undefined : input.configDir ?? (providerChanged ? undefined : base.configDir)
     // Set only from the agent that made it: no one picks a CODEX_HOME yet.
     const codexHome = provider !== 'codex-chat' || providerChanged ? undefined : base.codexHome
     const model = input.model === null ? undefined : input.model ?? (providerChanged ? undefined : base.model)

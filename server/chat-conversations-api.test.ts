@@ -827,3 +827,9 @@ it('reopens DeepSeek as a chat with inherited permissions, never as a Claude or 
   expect(await resume({ provider: 'deepseek', placement: 'split' })).toMatchObject({ status: 200 })
   expect(creator.createPane).toHaveBeenCalledWith(expect.objectContaining({ agent: { provider: 'deepseek-chat', permissionMode: 'default', resume: ID } }))
 })
+
+it('reopens a GPT chat on the Claude profile its transcript is in', async () => {
+  const { creator, resume } = setup({ conversation: { provider: 'gpt', configDir: '/home/.claudew' }, chats: [] })
+  expect(await resume({ provider: 'gpt', placement: 'split' })).toMatchObject({ status: 200 })
+  expect(creator.createPane).toHaveBeenCalledWith(expect.objectContaining({ agent: { provider: 'gpt-chat', permissionMode: 'default', resume: ID, configDir: '/home/.claudew' } }))
+})

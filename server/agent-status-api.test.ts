@@ -358,6 +358,42 @@ describe('authenticated Cursor native route', () => {
 })
 
 describe('chat panes', () => {
+  it("keeps a GPT chat's own status when the Claude profile it runs on reports its hooks", async () => {
+    const chatRegistry = new AgentStatusRegistry()
+    chatRegistry.applyChatHost('%1', { provider: 'gpt', status: 'needs_input', sessionId: 'gpt-session' }, 100)
+    chatRegistry.openChatRequest('%1', { id: 'ask-1', kind: 'permission', title: 'Allow Bash?', body: 'date', createdAt: 100 }, 'Allow Bash?', 100)
+    const before = chatRegistry.get('%1')
+    const api = new AgentStatusHookApi({
+      token,
+      registry: chatRegistry,
+      paneExists: () => true,
+      paneCommand: () => 'node',
+      onChange: () => {},
+      chatOwnsPane: () => true,
+      chatProvider: () => 'gpt',
+      now: () => 123,
+    })
+    const chatServer = createServer((request, response) => {
+      void api.handle(request, response, new URL(request.url ?? '/', 'http://127.0.0.1'))
+    })
+    await new Promise<void>((resolve) => chatServer.listen(0, '127.0.0.1', resolve))
+    const address = chatServer.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind')
+    try {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/agent-status/hooks/claude`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Commando-Pane': '%1' },
+        body: JSON.stringify({ hook_event_name: 'Notification', session_id: 'gpt-session', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }),
+        signal: AbortSignal.timeout(2_000),
+      })
+      expect(response.status).toBe(200)
+      expect(before?.details?.requests).toHaveLength(1)
+      expect(chatRegistry.get('%1')).toMatchObject({ provider: 'gpt', status: 'needs_input', details: { requests: before!.details!.requests } })
+    } finally {
+      await new Promise<void>((resolve) => chatServer.close(() => resolve()))
+    }
+  })
+
   it('accepts Cursor chat host hooks for session context and PR tracking without mutating terminal status', async () => {
     const chatRegistry = new AgentStatusRegistry()
     const created: Array<{ paneId: string; refs: unknown }> = []

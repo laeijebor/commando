@@ -5,6 +5,7 @@ import { ChevronRight, GitBranch, Paperclip } from 'lucide-react'
 import {
   chatPermissionModes,
   CURSOR_CLOUD_PERMISSION_MODES,
+  chatUsesClaudeProfile,
   isChatLaunchProvider,
   chatProfileConfigDir,
   defaultWorktreePath,
@@ -95,7 +96,7 @@ export type TmuxCreateControlsProps = {
 
 type RepoProbe = { directory: string; info: GitRepoInfo } | null
 
-const START_WITH_VALUES: readonly StartWith[] = ['none', 'shell', 'claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat', 'claude', 'codex', 'opencode', 'cursor']
+const START_WITH_VALUES: readonly StartWith[] = ['none', 'shell', 'claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat', 'gpt-chat', 'claude', 'codex', 'opencode', 'cursor']
 /** Before anything is remembered, a new session is a quick Claude chat. */
 const DEFAULT_START_WITH: StartWith = 'claude-chat'
 const LAST_START_WITH = '*'
@@ -685,8 +686,9 @@ export function TmuxCreateControls({
           ...(agentProvider === 'claude-chat' ? { permissionMode: chatLaunch.permissionMode } : {}),
           ...(usesClaudeProfile(agentProvider) && claudeConfigDir ? { configDir: claudeConfigDir } : {}),
         }
-        if (isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat') saveChatLaunch(repoKey, { permissionMode, ...(agentProvider === 'cursor-chat' ? { cursorRuntime: cursorCloud ? 'cloud' as const : 'local' as const, ...(rememberedCursorEnvironment ? { cursorEnvironment: rememberedCursorEnvironment } : {}) } : {}) }, agentProvider, host)
-        if (usesClaudeProfile(agentProvider)) {
+        if (isChatLaunchProvider(agentProvider) && !chatUsesClaudeProfile(agentProvider)) saveChatLaunch(repoKey, { permissionMode, ...(agentProvider === 'cursor-chat' ? { cursorRuntime: cursorCloud ? 'cloud' as const : 'local' as const, ...(rememberedCursorEnvironment ? { cursorEnvironment: rememberedCursorEnvironment } : {}) } : {}) }, agentProvider, host)
+        if (agentProvider === 'gpt-chat') saveChatLaunch(repoKey, { ...(claudeConfigDir ? { configDir: claudeConfigDir } : {}), permissionMode }, agentProvider, host)
+        else if (usesClaudeProfile(agentProvider)) {
           // Keep a remembered profile even when the list could not be loaded this time.
           const remembered = agentProvider === 'claude-chat' ? chatLaunch : loadChatLaunch(repoKey, 'claude-chat', host)
           saveChatLaunch(repoKey, { ...(claudeConfigDir ? { configDir: claudeConfigDir } : {}), permissionMode: remembered.permissionMode }, 'claude-chat', host)

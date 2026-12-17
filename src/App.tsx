@@ -545,7 +545,7 @@ type TerminalPaneProps = {
 
 /** What clicking Claude Code in a chat's header does, or why it can't. */
 function claudeCodeSwitchTitle(chat: ChatState): string {
-  if (chat.session.provider === 'cursor' || chat.session.provider === 'deepseek') return `${providerName(chat.session.provider)} chat does not support switching to a terminal UI`
+  if (chat.session.provider === 'cursor' || chat.session.provider === 'deepseek' || chat.session.provider === 'gpt') return `${providerName(chat.session.provider)} chat does not support switching to a terminal UI`
   const label = providerTuiLabel(chat.session.provider)
   if (!chat.hostConnected) return 'The agent host is disconnected'
   if (!hostTakesSwitch(chat.session)) return `This chat started before switching to ${label}; restart it to switch`
@@ -3898,7 +3898,7 @@ function HostApp() {
   }
 
   /** A chat launch with the profile and permissions remembered for the path's repository, as in the new-session dialog. */
-  const rememberedChatLaunch = async (path: string): Promise<SessionAgentLaunch> => {
+  const rememberedChatLaunch = async (path: string, provider: 'claude-chat' | 'gpt-chat' = 'claude-chat'): Promise<SessionAgentLaunch> => {
     const [repoRoot, profiles] = await Promise.all([
       gitDiffApi.repo(path).then((info) => info.mainRoot, () => undefined),
       tmuxCreateApi.claudeProfiles().catch((error: unknown) => {
@@ -3906,12 +3906,12 @@ function HostApp() {
         return null
       }),
     ])
-    const preference = loadChatLaunch(repoRoot ?? path, 'claude-chat', activeHost)
+    const preference = loadChatLaunch(repoRoot ?? path, provider, activeHost)
     // Check the remembered profile against the current ones, as the dialog does, so a
     // stale or missing preference never falls back to the daemon's own login.
     const configDir = profiles ? chatProfileConfigDir(preference.configDir, profiles) : preference.configDir
     if (!profiles && !configDir) throw new Error("Couldn't load your Claude profiles, so this chat's login is unknown. Try again, or start it from New session.")
-    return { provider: 'claude-chat', permissionMode: preference.permissionMode, ...(configDir ? { configDir } : {}) }
+    return { provider, permissionMode: preference.permissionMode, ...(configDir ? { configDir } : {}) }
   }
 
   const launchInEmptyPane = async (paneId: string, choice: EmptyPaneChoice) => {
@@ -3921,7 +3921,7 @@ function HostApp() {
     setPaneActionError('')
     try {
       const agent = choice === 'shell' ? undefined
-        : choice === 'claude-chat' ? await rememberedChatLaunch(pane.path)
+        : choice === 'claude-chat' || choice === 'gpt-chat' ? await rememberedChatLaunch(pane.path, choice)
           : choice === 'codex-chat' || choice === 'muse-chat' || choice === 'cursor-chat' || choice === 'deepseek-chat' ? await rememberedProviderChatLaunch(pane.path, choice)
             : { provider: choice }
       await tmuxCreateApi.launchInEmptyPane({ paneId, ...(agent ? { agent } : {}) })

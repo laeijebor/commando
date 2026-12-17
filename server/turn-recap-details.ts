@@ -23,14 +23,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /**
  * A chat turn id that names the same turn after a resumed host replays the history, or
  * undefined for one that doesn't, whose records then go by time:
- * - Claude (and DeepSeek, which runs on it) use `turn-<uuid>` with the transcript entry's uuid, live and replayed;
+ * - Claude (and DeepSeek and GPT, which run on it) use `turn-<uuid>` with the transcript entry's uuid, live and replayed;
  * - Codex and Muse use their servers' own turn ids both ways (not the placeholder before the first turn);
  * - Cursor counts `turn-N` live but replays `history-N`, and the count restarts with the host.
  */
 export function stableChatTurnId(provider: string, turnId: string | undefined): string | undefined {
   if (!turnId) return undefined
   switch (provider) {
-    case 'claude': case 'deepseek': return turnId.startsWith('turn-') && UUID.test(turnId.slice(5)) ? turnId : undefined
+    case 'claude': case 'deepseek': case 'gpt': return turnId.startsWith('turn-') && UUID.test(turnId.slice(5)) ? turnId : undefined
     case 'codex': return turnId === 'codex-start' ? undefined : turnId
     case 'muse': return turnId === 'muse-start' ? undefined : turnId
     default: return undefined

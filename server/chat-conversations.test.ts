@@ -538,3 +538,11 @@ it('indexes DeepSeek transcripts separately from Claude even for the same sessio
   ])
   expect(await conversations.find('deepseek', CLAUDE_ID)).toMatchObject({ configDir: profile })
 })
+
+it('tells a GPT chat from a Claude one in the same profile by the model that answered last', async () => {
+  const reply = (model: string) => ({ type: 'assistant', message: { role: 'assistant', model, content: [] } })
+  await claudeTranscript(CLAUDE_ID, [user('GPT conversation'), reply('gpt-6.3-astra'), reply('<synthetic>')], 2000)
+  const { index: conversations } = index()
+  expect((await conversations.list()).map(({ provider, title }) => ({ provider, title }))).toEqual([{ provider: 'gpt', title: 'GPT conversation' }])
+  expect(await conversations.find('claude', CLAUDE_ID)).toBeUndefined()
+})

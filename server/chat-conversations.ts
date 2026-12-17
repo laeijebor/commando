@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { stripAttachmentNotes } from '../shared/agent-chat.js'
 import { isChatConversationSessionId, type ChatConversation, type ChatConversationProvider } from '../shared/chat-conversations.js'
 import type { PaneRepo } from '../shared/protocol.js'
+import { isGptTranscriptEntry } from './agent-host/gpt/models.js'
 import { deepseekConfigDir } from './agent-host/deepseek.js'
 import { listClaudeProfiles } from './tmux-create.js'
 
@@ -118,6 +119,11 @@ function shortTitle(value: string): string {
   return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line
 }
 
+/** GPT chats keep their transcripts in a Claude profile, so the model that answered tells them apart. */
+function claudeCodeProvider(entries: readonly Record<string, unknown>[]): 'claude' | 'gpt' {
+  return isGptTranscriptEntry([...entries].reverse().find((entry) => entry.type === 'assistant' && !entry.isSidechain && record(entry.message).model !== '<synthetic>')) ? 'gpt' : 'claude'
+}
+
 export async function parseClaudeTranscript(file: string, size: number, configDir?: string): Promise<Parsed> {
   const sessionId = basename(file, '.jsonl')
   if (!isChatConversationSessionId(sessionId)) return null
@@ -165,7 +171,7 @@ export async function parseClaudeTranscript(file: string, size: number, configDi
   }
   const label = title ?? prompt
   if (!label) return null
-  return { provider: 'claude', sessionId, cwd, title: shortTitle(label), ...(branch ? { branch } : {}), ...(configDir ? { configDir } : {}) }
+  return { provider: claudeCodeProvider([...head, ...tail]), sessionId, cwd, title: shortTitle(label), ...(branch ? { branch } : {}), ...(configDir ? { configDir } : {}) }
 }
 
 /** Most rollouts are `codex exec` jobs; their first line says so, so only that is read for them. */

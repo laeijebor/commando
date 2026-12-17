@@ -7,6 +7,7 @@ import type { ChatItem, ChatSessionInfo } from '../../shared/agent-chat.js'
 import { ChatImageStore } from '../chat-images.js'
 import { chatResumeCommand, claudeCodeSwitchCommand, parseHostArgs, restartEnv, sessionFlags, terminalLine, withSessionSettings } from './main.js'
 import { DEEPSEEK_MODEL, DEEPSEEK_MODELS } from './deepseek.js'
+import { GPT_MODELS } from './gpt/models.js'
 import { AgentSession, PLAN_CAPTURED_MESSAGE, type SessionStore } from './session.js'
 import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
@@ -257,7 +258,7 @@ describe('commando-agent arguments', () => {
   })
 
   it('lists every provider in help and rejects unsupported subcommands', () => {
-    expect(parseHostArgs(['codex', '--help'], {})).toMatch(/^Usage: commando-agent <claude\|codex\|muse\|cursor\|deepseek>/)
+    expect(parseHostArgs(['codex', '--help'], {})).toMatch(/^Usage: commando-agent <claude\|codex\|muse\|cursor\|deepseek\|gpt>/)
     expect(parseHostArgs(['cursor'], {})).toEqual({ provider: 'cursor', permissionMode: 'bypassPermissions', bypassAllowed: true })
     expect(parseHostArgs([], {})).toMatch(/^Usage/)
     expect(parseHostArgs(['codex', '--effort', 'turbo'], {})).toMatch(/Unknown effort/)
@@ -590,6 +591,17 @@ describe('AgentSession settings', () => {
     await session.configure({ configDir: '/home/me/.claudep' })
     expect(sessions.at(-1)?.profileSwitch).toBeUndefined()
     expect([...items.values()].some((item) => item.kind === 'notice' && /own login/.test(item.text))).toBe(true)
+  })
+
+  it('offers GPT models and a ChatGPT sign-in link, keeping the Claude profile it started on', async () => {
+    const signInUrl = vi.fn(async () => 'http://127.0.0.1:1/sign-in')
+    const { session, sessions, items, fake } = started({ claudeProvider: 'gpt', configDir: '/home/me/.claudew', model: 'gpt-6.3-astra', signInUrl })
+    await tick()
+    expect(session.snapshot().session).toMatchObject({ provider: 'gpt', models: GPT_MODELS, configDir: '/home/me/.claudew' })
+    expect(fake.options?.env).toMatchObject({ CLAUDE_CONFIG_DIR: '/home/me/.claudew' })
+    expect([...items.values()].some((item) => item.kind === 'notice' && item.text.endsWith('http://127.0.0.1:1/sign-in'))).toBe(true)
+    await session.configure({ configDir: '/home/me/.claudep' })
+    expect(sessions.at(-1)?.profileSwitch).toBeUndefined()
   })
 
   it('stops claiming an effort the new model does not offer', async () => {

@@ -68,7 +68,7 @@ const TILE_KINDS = new Set(['page', 'canvas', 'guide', 'simulator'])
 const CHECK_STATES = new Set(['running', 'passed', 'failed'])
 const PR_RELATIONS = new Set(['created', 'pushed', 'reviewed', 'commented'])
 const BRIEF_KINDS = new Set(['done', 'needs_you', 'stalled'])
-const SESSION_PROVIDERS = new Set(['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek'])
+const SESSION_PROVIDERS = new Set(['claude', 'codex', 'opencode', 'cursor', 'muse', 'deepseek', 'gpt'])
 /** Real conversation ids only, as the worklog uses; Codex's `codex:%N` stand-in is not one. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
 /** A chat turn id, as hosts write them (`turn-<uuid>`, Codex's own ids). */
