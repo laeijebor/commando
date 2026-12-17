@@ -1,4 +1,5 @@
 import { isGptTranscriptEntry } from './agent-host/gpt/models.js'
+import { isMarkedGptSession } from './agent-host/gpt/sessions.js'
 import { createReadStream } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
@@ -142,6 +143,7 @@ export async function extractClaudeTranscriptMessages(
   provider: 'claude' | 'deepseek',
   fallbackTimeMs: number,
   configDir?: string,
+  home?: string,
 ): Promise<ExtractedConversationMessages | null> {
   const sessionId = basename(file, '.jsonl')
   if (!isChatConversationSessionId(sessionId)) return null
@@ -152,7 +154,7 @@ export async function extractClaudeTranscriptMessages(
   let aiTitle: string | undefined
   let summary: string | undefined
   let aborted = false
-  let gpt = false
+  let gpt: boolean | undefined
   const messages: ExtractedSentMessage[] = []
   const seenIds = new Set<string>()
 
@@ -185,7 +187,7 @@ export async function extractClaudeTranscriptMessages(
   if (aborted) return null
   const titleSource = customTitle ?? aiTitle ?? summary ?? messages[0]?.text
   return {
-    provider: gpt ? 'gpt' : provider,
+    provider: (gpt ?? (provider === 'claude' && await isMarkedGptSession(sessionId, home))) ? 'gpt' : provider,
     sessionId,
     ...(cwd ? { cwd } : {}),
     ...(branch ? { branch } : {}),

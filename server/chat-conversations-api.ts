@@ -167,7 +167,8 @@ export class ChatConversationsApi {
       this.dependencies.sessionPreferences.loadReadOnly(snapshot.sessions, this.dependencies.serverId?.()),
       this.dependencies.asideSessionIds(),
     ])
-    const records = new Map(this.dependencies.briefs.conversationRecords().map((record) => [`${record.provider}:${record.id}`, record]))
+    const records = new Map(this.dependencies.briefs.conversationRecords()
+      .flatMap((record) => isChatConversationProvider(record.provider) ? [[chatConversationKey(record.provider, record.id), record] as const] : []))
     const sessions = new Map(snapshot.sessions.map((session) => [session.id, session]))
     const groups = preferences.groupingMode === 'manual'
       ? preferences.groups : repositoryContainers(preferences, snapshot.sessions, snapshot.panes)
@@ -252,7 +253,7 @@ export class ChatConversationsApi {
     const openPaneId = this.openConversationPanes(snapshot).get(chatConversationKey(provider, sessionId))
     if (openPaneId) throw new HttpError(409, openPaneId === paneId ? 'This chat is already on that conversation' : `That conversation is already open in pane ${openPaneId}`)
     // Claimed before anything awaits, so two panes can't both resume one conversation.
-    const key = `${provider}:${sessionId}`
+    const key = chatConversationKey(provider, sessionId)
     if (this.reserved.has(key)) throw new HttpError(409, 'That conversation is already being opened')
     if (paneId && this.busy.has(paneId)) throw new HttpError(409, 'This pane is already switching')
     this.reserved.add(key)

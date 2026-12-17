@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseChatConversations } from '../shared/chat-conversations.js'
+import { markGptSession } from './agent-host/gpt/sessions.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 
 const CLAUDE_ID = '11111111-2222-3333-4444-555555555555'
@@ -545,4 +546,15 @@ it('tells a GPT chat from a Claude one in the same profile by the model that ans
   const { index: conversations } = index()
   expect((await conversations.list()).map(({ provider, title }) => ({ provider, title }))).toEqual([{ provider: 'gpt', title: 'GPT conversation' }])
   expect(await conversations.find('claude', CLAUDE_ID)).toBeUndefined()
+})
+
+it('knows a GPT chat before any model has answered, and trusts an answer over the note', async () => {
+  const unanswered = '22222222-2222-3333-4444-555555555555'
+  await claudeTranscript(unanswered, [user('Not signed in yet')], 2000)
+  await claudeTranscript(CLAUDE_ID, [user('Now on Claude'), { type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-5', content: [] } }], 1000)
+  await markGptSession(unanswered, home)
+  await markGptSession(CLAUDE_ID, home)
+  expect((await index().index.list()).map(({ provider, title }) => ({ provider, title }))).toEqual([
+    { provider: 'gpt', title: 'Not signed in yet' }, { provider: 'claude', title: 'Now on Claude' },
+  ])
 })

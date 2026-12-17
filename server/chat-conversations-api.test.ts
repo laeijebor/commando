@@ -833,3 +833,8 @@ it('reopens a GPT chat on the Claude profile its transcript is in', async () => 
   expect(await resume({ provider: 'gpt', placement: 'split' })).toMatchObject({ status: 200 })
   expect(creator.createPane).toHaveBeenCalledWith(expect.objectContaining({ agent: { provider: 'gpt-chat', permissionMode: 'default', resume: ID, configDir: '/home/.claudew' } }))
 })
+
+it('never opens a GPT chat twice, even listed as a Claude one', async () => {
+  const { resume } = setup({ conversation: { provider: 'claude' }, chats: [chat(), chat({ paneId: '%2', provider: 'gpt', sessionId: ID })] })
+  expect(await resume({ provider: 'claude' })).toMatchObject({ status: 409, body: { error: 'That conversation is already open in pane %2' } })
+})

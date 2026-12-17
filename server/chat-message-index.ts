@@ -381,7 +381,7 @@ export class ChatMessageIndex {
       switch (candidate.provider) {
         case 'claude':
         case 'deepseek':
-          return await extractClaudeTranscriptMessages(candidate.file, candidate.provider, candidate.mtimeMs, candidate.configDir)
+          return await extractClaudeTranscriptMessages(candidate.file, candidate.provider, candidate.mtimeMs, candidate.configDir, this.home)
         case 'codex':
           return await extractCodexRolloutMessages(candidate.file, candidate.mtimeMs, threadNames)
         case 'cursor':
