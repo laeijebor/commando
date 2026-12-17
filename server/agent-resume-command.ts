@@ -345,12 +345,17 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   ]
 }
 
+/** Whether a process's `ps` arguments are a Commando chat host's. */
+export function isChatHostArgs(args: string): boolean {
+  return args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+}
+
 /**
  * A Commando chat host in the pane: the pane's own process, or a child of the
  * launcher or shell. Its `claude` child must not be mistaken for a TUI.
  */
 export function findChatHost(rows: readonly ProcessRow[], panePid: number): ProcessRow | null {
-  const isHost = (row: ProcessRow) => row.args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+  const isHost = (row: ProcessRow) => isChatHostArgs(row.args)
   return rows.find((row) => row.pid === panePid && isHost(row))
     ?? rows.find((row) => row.ppid === panePid && isHost(row))
     ?? null

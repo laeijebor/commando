@@ -164,4 +164,20 @@ describe('open port discovery', () => {
     ])).resolves.toEqual({ processCount: 1, portCount: 1 })
     expect(signaler).toHaveBeenCalledExactlyOnceWith(201, 'SIGTERM')
   })
+
+  it('leaves out a chat host, so clearing ports cannot end its chat', async () => {
+    const listeners = ['p200', 'cnode', 'n127.0.0.1:60140', 'p201', 'cnode', 'n*:3000', ''].join('\n')
+    const runner = vi.fn(async (command: string) => command === 'lsof'
+      ? listeners
+      : '  200   100 node --import /c/tsx/loader.mjs /c/server/agent-host/main.ts gpt --permission-mode default\n  201   200 node dev-server.js\n')
+    const signaler = vi.fn()
+    const scanner = new OpenPortScanner([], runner, signaler, vi.fn())
+    const panes = [{ paneId: '%1', sessionId: '$1', processId: 100 }]
+
+    await expect(scanner.scan(panes)).resolves.toEqual([
+      { port: 3000, processName: 'node', sessionId: '$1', paneId: '%1' },
+    ])
+    await expect(scanner.terminatePort(panes, { sessionId: '$1', paneId: '%1', port: 60140 })).rejects.toBeInstanceOf(OpenPortNotFoundError)
+    expect(signaler).not.toHaveBeenCalled()
+  })
 })

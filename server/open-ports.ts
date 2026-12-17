@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import type { OpenPort } from '../shared/protocol.js'
+import { isChatHostArgs } from './agent-resume-command.js'
 import type { TmuxPaneProcess } from './tmux-parsers.js'
 
 const SCAN_INTERVAL_MS = 2_000
@@ -96,10 +97,20 @@ export function parseListeningProcesses(output: string): ListeningProcess[] {
 export function parseProcessParents(output: string): Map<number, number> {
   const parents = new Map<number, number>()
   for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
+    const match = /^\s*(\d+)\s+(\d+)(?:\s|$)/.exec(line)
     if (match) parents.set(Number(match[1]), Number(match[2]))
   }
   return parents
+}
+
+/** Chat hosts listen only for themselves, and stopping one to free its port would end its chat. */
+function parseChatHosts(output: string): Set<number> {
+  const hosts = new Set<number>()
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+\d+\s+(.+)$/.exec(line)
+    if (match && isChatHostArgs(match[2]!)) hosts.add(Number(match[1]))
+  }
+  return hosts
 }
 
 export function associateManagedPortsWithPanes(
@@ -157,10 +168,11 @@ async function discoverManagedOpenPorts(
 ): Promise<ManagedOpenPort[]> {
   const [listeners, processes] = await Promise.all([
     runner('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn']),
-    runner('ps', ['-axo', 'pid=,ppid=']),
+    runner('ps', ['-axo', 'pid=,ppid=,args=']),
   ])
+  const chatHosts = parseChatHosts(processes)
   return associateManagedPortsWithPanes(
-    parseListeningProcesses(listeners),
+    parseListeningProcesses(listeners).filter((listener) => !chatHosts.has(listener.processId)),
     parseProcessParents(processes),
     panes,
   )
