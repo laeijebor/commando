@@ -104,9 +104,9 @@ export function subagentLabel(agent: SubagentItem): string {
   return agent.description || agent.subagentType || 'Subagent'
 }
 
-/** Providers whose main agent forwards a message to one of its subagents: Claude with SendMessage, Codex with followup_task. */
+/** Providers whose main agent forwards a message to one of its subagents: Claude and GPT (both on Claude Code) with SendMessage, Codex with followup_task. */
 export function relaysToSubagents(provider: ChatProvider | undefined): boolean {
-  return provider === 'claude' || provider === 'codex'
+  return provider === 'claude' || provider === 'gpt' || provider === 'codex'
 }
 
 /**

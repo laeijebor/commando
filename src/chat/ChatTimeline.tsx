@@ -72,6 +72,13 @@ const keepImageSources: UrlTransform = (url, key, node) => (key === 'src' && nod
 /** The reply a Markdown image belongs to; context keeps `img` one component, so images don't reload as a reply streams. */
 const ReplyImagesContext = createContext<{ images?: readonly ChatReplyImage[]; embeds?: readonly ChatReplyEmbed[]; running?: boolean }>({})
 
+/** Notices are plain text, but a sign-in address in one must still open. */
+function NoticeText({ text }: { text: string }) {
+  return text.split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)])/).map((part, index) => (
+    index % 2 ? <a key={index} className="text-primary underline" href={part} target="_blank" rel="noopener noreferrer">{part}</a> : part
+  ))
+}
+
 function MarkdownImage({ src, alt }: { src?: unknown; alt?: string }) {
   const { images, embeds, running } = use(ReplyImagesContext)
   const { onAction, cwd } = use(ReplyResourcesContext)
@@ -540,7 +547,7 @@ function Row({ row, cwd, highlighted }: { row: QuietTimelineRow; cwd: string; hi
       return (
         <div className={cn('flex items-start gap-1.5 pb-2 text-xs', row.item.level === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
           {row.item.level === 'error' ? <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /> : <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />}
-          <span className="whitespace-pre-wrap break-words">{row.item.text}</span>
+          <span className="whitespace-pre-wrap break-words"><NoticeText text={row.item.text} /></span>
         </div>
       )
   }

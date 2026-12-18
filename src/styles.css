@@ -1447,6 +1447,7 @@ kbd {
 .pane-icon.provider-claude { color: var(--purple); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .pane-icon.provider-codex { color: var(--cyan); background: rgba(115, 217, 226, 0.1); }
 .pane-icon.provider-cursor { color: var(--text-soft); background: color-mix(in srgb, var(--text-soft) 12%, transparent); }
+.pane-icon.provider-gpt { color: #10a37f; background: rgba(16, 163, 127, 0.12); }
 .pane-icon.provider-opencode { color: var(--green); background: rgba(133, 244, 177, 0.1); }
 
 .pane-icon svg {
@@ -3426,6 +3427,7 @@ body.is-resizing-hud-pinned-note {
 .agent-avatar.provider-claude { background: var(--purple); }
 .agent-avatar.provider-codex { background: var(--cyan); }
 .agent-avatar.provider-cursor { background: var(--text-soft); }
+.agent-avatar.provider-gpt { background: #10a37f; }
 .agent-avatar.provider-opencode { background: var(--green); }
 
 .agent-copy {

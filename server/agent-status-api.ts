@@ -237,7 +237,8 @@ export class AgentStatusHookApi {
           body,
           updatedAt,
           processCommand,
-          provider,
+          // A GPT chat runs Claude Code on a Claude profile, so that profile's hooks report as Claude.
+          provider === 'claude' && this.dependencies.chatProvider?.(targetPaneId) === 'gpt' ? 'gpt' : provider,
         )
         this.recordPullRequests(targetPaneId, body)
       } else if (provider === 'codex') {

@@ -14,7 +14,7 @@ import {
 } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot } from '../shared/protocol.js'
 import { repositoryContainers } from '../shared/session-repositories.js'
-import { chatLaunchProvider, chatPermissionModes, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchProvider, chatPermissionModes, chatUsesClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
 import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand } from './agent-resume-command.js'
@@ -167,7 +167,8 @@ export class ChatConversationsApi {
       this.dependencies.sessionPreferences.loadReadOnly(snapshot.sessions, this.dependencies.serverId?.()),
       this.dependencies.asideSessionIds(),
     ])
-    const records = new Map(this.dependencies.briefs.conversationRecords().map((record) => [`${record.provider}:${record.id}`, record]))
+    const records = new Map(this.dependencies.briefs.conversationRecords()
+      .flatMap((record) => isChatConversationProvider(record.provider) ? [[chatConversationKey(record.provider, record.id), record] as const] : []))
     const sessions = new Map(snapshot.sessions.map((session) => [session.id, session]))
     const groups = preferences.groupingMode === 'manual'
       ? preferences.groups : repositoryContainers(preferences, snapshot.sessions, snapshot.panes)
@@ -252,7 +253,7 @@ export class ChatConversationsApi {
     const openPaneId = this.openConversationPanes(snapshot).get(chatConversationKey(provider, sessionId))
     if (openPaneId) throw new HttpError(409, openPaneId === paneId ? 'This chat is already on that conversation' : `That conversation is already open in pane ${openPaneId}`)
     // Claimed before anything awaits, so two panes can't both resume one conversation.
-    const key = `${provider}:${sessionId}`
+    const key = chatConversationKey(provider, sessionId)
     if (this.reserved.has(key)) throw new HttpError(409, 'That conversation is already being opened')
     if (paneId && this.busy.has(paneId)) throw new HttpError(409, 'This pane is already switching')
     this.reserved.add(key)
@@ -266,7 +267,7 @@ export class ChatConversationsApi {
       const record = this.dependencies.resumes.findConversation(provider, sessionId)
       // Cursor SDK chats (`agent-…`) have their own store: they resume as a Cursor chat, never in the CLI.
       const cursorChat = provider === 'cursor' && sessionId.startsWith('agent-')
-      const isTui = provider !== 'deepseek' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
+      const isTui = provider !== 'deepseek' && provider !== 'gpt' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
         || (record ? !isChatResumeCommand(record.command) : !chat))
       let agent: SessionAgentLaunch | undefined
       let command: string | undefined
@@ -287,11 +288,11 @@ export class ChatConversationsApi {
           provider: agentProvider,
           permissionMode,
           resume: sessionId,
-          ...(conversation.configDir && agentProvider === 'claude-chat' ? { configDir: conversation.configDir } : {}),
+          ...(conversation.configDir && chatUsesClaudeProfile(agentProvider) ? { configDir: conversation.configDir } : {}),
         }
       }
       // Session ownership is daemon metadata, never supplied by the requester.
-      const brief = this.dependencies.briefs.conversationRecords().find((entry) => entry.provider === provider && entry.id === sessionId)
+      const brief = this.dependencies.briefs.conversationRecords().find((entry) => isChatConversationProvider(entry.provider) && chatConversationKey(entry.provider, entry.id) === key)
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
       // A terminal pane back at its shell takes the conversation in place, typed like a restored
       // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.

@@ -22,6 +22,9 @@ describe('Muse chat launch preferences', () => {
 
 it('keeps DeepSeek permissions separate from Claude and Muse preferences', () => {
   saveChatLaunch('/repo', { permissionMode: 'bypassPermissions', configDir: '/home/.claude' })
+  saveChatLaunch('/repo', { permissionMode: 'plan', configDir: '/h/.claudew' }, 'gpt-chat')
+  expect(loadChatLaunch('/repo', 'gpt-chat')).toEqual({ permissionMode: 'plan', configDir: '/h/.claudew' })
+  expect(loadChatLaunch('/repo').configDir).not.toBe('/h/.claudew')
   saveChatLaunch('/repo', { permissionMode: 'plan' }, 'deepseek-chat')
   expect(loadChatLaunch('/repo', 'deepseek-chat')).toEqual({ permissionMode: 'plan' })
   expect(loadChatLaunch('/repo', 'muse-chat')).toEqual({ permissionMode: 'default' })

@@ -5,6 +5,7 @@ import {
 } from '../shared/schedules'
 import { PERMISSION_MODES } from '../shared/chat-composer'
 import {
+  chatUsesClaudeProfile,
   claudeProfileLabel, defaultClaudeProfile, modelCatalogFor, modelChoices, modelProvider,
   type ChatLaunchProvider, type ChatPermissionMode, type ClaudeProfile, type ModelCatalogs,
 } from '../shared/tmux-create'
@@ -14,7 +15,7 @@ import './schedules.css'
 
 const PROVIDERS: { value: ChatLaunchProvider; label: string }[] = [
   { value: 'claude-chat', label: 'Claude' }, { value: 'codex-chat', label: 'Codex' }, { value: 'cursor-chat', label: 'Cursor' },
-  { value: 'muse-chat', label: 'Muse' }, { value: 'deepseek-chat', label: 'DeepSeek' },
+  { value: 'muse-chat', label: 'Muse' }, { value: 'deepseek-chat', label: 'DeepSeek' }, { value: 'gpt-chat', label: 'GPT' },
 ]
 const PRESETS: { label: string; cron: string }[] = [
   { label: 'Weekdays 09:00', cron: '0 9 * * 1-5' }, { label: 'Daily 07:30', cron: '30 7 * * *' },
@@ -386,7 +387,7 @@ function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
       await onSave({
         name, prompt, provider, permissionMode: mode, worktree, cwd: cwd.trim() || null,
         model: pickable && model ? model : null,
-        ...(provider === 'claude-chat' && savedConfigDir ? { configDir: savedConfigDir } : {}),
+        ...(chatUsesClaudeProfile(provider) && savedConfigDir ? { configDir: savedConfigDir } : {}),
         // An unchanged one-off time is left out, so a one-off that already ran can still be edited.
         ...(kind === 'cron' ? { cron, timezone } : schedule?.trigger.kind === 'once' && at === initialAt ? {} : { at: new Date(at).toISOString() }),
       })
@@ -418,7 +419,7 @@ function ScheduleDialog({ schedule, choices, onCancel, onSave }: {
           const next = event.target.value as ChatLaunchProvider
           setProvider(next); setMode(defaultSchedulePermissionMode(next)); setModel('')
         }}>{PROVIDERS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
-        {provider === 'claude-chat' && profiles.length ? <label>Profile<select value={configDir} onChange={(event) => setConfigDir(event.target.value)}>
+        {chatUsesClaudeProfile(provider) && profiles.length ? <label>Profile<select value={configDir} onChange={(event) => setConfigDir(event.target.value)}>
           {profiles.map((profile) => <option key={profile.configDir} value={profile.configDir}>{claudeProfileLabel(profile)}</option>)}
         </select></label> : null}
         {pickable ? <label>Model<select value={model} onChange={(event) => setModel(event.target.value)}>

@@ -11,7 +11,7 @@ import type { ChatMcpRequest, ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
 import type { ReportBackTaskSnapshot } from './report-back.js'
 
-export type AgentProvider = 'claude' | 'codex' | 'opencode' | 'cursor' | 'muse' | 'deepseek' | 'unknown'
+export type AgentProvider = 'claude' | 'codex' | 'opencode' | 'cursor' | 'muse' | 'deepseek' | 'gpt' | 'unknown'
 
 export type AgentStatusKind =
   | 'working'

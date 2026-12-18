@@ -2,6 +2,7 @@ import type { ChatProvider } from '../../shared/agent-chat.js'
 import type { ChatProviderSession } from './provider.js'
 import { AgentSession, type AgentSessionSpec } from './session.js'
 import { deepseekSessionSpec } from './deepseek.js'
+import { gptSessionSpec } from './gpt/spec.js'
 import { which } from './which.js'
 import { CursorChatSession } from './cursor/session.js'
 import { CodexChatSession } from './codex/session.js'
@@ -9,10 +10,12 @@ import { MuseChatSession } from './muse/session.js'
 
 export async function createChatProviderSession(provider: ChatProvider, spec: AgentSessionSpec): Promise<ChatProviderSession> {
   switch (provider) {
+    case 'gpt':
     case 'deepseek':
-      spec = await deepseekSessionSpec(spec)
-      // Fall through to the Claude Code runtime, with an isolated API profile.
     case 'claude': {
+      // Both run on Claude Code: DeepSeek with an isolated API profile, GPT on the chosen Claude profile.
+      if (provider === 'deepseek') spec = await deepseekSessionSpec(spec)
+      else if (provider === 'gpt') spec = await gptSessionSpec(spec)
       const claudePath = spec.claudePath ?? await which('claude')
       // getSessionMessages/getSessionInfo read transcripts from the chosen profile.
       if (spec.configDir) process.env.CLAUDE_CONFIG_DIR = spec.configDir

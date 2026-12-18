@@ -224,7 +224,7 @@ export function permissionModeOptions(session: ChatSessionInfo): ChatSessionPerm
   return (Object.keys(PERMISSION_MODES) as ChatSessionPermissionMode[]).filter((mode) => (
     mode === current
     || mode === 'default' || (mode === 'plan' && session.provider !== 'muse')
-    || ((session.provider === 'claude' || session.provider === 'deepseek') && mode === 'acceptEdits')
+    || ((session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'gpt') && mode === 'acceptEdits')
     || ((session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'codex') && mode === 'auto' && supportsAuto)
     || (mode === 'bypassPermissions' && session.bypassAllowed)
   ))

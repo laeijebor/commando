@@ -77,7 +77,7 @@ export async function callerScheduleAgent(caller: {
   launch: (provider: 'claude' | 'codex') => Promise<AgentLaunch | undefined>
 }): Promise<Omit<ScheduleAgent, 'permissionMode'> | undefined> {
   const { chat, provider } = caller
-  if (chat) return { provider: chatLaunchProvider(chat.provider), ...(chat.provider === 'claude' && chat.configDir ? { configDir: chat.configDir } : {}), ...(chat.provider === 'codex' && chat.codexHome ? { codexHome: chat.codexHome } : {}) }
+  if (chat) return { provider: chatLaunchProvider(chat.provider), ...((chat.provider === 'claude' || chat.provider === 'gpt') && chat.configDir ? { configDir: chat.configDir } : {}), ...(chat.provider === 'codex' && chat.codexHome ? { codexHome: chat.codexHome } : {}) }
   if (provider === 'codex') {
     const codexHome = launchCodexHome(await caller.launch('codex').catch(() => undefined))
     return { provider: 'codex-chat', ...(codexHome ? { codexHome } : {}) }

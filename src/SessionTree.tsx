@@ -101,6 +101,7 @@ const providerLabels: Record<AgentStatus['provider'], string> = {
   cursor: 'Cursor',
   muse: 'Muse',
   deepseek: 'DeepSeek',
+  gpt: 'GPT',
   unknown: 'Unknown agent',
 }
 

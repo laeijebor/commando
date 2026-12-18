@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -132,6 +134,19 @@ describe('ChatHandoffApi', () => {
     expect(announceHandoff).toHaveBeenCalledWith('%5')
     expect(cancelHandoff).not.toHaveBeenCalled()
     expect(refreshSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['claude', 'gpt', join(homedir(), '.claudew'), join(homedir(), '.claudew')],
+    ['gpt', 'claude', join(homedir(), '.claudew'), join(homedir(), '.claudew')],
+    // A folder New session would refuse: the handoff still goes ahead, on the default profile.
+    ['claude', 'gpt', '/Volumes/work/claude', undefined],
+    ['gpt', 'claude', undefined, join(homedir(), '.claude')],
+    ['claude', 'codex', join(homedir(), '.claudew'), undefined],
+  ] as const)('hands off %s to %s from profile %s on %s', async (provider, targetProvider, configDir, expected) => {
+    const { post, creator } = await setup({ sessions: { '%5': session({ provider, configDir }) } })
+    expect((await post('%5', { targetProvider })).status).toBe(200)
+    expect(creator.respawnChatPane.mock.calls[0]![2]!.configDir).toBe(expected)
   })
 
   it('stashes briefs exceeding MAX_PANE_PROMPT_BYTES and sets readableDir only for claude and cursor', async () => {

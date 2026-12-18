@@ -120,6 +120,7 @@ const PROVIDER_NAMES: Record<Exclude<AgentProvider, 'unknown'>, string> = {
   cursor: 'Cursor',
   muse: 'Muse',
   deepseek: 'DeepSeek',
+  gpt: 'GPT',
 }
 
 function providerName(provider: AgentProvider): string {
@@ -1171,13 +1172,13 @@ export class AgentStatusRegistry {
     })
   }
 
-  /** Claude Code hooks, and Muse's, which use the same events and payloads. */
+  /** Claude Code hooks, a GPT chat's included, and Muse's, which use the same events and payloads. */
   applyClaudeHook(
     paneId: string,
     payload: unknown,
     updatedAt = Date.now(),
     processCommand: string | null = null,
-    provider: 'claude' | 'muse' = 'claude',
+    provider: 'claude' | 'gpt' | 'muse' = 'claude',
   ): AgentStatusChange {
     if (!isRecord(payload)) return null
     if (isCursorInvocation(payload) || inferAgentProvider(processCommand ?? '', '', '').provider === 'cursor') return null
@@ -1840,7 +1841,7 @@ export class AgentStatusRegistry {
       record.providerSessionId !== sessionId
     ) return null
     if (
-      (provider === 'claude' || provider === 'cursor' || provider === 'muse') &&
+      (provider === 'claude' || provider === 'gpt' || provider === 'cursor' || provider === 'muse') &&
       hasRetainableRecap(record)
     ) {
       const previousCommand = record.processCommand

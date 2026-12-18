@@ -20,18 +20,22 @@ export type TmuxSplitPlacement = 'before' | 'after'
  * Interactive CLIs supported by creation; provider names are not executable names.
  * `claude-chat` runs Claude through Commando's agent host and shows it as a chat.
  */
-export type SessionAgentProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'claude' | 'codex' | 'opencode' | 'cursor'
+export type SessionAgentProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'gpt-chat' | 'claude' | 'codex' | 'opencode' | 'cursor'
 /** The providers that run through Commando's agent host as a chat. */
-export type ChatLaunchProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat'
+export type ChatLaunchProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'gpt-chat'
 export function isChatLaunchProvider(provider: unknown): provider is ChatLaunchProvider {
-  return provider === 'claude-chat' || provider === 'codex-chat' || provider === 'muse-chat' || provider === 'cursor-chat' || provider === 'deepseek-chat'
+  return provider === 'claude-chat' || provider === 'codex-chat' || provider === 'muse-chat' || provider === 'cursor-chat' || provider === 'deepseek-chat' || provider === 'gpt-chat'
+}
+/** Chats that run Claude Code on a chosen Claude profile: its MCP servers, connectors, skills and hooks. */
+export function chatUsesClaudeProfile(provider: unknown): provider is 'claude-chat' | 'gpt-chat' {
+  return provider === 'claude-chat' || provider === 'gpt-chat'
 }
 /** The agent host's name for a chat provider: `commando-agent <name>`. */
 export function chatHostProvider(provider: ChatLaunchProvider): ChatProvider {
-  return provider === 'deepseek-chat' ? 'deepseek' : provider === 'codex-chat' ? 'codex' : provider === 'muse-chat' ? 'muse' : provider === 'cursor-chat' ? 'cursor' : 'claude'
+  return provider === 'gpt-chat' ? 'gpt' : provider === 'deepseek-chat' ? 'deepseek' : provider === 'codex-chat' ? 'codex' : provider === 'muse-chat' ? 'muse' : provider === 'cursor-chat' ? 'cursor' : 'claude'
 }
 export function chatLaunchProvider(provider: ChatProvider): ChatLaunchProvider {
-  return provider === 'deepseek' ? 'deepseek-chat' : provider === 'codex' ? 'codex-chat' : provider === 'muse' ? 'muse-chat' : provider === 'cursor' ? 'cursor-chat' : 'claude-chat'
+  return provider === 'gpt' ? 'gpt-chat' : provider === 'deepseek' ? 'deepseek-chat' : provider === 'codex' ? 'codex-chat' : provider === 'muse' ? 'muse-chat' : provider === 'cursor' ? 'cursor-chat' : 'claude-chat'
 }
 export type ChatPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions' | 'auto'
 export type SessionAgentLaunch = {
@@ -138,6 +142,7 @@ export const SESSION_AGENT_CHOICES = [
   { value: 'muse-chat', label: 'Muse chat' },
   { value: 'cursor-chat', label: 'Cursor chat' },
   { value: 'deepseek-chat', label: 'DeepSeek chat' },
+  { value: 'gpt-chat', label: 'GPT chat' },
   { value: 'claude', label: 'Claude (terminal)' },
   { value: 'codex', label: 'Codex' },
   { value: 'opencode', label: 'OpenCode' },
@@ -145,7 +150,7 @@ export const SESSION_AGENT_CHOICES = [
 ] as const
 
 export const SESSION_AGENT_EXECUTABLES: Record<SessionAgentProvider, string> = {
-  'claude-chat': 'commando-agent', 'codex-chat': 'commando-agent', 'muse-chat': 'commando-agent', 'cursor-chat': 'commando-agent', 'deepseek-chat': 'commando-agent', claude: 'claude', codex: 'codex', opencode: 'opencode', cursor: 'agent',
+  'claude-chat': 'commando-agent', 'codex-chat': 'commando-agent', 'muse-chat': 'commando-agent', 'cursor-chat': 'commando-agent', 'deepseek-chat': 'commando-agent', 'gpt-chat': 'commando-agent', claude: 'claude', codex: 'codex', opencode: 'opencode', cursor: 'agent',
 }
 
 /** Keep prompt data out of the shell and CLI option/subcommand parsers. */
@@ -155,11 +160,11 @@ export function sessionAgentArgv(launch: SessionAgentLaunch): string[] {
     return [
       executable,
       chatHostProvider(launch.provider),
-      ...(launch.provider === 'claude-chat' && launch.configDir ? ['--config-dir', launch.configDir] : []),
+      ...(chatUsesClaudeProfile(launch.provider) && launch.configDir ? ['--config-dir', launch.configDir] : []),
       ...(launch.model ? ['--model', launch.model] : []),
       ...(launch.fast ? ['--fast'] : []),
       '--permission-mode', launch.permissionMode ?? (launch.provider === 'cursor-chat' ? 'bypassPermissions' : 'default'),
-      ...((launch.provider === 'claude-chat' || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),
+      ...((chatUsesClaudeProfile(launch.provider) || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),
       // Muse full access must be named: a bare bypassPermissions from before it existed stays sandboxed.
       ...(launch.provider === 'muse-chat' && launch.permissionMode === 'bypassPermissions' && launch.fullAccess === true ? ['--yolo'] : []),
       ...(launch.resume ? ['--resume', launch.resume] : []),
@@ -474,6 +479,7 @@ export function modelProvider(provider: string): ChatProvider | null {
     case 'muse-chat': return 'muse'
     case 'cursor-chat': return 'cursor'
     case 'deepseek-chat': return 'deepseek'
+    case 'gpt-chat': return 'gpt'
     default: return null
   }
 }

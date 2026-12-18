@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { relayPrompt } from './agent-host/claude-items.js'
+import { markGptSession } from './agent-host/gpt/sessions.js'
 import {
   cleanUserMessageText,
   extractClaudeTranscriptMessages,
@@ -94,6 +95,16 @@ describe('chat-message-extractors', () => {
         { messageId: 'u-2', text: 'Second prompt refining UI', sentAt: Date.parse('2026-11-20T10:05:00.000Z') },
       ],
     })
+  })
+
+  it('labels an unanswered GPT chat from the note Commando keeps', async () => {
+    const dir = await makeTempDir()
+    const id = '11111111-1111-1111-1111-111111111113'
+    const file = join(dir, `${id}.jsonl`)
+    await writeFile(file, `${JSON.stringify({ type: 'user', uuid: 'u', cwd: '/repo', message: { content: 'hello' } })}\n`)
+    expect(await extractClaudeTranscriptMessages(file, 'claude', 1000, undefined, dir)).toMatchObject({ provider: 'claude' })
+    await markGptSession(id, dir)
+    expect(await extractClaudeTranscriptMessages(file, 'claude', 1000, undefined, dir)).toMatchObject({ provider: 'gpt' })
   })
 
   it('skips sdk-cli one-off Claude transcripts', async () => {

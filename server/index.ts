@@ -146,7 +146,7 @@ import { TypeScriptNavProvider } from './code-nav-tsserver.js'
 import { GitDiffInspector, defaultGitProcessExecutor } from './git-diff.js'
 import { handleTmuxCreateApi } from './tmux-create-api.js'
 import { SessionCreations } from './session-creations.js'
-import { chatLaunchPermission, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchPermission, chatUsesClaudeProfile, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 import { ChatConversationsApi } from './chat-conversations-api.js'
 import { ChatHandoffApi, MAX_PANE_PROMPT_BYTES } from './chat-handoff-api.js'
@@ -2535,7 +2535,7 @@ async function main(): Promise<void> {
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await chatPlans.stash(prompt)
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
-        if (provider === 'claude-chat' || provider === 'cursor-chat') agent.readableDir = file.dir
+        if (chatUsesClaudeProfile(provider) || provider === 'cursor-chat') agent.readableDir = file.dir
       }
       const sessionName = scheduleSessionName(schedule, run)
       let start = cwd

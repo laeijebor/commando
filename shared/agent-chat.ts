@@ -50,7 +50,7 @@ export function answerDelivery(session: { hostVersion: number; provider?: ChatPr
 export const CHAT_SWITCH_HOST_VERSION = 5
 
 export function hostTakesSwitch(session: { hostVersion: number; provider?: ChatProvider; aside?: ChatAsideInfo }): boolean {
-  return !session.aside && session.provider !== 'deepseek' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
+  return !session.aside && session.provider !== 'deepseek' && session.provider !== 'gpt' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
 }
 /** Hosts from this version list and manage their agent's MCP servers. */
 export const CHAT_MCP_HOST_VERSION = 6
@@ -184,14 +184,14 @@ export function isChatKey(value: unknown): value is string {
 export const HOST_REFUSED_CLOSE_CODE = 4003
 export const AGENT_HOST_WS_PATH = '/agent-host/ws'
 
-export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek'
-export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek']
+export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek' | 'gpt'
+export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek', 'gpt']
 /** The provider's own terminal UI, which a chat can hand its conversation to. */
 export function providerTuiLabel(provider: ChatProvider | undefined): string {
   return provider === 'codex' ? 'Codex TUI' : provider === 'muse' ? 'Muse TUI' : provider === 'cursor' ? 'Cursor' : 'Claude Code'
 }
 export function providerName(provider: ChatProvider | undefined): string {
-  return provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
+  return provider === 'gpt' ? 'GPT' : provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
 }
 export function isChatProvider(value: unknown): value is ChatProvider {
   return typeof value === 'string' && (CHAT_PROVIDERS as readonly string[]).includes(value)
