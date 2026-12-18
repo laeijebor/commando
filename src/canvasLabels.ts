@@ -25,7 +25,7 @@ export function buildCanvasLabelTree(frames: CanvasFrame[], reports: CanvasLabel
       byName.get(instance.label.name)!.push(instance)
     }
     return { frame, count: labels.length, groups: [...groups].map(([name, labels]) => ({ name, labels })) }
-  }).filter(({ count }) => !query || count > 0)
+  }).filter(({ frame, count }) => !query || count > 0 || frame.title.toLowerCase().includes(query))
   const shared = [...byName].filter(([, instances]) => new Set(instances.map((i) => i.frameId)).size >= 2)
     .map(([name, instances]) => ({ name, instances }))
   return { frames: tree, shared }

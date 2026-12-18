@@ -139,3 +139,28 @@ it('documents checkout script locations and authenticated raw HTTP for every CLI
   for (const route of ['POST /api/redline/artifacts', 'GET /api/redline/artifacts/:id/canvas?manifest=', 'POST /api/web-panes', '/feedback?wait=30&cursor=', '/threads/:threadId/replies', '/threads/:threadId/status', '/spotlight?wait=30', '/spotlight-requests/:requestId?wait=30']) expect(skill).toContain(route)
   expect(skill).not.toContain('In hand mode')
 })
+
+describe('commando-canvas diagram', () => {
+  it('makes an inert standalone frame, with local assets resolved by the installed renderer', async () => {
+    const f = await fixture()
+    const renderer = join(f.dir, 'test renderer.mjs'), file = join(f.artifact, 'plan.json')
+    const title = 'What about "A" & <B>?'
+    await writeFile(file, JSON.stringify({ type: 'screen-flow', title }))
+    await writeFile(renderer, `
+      import {writeFileSync} from 'node:fs'
+      const [command, input, flag, dest] = process.argv.slice(2)
+      if(command !== 'render' || input !== ${JSON.stringify(file)} || flag !== '--out') process.exit(1)
+      writeFileSync(dest+'/plan.svg', '<svg viewBox="0 0 400 320"><script/></svg>')`)
+    const env = { ...f.env, COMMANDO_PR_DIAGRAM_BIN: renderer, TMUX_PANE: '', COMMANDO_AGENT_HOOK_TOKEN_PATH: 'missing' }
+    const result = await run(['diagram', file], env)
+    expect(result.code, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({ id: 'plan', title, src: 'plan.diagram.html', w: 400, h: 320, x: 0, y: 0, interactive: false })
+    const path = join(f.artifact, 'plan.diagram.html'), html = await readFile(path, 'utf8')
+    expect(html).toContain('data-canvas-label="What about &quot;A&quot; &amp; &lt;B&gt;?"')
+    expect(html).toContain('data:image/svg+xml;base64,')
+    expect(html).not.toContain('<script')
+    await writeFile(renderer, 'process.exit(1)')
+    expect((await run(['diagram', file], env)).code).not.toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(html)
+  })
+})

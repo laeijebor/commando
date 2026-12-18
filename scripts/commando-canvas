@@ -4,6 +4,13 @@
 # a tile and prints the Markdown line that shows it inside the agent's reply.
 set -euo pipefail
 
+# Rendering is an explicit local authoring step. Opening an untrusted board
+# must never execute a renderer or read image paths from a diagram document.
+if [ "${1:-}" = diagram ]; then
+  shift
+  exec node "$(dirname "$0")/commando-canvas-diagram.mjs" "$@"
+fi
+
 command="open"
 case "${1:-}" in
   reply|resolve|spotlight|threads) command="$1"; shift ;;
