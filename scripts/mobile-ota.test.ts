@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { acquireLock, baselineVerdict, nativeVerdict, parseUpdateGroup, planRun, updateMessage } from './mobile-ota.mjs'
 
 describe('mobile OTA continuous delivery', () => {
-  it('only checks next when it moved and the move touched the mobile app', () => {
+  it('only checks main when it moved and the move touched the mobile app', () => {
     expect(planRun({ sha: 'b', state: { lastSeen: 'b' }, changedMobile: true })).toMatchObject({ action: 'idle' })
     expect(planRun({ sha: 'b', state: { lastPublished: 'b' }, changedMobile: true })).toMatchObject({ action: 'idle' })
     expect(planRun({ sha: 'b', state: { lastSeen: 'a', lastPublished: 'a' }, changedMobile: false })).toMatchObject({ action: 'skip' })
@@ -33,9 +33,9 @@ describe('mobile OTA continuous delivery', () => {
   })
 
   it('names the update after the commits it brings', () => {
-    expect(updateMessage('03c722e9', ['feat: threads', 'fix: drafts'])).toBe('next 03c722e9: feat: threads; fix: drafts')
-    expect(updateMessage('03c722e9', [])).toBe('next 03c722e9: mobile changes')
-    expect(updateMessage('1', ['a', 'b', 'c', 'd', 'e', 'f'])).toBe('next 1: a; b; c; d; +2 more')
+    expect(updateMessage('03c722e9', ['feat: threads', 'fix: drafts'])).toBe('main 03c722e9: feat: threads; fix: drafts')
+    expect(updateMessage('03c722e9', [])).toBe('main 03c722e9: mobile changes')
+    expect(updateMessage('1', ['a', 'b', 'c', 'd', 'e', 'f'])).toBe('main 1: a; b; c; d; +2 more')
     expect(updateMessage('1', ['x'.repeat(600)]).length).toBe(480)
   })
 

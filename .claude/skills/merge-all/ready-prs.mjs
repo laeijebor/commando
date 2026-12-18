@@ -10,10 +10,9 @@
 //   - an approving review, and no outstanding change request
 //   - no open bot findings: Codex's latest review has none unresolved and
 //     isn't still running, and no unresolved, current thread from another bot
-// It also lists the PR's own commits that aren't on local `next` yet (by patch
-// or, for a conflict-resolved cherry-pick, by subject), so they can be integrated
-// before `next` moves into `main`.
-// Prints JSON: { target, repo, main, prs: [{ number, title, url, branch, head, ready, reasons, missingFromNext }] }.
+// It also lists the PR's own commits that aren't on local `main` yet (by patch
+// or, for a conflict-resolved cherry-pick, by subject), so they can be integrated.
+// Prints JSON: { target, repo, main, prs: [{ number, title, url, branch, head, ready, reasons, missingFromMain }] }.
 
 import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -36,17 +35,17 @@ function mainCheckout() {
   return /^worktree (.+)$/m.exec(run('git', ['worktree', 'list', '--porcelain']))?.[1]
 }
 
-/** Subjects of the PR's own commits that `next` has neither as a patch nor by subject. */
-function missingFromNext(main, branch, head) {
+/** Subjects of the PR's own commits that local `main` has neither as a patch nor by subject. */
+function missingFromMain(main, branch, head) {
   const git = (...args) => run('git', ['-C', main, ...args])
   git('fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`, 'main')
   if (git('rev-parse', `origin/${branch}`) !== head) throw new Error(`origin/${branch} is not at the PR head ${head}`)
   const base = git('merge-base', 'origin/main', head)
   const own = new Set(git('rev-list', '--no-merges', `${base}..${head}`).split('\n'))
-  const pending = git('cherry', 'next', head, base).split('\n').filter((line) => line.startsWith('+ ')).map((line) => line.slice(2)).filter((sha) => own.has(sha))
+  const pending = git('cherry', 'main', head, base).split('\n').filter((line) => line.startsWith('+ ')).map((line) => line.slice(2)).filter((sha) => own.has(sha))
   if (!pending.length) return []
-  const onNext = new Set(git('log', '--no-merges', '--format=%s', `${base}..next`).split('\n'))
-  return pending.map((sha) => git('log', '-1', '--format=%s', sha)).filter((subject) => !onNext.has(subject))
+  const onMain = new Set(git('log', '--no-merges', '--format=%s', `${base}..main`).split('\n'))
+  return pending.map((sha) => git('log', '-1', '--format=%s', sha)).filter((subject) => !onMain.has(subject))
 }
 
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
@@ -125,7 +124,7 @@ const prs = mine.map((number) => {
   if (pr.mergeable !== 'MERGEABLE') reasons.push(`mergeable: ${String(pr.mergeable).toLowerCase()}`)
   else if (!CLEAN_STATES.has(pr.mergeStateStatus)) reasons.push(`merge state: ${String(pr.mergeStateStatus).toLowerCase()}`)
   reasons.push(...checkProblems(pr.statusCheckRollup), ...approvalProblems(pr), ...botProblems(pr, reviewThreads(owner, name, number)))
-  return { number, title: pr.title, url: pr.url, branch: pr.headRefName, head: pr.headRefOid, ready: reasons.length === 0, reasons, missingFromNext: missingFromNext(main, pr.headRefName, pr.headRefOid) }
+  return { number, title: pr.title, url: pr.url, branch: pr.headRefName, head: pr.headRefOid, ready: reasons.length === 0, reasons, missingFromMain: missingFromMain(main, pr.headRefName, pr.headRefOid) }
 })
 
 console.log(JSON.stringify({ target, repo, main, prs }, null, 2))

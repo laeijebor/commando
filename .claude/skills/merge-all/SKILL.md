@@ -1,14 +1,15 @@
 ---
 name: merge-all
-description: Merge this chat's ready pull requests on GitHub, then move local next into main. Use when the user runs /merge-all or asks to merge this chat's PRs and promote next.
+description: Merge this chat's ready pull requests on GitHub and make sure each one is on local main. Use when the user runs /merge-all or asks to merge this chat's PRs.
 ---
 
-# Merge this chat's ready PRs, then next into main
+# Merge this chat's ready PRs
 
-Running `/merge-all` is the user's explicit say-so for two things, and only
-these: merging the **ready** PRs this chat opened, and fast-forwarding local
-`main` to `next`. It does not cover other chats' PRs, PRs that aren't ready,
-pushing `main` or `next`, deploys, or force-pushes.
+Running `/merge-all` is the user's explicit say-so for merging the **ready**
+PRs this chat opened on GitHub. It does not cover other chats' PRs, PRs that
+aren't ready, pushing `main`, running the release rebuild, deploys, or
+force-pushes. The user installs what reaches local `main` from the update
+banner when they choose.
 
 `MAIN` below is the main checkout (`git worktree list | head -1`).
 
@@ -34,21 +35,19 @@ PR with ready/not ready and the reasons. **Never merge a PR that isn't ready,
 and don't fix or override its blockers here.** Report them instead; fixing
 them is separate work the user can ask for.
 
-## 2. Make sure each ready PR is on `next`
+## 2. Make sure each ready PR is on local `main`
 
-`main` is moved from `next`, so a PR merged on GitHub must also be on `next`.
-The script's `missingFromNext` lists the PR's own commits that `next` has
-neither as the same patch nor under the same subject (a conflict-resolved
-cherry-pick keeps its subject). An empty list means it's on `next`.
+The script's `missingFromMain` lists the PR's own commits that local `main`
+has neither as the same patch nor under the same subject (a conflict-resolved
+cherry-pick keeps its subject). An empty list means it's on `main`.
 
-If commits are missing, integrate the PR into `next` first, exactly as
-CLAUDE.md's "Integrate into next" describes: a short-lived integration
-worktree, `npm run typecheck` and `npm test`, then `git fetch . HEAD:next`.
-When the branch has fallen behind `origin/main`, cherry-pick only its own
-commits (`git log --no-merges $(git merge-base origin/main <head>)..<head>`)
-rather than merging the branch, so commits that reached `next` another way
+If commits are missing, integrate the PR into `main` first, exactly as
+CLAUDE.md's "Integrate into local `main`" describes: a short-lived integration
+worktree, `npm run typecheck` and `npm test`, then
+`git -C "$MAIN" merge --ff-only integrate-<branch>`. Cherry-pick only the
+commits `missingFromMain` names, so commits that reached `main` another way
 don't conflict. If the checks fail, don't merge that PR; report it. Rerun the
-script afterwards and check `missingFromNext` is empty.
+script afterwards and check `missingFromMain` is empty.
 
 ## 3. Merge the ready PRs on GitHub
 
@@ -62,34 +61,13 @@ gh pr view <number> --json state --jq .state   # MERGED
 
 If a merge is refused, report why and go on with the others.
 
-## 4. Move `next` into `main`
+## 4. Tidy up and report
 
-This restarts the user's running daemon (`tsx watch`); the user asked for that
-by running this skill.
-
-1. `MAIN` must be on `main` with a clean status. If not, stop and report it;
-   never stash, reset or commit someone else's changes.
-2. Check for dependency changes:
-   `git -C "$MAIN" diff --stat main next -- package.json pnpm-lock.yaml package-lock.json 'apps/*/package.json' 'apps/*/package-lock.json'`.
-   If dependencies changed (not just scripts or test config), stop and ask
-   before going on: the live stack needs an install and a restart, and running
-   `npm install` under the live `desktop:dev` has crashed it before.
-3. `git -C "$MAIN" merge --ff-only next`. If `main` has moved on, merge `main`
-   into `next` through an integration worktree (as in CLAUDE.md), run
-   typecheck and tests there, update `next`, and retry the fast-forward.
-4. Check the daemon comes back: something should listen on port 4310 again
-   within a minute (`lsof -nP -iTCP:4310 -sTCP:LISTEN`). If it doesn't, say so
-   at once.
-
-Never push `main` or `next`.
-
-## 5. Tidy up and report
-
+- Never push `main`.
 - For each merged PR, delete its local branch only if
-  `git -C "$MAIN" merge-base --is-ancestor <branch> next` succeeds (use
-  `git branch -D`, since `-d` checks against the checked-out `main`). Keep
-  branches whose commits reached `next` as cherry-picks, and keep any worktree
-  another chat (or this one) is still running in.
+  `git -C "$MAIN" merge-base --is-ancestor <branch> main` succeeds (use
+  `git branch -D`, since `-d` checks the branch's upstream). Keep branches
+  whose commits reached `main` as cherry-picks, and keep any worktree another
+  chat (or this one) is still running in.
 - Report: the PRs merged (number, title, merge commit), the PRs left with their
-  reasons, `main`'s new commit, how many commits moved from `next`, and whether
-  the daemon came back.
+  reasons, and local `main`'s commit, which the update banner now offers.
