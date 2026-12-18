@@ -1,12 +1,12 @@
 ---
 name: canvas
-description: Use when laying out multiple HTML mockups as frames in a Commando canvas tab for visual comparison, ticket sections, variants, and author notes.
+description: Use for visual planning, walkthroughs, linked groups of slides, moodboards and designs, pr-diagram diagrams and mockup review in Commando Canvas.
 argument-hint: <screens or variants to lay out>
 ---
 
 # Agent canvas
 
-Use a canvas for a spatial board of screens, flows or alternatives. Use a
+Use a canvas for spatial planning, designs, flows and alternatives. Use a
 redline document for a linear plan, report or proposal that needs prose and
 review of document elements. Canvas displays inert frames with a label overview.
 Double-click an interactive frame to enter it; its Live chip indicates that
@@ -14,6 +14,38 @@ controls and scrolling work. Esc or clicking the canvas background leaves it.
 Static frames never become live. The comment tool takes precedence over live input.
 ▶ Play starts at focus 1 (or the first interactive frame), fits it, and follows
 prototype links. Back retraces up to 50 frame visits; Esc exits Play.
+
+## Diagrams from laeijebor/pr-diagram
+
+When a board explains architecture, a flow or a rollout, use the installed
+`pr-diagram` skill. Pick the type by the question. All 11 types work here:
+`architecture` (zones or focus), `sequence`, `before-after`, `decision-flow`,
+`state-machine`, `timeline`, `data-model`, `screen-flow`, `measure`, `pipeline`
+and `change-map`. Use real screenshots in screen flows and measured data in
+measure diagrams. Separate proposed changes from observed behavior.
+
+Read that skill's `references/document.md` and adapt its `example <type>`.
+Write a JSON document named after a stable frame id beside canvas.json.
+Render explicitly in the author's shell, without a PR or upload:
+
+```sh
+{{COMMANDO_REPO}}/scripts/commando-canvas diagram .canvas/trails/storage.json
+```
+
+The helper finds the skill in the active Claude profile or standard Codex,
+Claude, Agents and Cursor skill folders. Set `COMMANDO_PR_DIAGRAM_BIN` to
+the absolute path of `bin/pr-diagram.mjs` for another installation. No
+renderer is needed to view the result. Resolve any validation errors in
+the source JSON. Keep screenshot paths relative to that file.
+
+The command creates or replaces `storage.diagram.html` containing the
+animated SVG and prints one frame object with the title and measured w/h.
+Put the object in `frames`, choose x/y and add its id to a section. Check
+it visually. To revise, rerun the command, preserve id and placement and
+update dimensions if they changed. The .diagram.html file is generated.
+Never put diagram JSON in a frame's src or use canvas.json as the input.
+
+## Create a board
 
 Create plain HTML files with local assets and no build step:
 
