@@ -75,10 +75,11 @@ button.canvas-status { border: 0; cursor: pointer; font-family: inherit; }
 .canvas-section .canvas-status-control { opacity: 0; }
 .canvas-section:hover .canvas-status-control, .canvas-section:focus-within .canvas-status-control, .canvas-section .canvas-status-control:has([role="menu"]) { opacity: 1; }
 .canvas-world.is-distant .canvas-status-control { position: absolute; right: 0; }
-.canvas-world.is-map .canvas-section-head { top: -130px; left: 0; right: 0; }
-.canvas-world.is-map .canvas-section-title { font-size: 140px; }
+/* At board scale, use the space freed up by hidden frame labels. Keep the
+   heading inside the section so vertical arrows land clear of its text. */
+.canvas-world.is-map .canvas-section-head { height: 140px; }
+.canvas-world.is-map .canvas-section-title { font-size: 126px; line-height: 1; }
 .canvas-world.is-map .canvas-section-title svg { display: none; }
-.canvas-world.is-map .canvas-updated { position: absolute; right: 0; top: 135px; }
 .canvas-world.is-distant .canvas-frame-label:not(:focus-within):not(:hover) { opacity: 0; }
 .canvas-world.is-distant .canvas-frame:hover .canvas-frame-label { opacity: 1; }
 .canvas-chip { font-size: 18px; padding: 5px 12px; border-radius: 7px; background: var(--surface-hover); color: var(--text); white-space: nowrap; }
