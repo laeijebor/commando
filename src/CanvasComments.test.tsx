@@ -187,6 +187,7 @@ describe('canvas comments', () => {
     expect(queued.body!.note).toMatchObject({ selector: '#row', tag: 'button', text: 'Row', rect: { x: 10, y: 20, width: 100, height: 40 }, comment: 'Fix row', canvas: { ...context, point: { x: expect.closeTo(25), y: expect.closeTo(35) } } })
     expect((queued.body!.note as { pageUrl: string }).pageUrl).toContain('/Settings.html?canvas-frame=settings')
     message(screen.getByTitle('Settings') as HTMLIFrameElement, 'labels', { labels: [{ name: 'Row', id: 'row', rect }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     expect(screen.getByLabelText('1 comments')).toHaveTextContent('💬 1')
     fireEvent.click(screen.getByRole('button', { name: 'Send all' }))
     // The daemon pushes pending and thread changes after a send.
@@ -215,6 +216,7 @@ describe('canvas comments', () => {
   it('renders thread rows and label badges; selecting a thread flies to and opens the conversation', async () => {
     threads = [thread()]; snapshot = { ...snapshot, revision: 1, knownUpTo: 1, notes: [queuedNote()] }
     const { container } = mount(), iframe = await screen.findByTitle('Settings') as HTMLIFrameElement
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     message(iframe, 'labels', { labels: [{ name: 'Renamed row', id: 'row', rect }] })
     await waitFor(() => expect(screen.getByLabelText('2 comments')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
@@ -231,6 +233,7 @@ describe('canvas comments', () => {
     threads = [{ ...thread(), messages: [...thread().messages, { author: 'agent', text: 'Updated it', at: 12 }] }]
     const { container } = mount()
     await screen.findByTitle('Settings')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Row replied Fix row' }))
     expect(screen.getByText('Updated it').closest('.cmd-msg')).toHaveClass('agent')
@@ -260,6 +263,7 @@ describe('canvas comments', () => {
       expect(container.querySelector('.canvas-highlight:not(.is-hover)')).toBeInTheDocument()
       expect((container.querySelector('.canvas-world') as HTMLElement).style.transform).not.toBe(previous)
     })
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     expect(screen.getByRole('button', { name: 'Renamed row' })).toHaveAttribute('aria-pressed', 'true')
     act(() => publishCanvasSpotlights({ [id]: { id: 'sr-87654321', requestedAt: 2, frame: 'accounts' } }))
     fireEvent.click(screen.getByRole('button', { name: 'Show me' }))
@@ -286,6 +290,7 @@ describe('canvas comments', () => {
     expect(snapshot.notes).toHaveLength(1)
     threads = [thread()]
     act(() => publishCanvasThreadsChanged(id))
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
     await screen.findByRole('button', { name: 'Row open Fix row' })
   })

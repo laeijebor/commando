@@ -119,6 +119,7 @@ describe('canvas question answers', () => {
     expect(await screen.findByText(/2 unanswered · 1 queued/)).toBeInTheDocument()
     expect(card.queryByText('Queued ✓')).not.toBeInTheDocument()
     expect(card.getByRole('radio', { name: 'Allow' })).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: /Questions/ }))
     expect(screen.getByRole('button', { name: /Your call Open/ })).toBeInTheDocument()
   })
@@ -165,6 +166,7 @@ describe('canvas question answers', () => {
 
   it('lists question notes with their state in the Questions tab', async () => {
     await mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: /Questions/ }))
     expect(screen.getByRole('button', { name: /Your call Open/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Mixing Answered/ })).toBeInTheDocument()
@@ -173,4 +175,21 @@ describe('canvas question answers', () => {
     act(() => publishCanvasPendingChanged(id))
     expect(await screen.findByRole('button', { name: /Naming Queued/ })).toBeInTheDocument()
   })
+})
+
+it('opens a targeted sticky beside the relevant design and keeps the pending answer after closing', async () => {
+  manifest = { ...initialManifest, annotations: [{ ...initialManifest.annotations[0], target: { frame: 'settings' } }] }
+  await mount()
+  expect(screen.queryByTestId('pending-queue-strip')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Discuss' }))
+  const discussion = screen.getByRole('complementary', { name: 'Discuss question' })
+  expect(discussion).toHaveTextContent('Settings')
+  fireEvent.click(within(discussion).getByRole('radio', { name: 'Allow' }))
+  await screen.findByText('Queued ✓')
+  expect(await screen.findByTestId('pending-queue-strip')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Close discussion' }))
+  expect(discussion).not.toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Show questions' }))
+  fireEvent.click(screen.getByRole('button', { name: /Your call Queued/ }))
+  expect(within(discussion).getByRole('radio', { name: 'Allow' })).toHaveAttribute('aria-checked', 'true')
 })

@@ -40,6 +40,7 @@ describe('canvas pages', () => {
     const { container, unmount } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
     await screen.findByTitle('Today')
     expect(screen.queryByTitle('Client overview')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     expect(pageRow(/Today and the rail/)).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: /Pages/ })).toHaveTextContent('2 · 3 frames')
     fireEvent.wheel(container.querySelector('.canvas-viewport')!, { deltaX: 40, deltaY: 10 })
@@ -64,6 +65,7 @@ describe('canvas pages', () => {
   it('collapses the page list and resizes it from the divider with the keyboard', async () => {
     render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
     await screen.findByTitle('Today')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     const divider = screen.getByRole('separator', { name: 'Resize pages list' })
     fireEvent.keyDown(divider, { key: 'ArrowDown' })
     expect(localStorage.getItem('commando:canvas-pages-height')).toBe(String(165 + 24))
@@ -88,6 +90,7 @@ describe('canvas pages', () => {
   it('lists every page’s questions grouped by page, badges the page, and opens a question’s page', async () => {
     render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-pages" token="owner" />)
     await screen.findByTitle('Today')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     expect(pageRow(/Client profile/)).toHaveTextContent('?1')
     fireEvent.click(screen.getByRole('tab', { name: /Questions/ }))
     const panel = screen.getByRole('tabpanel')
@@ -125,6 +128,7 @@ describe('canvas pages', () => {
       json: async () => ({ snapshots: [snapshot], notes: [], threads: [thread('on-client', 'manage'), thread('orphan', 'gone')], knownUpTo: 0, dropped: 0 }) }))
     render(<CanvasPane artifactId={artifactId} manifest="canvas.json" webPaneId="w-snap" token="owner" />)
     await screen.findByTitle('Today')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
     const heads = await screen.findAllByText(/^(Client profile|Other)$/, { selector: '.canvas-o-head' })
     expect(heads.map((head) => head.textContent)).toEqual(['Client profile', 'Other'])

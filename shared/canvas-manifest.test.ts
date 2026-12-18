@@ -160,3 +160,18 @@ describe('answerable question notes', () => {
     expect(result.manifest.annotations[0].options).toBeUndefined()
   })
 })
+
+it('keeps forward links between nonempty sections on the same page and reports invalid targets', () => {
+  const section = { id: 'a', title: 'A', status: 'idea', frames: ['settings'] }
+  const { manifest, errors } = parseCanvasManifest({ title: 'Plans', pages: [
+    { id: 'first', title: 'First', frames: [frame, { ...frame, id: 'other' }], sections: [
+      { ...section, color: 'mint', updated: 'Changed download policy', linksTo: ['b', 'a', 'b', 'missing', 'c', 'empty'] },
+      { ...section, id: 'b', frames: ['other'], color: 'not-a-color' },
+      { ...section, id: 'empty', frames: [] },
+    ] },
+    { id: 'next', title: 'Next', frames: [{ ...frame, id: 'last' }], sections: [{ ...section, id: 'c', frames: ['last'] }] },
+  ] })
+  expect(manifest.sections[0]).toMatchObject({ linksTo: ['b'], color: 'mint', updated: 'Changed download policy' })
+  expect(errors).toHaveLength(6)
+  expect(errors.join('\n')).toContain('pages[0].sections[0].linksTo[4]: section is on another page')
+})

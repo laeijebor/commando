@@ -69,6 +69,7 @@ describe('CanvasPane', () => {
     const world = container.querySelector('.canvas-world') as HTMLElement
     fireEvent.wheel(container.querySelector('.canvas-viewport')!, { deltaX: 30, deltaY: 20 })
     const liveCamera = world.style.transform
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
     fireEvent.click(screen.getByLabelText('History'))
     const liveItem = await screen.findByRole('menuitemradio', { name: 'Live' })
@@ -495,6 +496,7 @@ describe('canvas overview and frame bridge', () => {
   it('accepts only matching iframe windows and validated label reports', async () => {
     render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
     const settings = await screen.findByTitle('Settings'), accounts = screen.getByTitle('Accounts')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     const labels = [{ name: 'Secret label', rect: labelRect }]
     report(settings, 'settings', labels, {}, window)
     report(accounts, 'settings', labels)
@@ -511,6 +513,7 @@ describe('canvas overview and frame bridge', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
     const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
     const settings = await screen.findByTitle('Settings'), accounts = screen.getByTitle('Accounts')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     report(settings, 'settings', [{ name: 'Outlook row', group: 'Accounts region', id: 'row', rect: labelRect }, { name: 'Only here', rect: labelRect }])
     report(accounts, 'accounts', [{ name: 'Outlook row', rect: { ...labelRect, x: 30 } }])
     expect(screen.getByText('Accounts region')).toBeInTheDocument()
@@ -611,6 +614,7 @@ describe('canvas overview and frame bridge', () => {
     expect(path.getAttribute('d')).toBe(fallback)
     expect(container.querySelector('.canvas-connectors circle')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
     fireEvent.click(screen.getByRole('button', { name: 'Account details' }))
     expect(container.querySelector('.canvas-world')).not.toHaveClass('hide-notes')
     fireEvent.click(screen.getByRole('button', { name: '★ 1 · Settings' }))
@@ -664,6 +668,7 @@ it('opens the shared screen-space export menu from labels and overview, and clos
   expect(screen.getByRole('menu', { name: 'Export Settings' }).closest('.canvas-world')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle overview' }))
   const overviewExport = screen.getAllByRole('button', { name: 'Export Settings from overview' }).at(-1)!
   fireEvent.click(overviewExport)
   expect(screen.getByRole('menu', { name: 'Export Settings' }).closest('.canvas-export-overlay')).not.toBeNull()
@@ -677,14 +682,86 @@ it('keeps compact toolbar controls accessible at 380px', async () => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(380)
   render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
   await screen.findByTitle('Settings')
-  for (const [name, icon] of [['Play', '▶'], ['Notes', '▤'], ['Comment tool', '💬']]) {
+  for (const name of ['Play', 'Notes', 'Comment tool']) {
     const button = screen.getByRole('button', { name })
-    expect(button).toHaveTextContent(icon)
+    expect(button.querySelector('svg')).toBeInTheDocument()
     expect(button).toHaveAttribute('title', name)
     expect(button.textContent).not.toContain(name)
   }
-  expect(screen.getByLabelText('History')).toHaveTextContent('🕘')
+  expect(screen.getByLabelText('History').querySelector('svg')).toBeInTheDocument()
   expect(screen.getByLabelText('History')).toHaveAttribute('title', 'History')
   expect(canvasPaneCss.match(/\.canvas-toolbar button\s*\{([^}]+)\}/)?.[1]).toMatch(/white-space:\s*nowrap/)
   expect(canvasPaneCss.match(/\.canvas-toolbar-title\s*\{([^}]+)\}/)?.[1]).toMatch(/min-width:\s*0/)
+})
+
+describe('planning board', () => {
+  const plan = {
+    title: 'Offline trails',
+    frames: [
+      { id: 'a', title: 'Pitch', src: 'pitch.html', x: 0, y: 0 },
+      { id: 'b', title: 'Mood', src: 'mood.html', x: 453, y: 41 },
+      { id: 'c', title: 'Storage', src: 'storage.diagram.html', x: 2200, y: 200 },
+    ],
+    sections: [
+      { id: 'ideas', title: 'Research', status: 'idea', frames: ['a', 'b'], linksTo: ['plan'] },
+      { id: 'plan', title: 'Architecture', status: 'idea', frames: ['c'], color: 'mint', updated: 'Added cache' },
+    ],
+  }
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    fetcher.mockImplementation(async () => ({ ok: true, text: async () => JSON.stringify(plan), headers: new Headers({ ETag: '"hash"' }) }))
+  })
+  it('walks groups, drills into a frame and searches without starting Play', async () => {
+    const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
+    const pitch = await screen.findByTitle('Pitch')
+    const pane = container.querySelector('.canvas-pane')!
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(screen.getByTitle('Added cache').closest('.canvas-section')).toHaveAttribute('data-color', 'mint')
+    fireEvent.click(pitch)
+    expect(screen.getByText('Research', { selector: '.canvas-step b' })).toBeInTheDocument()
+    fireEvent.click(pitch)
+    expect(screen.getByText('Pitch', { selector: '.canvas-step b' })).toBeInTheDocument()
+    fireEvent.keyDown(pane, { key: 'Escape' })
+    expect(screen.getByText('Research', { selector: '.canvas-step b' })).toBeInTheDocument()
+    fireEvent.keyDown(pane, { key: 'ArrowRight' })
+    expect(screen.getByText('Architecture', { selector: '.canvas-step b' })).toBeInTheDocument()
+    fireEvent.keyDown(pane, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Walk through' })).toBeInTheDocument()
+    fireEvent.keyDown(pane, { key: 'k', metaKey: true })
+    const filter = screen.getByRole('textbox', { name: 'Filter labels' })
+    expect(filter).toHaveFocus()
+    fireEvent.change(filter, { target: { value: 'stor' } })
+    expect(screen.getByRole('button', { name: /^Storage/ })).toBeInTheDocument()
+    fireEvent.change(filter, { target: { value: 'arch' } })
+    fireEvent.click(screen.getByRole('button', { name: /Architecture.*Updated/ }))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Play' })).toHaveAttribute('aria-pressed', 'false')
+  })
+  it('previews and cancels a section drag, then saves one translation with its original spacing', async () => {
+    vi.stubGlobal('PointerEvent', class extends MouseEvent { pointerId = 1 })
+    const { container } = render(<CanvasPane artifactId={artifactId} manifest="canvas.json" />)
+    const pitch = await screen.findByTitle('Pitch')
+    const start = screen.getByRole('button', { name: 'Focus Research' })
+    start.setPointerCapture = vi.fn()
+    const arrow = container.querySelector('.canvas-arrows path')!
+    const before = arrow.getAttribute('d')
+    const scale = Number((container.querySelector('.canvas-world') as HTMLElement).dataset.scale)
+    const move = () => {
+      fireEvent.pointerDown(start, { button: 0, clientX: 0, clientY: 0 })
+      fireEvent.pointerMove(start, { clientX: 43 * scale, clientY: 57 * scale })
+    }
+    move()
+    expect(arrow.getAttribute('d')).not.toBe(before)
+    expect(pitch.closest('.canvas-frame')).toHaveStyle({ left: '40px', top: '60px' })
+    fireEvent.pointerCancel(start)
+    expect(arrow.getAttribute('d')).toBe(before)
+    expect(screen.getByTitle('Mood').closest('.canvas-frame')).toHaveStyle({ left: '453px', top: '41px' })
+    fetcher.mockResolvedValueOnce({ ok: true, json: async () => ({ ...parseCanvasManifest(plan), contentHash: 'new' }) })
+    move()
+    await act(async () => fireEvent.pointerUp(start))
+    const writes = fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(writes[0][1].body).moves).toEqual([{ id: 'a', x: 40, y: 60 }, { id: 'b', x: 493, y: 101 }])
+    expect(screen.getByTitle('Pitch')).toBe(pitch)
+  })
 })

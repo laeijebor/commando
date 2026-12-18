@@ -1,3 +1,4 @@
+import { History } from 'lucide-react'
 import { canvasRequest } from './canvasWrite'
 import { useEffect, useRef, useState } from 'react'
 import type { CanvasSnapshot } from '../shared/canvas-snapshot'
@@ -29,7 +30,7 @@ export function CanvasHistory({ apiUrl, token, selected, disabled, onSelect }: {
   }, [open])
   const choose = (snapshot: CanvasSnapshot | null) => { onSelect(snapshot); setOpen(false) }
   return <details className="canvas-menu canvas-history" open={open}>
-    <summary aria-label="History" title="History" onClick={(event) => { event.preventDefault(); setOpen(!open); if (!open) void load() }}>🕘</summary>
+    <summary aria-label="History" title="History" onClick={(event) => { event.preventDefault(); setOpen(!open); if (!open) void load() }}><History size={16} /></summary>
     {open && <div className="canvas-menu-items" role="menu" aria-label="Canvas history">
       <button type="button" role="menuitemradio" aria-checked={!selected} disabled={disabled} onClick={() => choose(null)}>Live</button>
       {busy && <span role="status">Loading history…</span>}
