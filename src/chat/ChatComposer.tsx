@@ -36,6 +36,8 @@ import {
 import { prepareImage, type PreparedImage } from './attachImages'
 import { ImageViewer, Thumbnail, type ViewableImage } from './ChatImages'
 import { cn } from './cn'
+import { ReplyInput, type ReplyField } from './ReplyInput'
+import { insertReply, replyParts, replyPrompt } from './replyText'
 import { handleLineKey } from './composerKeys'
 import { ComposerMenu, type ComposerMenuGroup, type ComposerMenuItem } from './ComposerMenu'
 import type { ClaudeProfile } from '../../shared/tmux-create'
@@ -375,6 +377,7 @@ export function ChatComposer({
   carried,
   onCarriedTaken,
   registerDraft,
+  reply,
   onUploadingChange,
   onOpenAside,
   onQuickAside,
@@ -434,6 +437,7 @@ export function ChatComposer({
   carried?: ChatCarriedDraft
   /** `images`: how many of the carried images came back; the rest wait for room. */
   onCarriedTaken?: (carryId: string, images: number) => void
+  reply?: React.RefObject<((text: string) => void) | null>
   /** Lets a switch to Claude Code read the unsent draft. */
   registerDraft?: (read: (() => ChatDraft) | null) => void
   /** An image is still uploading: a switch now would leave it behind. */
@@ -479,6 +483,11 @@ export function ChatComposer({
     return () => window.clearTimeout(timeout)
   }, [session.sessionId, draft, images])
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const replyField = useRef<ReplyField>(null)
+  // Keep the editor's undo stack if an edit removes the last quote, even
+  // when the user selects and deletes the entire draft.
+  const [keepReplyEditor, setKeepReplyEditor] = useState(false)
+  const showReplyEditor = keepReplyEditor || replyParts(draft).length > 1
   const takenReportDraft = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (!reportDraft || takenReportDraft.current === reportDraft.id) return
@@ -537,13 +546,13 @@ export function ChatComposer({
     videoUploads.current.delete(attachment.key)
   }
 
-  const syncTrigger = useCallback((element: HTMLTextAreaElement) => {
+  const syncTrigger = useCallback((element: ReplyField) => {
     updateTrigger(element.selectionStart === element.selectionEnd ? detectTrigger(element.value, element.selectionStart) : null)
   }, [updateTrigger])
 
   // After a pick rewrites the draft, put the caret after the inserted text.
   useLayoutEffect(() => {
-    const element = textarea.current
+    const element = replyField.current ?? textarea.current
     const caret = pendingCaret.current
     if (!element || caret === null) return
     pendingCaret.current = null
@@ -568,6 +577,17 @@ export function ChatComposer({
     pendingCaret.current = next.cursor
     setDraft(next.text)
   }
+
+  useLayoutEffect(() => {
+    if (!reply || disabled) return
+    reply.current = passage => {
+      const field = replyField.current ?? textarea.current
+      window.getSelection()?.removeAllRanges()
+      restoredDraft.current = ''
+      applyText(insertReply(draft, field?.selectionEnd ?? draft.length, passage))
+    }
+    return () => { reply.current = null }
+  }, [reply, disabled, draft])
 
   const pick = (item: ComposerMenuItem) => {
     if (!trigger) return
@@ -668,6 +688,8 @@ export function ChatComposer({
     storedDraft.images = []
     saveDraft(hostDraftId, '')
     restoredDraft.current = ''
+    if (showReplyEditor) pendingCaret.current = 0
+    setKeepReplyEditor(false)
     setDraft('')
     updateTrigger(null)
   }
@@ -708,7 +730,8 @@ export function ChatComposer({
   const openStashMenu = () => {
     updateTrigger(null)
     stash.openMenu(!stash.menuOpen)
-    textarea.current?.focus()
+    const field = replyField.current ?? textarea.current
+    field?.focus()
   }
 
   // Each send's draft is kept by its request id, so a refusal puts back what it refused
@@ -811,7 +834,7 @@ export function ChatComposer({
    */
   const submitAside = async () => {
     if (!canSend || !onOpenAside || openingAside) return
-    const text = draft.trim().replace(/^\/aside(?:\s+|$)/, '')
+    const text = replyPrompt(draft).replace(/^\/aside(?:\s+|$)/, '')
     if (!text && !images.length) return
     setOpeningAside(true)
     try {
@@ -819,18 +842,18 @@ export function ChatComposer({
     } finally { setOpeningAside(false) }
   }
   const submit = (steer = false) => {
-    if (onQuickAside && /^\/btw(?:\s|$)/.test(draft.trim())) {
+    if (onQuickAside && /^\/btw(?:\s|$)/.test(replyPrompt(draft))) {
       if (!hostConnected || openingAside || attachments.some((attachment) => !attachment.ref)) return
       setOpeningAside(true)
       const images = attachments.flatMap((attachment) => attachment.ref ? [attachment.ref] : [])
-      void onQuickAside(draft.trim().replace(/^\/btw(?:\s+|$)/, ''), images.length ? images : undefined).then((ok) => { if (ok) clearDraft() }).finally(() => setOpeningAside(false))
+      void onQuickAside(replyPrompt(draft).replace(/^\/btw(?:\s+|$)/, ''), images.length ? images : undefined).then((ok) => { if (ok) clearDraft() }).finally(() => setOpeningAside(false))
       return
     }
-    if (onOpenAside && (newAside || /^\/aside(?:\s|$)/.test(draft.trim()))) { void submitAside(); return }
+    if (onOpenAside && (newAside || /^\/aside(?:\s|$)/.test(replyPrompt(draft)))) { void submitAside(); return }
 
     if (!canSend) return
     const images = attachments.flatMap((attachment) => (attachment.ref ? [attachment.ref] : []))
-    const typedText = draft.trim()
+    const typedText = replyPrompt(draft)
     const text = [...reportReferences.map(asideReportText), typedText].filter(Boolean).join('\n\n')
     const options: ChatSendOptions = relayTarget
       ? { relayTo: relayTarget }
@@ -844,8 +867,8 @@ export function ChatComposer({
     if (reportReferences.length) onReportsSent?.(requestId, text)
   }
 
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.target instanceof HTMLButtonElement) return
     if (onQuickAside && event.key === '/' && !event.shiftKey && !event.altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey : event.ctrlKey)) {
       event.preventDefault()
       void onQuickAside()
@@ -878,7 +901,7 @@ export function ChatComposer({
         return
       }
     }
-    if (handleLineKey(event, event.currentTarget)) return
+    if (event.currentTarget instanceof HTMLTextAreaElement && handleLineKey(event, event.currentTarget)) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       submit(event.metaKey || event.ctrlKey)
@@ -917,10 +940,11 @@ export function ChatComposer({
     onInterrupt(taken.map((queued) => queued.id))
   }
 
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  const onPaste = (event: ClipboardEvent<HTMLElement>) => {
     const files = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/') || isVideoFile(file))
     if (!files.length) return
     event.preventDefault()
+    event.stopPropagation()
     addImages(files)
   }
 
@@ -1039,7 +1063,19 @@ export function ChatComposer({
             ) : null}
           </div>
         ) : null}
-        <textarea
+        {showReplyEditor ? (
+          <div onKeyDownCapture={onKeyDown} onPasteCapture={onPaste} onBlur={() => {
+            updateTrigger(null)
+            if (stash.menuOpen) stash.openMenu(false)
+          }}>
+            <ReplyInput field={replyField} value={draft} disabled={disabled} label={`Message ${provider}`}
+              onSelect={syncTrigger} onEdit={text => {
+                restoredDraft.current = ''
+                setKeepReplyEditor(true)
+                setDraft(text)
+              }} />
+          </div>
+        ) : <textarea
           ref={textarea}
           data-chat-composer=""
           rows={1}
@@ -1075,7 +1111,7 @@ export function ChatComposer({
           aria-autocomplete="list"
           aria-activedescendant={stash.menuOpen ? (stash.activeId ? `${stashMenuId}-${stash.activeId}` : undefined) : triggerMenuOpen && active ? `${menuId}-${active.key}` : undefined}
           className="chat-composer-input block max-h-60 min-h-11 w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
-        />
+        />}
         <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">
           <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
             {richInput ? (

@@ -68,6 +68,7 @@ function ReadingPane({ peek, full }: { peek: CommanderPeek; full: boolean }) {
     // keeps its chat meaning (stopping a running turn), so it never closes from there.
     if (event.key !== 'Escape' || event.defaultPrevented) return
     if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) return
+    if (event.target instanceof Element && event.target.closest('[data-chat-composer]')) return
     event.preventDefault()
     peek.onClose()
   }

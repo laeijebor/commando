@@ -1,3 +1,4 @@
+import { ReplySelection } from './ReplySelection'
 import type { PaneManagementApiClient, ResourceActionHandler } from '../paneManagementApi'
 import type { CommanderState } from '../../shared/commander'
 import { AgentsInbox, type AgentsInboxProps } from './AgentsInbox'
@@ -171,9 +172,9 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
   latestSelected.current = selected
   const awaitingRecord = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (selected === 'new') shell.current?.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]')?.focus()
+    if (selected === 'new') shell.current?.querySelector<HTMLElement>('[data-chat-composer]')?.focus()
     if (!selected && focusMain) {
-      shell.current?.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer]')?.focus()
+      shell.current?.querySelector<HTMLElement>('[data-chat-composer]')?.focus()
       setFocusMain(false)
     }
   }, [selected, focusMain])
@@ -285,10 +286,11 @@ export function ChatPane({ asides, ...props }: Parameters<typeof ChatColumn>[0] 
         event.preventDefault(); event.stopPropagation(); void askQuick(); return
       }
     }} tabIndex={-1} className="terminal-chat-shell commando-chat chat-aside-column" onFocus={(event) => {
-      if (event.target === event.currentTarget) shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
+      if (event.target === event.currentTarget) shell.current?.querySelector<HTMLElement>('textarea[aria-label="Report text"], [data-chat-composer]')?.focus()
     }} onMouseDown={() => { if (selected === 'new' || (selected && !selectedChat)) props.onFocus() }} onKeyDown={(event) => {
       if (event.key === 'Escape' && (quickOpen || quickRecord) && !selected && !showsOpened && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('[data-chat-composer]'))) { event.preventDefault(); if (!busy) void dismissQuick(); return }
       if (event.key !== 'Escape' || !selected || event.defaultPrevented) return
+      if (event.target instanceof HTMLElement && event.target.isContentEditable) return
       if (event.target instanceof HTMLTextAreaElement && (event.target.value || selectedChat?.session.status === 'running')) return
       event.preventDefault()
       asides?.select(undefined)
@@ -583,6 +585,7 @@ function ChatColumn({
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // Esc in a subagent's or opened chat's view goes back to main, unless the composer has a use for it.
     if (event.key !== 'Escape' || (!viewing && !openedChat) || event.defaultPrevented) return
+    if (event.target instanceof HTMLElement && event.target.isContentEditable) return
     if (event.target instanceof HTMLTextAreaElement && (event.target.value || (openedChat ? openedChat.group === 'working' : working))) return
     // Handled here, so an enclosing view (Commander's reading pane) leaves it alone.
     event.preventDefault()
@@ -594,12 +597,15 @@ function ChatColumn({
     else onDismissActionError?.()
   }
   const shell = useRef<HTMLElement>(null)
+  const reply = useRef<((text: string) => void) | null>(null)
+  const canReply = connected && chat.hostConnected && chat.session.status !== 'closed'
+    && chat.session.status !== 'error' && !chat.session.claudeCodeSwitch
   useEffect(() => {
     if (!paneId || !registerFocusable) return
     registerFocusable(paneId, shell.current)
     return () => registerFocusable(paneId, null)
   }, [paneId, registerFocusable])
-  const focusComposer = () => shell.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Report text"], textarea[data-chat-composer]')?.focus()
+  const focusComposer = () => shell.current?.querySelector<HTMLElement>('textarea[aria-label="Report text"], [data-chat-composer]')?.focus()
   // A block-derived ask sits in its own reply, which shows the block itself, so it adds no marker.
   const agentAnchors = useMemo(() => askAnchors(chat.items, asks.filter((ask) => !ask.block)), [chat.items, asks])
   const askMarkers = useMemo(() => askMarkerCounts(agentAnchors), [agentAnchors])
@@ -676,6 +682,11 @@ function ChatColumn({
       const unchanged = before && range
         && before.compareBoundaryPoints(Range.START_TO_START, range) === 0
         && before.compareBoundaryPoints(Range.END_TO_END, range) === 0
+      // A contenteditable draft exposes its selection to the document. Preserve
+      // the clipboard when selecting draft text to paste over it.
+      const inComposer = (target: Node | null) =>
+        (target instanceof Element ? target : target?.parentElement)?.closest('[data-chat-composer]')
+      if (selection && (inComposer(selection.anchorNode) || inComposer(selection.focusNode))) return
       const text = node && selection && !selection.isCollapsed && !unchanged && node.contains(selection.anchorNode) ? selection.toString() : ''
       if (text) {
         void navigator.clipboard?.writeText(text).then(() => selectionCopied.current?.(), () => undefined)
@@ -725,6 +736,7 @@ function ChatColumn({
       }
       onFocus()
     }} onKeyDown={onKeyDown} aria-label="Agent chat" data-testid="chat-pane" data-chat-overlay-root="">
+      {canReply && !openedChat && <ReplySelection key={chat.session.sessionId ?? resourcePaneId} root={shell} reply={reply} />}
       <RichLinksContext value={richLinks}>
       {openedChat ? null : !connected ? (
         <div className="flex items-center gap-1.5 border-b border-border bg-warning-surface px-3 py-1.5 text-xs text-warning" role="status">
@@ -825,6 +837,7 @@ function ChatColumn({
       <AskTray onBrief={onBrief} onOpenBriefPage={onOpenBriefPage} asks={asks} disabled={asksDisabled} anchored={anchored} draftKey={askDraftKey} openSignal={askTraySignal} onAnswer={answerAsks} {...(uploadAskImage ? { uploadImage: uploadAskImage } : {})} onJump={jumpToAsk} {...(onDismissAsk ? { onDismiss: onDismissAsk } : {})} />
       {prsApi ? <PrStrip key={paneId ?? chat.paneId} paneId={paneId ?? chat.paneId} api={prsApi} connected={connected} onSend={onSend} agentConnected={chat.hostConnected} sendError={sendError} {...(onOpenPr ? { onOpenPr } : {})} {...(onDismissPrs ? { onDismissPrs } : {})} /> : null}
       <ChatComposer
+        reply={reply}
         hidden={Boolean(openedChat)}
         quickAside={quickAside} onQuickAside={onQuickAside}
         reportSheet={reportSheet} reportDraft={reportDraft} onReportDraftTaken={onReportDraftTaken}
