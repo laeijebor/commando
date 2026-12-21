@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { Schema, Slice, type Node } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import { EditorView } from '@tiptap/pm/view'
+import { deleteSelection } from '@tiptap/pm/commands'
 import { history, redo, undo } from '@tiptap/pm/history'
 import { keymap } from '@tiptap/pm/keymap'
 import { dropCursor } from '@tiptap/pm/dropcursor'
@@ -68,7 +69,11 @@ export function ReplyInput({ field, value, disabled, label, onEdit, onSelect }: 
     const view = new EditorView(mount.current, {
       state: EditorState.create({
         doc: parse(value),
-        plugins: [history(), keymap({ 'Mod-z': undo, 'Mod-Shift-z': redo, 'Mod-y': redo }), dropCursor()],
+        plugins: [
+          history(),
+          keymap({ 'Mod-z': undo, 'Mod-Shift-z': redo, 'Mod-y': redo, Backspace: deleteSelection, Delete: deleteSelection }),
+          dropCursor(),
+        ],
       }),
       attributes: { role: 'textbox', 'aria-label': label, 'aria-multiline': 'true', 'data-chat-composer': '',
         class: 'chat-composer-input chat-reply-editor block max-h-60 min-h-11 w-full px-3 pt-2.5 pb-1 text-base text-foreground outline-none' },

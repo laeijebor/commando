@@ -144,5 +144,13 @@ test('selecting chat text copies it and offers an editable inline reply', async 
   await editor.getByRole('button', { name: 'Remove reply' }).click()
   await expect(composer).toHaveValue('Keep my text')
   await expect(composer).toBeFocused()
+  for (const key of ['Backspace', 'Delete']) {
+    await reply()
+    await pill.click()
+    await expect(pill).toHaveClass(/ProseMirror-selectednode/)
+    await editor.press(key)
+    await expect(composer).toHaveValue('Keep my text')
+    await expect(composer).toBeFocused()
+  }
   expect(errors).toEqual([])
 })
