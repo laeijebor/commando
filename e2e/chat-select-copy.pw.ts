@@ -150,15 +150,18 @@ test('selecting chat text copies it and offers an editable inline reply', async 
   await expect(editor).toHaveText('Keep my text')
   await expect(editor).toBeFocused()
   for (const key of ['Backspace', 'Delete']) {
-    await reply()
-    await pill.click({ position: { x: key === 'Delete' ? 70 : 35, y: 10 } })
+    if (key === 'Delete') {
+      await page.mouse.dblclick(questionBox.x + questionBox.width * 0.55, questionBox.y + questionBox.height / 2)
+      await page.getByRole('menuitem', { name: 'Reply' }).click()
+    } else await reply()
+    await pill.click({ position: { x: key === 'Delete' ? 22 : 80, y: 10 } })
     await expect(pill).toHaveClass(/ProseMirror-selectednode/)
     await editor.press(key)
     await expect(editor).toHaveText('Keep my text')
     await expect(editor).toBeFocused()
   }
   await editor.press('ControlOrMeta+z')
-  await expect(pill).toHaveCount(1)
+  await expect(pill).toHaveAttribute('title', 'daemon')
   await editor.press('Home')
   await editor.press('Shift+End')
   await editor.press('Delete')

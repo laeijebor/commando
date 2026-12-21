@@ -3,7 +3,7 @@ import { Schema, Slice, type Node } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import { EditorView } from '@tiptap/pm/view'
 import { deleteSelection } from '@tiptap/pm/commands'
-import { history, redo, undo } from '@tiptap/pm/history'
+import { closeHistory, history, redo, undo } from '@tiptap/pm/history'
 import { keymap } from '@tiptap/pm/keymap'
 import { dropCursor } from '@tiptap/pm/dropcursor'
 import { replyParts } from './replyText'
@@ -162,7 +162,10 @@ export function ReplyInput({ field, value, disabled, label, onEdit, onSelect }: 
     const view = editor.current!
     view.setProps({ editable: () => !disabled })
     if (view.state.doc.textContent !== value) {
-      view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, parse(value).content))
+      // A menu insertion is a standalone undo step, even when the next
+      // keystroke immediately deletes it.
+      view.dispatch(closeHistory(view.state.tr.replaceWith(0, view.state.doc.content.size, parse(value).content)))
+      view.dispatch(closeHistory(view.state.tr))
     }
   }, [value, disabled])
 
