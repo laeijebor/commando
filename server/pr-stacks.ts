@@ -1,6 +1,11 @@
 import { formatCommandoPrMarker, stripCommandoPrMarkers } from '../shared/pane-target.js'
 import type { PrStack, StackedPrResult } from '../shared/pr-stacks.js'
-import { PrServiceError, validateRepo, validatePrNumber, type GhRunner } from './prs.js'
+import { isRetryableMergeFailure, PrServiceError, validateRepo, validatePrNumber, type GhRunner } from './prs.js'
+
+/** GitHub says a stack merge can take a few minutes. */
+const STACK_MERGE_WAIT_MS = 4 * 60_000
+const STACK_MERGE_POLL_MS = 1_500
+const STACK_MERGE_SUBMIT_ATTEMPTS = 3
 
 type RecordValue = Record<string, unknown>
 function object(value: unknown): RecordValue {
@@ -35,10 +40,27 @@ function stackFrom(value: RecordValue, repo: string): PrStack {
   }
 }
 
+type StackMergeResult = { status: string; message: string; uuid: string | null; head: string | null }
+function stackMergeFrom(output: unknown): StackMergeResult | null {
+  if (typeof output !== 'string') return null
+  try {
+    const value = object(JSON.parse(output))
+    const details = object(value.details)
+    const field = (key: string) => typeof details[key] === 'string' && details[key] ? details[key] : null
+    return { status: text(value.status), message: field('message') ?? 'GitHub did not merge this stack', uuid: field('uuid'), head: field('expected_head_sha') }
+  } catch { return null }
+}
+
 // Native API only: never push, check out, rebase, or retarget a user's branch.
 export class PrStackService {
   private readonly mutating = new Set<string>()
-  constructor(private readonly runner: GhRunner, private readonly invalidate: (repo: string) => void) {}
+  constructor(
+    private readonly runner: GhRunner,
+    private readonly invalidate: (repo: string) => void,
+    private readonly clock: { now: () => number; sleep: (ms: number) => Promise<unknown> } = {
+      now: Date.now, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms) }),
+    },
+  ) {}
 
   private async api(args: string[]): Promise<string> {
     try { return await this.runner(['api', ...args]) } catch (error) {
@@ -53,6 +75,58 @@ export class PrStackService {
     const repo = validateRepo(repoInput)
     const stack = validatePrNumber(stackInput)
     return stackFrom(parse(await this.api([`repos/${repo}/stacks/${stack}`])), repo)
+  }
+
+  /**
+   * Merges a stacked PR and every open PR below it, all or nothing, and returns their numbers.
+   * GitHub's ordinary merge endpoint can't merge a stacked PR. This one works in the background:
+   * submit, then poll. `landed` re-reads the PR for when the poll can't say. `shown` is the place
+   * in a stack the user saw when they chose to merge; a different one could merge PRs they never saw.
+   */
+  async merge(repo: string, stackNumber: unknown, prNumber: number, head: string, method: string, shown: unknown, landed: () => Promise<boolean>): Promise<number[]> {
+    const stack = await this.get(repo, stackNumber)
+    const index = stack.pullRequests.findIndex((pr) => pr.number === prNumber)
+    if (index < 0) throw new PrServiceError(409, 'stack_changed', 'This pull request left its stack. Resync and try again.')
+    const numbers = stack.pullRequests.slice(0, index + 1).filter((pr) => pr.state === 'open' || pr.number === prNumber).map((pr) => pr.number)
+    const below = numbers.filter((value) => value !== prNumber)
+    const seen = shown && typeof shown === 'object' ? shown as RecordValue : null
+    if (below.length && (seen?.number !== stack.number || seen.position !== index + 1)) {
+      throw new PrServiceError(409, 'stack_changed', `This pull request's stack changed. Merging it now also merges ${below.map((value) => `#${value}`).join(', ')}. Check them, then merge again.`)
+    }
+    const endpoint = `repos/${repo}/pulls/${prNumber}/merge-async`
+    const deadline = this.clock.now() + STACK_MERGE_WAIT_MS
+    let result = await this.submitMerge(endpoint, head, method)
+    const { uuid } = result
+    for (;;) {
+      if (result.status === 'merged') return numbers
+      if (result.status === 'enqueued') throw new PrServiceError(409, 'merge_queued', 'GitHub added this stack to the merge queue. It merges when the queue reaches it.')
+      if (result.status !== 'pending') throw new PrServiceError(409, 'merge_failed', `Nothing in the stack was merged. ${result.message}`)
+      if (this.clock.now() >= deadline) throw new PrServiceError(504, 'merge_pending', 'GitHub is still merging this stack. Check the pull request on GitHub.')
+      await this.clock.sleep(STACK_MERGE_POLL_MS)
+      const next = uuid ? stackMergeFrom(await this.runner(['api', `${endpoint}/${encodeURIComponent(uuid)}`]).catch(() => null)) : null
+      if (next) result = next
+      else if (await landed()) return numbers
+    }
+  }
+
+  private async submitMerge(endpoint: string, head: string, method: string): Promise<StackMergeResult> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const result = stackMergeFrom(await this.runner(['api', '--method', 'PUT', endpoint, '-f', `sha=${head}`, '-f', `merge_method=${method}`]))
+        if (!result) throw new PrServiceError(502, 'github_invalid_response', 'GitHub returned invalid stack data')
+        return result
+      } catch (error) {
+        // A refusal, or a merge that is already running, still answers with a result.
+        const result = error instanceof PrServiceError ? stackMergeFrom((error as { output?: unknown }).output) : null
+        if (result?.status === 'pending' && result.head && result.head.toLowerCase() !== head.toLowerCase()) {
+          throw new PrServiceError(409, 'merge_in_progress', 'GitHub is already merging an earlier commit of this pull request')
+        }
+        if (result) return result
+        // Safe to repeat: GitHub answers with the request it already has.
+        if (!isRetryableMergeFailure(error) || attempt >= STACK_MERGE_SUBMIT_ATTEMPTS) throw error
+        await this.clock.sleep(STACK_MERGE_POLL_MS)
+      }
+    }
   }
 
   private async available(repo: string): Promise<void> {

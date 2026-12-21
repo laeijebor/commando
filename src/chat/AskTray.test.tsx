@@ -267,6 +267,47 @@ describe('AskTray', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
+  it('hands unsent picks and replies to a tray that takes its place in the same step', async () => {
+    const image = { id: `${'c'.repeat(64)}.png`, name: 'shot.png' }
+    const uploadImage = vi.fn(async () => image)
+    const onAnswer = vi.fn()
+    // "Open in session" swaps one view of the chat for another in one commit: the new tray renders before the old one is gone.
+    const view = (place: string, asks = [push, decline]) => <AskTray key={place} asks={asks} disabled={false} anchored={new Set()} draftKey="local:swap" onAnswer={onAnswer} onJump={vi.fn()} uploadImage={uploadImage} />
+    const { rerender } = render(view('peek'))
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reply…' })[1]!)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'not this week' } })
+    pasteImages(screen.getByRole('textbox'), 'shot.png')
+    await act(async () => {})
+    rerender(view('pane'))
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('textbox')).toHaveValue('not this week')
+    // And back again, with what changed since; an ask that closed on the way takes its pick with it.
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'next week' } })
+    rerender(view('peek', [decline]))
+    expect(screen.getByRole('textbox')).toHaveValue('next week')
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onAnswer).toHaveBeenCalledWith([{ ask: decline, answer: 'next week [image 1]' }], [image])
+    // Once sent, nothing is left to hand over.
+    rerender(view('pane'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('hands over the latest picks when a second tray on the chat had put older ones away', () => {
+    const view = (tile: boolean, place: string) => <>
+      {tile ? <section aria-label="tile"><AskTray asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section> : null}
+      <section aria-label="peek"><AskTray key={place} asks={[push]} disabled={false} anchored={new Set()} draftKey="local:two" onAnswer={vi.fn()} onJump={vi.fn()} /></section>
+    </>
+    const { rerender } = render(view(true, 'split'))
+    fireEvent.click(within(screen.getByRole('region', { name: 'tile' })).getByRole('button', { name: 'Leave them' }))
+    rerender(view(false, 'split'))
+    fireEvent.click(screen.getByRole('button', { name: /^Push as round 4/ }))
+    rerender(view(false, 'maximized'))
+    expect(screen.getByRole('button', { name: /^Push as round 4/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Leave them' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('gives a typed reply back when its send never closed the ask', () => {
     vi.useFakeTimers()
     const { onAnswer } = renderTray({ asks: [decline] })
@@ -326,6 +367,13 @@ describe('asks in a chat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
     fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
     expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them`, undefined, { delivery: 'queue', answersAsk: push.key })
+  })
+
+  it('steers an answer into a running Codex turn', () => {
+    const onSend = renderChat(vi.fn(), { ...state, session: { ...session, provider: 'codex', status: 'running', hostVersion: CHAT_FLOW_HOST_VERSION } })
+    fireEvent.click(screen.getByRole('button', { name: 'Leave them' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onSend).toHaveBeenCalledWith(`Re: ${push.question} → Leave them`, undefined, { delivery: 'steer', answersAsk: push.key })
   })
 
   it("doesn't offer answers a closed chat would drop", () => {
@@ -422,8 +470,8 @@ describe('block asks in a chat', () => {
   ]
   const storage: SessionAsk = { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
   const targets: SessionAsk = { key: 'ui:targets', question: 'Targets', options: ['iOS', 'Android', 'Web'], multiple: true, askedAt: 50, block: { itemId: 'a1', component: 'choice' } }
-  const view = (chatItems: ChatItem[], asks: SessionAsk[], onSend = vi.fn()) => (
-    <ChatPane chat={{ paneId: '%5', session, items: chatItems, hostConnected: true }} asks={asks} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />
+  const view = (chatItems: ChatItem[], asks: SessionAsk[], onSend = vi.fn(), chatSession = session) => (
+    <ChatPane chat={{ paneId: '%5', session: chatSession, items: chatItems, hostConnected: true }} asks={asks} connected focused={false} onFocus={vi.fn()} onSend={onSend} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />
   )
   const tray = () => screen.getByTestId('ask-tray')
   const inTray = (name: string) => within(tray()).getByRole('button', { name })
@@ -448,6 +496,14 @@ describe('block asks in a chat', () => {
     expect(screen.getAllByTestId('commando-ui-settled').map((node) => node.textContent)).toEqual(['Sent · JSONL', 'Sent · iOS, Web'])
     const targetsBlock = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Targets' })
     expect(within(targetsBlock).getAllByRole('button').map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true'])
+  })
+
+  it('steers an inline answer into a running Codex turn', () => {
+    const onSend = vi.fn()
+    render(view(items, [storage], onSend, { ...session, provider: 'codex', status: 'running', hostVersion: CHAT_FLOW_HOST_VERSION }))
+    const block = within(screen.getByTestId('chat-timeline')).getByRole('group', { name: 'Archive storage' })
+    fireEvent.click(within(block).getByRole('button', { name: 'SQLite' }))
+    expect(onSend).toHaveBeenCalledWith('Archive storage: SQLite', undefined, { delivery: 'steer' })
   })
 
   it('sends an inline answer as the block does, and the tray loses the ask once the daemon closes it', () => {

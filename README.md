@@ -778,3 +778,5 @@ have the existing automation bearer’s access, except pairing management, which
 requires the owner session or `COMMANDO_TOKEN`.
 
 DeepSeek V4.1 Flash is available as **DeepSeek chat**. See [DeepSeek chat setup](docs/deepseek-chat.md) for API key configuration and supported behavior.
+
+**GPT chat** runs GPT models in Claude Code on one of your Claude profiles, using your ChatGPT plan. See [GPT chat](docs/gpt-chat.md).

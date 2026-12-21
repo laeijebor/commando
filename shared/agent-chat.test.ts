@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findChatReplyEmbed, takeQueueBatch, parseChatQueueAction, attachmentNote, chatImageContentType, hostTakesVideos, isChatAttachmentId, isChatVideoId, notedVideos, chatImageStillId, chatImageType, chatImageUrl, hostTakesInput, isChatImageId, parseChatImageRefs, parseChatItem, parseChatSessionInfo, parseChatSettingsChange, parseDaemonMessage, parseHostMessage, selectedModelOption, stripAttachmentNotes, stripAttachmentNotesFromSummary } from './agent-chat.js'
+import { answerDelivery, CHAT_FLOW_HOST_VERSION, findChatReplyEmbed, takeQueueBatch, parseChatQueueAction, attachmentNote, chatImageContentType, hostTakesVideos, isChatAttachmentId, isChatVideoId, notedVideos, chatImageStillId, chatImageType, chatImageUrl, hostTakesInput, isChatImageId, parseChatImageRefs, parseChatItem, parseChatSessionInfo, parseChatSettingsChange, parseDaemonMessage, parseHostMessage, selectedModelOption, stripAttachmentNotes, stripAttachmentNotesFromSummary } from './agent-chat.js'
 
 const base = { id: 'a', turnId: 't', status: 'completed', createdAt: 1, updatedAt: 1 }
 
@@ -276,6 +276,16 @@ describe('richer input', () => {
   it('tells hosts that take richer input from older ones', () => {
     expect(hostTakesInput({ hostVersion: 2 })).toBe(false)
     expect(hostTakesInput({ hostVersion: 3 })).toBe(true)
+  })
+
+  it('steers an answer into a busy Codex turn, queues it for other agents, and sends it plainly otherwise', () => {
+    const hostVersion = CHAT_FLOW_HOST_VERSION
+    for (const status of ['running', 'waiting'] as const) {
+      expect(answerDelivery({ hostVersion, provider: 'codex', status })).toEqual({ delivery: 'steer' })
+      for (const provider of ['claude', 'cursor', 'muse', 'deepseek', undefined] as const) expect(answerDelivery({ hostVersion, status, ...(provider ? { provider } : {}) })).toEqual({ delivery: 'queue' })
+      expect(answerDelivery({ hostVersion: hostVersion - 1, provider: 'codex', status })).toEqual({})
+    }
+    expect(answerDelivery({ hostVersion, provider: 'codex', status: 'idle' })).toEqual({})
   })
 })
 

@@ -41,8 +41,9 @@ type ProviderSpec = {
 const MUSE_BINARY = /^muse-bin-\d[\w.-]*$/
 
 const PROVIDERS: Record<ResumableProvider, ProviderSpec> = {
-  // DeepSeek has a chat host, never a standalone TUI to discover or resume.
+  // DeepSeek and GPT have a chat host, never a standalone TUI to discover or resume.
   deepseek: { executables: [], env: [], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
+  gpt: { executables: [], env: ['CLAUDE_CONFIG_DIR'], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
   claude: {
     executables: ['claude'],
     env: ['CLAUDE_CONFIG_DIR'],
@@ -312,6 +313,11 @@ export type ChatResumeSettings = {
   codexHome?: string
 }
 
+/** Cursor and Codex chats may always switch to full access, so the flag that allows it would only be noise. */
+function providerSettings(provider: ChatProvider, settings: ChatResumeSettings): ChatResumeSettings {
+  return provider === 'cursor' || provider === 'codex' ? { ...settings, bypassAllowed: false } : settings
+}
+
 function withChatSettings(flags: readonly string[], settings: ChatResumeSettings): string[] {
   const kept: string[] = []
   for (let index = 0; index < flags.length; index += 1) {
@@ -340,12 +346,17 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   ]
 }
 
+/** Whether a process's `ps` arguments are a Commando chat host's. */
+export function isChatHostArgs(args: string): boolean {
+  return args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+}
+
 /**
  * A Commando chat host in the pane: the pane's own process, or a child of the
  * launcher or shell. Its `claude` child must not be mistaken for a TUI.
  */
 export function findChatHost(rows: readonly ProcessRow[], panePid: number): ProcessRow | null {
-  const isHost = (row: ProcessRow) => row.args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+  const isHost = (row: ProcessRow) => isChatHostArgs(row.args)
   return rows.find((row) => row.pid === panePid && isHost(row))
     ?? rows.find((row) => row.ppid === panePid && isHost(row))
     ?? null
@@ -397,9 +408,9 @@ export function buildChatResumeCommand(
   const promptAt = rest.indexOf('--prompt')
   const chatFlags = provider === 'cursor' ? { bare: ['--fast'], single: ['--model', '--effort', '--permission-mode', '--pre-plan-permission-mode', '--runtime', '--cloud-repo', '--cloud-ref', '--cloud-env'], dropped: ['--resume'] } : CHAT_FLAGS
   const launched = carriedFlags(chatFlags, promptAt < 0 ? rest : rest.slice(0, promptAt))
-  const flags = settings ? withChatSettings(launched, provider === 'cursor' ? { ...settings, bypassAllowed: false } : settings) : launched
+    const flags = settings ? withChatSettings(launched, providerSettings(provider, settings)) : launched
   if (environment) flags[flags.indexOf('--cloud-env') + 1] = environment
-  if (provider === 'claude' && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
+  if ((provider === 'claude' || provider === 'gpt') && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
   // A shell restored by tmux may not know which daemon to report to.
   const env = Object.entries(daemonEnv)
     .filter(([name]) => provider !== 'cursor' || ['COMMANDO_PORT', 'COMMANDO_TOKEN', 'COMMANDO_AGENT_HOOK_TOKEN_PATH', 'COMMANDO_TMUX_SOCKET_NAME', 'COMMANDO_TMUX_SOCKET_PATH', 'COMMANDO_CHAT_IMAGES_DIR', 'COMMANDO_CHAT_PLANS_DIR'].includes(name))
@@ -480,7 +491,7 @@ export function retargetChatResumeCommand(command: string, provider: ChatProvide
   const rest = words.slice(host + 2)
   const flags = carriedFlags(CHAT_FLAGS, rest)
   return [...withCodexHome(words.slice(0, host), settings.codexHome), ...words.slice(host, host + 2),
-    ...withChatSettings(flags, settings), '--resume', sessionId].map(shellQuote).join(' ')
+    ...withChatSettings(flags, providerSettings(provider, settings)), '--resume', sessionId].map(shellQuote).join(' ')
 }
 
 /**

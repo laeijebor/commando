@@ -193,9 +193,7 @@ export async function handlePrsApi(
         return true
       }
       const body = await readBody(request)
-      json(response, 200, body.baseRefName === undefined
-        ? await service.mergePullRequest(body.repo, body.number, body.headRefOid)
-        : await service.mergePullRequest(body.repo, body.number, body.headRefOid, body.baseRefName))
+      json(response, 200, await service.mergePullRequest(body.repo, body.number, body.headRefOid, body.baseRefName, body.stack))
       return true
     }
 

@@ -1,3 +1,5 @@
+import { isGptTranscriptEntry } from './agent-host/gpt/models.js'
+import { isMarkedGptSession } from './agent-host/gpt/sessions.js'
 import { createReadStream } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
@@ -135,12 +137,13 @@ function isCodexJob(meta: Record<string, unknown>): boolean {
     || meta.thread_source === 'subagent'
 }
 
-/** Streams a Claude or DeepSeek JSONL transcript and extracts all user-sent messages. */
+/** Streams a Claude, DeepSeek or GPT JSONL transcript and extracts all user-sent messages. */
 export async function extractClaudeTranscriptMessages(
   file: string,
   provider: 'claude' | 'deepseek',
   fallbackTimeMs: number,
   configDir?: string,
+  home?: string,
 ): Promise<ExtractedConversationMessages | null> {
   const sessionId = basename(file, '.jsonl')
   if (!isChatConversationSessionId(sessionId)) return null
@@ -151,6 +154,7 @@ export async function extractClaudeTranscriptMessages(
   let aiTitle: string | undefined
   let summary: string | undefined
   let aborted = false
+  let gpt: boolean | undefined
   const messages: ExtractedSentMessage[] = []
   const seenIds = new Set<string>()
 
@@ -165,6 +169,7 @@ export async function extractClaudeTranscriptMessages(
     if (typeof entry.aiTitle === 'string' && entry.aiTitle.trim()) aiTitle = entry.aiTitle
     if (typeof entry.summary === 'string' && entry.summary.trim()) summary = entry.summary
 
+    if (entry.type === 'assistant' && !entry.isSidechain && record(entry.message).model !== '<synthetic>') gpt = isGptTranscriptEntry(entry)
     if (entry.type === 'user' && !entry.isMeta && !entry.isSidechain) {
       const text = cleanUserMessageText(extractTextContent(record(entry.message).content))
       if (!text) return
@@ -182,7 +187,7 @@ export async function extractClaudeTranscriptMessages(
   if (aborted) return null
   const titleSource = customTitle ?? aiTitle ?? summary ?? messages[0]?.text
   return {
-    provider,
+    provider: (gpt ?? (provider === 'claude' && await isMarkedGptSession(sessionId, home))) ? 'gpt' : provider,
     sessionId,
     ...(cwd ? { cwd } : {}),
     ...(branch ? { branch } : {}),

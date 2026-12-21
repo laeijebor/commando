@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  retargetChatResumeCommand,
   shellQuote,
   buildChatResumeCommand,
   buildChatReturnCommand as chatReturnCommand,
@@ -265,12 +266,33 @@ describe('Codex chat resume and return', () => {
       .toBe("env 'CODEX_HOME=/Users/dev/Codex work' /c/launcher codex --permission-mode default --resume abcdef12-3456")
   })
 
+  it('leaves the allow-bypass flag off a Codex chat, which may always switch to Full access', () => {
+    const args = 'node /c/server/agent-host/main.ts codex --permission-mode default --allow-dangerously-skip-permissions'.split(' ')
+    expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', { args, env: {} }, {}, { permissionMode: 'auto', bypassAllowed: true }))
+      .toBe('/c/launcher codex --permission-mode auto --resume abcdef12-3456')
+  })
+
+  it('leaves the allow-bypass flag off a promoted Codex aside, but keeps it for Claude', () => {
+    const settings = { permissionMode: 'default', bypassAllowed: true }
+    expect(retargetChatResumeCommand('/c/commando-agent codex --permission-mode default', 'codex', 'abcdef12-3456', settings))
+      .toBe('/c/commando-agent codex --permission-mode default --resume abcdef12-3456')
+    expect(retargetChatResumeCommand('/c/commando-agent claude --permission-mode default', 'claude', 'abcdef12-3456', settings))
+      .toBe('/c/commando-agent claude --permission-mode default --allow-dangerously-skip-permissions --resume abcdef12-3456')
+  })
+
   it('keeps Claude chat resume byte-identical when CODEX_HOME is present', () => {
     const args = 'node /c/server/agent-host/main.ts claude --permission-mode default'.split(' ')
     expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', {
       args, env: { CODEX_HOME: '/Users/dev/.codex-work', CLAUDE_CONFIG_DIR: '/Users/dev/.claudep' },
     }, { COMMANDO_PORT: '4410' }))
       .toBe('env COMMANDO_PORT=4410 /c/launcher claude --config-dir /Users/dev/.claudep --permission-mode default --resume abcdef12-3456')
+  })
+
+  it('resumes a GPT chat on the profile its process was started with', () => {
+    const args = 'node /c/server/agent-host/main.ts gpt --permission-mode default'
+    const launch = launchFromProcess('gpt', args, `${args} CLAUDE_CONFIG_DIR=/Users/dev/.claudew`)
+    expect(buildChatResumeCommand('abcdef12-3456', '/c/launcher', launch))
+      .toBe('/c/launcher gpt --config-dir /Users/dev/.claudew --permission-mode default --resume abcdef12-3456')
   })
 
   it('carries fast mode only while the chat still has it on', () => {

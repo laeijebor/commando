@@ -149,6 +149,8 @@ describe('Cursor chat launch arguments', () => {
 
 
 it('launches DeepSeek without inheriting Claude profile or readable-directory flags', () => {
+  expect(sessionAgentArgv({ provider: 'gpt-chat', configDir: '/h/.claudew', model: 'gpt-6.2-sol', prompt: 'hello' }))
+    .toEqual(['commando-agent', 'gpt', '--config-dir', '/h/.claudew', '--model', 'gpt-6.2-sol', '--permission-mode', 'default', '--prompt', 'hello'])
   expect(sessionAgentArgv({ provider: 'deepseek-chat', configDir: '/unused', readableDir: '/unused', permissionMode: 'plan', resume: 'session-1234', prompt: 'hello' }))
     .toEqual(['commando-agent', 'deepseek', '--permission-mode', 'plan', '--resume', 'session-1234', '--prompt', 'hello'])
 })

@@ -21,12 +21,13 @@ import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove } from './claude-p
 
 export { claudeCodeFlags } from './session.js'
 
-const USAGE = `Usage: commando-agent <claude|codex|muse|cursor|deepseek> [options]
+const USAGE = `Usage: commando-agent <claude|codex|muse|cursor|deepseek|gpt> [options]
 
 Runs a provider session in this tmux pane and shows it as a chat in Commando.
 Codex uses the local codex app-server and Muse uses muse serve, each with its existing login.
 Cursor uses the Cursor SDK locally or in the cloud; use /login to sign in.
 DeepSeek uses Claude Code with its own API key and profile in ~/.commando/deepseek.
+GPT uses Claude Code on a Claude profile, with your ChatGPT plan (it asks you to sign in with ChatGPT).
 
 Options:
   --config-dir DIR                 Claude config dir (default: $CLAUDE_CONFIG_DIR)
@@ -45,6 +46,7 @@ Options:
   --dangerously-skip-permissions   Same as --permission-mode bypassPermissions
   --allow-dangerously-skip-permissions
                                    Allow switching to bypassPermissions later in the chat
+                                   (Codex and Cursor chats always may)
   --claude-path PATH               Claude Code executable (default: claude on PATH)
   --readable-dir DIR               Let Claude read DIR without asking (a stashed plan's folder only)
   --image ID[:NAME]                Send an uploaded image or video with the first message (repeatable)
@@ -73,7 +75,7 @@ export interface HostArgs {
   permissionMode: ChatSessionPermissionMode
   /** In plan mode, the mode the chat had before it; Implement returns to it. */
   prePlanPermissionMode?: ChatSessionPermissionMode
-  /** The chat may switch to bypassPermissions (it was started with it). */
+  /** The chat may switch to bypassPermissions later (Codex and Cursor chats always may). */
   bypassAllowed?: boolean
   claudePath?: string
   /** A stashed plan's folder this chat (only) may read. */
@@ -91,7 +93,7 @@ export function parseHostArgs(argv: string[], env: Record<string, string | undef
   const [provider, ...rest] = argv
   if (!isChatProvider(provider)) return USAGE
   const args: HostArgs = { provider, permissionMode: provider === 'cursor' ? 'bypassPermissions' : 'default', ...(provider === 'cursor' ? { bypassAllowed: true } : {}) }
-  if (provider === 'claude' && env.CLAUDE_CONFIG_DIR) args.configDir = expandHome(env.CLAUDE_CONFIG_DIR)
+  if ((provider === 'claude' || provider === 'gpt') && env.CLAUDE_CONFIG_DIR) args.configDir = expandHome(env.CLAUDE_CONFIG_DIR)
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]
     const value = rest[index + 1]
@@ -568,7 +570,7 @@ async function main(): Promise<void> {
   const quit = () => {
     if (quitting) return
     quitting = true
-    const ended = parsed.provider !== 'claude' && parsed.provider !== 'deepseek' ? new Promise<void>((resolve) => session.on('closed', resolve)) : undefined
+    const ended = parsed.provider !== 'claude' && parsed.provider !== 'deepseek' && parsed.provider !== 'gpt' ? new Promise<void>((resolve) => session.on('closed', resolve)) : undefined
     session.close()
     host.remove(paneId)
     const exit = () => { host.stop(); process.exit(0) }

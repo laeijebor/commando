@@ -102,4 +102,11 @@ describe('commando-cron', () => {
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('cron must have five fields')
   })
+  it('switches a schedule back to the profile default model', async () => {
+    expect((await run(['update', 'sch-0123456789ab', '--no-model'])).code).toBe(0)
+    expect(calls()[0]).toMatchObject({ method: 'PATCH', body: { model: null } })
+    const both = await run(['update', 'sch-0123456789ab', '--model', 'sonnet', '--no-model'])
+    expect(both.code).not.toBe(0)
+    expect(both.stderr).toMatch(/--model or --no-model/)
+  })
 })

@@ -380,6 +380,7 @@ export function ChatComposer({
   onQuickAside,
   quickAside,
   newAside = false,
+  hidden = false,
   reportSheet,
   reportDraft,
   onReportDraftTaken,
@@ -393,6 +394,8 @@ export function ChatComposer({
   reportDraft?: AsideReportDraft
   onReportDraftTaken?: () => void
   reportReferences?: AsideReport[]
+  /** The pane shows another chat in this one's place. */
+  hidden?: boolean
   onRemoveReportReference?: (index: number) => void
   onReportsSent?: (requestId: string | void, text: string) => void
   onOpenAside?: (text: string, images?: ChatImageRef[]) => Promise<boolean>
@@ -516,7 +519,8 @@ export function ChatComposer({
     if (!element) return
     element.style.height = 'auto'
     element.style.height = `${Math.min(element.scrollHeight, 240)}px`
-  }, [draft])
+    // Nothing has a height while hidden, so it is measured again on return.
+  }, [draft, hidden])
 
   // Object URLs for previews are released when attachments go or the composer unmounts.
   const previews = useRef(new Set<string>())
@@ -1139,7 +1143,7 @@ export function ChatComposer({
           </span>
           {planUsage ? <PlanUsageMeter usage={planUsage} profile={profile} /> : null}
           {session.contextUsage ? (
-            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'codex') && !disabled && !running} onCompact={compact} />
+            <ContextMeter usage={session.contextUsage} canCompact={(session.provider === 'claude' || session.provider === 'deepseek' || session.provider === 'gpt' || session.provider === 'codex') && !disabled && !running} onCompact={compact} />
           ) : session.sessionUsage && session.sessionUsage.totalTokens > 0 ? (
             <SessionUsageBadge usage={session.sessionUsage} />
           ) : null}

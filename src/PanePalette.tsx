@@ -31,7 +31,7 @@ const ICONS: Record<PanePaletteEntry['screen'], ReactNode> = {
 }
 
 /** The chat agents whose MCP servers Commando can manage. */
-const MCP_PROVIDERS = new Set(['claude', 'deepseek', 'cursor', 'codex'])
+const MCP_PROVIDERS = new Set(['claude', 'deepseek', 'gpt', 'cursor', 'codex'])
 
 /** The menu's entries for a pane: chat panes add their agent's MCP servers. */
 export function panePaletteEntries(chat: { provider: string; providerLabel: string; hostConnected: boolean; takesMcp: boolean } | undefined): PanePaletteEntry[] {

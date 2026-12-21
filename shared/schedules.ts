@@ -114,7 +114,8 @@ export type ScheduleInput = {
   at?: number | string
   provider?: ChatLaunchProvider
   configDir?: string
-  model?: string
+  /** null clears it, so runs use the profile's default model. */
+  model?: string | null
   permissionMode?: ChatPermissionMode
   cwd?: string | null
   worktree?: boolean
@@ -187,7 +188,7 @@ export function schedulePermissionModes(provider: ChatLaunchProvider): ChatPermi
 }
 
 export function validScheduleProvider(value: unknown): ChatLaunchProvider {
-  if (!isChatLaunchProvider(value)) throw new ScheduleInputError('provider must be one of claude-chat, codex-chat, muse-chat, cursor-chat, deepseek-chat')
+  if (!isChatLaunchProvider(value)) throw new ScheduleInputError('provider must be one of claude-chat, codex-chat, muse-chat, cursor-chat, deepseek-chat, gpt-chat')
   return value
 }
 

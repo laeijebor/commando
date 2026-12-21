@@ -65,8 +65,9 @@ export function isChatConversationSessionId(value: unknown): value is string {
   return typeof value === 'string' && SESSION_ID.test(value)
 }
 
+/** GPT chats are Claude Code conversations, so both names for one session id mean the same conversation. */
 export function chatConversationKey(provider: ChatConversationProvider, sessionId: string): string {
-  return `${provider}:${sessionId}`
+  return `${provider === 'gpt' ? 'claude' : provider}:${sessionId}`
 }
 
 /** Case-insensitive match of every query word across conversation and session metadata. */

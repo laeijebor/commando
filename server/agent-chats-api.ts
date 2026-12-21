@@ -1,11 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { hookNodeCommand } from './commando-node.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatSessionInfo } from '../shared/agent-chat.js'
 import type { AgentChatFailure, AgentChatInput, AgentChatLaunch, AgentChatResult } from '../shared/agent-chats.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
-import { CHAT_PERMISSION_MODES, CURSOR_CHAT_PERMISSION_MODES, chatLaunchPermission, chatLaunchProvider, chatPermissionModes, isChatLaunchProvider, type ChatLaunchProvider, requireSessionAgentLaunch, sanitizeBranchName, SESSION_AGENT_EXECUTABLES, TmuxAgentLaunchCompatibilityError, type ChatPermissionMode, type SessionAgentLaunch, type SessionAgentProvider, type TmuxCreateResponse } from '../shared/tmux-create.js'
+import { CHAT_PERMISSION_MODES, CURSOR_CHAT_PERMISSION_MODES, chatLaunchPermission, chatLaunchProvider, chatPermissionModes, chatUsesClaudeProfile, isChatLaunchProvider, type ChatLaunchProvider, requireSessionAgentLaunch, sanitizeBranchName, SESSION_AGENT_EXECUTABLES, TmuxAgentLaunchCompatibilityError, type ChatPermissionMode, type SessionAgentLaunch, type SessionAgentProvider, type TmuxCreateResponse } from '../shared/tmux-create.js'
 import {
   PERMISSION_RANK,
   chatPermissionRank,
@@ -276,7 +277,7 @@ export class AgentChatsApi {
     if (!permissionMode) throw new HttpError(403, `${provider} has no permission mode as restricted as ${callerMode}; its most careful mode runs sandboxed tools without asking`)
     if (effectiveRank(provider, permissionMode) > callerRank) throw new HttpError(403, `Cannot raise permission mode from ${callerMode} to ${permissionMode}`)
     if (!hosted) return { launch: { provider: provider as SessionAgentProvider } }
-    const configDir = provider !== 'claude-chat' ? undefined : chat ? (chatLaunchProvider(chat.provider) === 'claude-chat' ? chat.configDir : undefined) : terminal?.configDir
+    const configDir = !chatUsesClaudeProfile(provider) ? undefined : chat ? (chatUsesClaudeProfile(chatLaunchProvider(chat.provider)) ? chat.configDir : undefined) : terminal?.configDir
     // A Codex child runs on its Codex caller's login; any other caller leaves the daemon's.
     const codexHome = provider !== 'codex-chat' ? undefined : chat ? (chat.provider === 'codex' ? chat.codexHome : undefined) : terminal?.codexHome
     // The caller's rank already allows a Muse bypass, so the child gets full access as asked.
@@ -419,12 +420,12 @@ export class AgentChatsApi {
       const cwd = input.location === 'session' && repo ? repo.root : caller.path
       const worktree = branch ? { branch, prepareCommand: await this.dependencies.prepareCommands.get(repo!.root) } : undefined
       const cliPath = this.dependencies.chatCliPath ?? join(homedir(), '.commando', 'hooks', 'commando-chat.mjs')
-      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: node "${cliPath}" report "<message>".\n---\n${input.prompt}`
+      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: ${hookNodeCommand(launch.provider)} "${cliPath}" report "<message>".\n---\n${input.prompt}`
       const agent: SessionAgentLaunch = { ...launch, prompt }
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await this.dependencies.plans.stash(prompt)
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
-        if (agent.provider === 'claude-chat' || agent.provider === 'cursor-chat') agent.readableDir = file.dir
+        if (chatUsesClaudeProfile(agent.provider) || agent.provider === 'cursor-chat') agent.readableDir = file.dir
       }
       let result: TmuxCreateResponse
       try {

@@ -2,7 +2,8 @@ import { useHost } from '../HostContext'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleMinus, ExternalLink, GitMerge, GitPullRequest, GitPullRequestArrow, Undo2, WandSparkles, X, XCircle } from 'lucide-react'
 import type { PrAutofixStatus } from '../../shared/pr-types'
-import { prHasMergeConflicts, prMergeDisabledReason } from '../../shared/pr-merge'
+import { prHasMergeConflicts, prMergeAction, prMergeDisabledReason } from '../../shared/pr-merge'
+import type { PrStackMembership } from '../../shared/pr-stacks'
 import type { PanePrSummary, PrsApiClient } from '../prsApi'
 import { usePanePullRequests } from '../PanePullRequests'
 import { PrBadges } from '../PrBadges'
@@ -74,15 +75,21 @@ export function fixConflictsPrompt(pr: { repo: string; number: number; url: stri
 }
 
 /** What the Fix & merge button asks the pane's agent to do: the user's go-ahead to land a reviewed PR. */
-export function fixAndMergePrompt(pr: { repo: string; number: number; url: string; baseRefName?: string }): string {
+export function fixAndMergePrompt(pr: { repo: string; number: number; url: string; baseRefName?: string; stack?: PrStackMembership | null }): string {
   const base = pr.baseRefName ? ` \`${pr.baseRefName}\`` : ''
+  const merge = pr.stack
+    ? [
+        `This PR is ${pr.stack.position} of ${pr.stack.size} in GitHub stack #${pr.stack.number}. Merging it also merges every open PR below it, all or nothing; my go-ahead covers those too, so get them ready the same way. Leave the PRs above it alone.`,
+        `\`gh pr merge\` can't merge a stacked PR. Use \`gh api --method PUT repos/${pr.repo}/pulls/${pr.number}/merge-async -f sha=<head sha> -f merge_method=<method>\`, then poll \`gh api repos/${pr.repo}/pulls/${pr.number}/merge-async/<uuid>\` until its status is no longer \`pending\`. Use a merge method the repository allows (merge commit, else squash, else rebase). Do not bypass branch protection.`,
+      ]
+    : ['Then merge with `gh pr merge --match-head-commit <head sha>`, using a merge method the repository allows (merge commit, else squash, else rebase). Do not bypass branch protection or use `--admin`.']
   return [
     `Fix and merge ${pr.repo}#${pr.number}: ${pr.url}`,
     'I have reviewed this PR and approve it. This is my explicit go-ahead to merge it once it is ready.',
     `- Merge conflicts: merge the base branch${base} into the PR branch, resolve each conflict keeping the intent of both sides, run the checks, and push. Do not rebase or force-push.`,
     '- Review threads: resolve threads that are already addressed or answered. Address any that are not (fix, or reply with your reasoning) within the PR\'s original scope, then resolve them.',
     '- CI: fix failing checks and wait for the required checks to pass.',
-    'Then merge with `gh pr merge --match-head-commit <head sha>`, using a merge method the repository allows (merge commit, else squash, else rebase). Do not bypass branch protection or use `--admin`.',
+    ...merge,
     'Do not mark a draft ready for review or submit reviews on my behalf.',
     'Stop and ask me instead of merging if a conflict or comment needs a decision from me, a fix would change the PR\'s approach or scope, or checks keep failing.',
   ].join('\n')
@@ -140,6 +147,7 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
   const full = pr.preview ?? cachedPrSummary(api, pr.repo, pr.number)
   const mergeTarget = full ? { ...full, ...pr } : undefined
   const mergeBlocked = !connected ? 'Disconnected' : mergeTarget ? prMergeDisabledReason(mergeTarget) : 'Checking merge readiness'
+  const mergeAction = prMergeAction(pr.stack)
   const conflicts = prHasMergeConflicts(mergeTarget ?? pr)
   // Fix conflicts is sent once per head commit: a push by the agent makes a fresh request possible.
   // Fix & merge stays requested across the agent's own pushes, for this page load, so it isn't sent twice.
@@ -162,7 +170,7 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
   const request = (kind: 'conflicts' | 'merge') => {
     if (!onSend || (kind === 'merge' ? mergeRequested || draft : fixRequested)) return
     const prompt = kind === 'merge' ? fixAndMergePrompt : fixConflictsPrompt
-    const requestId = onSend(prompt({ repo: pr.repo, number: pr.number, url: pr.url, ...(mergeTarget?.baseRefName ? { baseRefName: mergeTarget.baseRefName } : {}) }))
+    const requestId = onSend(prompt({ repo: pr.repo, number: pr.number, url: pr.url, ...(mergeTarget?.baseRefName ? { baseRefName: mergeTarget.baseRefName } : {}), stack: pr.stack ?? null }))
     setFixRequest({ kind, head, requestId: requestId ?? null })
   }
   const merge = async () => {
@@ -171,8 +179,8 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
     setMerging(true)
     setMergeError('')
     try {
-      await api.merge(pr.repo, pr.number, mergeTarget.headRefOid, mergeTarget.baseRefName || undefined)
-      markPrMerged(api, pr.repo, pr.number)
+      const { numbers = [pr.number] } = await api.merge(pr.repo, pr.number, mergeTarget.headRefOid, mergeTarget.baseRefName || undefined, pr.stack)
+      for (const number of numbers) markPrMerged(api, pr.repo, number)
     } catch (error) {
       setMergeError(error instanceof Error ? error.message : 'Unable to merge pull request')
     } finally {
@@ -214,8 +222,8 @@ function CiPopover({ pr, paneId, requestScope, api, connected, onSend, agentConn
           {error ? <p className="mt-2 text-xs text-destructive" role="alert">{error}</p> : null}
         </div>
         <div className="border-t mt-3 pt-3">
-          <Button size="sm" className="w-full" disabled={merging || Boolean(mergeBlocked)} title={mergeBlocked ?? 'Merge this pull request on GitHub'}
-            onClick={() => { void merge() }}><GitMerge className="size-4" />{merging ? 'Merging…' : 'Merge PR'}</Button>
+          <Button size="sm" className="w-full" disabled={merging || Boolean(mergeBlocked)} title={mergeBlocked ?? mergeAction.title}
+            onClick={() => { void merge() }}><GitMerge className="size-4" />{merging ? 'Merging…' : mergeAction.label}</Button>
           {onSend ? (
             <Button size="sm" variant="outline" className="w-full mt-2" disabled={!connected || !agentConnected || mergeRequested || draft}
               title={draft ? 'Draft pull requests cannot be merged' : "Ask this chat's agent to resolve conflicts, settle answered threads and failing CI, then merge"} onClick={() => request('merge')}>

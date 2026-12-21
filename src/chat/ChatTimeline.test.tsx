@@ -131,6 +131,14 @@ it('does not re-parse completed replies when other items or the activity clock u
   expect(count()).toBeGreaterThan(before)
 })
 
+it('opens the address in a notice, without the full stop after it', () => {
+  const notice: ChatItem = { id: 'n1', turnId: 't1', status: 'completed', createdAt: 2, updatedAt: 2, kind: 'notice', level: 'info', text: 'Sign in with ChatGPT: http://127.0.0.1:65180/sign-in. Then send again.' }
+  render(<ChatTimeline items={[...items, notice]} cwd="/work" working={false} />)
+  const link = screen.getByRole('link', { name: 'http://127.0.0.1:65180/sign-in' })
+  expect(link).toHaveAttribute('href', 'http://127.0.0.1:65180/sign-in')
+  expect(link.parentElement).toHaveTextContent('Sign in with ChatGPT: http://127.0.0.1:65180/sign-in. Then send again.')
+})
+
 describe('ChatTimeline handoff divider', () => {
   it('renders handoff notices as a centered horizontal separator with arrow notation', () => {
     const withHandoff: ChatItem[] = [

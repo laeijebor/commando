@@ -37,6 +37,9 @@ node ~/.commando/hooks/commando-cron.mjs delete sch-…
    `--permission-mode` override; you cannot choose `bypassPermissions`, nor a mode above your
    own permission level (a Codex or Cursor Auto-review run needs a full-access agent). A default
    above your level is lowered to it; a schedule above it, you cannot edit or run.
+   Without `--model` a run uses the profile's default model, which may be the most expensive
+   one: pick a model that fits the job (`sonnet` for routine reads and reports) and
+   `--no-model` to go back to the default.
 4. Schedules are **live as soon as they are created** and the user sees a notice. Use
    `--paused` only if the user asks. Offer `run <id>` as a dry run.
 5. Tell the user the schedule id, the timing in words and when it next runs.

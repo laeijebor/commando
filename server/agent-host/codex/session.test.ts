@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClientMethods, RpcId, RpcNotification, RpcRequest } from './protocol.js'
 import { requestKey } from './protocol.js'
 import type { CodexTransport } from './client.js'
+import { RpcError } from '../rpc-client.js'
 import { CodexChatSession, codexAsideContext, codexModels, codexPermissions, codexTuiSwitchCommand, codexTurnContext } from './session.js'
 import { codexContextUsage } from './context.js'
 import { chatResumeInstruction, commandoChatInstructions } from '../commando-context.js'
@@ -368,6 +369,27 @@ describe('CodexChatSession', () => {
     expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: expect.stringContaining('fast mode') })
     session.close()
   })
+  it('lets a chat started in Workspace access switch to Full access for its next turn', async () => {
+    const { session, client } = await running()
+    expect(session.snapshot().session).toMatchObject({ permissionMode: 'default', bypassAllowed: true })
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await session.configure({ permissionMode: 'bypassPermissions' })
+    expect(session.snapshot().session.permissionMode).toBe('bypassPermissions')
+    session.send('Go')
+    await tick()
+    expect(client.requests.at(-1)).toMatchObject({ method: 'turn/start', params: {
+      approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+    } })
+    session.close()
+  })
+  it('never offers Full access to a read-only chat', async () => {
+    const { session } = await running({ permissionMode: 'plan', readOnly: true })
+    expect(session.snapshot().session.bypassAllowed).toBe(false)
+    await session.configure({ permissionMode: 'bypassPermissions' })
+    expect(session.snapshot().session.permissionMode).toBe('plan')
+    expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: expect.stringContaining('read-only chat cannot switch to Full access') })
+    session.close()
+  })
   it('rejects a mid-turn permission change without applying it to settings or the next turn', async () => {
     const { session, client } = await running({ bypassAllowed: true })
     const before = session.snapshot().session
@@ -425,6 +447,24 @@ describe('CodexChatSession', () => {
     expect(client.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1)
     expect(session.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Message not sent: Transport failed' })
     expect(session.snapshot().session.status).toBe('running')
+    session.close()
+  })
+
+  // The replies codex 0.177 gives.
+  it.each([
+    ['a /compact turn refuses', new RpcError('cannot steer a compact turn', -32600, { message: 'cannot steer a compact turn', codexErrorInfo: { activeTurnNotSteerable: { turnKind: 'compact' } } })],
+    ['arrives as the turn ends', new RpcError('no active turn to steer', -32600)],
+  ])('queues a steer that %s, and sends it as the next turn', async (_case, refusal) => {
+    const { session, client } = await running()
+    client.request.mockRejectedValueOnce(refusal)
+    session.send('Re: Which? → A', [], { delivery: 'steer' })
+    await tick()
+    expect(session.queued.map((entry) => entry.text)).toEqual(['Re: Which? → A'])
+    expect(session.snapshot().items.some((item) => item.kind === 'notice' && item.text.startsWith('Message not sent'))).toBe(false)
+    client.notify('turn/completed', { turn: turn('turn-1', 'completed') })
+    await tick()
+    expect(session.queued).toEqual([])
+    expect(client.requests.filter(({ method }) => method === 'turn/start').at(-1)?.params).toMatchObject({ input: [{ type: 'text', text: 'Re: Which? → A' }] })
     session.close()
   })
 
@@ -847,6 +887,7 @@ describe('Codex Commando context', () => {
     expect(client.requests.find((request) => request.method === 'thread/start')?.params).not.toHaveProperty('developerInstructions')
     session.send('Hello')
     await tick()
+    // No Commando Node link in this home, so the CLIs run as plain `node`.
     const instructions = commandoChatInstructions('/Users/someone')
     expect(turnStarts(client)[0]?.additionalContext).toEqual(codexTurnContext({ instructions, resume: chatResumeInstruction('/c/commando-agent codex', thread.id) }))
     finish(client, 'turn-1')

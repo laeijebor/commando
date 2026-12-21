@@ -59,6 +59,8 @@ function providerInitials(provider: AgentProvider) {
       return 'MU'
     case 'deepseek':
       return 'DS'
+    case 'gpt':
+      return 'GP'
     case 'unknown':
       return 'AG'
   }

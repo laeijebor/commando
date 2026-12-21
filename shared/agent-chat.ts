@@ -36,11 +36,21 @@ export const CHAT_FLOW_HOST_VERSION = 4
 export function hostTakesTurnFlow(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_FLOW_HOST_VERSION
 }
+/**
+ * How an answer to one of the agent's own questions goes out while its turn runs. Codex keeps a
+ * turn open while it waits for the answer, and a steer joins that turn without cutting it short.
+ * Other agents' steers can end the turn early, so their answers queue like a typed message.
+ */
+export function answerDelivery(session: { hostVersion: number; provider?: ChatProvider; status: ChatSessionInfo['status'] }): Pick<ChatSendOptions, 'delivery'> {
+  const busy = session.status === 'running' || session.status === 'waiting'
+  if (!busy || !hostTakesTurnFlow(session)) return {}
+  return { delivery: session.provider === 'codex' ? 'steer' : 'queue' }
+}
 /** Hosts from this version can hand their conversation to Claude Code in the same pane. */
 export const CHAT_SWITCH_HOST_VERSION = 5
 
 export function hostTakesSwitch(session: { hostVersion: number; provider?: ChatProvider; aside?: ChatAsideInfo }): boolean {
-  return !session.aside && session.provider !== 'deepseek' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
+  return !session.aside && session.provider !== 'deepseek' && session.provider !== 'gpt' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
 }
 /** Hosts from this version list and manage their agent's MCP servers. */
 export const CHAT_MCP_HOST_VERSION = 6
@@ -174,14 +184,14 @@ export function isChatKey(value: unknown): value is string {
 export const HOST_REFUSED_CLOSE_CODE = 4003
 export const AGENT_HOST_WS_PATH = '/agent-host/ws'
 
-export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek'
-export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek']
+export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek' | 'gpt'
+export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek', 'gpt']
 /** The provider's own terminal UI, which a chat can hand its conversation to. */
 export function providerTuiLabel(provider: ChatProvider | undefined): string {
   return provider === 'codex' ? 'Codex TUI' : provider === 'muse' ? 'Muse TUI' : provider === 'cursor' ? 'Cursor' : 'Claude Code'
 }
 export function providerName(provider: ChatProvider | undefined): string {
-  return provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
+  return provider === 'gpt' ? 'GPT' : provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
 }
 export function isChatProvider(value: unknown): value is ChatProvider {
   return typeof value === 'string' && (CHAT_PROVIDERS as readonly string[]).includes(value)

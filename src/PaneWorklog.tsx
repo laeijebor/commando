@@ -188,13 +188,13 @@ function SessionReferenceRow({
 
 function agentLabel(provider: AgentProvider): string {
   // The picker says "Claude (terminal)" to tell it from Claude chat; a worklog just names the agent.
-  return SESSION_AGENT_CHOICES.find((choice) => choice.value === provider)?.label.replace(/ \(terminal\)$/, '') ?? (provider === 'deepseek' ? 'DeepSeek' : provider === 'muse' ? 'Muse' : 'agent')
+  return SESSION_AGENT_CHOICES.find((choice) => choice.value === provider)?.label.replace(/ \(terminal\)$/, '') ?? (provider === 'gpt' ? 'GPT' : provider === 'deepseek' ? 'DeepSeek' : provider === 'muse' ? 'Muse' : 'agent')
 }
 
 function resumeMessage(resume: AgentResume): string {
   const agent = agentLabel(resume.provider)
   switch (resume.state) {
-    case 'queued': return `Resuming the ${agent} conversation shortly.`
+    case 'queued': return resume.note ? `Resuming the ${agent} conversation shortly. ${resume.note}` : `Resuming the ${agent} conversation shortly.`
     case 'resuming': return `Resuming the ${agent} conversation…`
     case 'resumed': return `Resumed the ${agent} conversation.`
     case 'failed': return `Couldn't resume the ${agent} conversation. ${resume.error ?? ''}`.trim()

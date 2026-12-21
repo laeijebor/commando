@@ -16,11 +16,13 @@ import {
 import {
   chatLaunchPermission,
   chatLaunchProvider,
+  chatUsesClaudeProfile,
   type ChatPermissionMode,
   type SessionAgentLaunch,
 } from '../shared/tmux-create.js'
+import { claudeConfigDirOf } from './agent-host/claude-profile-move.js'
 import type { ChatPlanStore } from './chat-plans.js'
-import type { TmuxCreator } from './tmux-create.js'
+import { validClaudeConfigDir, type TmuxCreator } from './tmux-create.js'
 
 const HANDOFF_ROUTE = /^\/api\/chat\/([^/]+)\/handoff$/
 const MAX_BODY_BYTES = 16 * 1024
@@ -193,16 +195,19 @@ export class ChatHandoffApi {
       if (Buffer.byteLength(brief, 'utf8') > maxBytes) {
         const file = await this.dependencies.plans.stash(brief)
         prompt = `Read the full handoff brief at ${JSON.stringify(file.path)} and continue this conversation seamlessly.`
-        if (input.targetProvider === 'claude' || input.targetProvider === 'cursor') {
+        if (input.targetProvider === 'claude' || input.targetProvider === 'gpt' || input.targetProvider === 'cursor') {
           readableDir = file.dir
         }
         stashed = true
       }
 
+      const profile = chatUsesClaudeProfile(chatLaunchProvider(session.provider)) && chatUsesClaudeProfile(targetLaunch) ? claudeConfigDirOf(session.configDir) : undefined
       const launch: SessionAgentLaunch = {
         provider: targetLaunch,
         ...chatLaunchPermission(targetLaunch, permissionMode),
         ...(input.model ? { model: input.model } : {}),
+        // Claude and GPT chats both run on a Claude profile, so the MCP servers and skills stay the same.
+        ...(profile && validClaudeConfigDir(profile) ? { configDir: profile } : {}),
         prompt,
         ...(readableDir ? { readableDir } : {}),
       }
