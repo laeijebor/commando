@@ -18,6 +18,7 @@
   .steps b { color: var(--ink); }
   .src { font-size: 18px; color: var(--muted); margin-top: 14px; }
   .card code { font-size: 17px; }
+  .checks code { white-space: nowrap; }
 </style>
 </head>
 <body><main class="deck">
@@ -149,6 +150,27 @@
   </div>
   <p class="src">Then restart the farm: <code>farm host install-service</code> (or <code>farm host start</code>). From device-farm#5 README.</p>
   <aside class="notes">Merge these fields into the existing config rather than replacing it (engineers and devices live there too). For a fresh setup, farm host init --public-url http://10.77.0.50:4500 --no-trust-loopback, then set adb.bindHost. Without trustLoopback false, a farm behind cloudflared could treat proxied callers as local.</aside>
+</section>
+
+<section class="slide" id="both" data-title="Tailscale and WARP side by side">
+  <p class="kicker">Optional · Tailscale colleagues too</p>
+  <h2>Tailscale colleagues keep working: give the farm one address per network</h2>
+  <div class="body cols split" style="grid-template-columns:560px 1fr;gap:40px">
+    <div class="term sm">{
+  "publicUrls": [
+    "http://farm-mini:4500",
+    "http://10.77.0.50:4500"
+  ],
+  "tailscale": { "require": false },
+  "trustLoopback": false
+}</div>
+    <ul class="checks">
+      <li><span class="ic">→</span><span><b>Each colleague gets their own network's address</b>: the farm answers with the address they came in on.</span></li>
+      <li><span class="ic">→</span><span><b>Invites:</b> pick Tailscale or WARP in the Invite form; <code>farm join</code> keeps that address.</span></li>
+      <li><span class="ic">→</span><span><b>Tailscale users</b> can also use <code>farm env --direct</code>.</span></li>
+    </ul>
+  </div>
+  <aside class="notes">From the both-networks follow-up to device-farm#5. tailscale.require must be off while some engineers join over WARP (they have no Tailscale login). trustLoopback stays false whenever cloudflared runs on the Mac. Slack links use the first address in the list.</aside>
 </section>
 
 <section class="slide" id="verify" data-title="Check it from a laptop">
