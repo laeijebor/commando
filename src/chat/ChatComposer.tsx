@@ -484,7 +484,10 @@ export function ChatComposer({
   }, [session.sessionId, draft, images])
   const textarea = useRef<HTMLTextAreaElement>(null)
   const replyField = useRef<ReplyField>(null)
-  const hasReplies = useMemo(() => replyParts(draft).length > 1, [draft])
+  // Keep the editor's undo stack if an edit removes the last quote, even
+  // when the user selects and deletes the entire draft.
+  const [keepReplyEditor, setKeepReplyEditor] = useState(false)
+  const showReplyEditor = keepReplyEditor || replyParts(draft).length > 1
   const takenReportDraft = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (!reportDraft || takenReportDraft.current === reportDraft.id) return
@@ -685,7 +688,8 @@ export function ChatComposer({
     storedDraft.images = []
     saveDraft(hostDraftId, '')
     restoredDraft.current = ''
-    if (hasReplies) pendingCaret.current = 0
+    if (showReplyEditor) pendingCaret.current = 0
+    setKeepReplyEditor(false)
     setDraft('')
     updateTrigger(null)
   }
@@ -1059,7 +1063,7 @@ export function ChatComposer({
             ) : null}
           </div>
         ) : null}
-        {hasReplies ? (
+        {showReplyEditor ? (
           <div onKeyDownCapture={onKeyDown} onPasteCapture={onPaste} onBlur={() => {
             updateTrigger(null)
             if (stash.menuOpen) stash.openMenu(false)
@@ -1067,7 +1071,7 @@ export function ChatComposer({
             <ReplyInput field={replyField} value={draft} disabled={disabled} label={`Message ${provider}`}
               onSelect={syncTrigger} onEdit={text => {
                 restoredDraft.current = ''
-                if (replyParts(text).length === 1) pendingCaret.current = replyField.current?.selectionEnd ?? text.length
+                setKeepReplyEditor(true)
                 setDraft(text)
               }} />
           </div>
