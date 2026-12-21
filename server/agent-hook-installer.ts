@@ -1072,7 +1072,8 @@ export async function parseChatArgs(args, read = readFile) {
   const [command, ...rest] = args
   if (command === 'list' && !rest.length) return { method: 'GET', path: '', body: undefined }
   if (command === 'report' && rest.length === 1 && rest[0].trim()) return { method: 'POST', path: '/report', body: { message: rest[0] } }
-  if (command !== 'open') throw new Error('Usage: commando-chat open --title T (--prompt TEXT | --prompt-file PATH) [--location pane|session] | list | report "message"')
+  if (command === 'close' && !rest.length) return { method: 'POST', path: '/close', body: {} }
+  if (command !== 'open') throw new Error('Usage: commando-chat open --title T (--prompt TEXT | --prompt-file PATH) [--location pane|session] | list | report "message" | close')
   const body = {}, seen = new Set()
   let promptFile
   const fields = { '--title': 'title', '--prompt': 'prompt', '--location': 'location', '--split': 'split', '--branch': 'branch', '--agent': 'agent', '--permission-mode': 'permissionMode' }
