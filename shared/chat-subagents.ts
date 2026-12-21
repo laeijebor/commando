@@ -1,4 +1,5 @@
-import type { ChatItem } from './agent-chat.js'
+import type { ChatItem, ChatProvider } from './agent-chat.js'
+import { formatTokens } from './chat-composer.js'
 import type { SubagentItem } from './chat-timeline.js'
 
 // Subagent presentation shared by the web chat and the companion app: labels,
@@ -33,18 +34,19 @@ export function subagentActivity(agent: SubagentItem, items: readonly ChatItem[]
   const running = subagentLive(agent)
   const spanMs = agent.updatedAt - agent.createdAt
   return {
-    toolUses: agent.toolUses !== undefined || work.length ? Math.max(agent.toolUses ?? 0, work.length) : null,
+    // A background shell is one command; its last output line is what it is doing.
+    toolUses: agent.shell ? null : agent.toolUses !== undefined || work.length ? Math.max(agent.toolUses ?? 0, work.length) : null,
     // Live elapsed time ticks from when Claude started it. Afterwards, Claude's own
     // total; a stopped subagent's last progress report undercounts, so never less than it ran.
     elapsedMs: running ? now - agent.createdAt : agent.durationMs !== undefined || spanMs >= 1000 ? Math.max(agent.durationMs ?? 0, spanMs) : null,
-    lastAction: agent.runtime ? (running ? agent.lastAction ?? agent.summary : agent.summary ?? agent.lastAction) ?? null : running ? agent.summary ?? lastWork ?? (agent.lastToolName ? `Using ${agent.lastToolName}` : null) : agent.summary ?? lastWork,
+    lastAction: agent.shell ? agent.summary ?? null : agent.runtime ? (running ? agent.lastAction ?? agent.summary : agent.summary ?? agent.lastAction) ?? null : running ? agent.summary ?? lastWork ?? (agent.lastToolName ? `Using ${agent.lastToolName}` : null) : agent.summary ?? lastWork,
   }
 }
 
 /** The words the metrics line uses for each state. */
 export const SUBAGENT_STATE_LABELS: Record<SubagentItem['state'], string> = { quiet: 'quiet', running: 'running', completed: 'done', failed: 'failed', stopped: 'stopped' }
 
-/** A subagent's metrics line: "background · 4 tools · 1m 05s", plus "quiet for 4m" and the last action. */
+/** A subagent's metrics line: "background · 4 tools · 1m 05s · 12k tok", plus "quiet for 4m" and the last action. */
 export interface SubagentMetrics {
   line: string
   lastAction: string | null
@@ -58,6 +60,7 @@ export function subagentMetrics(agent: SubagentItem, items: readonly ChatItem[],
     ...(!agent.runtime ? [agent.background && subagentLive(agent) ? 'background' : SUBAGENT_STATE_LABELS[agent.state]] : []),
     ...(activity.toolUses !== null ? [`${activity.toolUses} ${activity.toolUses === 1 ? 'tool' : 'tools'}`] : []),
     ...(activity.elapsedMs !== null ? [elapsedLabel(activity.elapsedMs)] : []),
+    ...(agent.totalTokens ? [`${formatTokens(agent.totalTokens)} tok`] : []),
   ]
   if (agent.runtime && agent.state === 'quiet') return {
     line: parts.join(' · '),
@@ -101,6 +104,11 @@ export function subagentLabel(agent: SubagentItem): string {
   return agent.description || agent.subagentType || 'Subagent'
 }
 
+/** Providers whose main agent forwards a message to one of its subagents: Claude and GPT (both on Claude Code) with SendMessage, Codex with followup_task. */
+export function relaysToSubagents(provider: ChatProvider | undefined): boolean {
+  return provider === 'claude' || provider === 'gpt' || provider === 'codex'
+}
+
 /**
  * Whether "Message @agent" can reach it now. Main Claude relays with
  * SendMessage, which a background subagent reads at its next tool round and
@@ -108,6 +116,7 @@ export function subagentLabel(agent: SubagentItem): string {
  * its Agent call, so the relay would only arrive after it ends.
  */
 export function relayAvailability(agent: SubagentItem): { ok: true } | { ok: false; reason: string } {
+  if (agent.shell) return { ok: false, reason: 'A background shell takes no messages' }
   if (agent.runtime) return { ok: false, reason: 'External runs have no message relay or transcript' }
   if (!agent.agentId) return { ok: false, reason: "Claude hasn't reported this subagent's id yet" }
   if (agent.state === 'running' && !agent.background) return { ok: false, reason: 'Background this subagent to message it while it runs' }

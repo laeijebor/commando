@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  classifyGhFailure,
   githubDisabledReason,
+  missingMergeScopes,
   PrService,
   PrServiceError,
   PrPreferencesStore,
@@ -101,6 +103,49 @@ describe('GitHub access per daemon', () => {
   })
 })
 
+describe('gh merge failures and token scopes', () => {
+  const failure = (stderr: string) => classifyGhFailure(Object.assign(new Error('gh failed'), { code: 1 }), stderr)
+
+  it('names the missing workflow scope when GitHub times out checking workflow files', () => {
+    const error = failure('gh: Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required. (HTTP 403)\n')
+    expect(error).toMatchObject({ status: 403, code: 'workflow_check_timeout' })
+    expect(error.message).toContain('gh auth refresh -h github.com -s workflow')
+  })
+
+  it('names the missing workflow scope when the PR changes workflow files', () => {
+    const error = failure('gh: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope (HTTP 403)')
+    expect(error).toMatchObject({ status: 403, code: 'workflow_scope_required' })
+    expect(error.message).toContain('gh auth refresh -h github.com -s workflow')
+  })
+
+  const status = (account: Record<string, unknown>) => JSON.stringify({ hosts: { 'github.com': [{ active: false, scopes: '' }, { active: true, ...account }] } })
+
+  it.each([
+    [status({ scopes: 'admin:public_key, gist, read:org, repo' }), ['workflow']],
+    [status({ scopes: 'gist, read:org, repo, workflow' }), []],
+    [status({ scopes: '' }), []],
+    [status({}), []],
+    ['{"hosts":{}}', []],
+    ['not json', []],
+  ])('reads missing merge scopes from gh auth status %#', (output, missing) => {
+    expect(missingMergeScopes(output)).toEqual(missing)
+  })
+
+  it('caches the scope check and treats a failed check as nothing missing', async () => {
+    let now = 0
+    const runner = vi.fn()
+      .mockResolvedValueOnce(status({ scopes: 'repo' }))
+      .mockRejectedValueOnce(new Error('unknown flag: --json'))
+    const service = new PrService({ runner, now: () => now })
+    await expect(service.missingMergeScopes()).resolves.toEqual(['workflow'])
+    await expect(service.missingMergeScopes()).resolves.toEqual(['workflow'])
+    expect(runner).toHaveBeenCalledTimes(1)
+    now = 2 * 60_000
+    await expect(service.missingMergeScopes()).resolves.toEqual([])
+    expect(runner).toHaveBeenLastCalledWith(['auth', 'status', '--json', 'hosts'])
+  })
+})
+
 describe('throttle gate for gh calls outside PrService', () => {
   it('pauses polled reads when an outside call reports primary GraphQL throttling', async () => {
     const runner = vi.fn(async () => '{}')
@@ -139,11 +184,12 @@ describe('merging pull requests', () => {
     const runner = vi.fn()
       .mockResolvedValueOnce(JSON.stringify(ready))
       .mockResolvedValueOnce(JSON.stringify(settings))
+      .mockResolvedValueOnce(JSON.stringify({ stack: null }))
       .mockResolvedValueOnce(JSON.stringify({ merged: true }))
     const service = new PrService({ runner })
     await expect(service.mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
     expect(runner).toHaveBeenNthCalledWith(1, ['pr', 'view', '12', '--repo', 'acme/widgets', '--json', 'state,isDraft,mergeable,mergeStateStatus,headRefOid'])
-    expect(runner).toHaveBeenLastCalledWith(['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge', '-f', `sha=${head}`, '-f', `merge_method=${method}`])
+    expect(runner).toHaveBeenLastCalledWith(['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge', '-f', `sha=${head}`, '-f', `merge_method=${method}`], { timeoutMs: 60_000 })
   })
 
   it.each([
@@ -170,13 +216,14 @@ describe('merging pull requests', () => {
     const runner = vi.fn()
       .mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve }))
       .mockResolvedValueOnce(JSON.stringify({ allow_merge_commit: true }))
+      .mockResolvedValueOnce(JSON.stringify({ stack: null }))
       .mockResolvedValueOnce(JSON.stringify({ merged: true }))
     const service = new PrService({ runner })
     const pending = service.mergePullRequest('acme/widgets', 12, head)
     await expect(service.mergePullRequest('ACME/Widgets', 12, head)).rejects.toMatchObject({ code: 'merge_in_progress' })
     finish(JSON.stringify(ready))
     await expect(pending).resolves.toEqual({ merged: true })
-    expect(runner).toHaveBeenCalledTimes(3)
+    expect(runner).toHaveBeenCalledTimes(4)
   })
 
   it.each(['null', '[]', 'not json'])('rejects malformed GitHub output %s', async (output) => {
@@ -200,7 +247,149 @@ describe('merging pull requests', () => {
     const service = new PrService({ runner })
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
     await expect(service.mergePullRequest('acme/widgets', 12, head)).rejects.toThrow('Required checks failed')
-    expect(runner).toHaveBeenCalledTimes(6)
+    expect(runner).toHaveBeenCalledTimes(8)
+  })
+
+  describe('when the merge write fails', () => {
+    const workflowTimeout = () => new PrServiceError(403, 'workflow_check_timeout', 'GitHub timed out checking workflow files')
+    // Each PR read returns the next state; the last one repeats.
+    const mergeRunner = (writes: Array<() => unknown>, reads: Array<Record<string, unknown>> = [ready]) => {
+      let read = 0
+      let write = 0
+      return vi.fn(async (args: string[]) => {
+        if (args[0] === 'pr') return JSON.stringify(reads[Math.min(read++, reads.length - 1)])
+        if (args.includes('PUT')) return JSON.stringify(writes[Math.min(write++, writes.length - 1)]())
+        return JSON.stringify({ allow_squash_merge: true })
+      })
+    }
+    const writes = (runner: ReturnType<typeof mergeRunner>) => runner.mock.calls.filter(([args]) => args.includes('PUT')).length
+
+    it('retries a transient failure once GitHub still reports the PR ready', async () => {
+      const sleep = vi.fn(async () => undefined)
+      const runner = mergeRunner([() => { throw workflowTimeout() }, () => ({ merged: true })])
+      await expect(new PrService({ runner, sleep }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+      expect(sleep).toHaveBeenCalledWith(2_000)
+    })
+
+    it('reports success when a timed-out write merged anyway', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(504, 'github_timeout', 'GitHub request timed out') }],
+        [ready, { ...ready, state: 'MERGED' }],
+      )
+      const service = new PrService({ runner, sleep: async () => undefined })
+      await expect(service.mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(1)
+    })
+
+    it('reports success when a retry is refused because an earlier attempt landed', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: gh: HTTP 502') }, () => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: Pull Request is not mergeable (HTTP 405)') }],
+        [ready, ready, { ...ready, state: 'MERGED' }],
+      )
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+    })
+
+    it('gives up after three attempts with the actionable error', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+      expect(writes(runner)).toBe(3)
+    })
+
+    it('retries while GitHub is still recomputing mergeability after the failed write', async () => {
+      const runner = mergeRunner(
+        [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: Base branch was modified. Review and try the merge again. (HTTP 405)') }, () => ({ merged: true })],
+        [ready, { ...ready, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }],
+      )
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).resolves.toEqual({ merged: true })
+      expect(writes(runner)).toBe(2)
+    })
+
+    it('stops retrying once the PR is no longer ready', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }], [ready, { ...ready, headRefOid: '1'.repeat(40) }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+      expect(writes(runner)).toBe(1)
+    })
+
+    it('does not count a PR merged at another head as this merge', async () => {
+      const runner = mergeRunner([() => { throw workflowTimeout() }], [ready, { ...ready, state: 'MERGED', headRefOid: '1'.repeat(40) }])
+      await expect(new PrService({ runner, sleep: async () => undefined }).mergePullRequest('acme/widgets', 12, head)).rejects.toMatchObject({ code: 'workflow_check_timeout' })
+    })
+
+    it.each([
+      new PrServiceError(403, 'workflow_scope_required', 'needs workflow scope'),
+      new PrServiceError(502, 'github_failed', 'GitHub request failed: Pull Request is not mergeable (HTTP 405)'),
+    ])('does not retry a definite refusal: $code', async (failure) => {
+      const sleep = vi.fn(async () => undefined)
+      const runner = mergeRunner([() => { throw failure }])
+      await expect(new PrService({ runner, sleep }).mergePullRequest('acme/widgets', 12, head)).rejects.toBe(failure)
+      expect(writes(runner)).toBe(1)
+      expect(sleep).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a stacked PR', () => {
+    const refusal = (body: unknown, status: number) => Object.assign(new PrServiceError(502, 'github_failed', `GitHub request failed: gh: HTTP ${status}`), { output: JSON.stringify(body) })
+    const pending = (details = {}) => ({ status: 'pending', details: { message: 'Merge request enqueued.', uuid: 'abc-1', expected_head_sha: head, ...details } })
+    const member = (number: number, state = 'open', mergedAt: string | null = null) => ({ number, state, draft: false, merged_at: mergedAt, head: { ref: `b${number}` } })
+    // 10 has merged already, 11 and 12 are open, 13 sits above the PR being merged.
+    const stack = { number: 7, base: { ref: 'main' }, open: true, pull_requests: [member(10, 'closed', '2026-10-01'), member(11), member(12), member(13)] }
+    const stackRunner = (submits: Array<() => unknown>, polls: Array<() => unknown> = [], reads: Array<Record<string, unknown>> = [ready]) => {
+      const take = <T,>(list: T[]) => list.length > 1 ? list.shift()! : list[0]!
+      return vi.fn(async (args: string[]) => {
+        if (args[0] === 'pr') return JSON.stringify(take(reads))
+        if (args.includes('PUT')) return JSON.stringify(take(submits)())
+        if (args[1].includes('/merge-async/')) return JSON.stringify(take(polls)())
+        if (args[1] === 'repos/acme/widgets/stacks/7') return JSON.stringify(stack)
+        if (args[1] === 'repos/acme/widgets/pulls/12') return JSON.stringify({ stack: { number: 7 } })
+        return JSON.stringify({ allow_squash_merge: true })
+      })
+    }
+    const merge = (runner: ReturnType<typeof stackRunner>, now?: () => number, shown: unknown = { number: 7, position: 3 }) =>
+      new PrService({ runner, sleep: async () => undefined, ...(now ? { now } : {}) }).mergePullRequest('acme/widgets', 12, head, undefined, shown)
+
+    it('merges it with the open PRs below through the stack endpoint, waiting for the result', async () => {
+      const runner = stackRunner([() => pending()], [() => pending(), () => ({ status: 'merged', details: { message: 'Pull request was merged.', sha: head } })])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+      expect(runner.mock.calls.filter(([args]) => args.includes('PUT'))).toEqual([
+        [['api', '--method', 'PUT', 'repos/acme/widgets/pulls/12/merge-async', '-f', `sha=${head}`, '-f', 'merge_method=squash']],
+      ])
+      expect(runner).toHaveBeenLastCalledWith(['api', 'repos/acme/widgets/pulls/12/merge-async/abc-1'])
+    })
+
+    it.each([
+      ['a rule fails while it runs', [() => pending()], [() => ({ status: 'failed', details: { message: 'Required checks failed on #11.' } })], { code: 'merge_failed', message: 'Nothing in the stack was merged. Required checks failed on #11.' }],
+      ['GitHub refuses the request', [() => { throw refusal({ status: 'failed', details: { message: 'Pull request is a draft.' } }, 400) }], [], { code: 'merge_failed', message: 'Nothing in the stack was merged. Pull request is a draft.' }],
+      ['the base branch uses a merge queue', [() => ({ status: 'enqueued', details: { message: 'Queued' } })], [], { code: 'merge_queued' }],
+      ['an earlier commit is already merging', [() => { throw refusal(pending({ expected_head_sha: '1'.repeat(40) }), 409) }], [], { code: 'merge_in_progress' }],
+    ])('reports why when %s', async (_case, submits, polls, expected) => {
+      await expect(merge(stackRunner(submits, polls))).rejects.toMatchObject(expected)
+    })
+
+    it.each([[null], [{ number: 6, position: 3 }], [{ number: 7, position: 1 }]])('refuses to merge PRs below that the user was not shown (%j)', async (shown) => {
+      const runner = stackRunner([() => pending()])
+      await expect(merge(runner, undefined, shown)).rejects.toMatchObject({ status: 409, code: 'stack_changed', message: expect.stringContaining('also merges #11.') })
+      expect(runner.mock.calls.some(([args]) => args.includes('PUT'))).toBe(false)
+    })
+
+    it('follows a request GitHub already has, and repeats one that timed out', async () => {
+      const runner = stackRunner([
+        () => { throw new PrServiceError(504, 'github_timeout', 'GitHub request timed out') },
+        () => { throw refusal(pending(), 409) },
+      ], [() => ({ status: 'merged', details: {} })])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+    })
+
+    it('reads the PR itself when the result lookup fails', async () => {
+      const runner = stackRunner([() => pending()], [() => { throw new PrServiceError(502, 'github_failed', 'GitHub request failed: gh: Not Found (HTTP 404)') }], [ready, ready, { ...ready, state: 'MERGED' }])
+      await expect(merge(runner)).resolves.toEqual({ merged: true, numbers: [11, 12] })
+    })
+
+    it('stops waiting after a few minutes without claiming it merged', async () => {
+      let time = 0
+      await expect(merge(stackRunner([() => pending()], [() => pending()]), () => { time += 30_000; return time })).rejects.toMatchObject({ status: 504, code: 'merge_pending' })
+    })
   })
 
   it('invalidates cached lists after merging', async () => {
@@ -1799,5 +1988,50 @@ describe('pane PR impacts', () => {
     const list = await service.listPanePullRequests(targetId)
     expect(list.pullRequests.map((pr) => pr.number)).toEqual([2])
     expect(list.impacted).toMatchObject([{ repo: 'acme/widgets', number: 4, relation: 'pushed', impactedAt: 5_000 }])
+  })
+})
+
+describe('chat PR chip summaries', () => {
+  const pr = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+    title: 'feat: add thing', state: 'open', draft: false, merged: false, merged_at: null,
+    user: { login: 'leo' }, head: { sha: 'a'.repeat(40), ref: 'add-thing' }, base: { sha: 'b'.repeat(40), ref: 'main' }, ...overrides,
+  })
+
+  it('maps GitHub state to the chip state and shares the cached metadata read', async () => {
+    const runner = vi.fn(async () => pr())
+    const service = new PrService({ runner })
+    expect(await service.pullRequestSummary('acme/widgets', 12)).toEqual({ title: 'feat: add thing', state: 'open', author: 'leo', branch: 'add-thing' })
+    await service.pullRequestSummary('acme/widgets', '12')
+    expect(runner).toHaveBeenCalledTimes(1)
+    expect(runner).toHaveBeenCalledWith(['api', 'repos/acme/widgets/pulls/12'])
+  })
+
+  it.each([
+    [{ draft: true }, 'draft'],
+    [{ state: 'closed', merged: true, merged_at: '2026-11-01T00:00:00Z' }, 'merged'],
+    [{ state: 'closed' }, 'closed'],
+  ])('reports %o as %s', async (overrides, state) => {
+    const service = new PrService({ runner: vi.fn(async () => pr(overrides)) })
+    expect((await service.pullRequestSummary('acme/widgets', 12)).state).toBe(state)
+  })
+
+  it('reads at most four PRs at once', async () => {
+    let active = 0, maximum = 0
+    const runner = vi.fn(async () => {
+      maximum = Math.max(maximum, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active--
+      return pr()
+    })
+    const service = new PrService({ runner })
+    const results = await Promise.all(Array.from({ length: 10 }, (_, index) => service.pullRequestSummary('acme/widgets', index + 1)))
+    expect(results).toHaveLength(10)
+    expect(runner).toHaveBeenCalledTimes(10)
+    expect(maximum).toBe(4)
+  })
+
+  it('rejects invalid input and reports GitHub being off', async () => {
+    await expect(new PrService({ runner: vi.fn() }).pullRequestSummary('not a repo', 12)).rejects.toMatchObject({ status: 400 })
+    await expect(new PrService({ githubDisabledReason: 'off' }).pullRequestSummary('acme/widgets', 12)).rejects.toMatchObject({ code: 'github_disabled' })
   })
 })

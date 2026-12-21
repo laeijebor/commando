@@ -97,6 +97,17 @@ describe('subagents in the phone chat', () => {
     expect(screen.getByText('Fan out')).toBeTruthy()
   })
 
+  it('shows a subagent\'s commando-ui questions read-only, so no answer reaches the main agent', async () => {
+    const choice = '```commando-ui\n{"component":"choice","prompt":"Which rows","options":["All","Visible"]}\n```'
+    const client = renderChat(chatState({ items: [...ITEMS, item('assistant_message', { turnId: 'fan', parentToolUseId: 'map', text: choice })] }))
+    await settle()
+    fireEvent.press(screen.getByLabelText('Open subagent Map the views'))
+    expect(screen.getByText('Which rows')).toBeTruthy()
+    expect(screen.getByText('• Visible')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Visible' })).toBeNull()
+    expect(client.last('chat_send')).toBeUndefined()
+  })
+
   it('reads a finished subagent\'s saved transcript when none of its items are live', async () => {
     const client = renderChat()
     await settle()
@@ -149,5 +160,27 @@ describe('subagents in the phone chat', () => {
     expect(sent).not.toHaveProperty('delivery')
     fireEvent.press(screen.getByLabelText('Stop messaging this subagent'))
     expect(screen.queryByTestId('relay-chip')).toBeNull()
+  })
+
+  it('relays a message to a Codex subagent through main Codex', async () => {
+    const client = renderChat(chatState({ session: session({ provider: 'codex', status: 'running' }), items: ITEMS }))
+    await settle()
+    fireEvent.press(screen.getByLabelText('Open subagent Port the metrics'))
+    fireEvent.press(screen.getByLabelText('Message Port the metrics'))
+    expect(screen.getByTestId('relay-chip')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Message @Port the metrics through main Codex…')).toBeTruthy()
+    fireEvent.changeText(screen.getByTestId('chat-input'), 'Keep the warning amber')
+    fireEvent.press(screen.getByLabelText('Send'))
+    const sent = client.last('chat_send')!
+    expect(sent).toMatchObject({ text: 'Keep the warning amber', relayTo: { agentId: 'agent-port', label: 'Port the metrics' } })
+    expect(sent).not.toHaveProperty('delivery')
+  })
+
+  it.each(['cursor', 'muse'] as const)('hides the subagent Message button for %s chats', async (provider) => {
+    renderChat(chatState({ session: session({ provider, status: 'running' }), items: ITEMS }))
+    await settle()
+    fireEvent.press(screen.getByLabelText('Open subagent Port the metrics'))
+    expect(screen.getByTestId('subagent-header')).toBeTruthy()
+    expect(screen.queryByLabelText('Message Port the metrics')).toBeNull()
   })
 })

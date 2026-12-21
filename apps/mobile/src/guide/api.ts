@@ -30,6 +30,6 @@ export const resetGuide = (host: Host, webPaneId: string) => guideCall(host, gui
 /** The guide's Markdown, from the folder the daemon serves for it. */
 export async function fetchGuideMarkdown(host: Host, content: GuideContent): Promise<string> {
   const response = await daemonFetch(host, guideFilePath(content))
-  if (!response.ok) throw new DaemonHttpError(response.status, response.status === 404 ? `${content.file} is no longer available on the host` : `${content.file}: could not load (${response.status})`)
+  if (!response.ok) throw new DaemonHttpError(response.status, response.status === 404 || response.status === 410 ? `${content.file} is no longer available on the host` : `${content.file}: could not load (${response.status})`)
   return response.text()
 }

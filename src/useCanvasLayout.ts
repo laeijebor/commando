@@ -5,6 +5,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetSt
 import { type CanvasFrame, type CanvasManifest, type CanvasManifestResult, type CanvasMove, type CanvasSection } from '../shared/canvas-manifest'
 import { writeCanvasLayout, type CanvasLayoutChange } from './canvasWrite'
 
+type Preview = CanvasMove | CanvasMove[]
+function applyPreview(manifest: CanvasManifest, move: Preview): CanvasManifest {
+  if (!Array.isArray(move)) return applyCanvasMove(manifest, move)
+  const positions = new Map(move.map((item) => [item.id, item]))
+  return { ...manifest, frames: manifest.frames.map((frame) => {
+    const position = positions.get(frame.id)
+    return position ? { ...frame, x: position.x, y: position.y } : frame
+  }) }
+}
+
 /** Applies a frame or note move; a moved note is fixed unless the move says otherwise. */
 export const applyCanvasMove = (manifest: CanvasManifest, move: CanvasMove): CanvasManifest => ({
   ...manifest,
@@ -24,7 +34,7 @@ export function useCanvasLayout(artifactId: string, manifest: string, token: str
   const contentHash = useRef(''), reload = useRef<() => Promise<void>>(async () => {})
   const loadEpoch = useRef(0)
   const reloadAfterWrite = useRef(false)
-  const overlay = useRef<CanvasMove | null>(null)
+  const overlay = useRef<Preview | null>(null)
   const lock = useRef(false), generation = useRef(0)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   useEffect(() => {
@@ -46,12 +56,16 @@ export function useCanvasLayout(artifactId: string, manifest: string, token: str
       const epoch = loadEpoch.current
       try {
         const response = await fetch(baseUrl + encodeCanvasPath(manifest), { cache: 'no-store', signal: abort.signal })
-        if (!response.ok) throw new Error(`${manifest}: could not load (${response.status})`)
+        if (!response.ok) {
+          // A gone or forgotten folder comes with the reason; a plain missing file keeps the short message.
+          const reason = await Promise.resolve().then(() => response.json()).then((body: { error?: string }) => body?.error, () => undefined)
+          throw new Error(reason && reason !== 'Not found' ? reason : `${manifest}: could not load (${response.status})`)
+        }
         const parsed = parseCanvasSource(await response.text(), manifest)
         if (!disposed && request === sequence && epoch === loadEpoch.current) {
           if (!readOnly) contentHash.current = response.headers?.get('ETag')?.replaceAll('"', '') ?? ''
           const move = readOnly ? null : overlay.current
-          if (move) parsed.manifest = applyCanvasMove(parsed.manifest, move)
+          if (move) parsed.manifest = applyPreview(parsed.manifest, move)
           setResult(parsed); setLoaded(true); viewRef.current?.onTitle?.(parsed.manifest.title || 'Canvas')
         }
       } catch (error) {
@@ -76,12 +90,12 @@ export function useCanvasLayout(artifactId: string, manifest: string, token: str
     return () => { disposed = true; abort.abort(); unsubscribe(); reload.current = async () => {} }
   }, [artifactId, manifest, view?.baseUrl])
 
-  const preview = (move: CanvasMove | null) => {
+  const preview = (move: Preview | null) => {
     overlay.current = move
-    if (move) setResult((result) => ({ ...result, manifest: applyCanvasMove(result.manifest, move) }))
+    if (move) setResult((result) => ({ ...result, manifest: applyPreview(result.manifest, move) }))
   }
   const write = async (change: CanvasLayoutChange, after?: () => Promise<unknown>) => {
-    if (lock.current) return
+    if (viewRef.current?.readOnly || lock.current) return
     const lifetime = generation.current
     lock.current = true; ++loadEpoch.current; setBusy(true); setError('')
     try {
@@ -103,6 +117,6 @@ export function useCanvasLayout(artifactId: string, manifest: string, token: str
       }
     }
   }
-  return { hasPreview: () => overlay.current !== null, contentHash, loadEpoch, reload, writing: lock, reloadAfterWrite, overlay, busy, error, preview, move: (move: CanvasMove) => write({ moves: [move] }), moveNote: (move: CanvasMove) => write({ notes: [move] }),
+  return { hasPreview: () => overlay.current !== null, contentHash, loadEpoch, reload, writing: lock, reloadAfterWrite, overlay, busy, error, preview, moveFrames: (moves: CanvasMove[]) => write({ moves }), move: (move: CanvasMove) => write({ moves: [move] }), moveNote: (move: CanvasMove) => write({ notes: [move] }),
     status: (section: CanvasSection, status: CanvasSection['status'], after: () => Promise<unknown>) => write({ statuses: [{ id: section.id, status }] }, after) }
 }

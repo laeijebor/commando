@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentResume, AgentStatus } from '../shared/protocol.js'
-import { AgentResumeService, type AgentResumeDeps, type ResumePane } from './agent-resume.js'
+import { AgentResumeService, agentExitOutput, isShellQuestion, UNSENT_INPUT_NOTE, type AgentResumeDeps, type ResumePane } from './agent-resume.js'
 
 const TARGET = '11111111-1111-4111-8111-111111111111'
 const OTHER_TARGET = '22222222-2222-4222-8222-222222222222'
 const SESSION = 'ba080dbd-899d-41d3-a94d-44032d806009'
+const NEW_SESSION = '9dacc77c-d2bc-4ad1-ad39-1439bf5453c1'
 const OLD_SERVER = '100:1000'
 const NEW_SERVER = '200:2000'
 const CLAUDE = '/Users/me/.local/bin/claude --dangerously-skip-permissions'
@@ -31,7 +32,7 @@ describe('AgentResumeService', () => {
   let now: number
   let timers: Array<{ at: number; callback: () => void }>
   let panes: Map<string, ResumePane>
-  let sent: Array<{ paneId: string; command: string }>
+  let sent: Array<{ paneId: string; command: string; clearLine?: boolean }>
   let resumes: Map<string, AgentResume>
   let deps: AgentResumeDeps
   let services: AgentResumeService[]
@@ -75,7 +76,7 @@ describe('AgentResumeService', () => {
       readProcessTable: vi.fn(async () => `  700   500 ${CLAUDE}\n  701   501 ${CLAUDE}\n`),
       readProcessEnvironment: vi.fn(async () => `${CLAUDE} SECRET=x CLAUDE_CONFIG_DIR=/Users/me/.claudep\n`),
       currentPane: (targetId) => panes.get(targetId),
-      sendCommand: async (target, command) => { sent.push({ paneId: target.id, command }) },
+      sendCommand: async (target, command, options) => { sent.push({ paneId: target.id, command, ...(options?.clearLine ? { clearLine: true } : {}) }) },
       pathExists: async () => true,
       onChange: (change) => {
         if (change.type === 'upsert') resumes.set(change.resume.targetId, change.resume)
@@ -174,7 +175,7 @@ describe('AgentResumeService', () => {
     })
     permissionMode = 'plan'
     await resume.observeHookStatus(hookStatus({ provider: 'codex' }), pane(), OLD_SERVER)
-    expect(resume.get(TARGET)?.command).toBe(`/c/scripts/commando-agent codex --permission-mode plan --allow-dangerously-skip-permissions --resume ${SESSION}`)
+    expect(resume.get(TARGET)?.command).toBe(`/c/scripts/commando-agent codex --permission-mode plan --resume ${SESSION}`)
   })
 
   it('rebuilds a chat record when the chat\'s pickers change, so a resume keeps them', async () => {
@@ -264,6 +265,155 @@ describe('AgentResumeService', () => {
     expect(resume.get(TARGET)).toBeUndefined()
     await advance(60_000)
     expect(sent).toEqual([])
+  })
+
+  describe('agents that go down together while tmux keeps running', () => {
+    const THIRD_TARGET = '33333333-3333-4333-8333-333333333333'
+    const targets = [
+      pane(),
+      pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }),
+      pane({ id: '%3', targetId: THIRD_TARGET, processId: 502 }),
+    ]
+    const shell = (target: ResumePane) => ({ ...target, command: 'zsh' })
+
+    async function recordAll(): Promise<AgentResumeService> {
+      const resume = service({
+        readProcessTable: vi.fn(async () => targets.map((target) => `  ${target.processId! + 200}   ${target.processId} ${CLAUDE}`).join('\n')),
+      })
+      for (const target of targets) await recordOn(OLD_SERVER, resume, target)
+      return resume
+    }
+
+    function exit(resume: AgentResumeService, ...exited: ResumePane[]): void {
+      for (const target of exited) panes.set(target.targetId, shell(target))
+      resume.reconcile([...panes.values()], OLD_SERVER)
+    }
+
+    it('resumes them, as a restart would', async () => {
+      const resume = await recordAll()
+      exit(resume, ...targets)
+      expect(resumes.get(TARGET)?.state).toBe('queued')
+      await advance(30_000)
+      expect(sent.map((entry) => entry.paneId).sort()).toEqual(['%1', '%2', '%3'])
+    })
+
+    it('brings back the conversation before one that never ran a turn, never the empty one', async () => {
+      const resume = await recordAll()
+      const command = resume.get(TARGET)!.command
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'unknown' }), targets[0], OLD_SERVER)
+      expect(resume.get(TARGET)?.unused).toBe(true)
+      exit(resume, ...targets)
+      expect(resume.get(TARGET)).toMatchObject({ sessionId: SESSION, command })
+      await advance(30_000)
+      expect(sent.find((entry) => entry.paneId === '%1')?.command).toBe(command)
+    })
+
+    it('brings back the earlier exits when a crash spreads over several discoveries', async () => {
+      const resume = await recordAll()
+      exit(resume, targets[0])
+      expect(resume.get(TARGET)).toBeUndefined()
+      await advance(2_000)
+      exit(resume, targets[1])
+      await advance(2_000)
+      exit(resume, targets[2])
+      await advance(30_000)
+      expect(sent.map((entry) => entry.paneId).sort()).toEqual(['%1', '%2', '%3'])
+    })
+
+    it('treats exits further apart than the crash window as deliberate', async () => {
+      const resume = await recordAll()
+      exit(resume, targets[0])
+      await advance(11_000)
+      exit(resume, targets[1])
+      await advance(11_000)
+      exit(resume, targets[2])
+      await advance(30_000)
+      expect(sent).toEqual([])
+      expect(targets.map((target) => resume.get(target.targetId))).toEqual([undefined, undefined, undefined])
+    })
+
+    it('leaves two agents exiting together to the user', async () => {
+      const resume = await recordAll()
+      exit(resume, targets[0], targets[1])
+      await advance(30_000)
+      expect(sent).toEqual([])
+    })
+
+    it('resumes them when the daemon went down with them and finds them on its first discovery', async () => {
+      await (await recordAll()).flush()
+      const restarted = service()
+      await restarted.load()
+      exit(restarted, ...targets)
+      await advance(30_000)
+      expect(sent).toHaveLength(3)
+    })
+
+    /** Crashes all three and lets their resumes start and report in, so each resume is confirmed. */
+    async function crashAndResume(resume: AgentResumeService): Promise<void> {
+      exit(resume, ...targets)
+      await advance(15_000)
+      expect(sent).toHaveLength(3)
+      for (const target of targets) {
+        panes.set(target.targetId, target)
+        await resume.observeHookStatus(hookStatus({ paneId: target.id }), target, OLD_SERVER)
+      }
+      await advance(30_000)
+      expect(resumes.get(TARGET)?.state).toBe('resumed')
+    }
+
+    it('does not resume them again when they go down soon after their resume', async () => {
+      const resume = await recordAll()
+      await crashAndResume(resume)
+      await advance(60_000)
+      exit(resume, ...targets)
+      await advance(30_000)
+      expect(sent).toHaveLength(3)
+      expect(targets.map((target) => resume.get(target.targetId))).toEqual([undefined, undefined, undefined])
+    })
+
+    it('resumes them again after a later crash, once the grace has passed', async () => {
+      const resume = await recordAll()
+      await crashAndResume(resume)
+      await advance(10 * 60_000)
+      exit(resume, ...targets)
+      await advance(30_000)
+      expect(sent).toHaveLength(6)
+    })
+
+    it('keeps the grace after a resume across a daemon restart', async () => {
+      const resume = await recordAll()
+      await crashAndResume(resume)
+      await resume.flush()
+      const restarted = service()
+      await restarted.load()
+      exit(restarted, ...targets)
+      await advance(30_000)
+      expect(sent).toHaveLength(3)
+    })
+
+    it('does not type over input the user started after the exit', async () => {
+      const typed = new Map<string, number>()
+      const resume = await recordAll()
+      const watching = service({ lastInputAt: (paneId) => typed.get(paneId), readProcessTable: deps.readProcessTable })
+      await resume.flush()
+      await watching.load()
+      exit(watching, targets[0])
+      await advance(1_000)
+      typed.set('%1', now)
+      await advance(1_000)
+      exit(watching, targets[1], targets[2])
+      await advance(30_000)
+      expect(sent.map((entry) => entry.paneId).sort()).toEqual(['%2', '%3'])
+      expect(resumes.get(TARGET)?.state).toBe('failed')
+    })
+
+    it('leaves a pane that runs something new by the time its turn comes', async () => {
+      const resume = await recordAll()
+      exit(resume, ...targets)
+      panes.set(THIRD_TARGET, { ...targets[2], command: 'vim' })
+      await advance(30_000)
+      expect(sent.map((entry) => entry.paneId).sort()).toEqual(['%1', '%2'])
+    })
   })
 
   it('resumes a pane restored on a new tmux server once its shell is ready', async () => {
@@ -442,7 +592,368 @@ describe('AgentResumeService', () => {
     lines.set('%2', '➜  repo git checkout ma')
     await advance(2_500)
     expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'queued', note: UNSENT_INPUT_NOTE })
+    // Unsent input is waited out, then given up on with Retry.
+    await advance(2 * 60 * 1_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
     expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'The pane has unsent input, so nothing was typed. Clear it, then retry.' })
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+  })
+
+  it('resumes once the user clears the line they were typing', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)! }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(10_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    lines.set('%2', '➜  repo ')
+    await advance(1_000)
+    // Input was seen, so the line is cleared anyway before typing.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+  })
+
+  it('keeps waiting while the cursor sits before text the user typed', async () => {
+    const rows = new Map<string, { line: string; rest: string }>([['%1', { line: '➜  repo ', rest: '' }], ['%2', { line: '➜  repo ', rest: '' }]])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => rows.get(target.id)!, terminalAttached: async () => true }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    rows.set('%2', { line: '➜  repo git stat', rest: '' })
+    await advance(5_000)
+    // Ctrl-A: up to the cursor the line looks bare, but the text is still after it.
+    rows.set('%2', { line: '➜  repo ', rest: 'git stat' })
+    await advance(10_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    rows.set('%2', { line: '➜  repo ', rest: '' })
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it.each([
+    { from: 'through Commando', viaCommando: true },
+    { from: 'in a terminal outside Commando', viaCommando: false },
+  ])('keeps input typed $from when a later read of the prompt fails', async ({ viaCommando }) => {
+    const lines = new Map<string, string | undefined>([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        const line = lines.get(target.id)
+        if (line === undefined) throw new Error('capture timed out')
+        return line
+      },
+      lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined,
+      terminalAttached: async () => !viaCommando,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    if (viaCommando) typedAt = now
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(3_000)
+    // A row that cannot be read says nothing about whether the typed line is still there.
+    lines.set('%2', undefined)
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    lines.set('%2', '➜  repo')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('keeps waiting on seen input after the outside terminal that typed it detaches', async () => {
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let attached = true
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => attached }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(3_000)
+    attached = false
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    lines.set('%2', '➜  repo')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('looks again instead of typing when the prompt cannot be read on its turn', async () => {
+    let readable = true
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+      terminalAttached: async () => true,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    readable = false
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    // Nobody is known to have typed, so the pane is not told to send or clear a line.
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'queued' })
+    expect(resumes.get(OTHER_TARGET)?.note).toBeUndefined()
+    readable = true
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: undefined }])
+  })
+
+  it('keeps the resume when a command typed before a failed first read starts running', async () => {
+    let readable = true
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+      lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined,
+      terminalAttached: async () => false,
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    readable = false
+    await advance(3_000)
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'make' }))
+    await advance(3_000)
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    readable = true
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('gives up without typing when the prompt stays unreadable', async () => {
+    let readable = true
+    const resume = await recordOn(OLD_SERVER, service({
+      readPromptLine: async (target) => {
+        if (target.id === '%2' && !readable) throw new Error('capture timed out')
+        return '➜  repo'
+      },
+    }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    readable = false
+    await advance(2 * 60 * 1_000 + 5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'The pane could not be read, so nothing was typed. Retry in a moment.' })
+  })
+
+  it('fails at once, saying why, when a command the user sent changed the prompt', async () => {
+    const lines = new Map([['%1', '➜  repo git:(feature)'], ['%2', '➜  repo git:(feature)']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo git:(feature) git checkout main')
+    await advance(3_000)
+    typedAt = now
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
+    await advance(2_000)
+    // The checkout changed the prompt: there is no bare prompt left to wait for.
+    lines.set('%2', '➜  repo git:(main)')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)).toMatchObject({ state: 'failed', error: 'A command run in the pane changed its prompt, so nothing was typed. Retry when it is back at a bare prompt.' })
+  })
+
+  it('fails safely when the user typed ahead while their command ran', async () => {
+    const lines = new Map([['%1', '➜  repo git:(feature)'], ['%2', '➜  repo git:(feature)']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo git:(feature) git checkout main')
+    await advance(3_000)
+    typedAt = now
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
+    await advance(2_000)
+    // Typed while the checkout ran: zsh draws it on the new prompt, where it must not count as the prompt.
+    typedAt = now
+    lines.set('%2', '➜  repo git:(main) git pull')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(3_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('failed')
+  })
+
+  it('keeps waiting when the user types the next command after the first one ran', async () => {
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo npm test')
+    await advance(4_000)
+    typedAt = now
+    lines.set('%2', '➜  repo')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'npm' }))
+    await advance(2_000)
+    // Back at the same prompt, and already typing the next command.
+    typedAt = now
+    lines.set('%2', '➜  repo git st')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(5_000)
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    lines.set('%2', '➜  repo')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('does not fail on a prompt still drawing after the command the user sent', async () => {
+    const lines = new Map([['%1', '➜  repo git:(main)'], ['%2', '➜  repo git:(main)']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo git:(main) make')
+    await advance(4_000)
+    typedAt = now
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'make' }))
+    await advance(2_000)
+    // The shell is back but its git segment has not been drawn yet.
+    lines.set('%2', '➜  repo')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(1_000)
+    lines.set('%2', '➜  repo git:(main)')
+    await advance(1_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('keeps waiting through commands the user sends while it waits', async () => {
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    typedAt = now
+    lines.set('%2', '➜  repo make')
+    await advance(4_000)
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    const zsh = pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' })
+    const running = pane({ id: '%2', targetId: OTHER_TARGET, command: 'make' })
+    typedAt = now
+    lines.set('%2', '➜  repo')
+    panes.set(OTHER_TARGET, running)
+    await advance(2_000)
+    // Back at the shell for a moment, then the next command starts before the next look.
+    panes.set(OTHER_TARGET, zsh)
+    await advance(200)
+    panes.set(OTHER_TARGET, running)
+    await advance(5_000)
+    expect(resume.get(OTHER_TARGET)).toBeDefined()
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    panes.set(OTHER_TARGET, zsh)
+    await advance(2_000)
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('resumes after the command the user typed through Commando has run', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    let typedAt: number | undefined
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, lastInputAt: (paneId) => paneId === '%2' ? typedAt : undefined, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    // The second pane waits out the stagger while the user types a command in it through Commando.
+    typedAt = now
+    lines.set('%2', '➜  repo git stat')
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    // Sent: the command runs for a while, then the shell draws the same prompt again.
+    typedAt = now
+    lines.set('%2', '➜  repo ')
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'git' }))
+    await advance(5_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resume.get(OTHER_TARGET)).toBeDefined()
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    await advance(1_000)
+    // Text may sit after the cursor, where the read line cannot see it: the line is cleared first.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+  })
+
+  it('types into a pane whose prompt redrew after settling when no outside terminal is attached', async () => {
+    // Restoring a whole server, the git segment can land after the prompt already looked steady.
+    const lines = new Map([['%1', '➜  repo'], ['%2', '➜  repo']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => false }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    lines.set('%2', '➜  repo git:(main) ✗')
+    await advance(2_500)
+    // A terminal that typed and detached before this turn would have left its text: clear it first.
+    expect(sent.map(({ paneId, clearLine }) => ({ paneId, clearLine }))).toEqual([{ paneId: '%1', clearLine: undefined }, { paneId: '%2', clearLine: true }])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('resuming')
+  })
+
+  it('still refuses a changed line when a terminal outside Commando is attached', async () => {
+    const lines = new Map([['%1', '➜  repo '], ['%2', '➜  repo ']])
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async (target) => lines.get(target.id)!, terminalAttached: async () => true }))
+    await recordOn(OLD_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+    resume.reconcile([...panes.values()], NEW_SERVER)
+    await advance(4_500)
+    lines.set('%2', '➜  repo git checkout ma')
+    await advance(2_500)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('queued')
+    await advance(2 * 60 * 1_000)
+    expect(sent.map((entry) => entry.paneId)).toEqual(['%1'])
+    expect(resumes.get(OTHER_TARGET)?.state).toBe('failed')
   })
 
   it('waits for a slow shell to draw its prompt instead of treating the prompt as input', async () => {
@@ -675,5 +1186,254 @@ describe('AgentResumeService', () => {
     resume.reconcile([panes.get(TARGET)!], OLD_SERVER)
     await advance(5_000)
     expect(sent).toEqual([{ paneId: '%5', command: agents[TARGET]!.command }])
+  })
+
+  describe('a conversation whose agent exited while tmux kept running', () => {
+    async function exitOn(resume: AgentResumeService, server = OLD_SERVER): Promise<void> {
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      resume.reconcile([panes.get(TARGET)!], server)
+      await resume.flush()
+    }
+
+    it('resumes it from its folder after the shell moved elsewhere', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      const command = resume.get(TARGET)!.command
+      await exitOn(resume)
+      panes.set(TARGET, pane({ command: 'zsh', path: '/tmp' }))
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
+      await advance(3_000)
+      expect(sent).toEqual([{ paneId: '%1', command: `cd /repo && ${command}`, clearLine: true }])
+    })
+
+    it('offers Resume instead of forgetting it, and types it only when asked', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      const command = resume.get(TARGET)!.command
+      await exitOn(resume)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION, command, paneId: '%1' })
+      await advance(60_000)
+      expect(sent).toEqual([])
+
+      // Resume all is for failures only: agents exited on purpose stay down.
+      expect(resume.retry(undefined, OLD_SERVER)).toBe(0)
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
+      await advance(3_000)
+      // The pane has been a live shell since: whatever is half-typed there is cleared, not run.
+      expect(sent).toEqual([{ paneId: '%1', command, clearLine: true }])
+      expect(resumes.get(TARGET)?.state).toBe('resuming')
+    })
+
+    it('offers the conversation before one that was started and quit without a turn', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      const command = resume.get(TARGET)!.command
+      await exitOn(resume)
+      // `claude` typed in the shell starts a new conversation that never runs a turn.
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      expect(resume.get(TARGET)).toMatchObject({ sessionId: NEW_SESSION, unused: true, previous: { sessionId: SESSION, command } })
+      expect(resumes.has(TARGET)).toBe(false)
+      await exitOn(resume)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION, command })
+    })
+
+    it('offers the new conversation once it ran a turn', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'done' }), panes.get(TARGET), OLD_SERVER)
+      expect(resume.get(TARGET)?.unused).toBeUndefined()
+      await exitOn(resume)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: NEW_SESSION })
+    })
+
+    it('counts a conversation launched to resume it as used', async () => {
+      const resume = await recordOn(OLD_SERVER, service({
+        readProcessTable: vi.fn(async () => `  700   500 ${CLAUDE} --resume ${NEW_SESSION}\n`),
+      }), pane())
+      await resume.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION, status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      expect(resume.get(TARGET)).toMatchObject({ sessionId: NEW_SESSION })
+      expect(resume.get(TARGET)?.unused).toBeUndefined()
+    })
+
+    it('offers nothing for a pane whose only conversation never ran a turn', async () => {
+      const resume = service()
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus({ status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      await exitOn(resume)
+      expect(resumes.has(TARGET)).toBe(false)
+    })
+
+    it('keeps the Resume across a daemon restart, and drops it once an agent runs in the pane', async () => {
+      const first = await recordOn(OLD_SERVER)
+      await exitOn(first)
+      resumes.clear()
+      const second = service()
+      await second.load()
+      second.reconcile([panes.get(TARGET)!], OLD_SERVER)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION })
+
+      panes.set(TARGET, pane())
+      await second.observeHookStatus(hookStatus({ agentSessionId: NEW_SESSION }), panes.get(TARGET), OLD_SERVER)
+      expect(resumes.has(TARGET)).toBe(false)
+      expect(second.retry(TARGET, OLD_SERVER)).toBe(0)
+    })
+
+    it('keeps a conversation brought back and quit again without a turn', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      // `claude -c` resumes the same conversation without naming it on the command line.
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus({ status: 'unknown' }), panes.get(TARGET), OLD_SERVER)
+      expect(resume.get(TARGET)?.unused).toBeUndefined()
+      await exitOn(resume)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'ended', sessionId: SESSION })
+    })
+
+    it('never retries a failed resume whose conversation now runs in another pane', async () => {
+      const resume = await recordOn(OLD_SERVER, service({ pathExists: async () => false }))
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      resume.reconcile([panes.get(TARGET)!], NEW_SERVER)
+      await advance(5_000)
+      expect(resumes.get(TARGET)?.state).toBe('failed')
+      await recordOn(NEW_SERVER, resume, pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 }))
+      expect(resumes.has(TARGET)).toBe(false)
+      expect(resume.retry(undefined, NEW_SERVER)).toBe(0)
+    })
+
+    it('resumes it when the other pane that ran the conversation is gone', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      const other = pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 })
+      await recordOn(OLD_SERVER, resume, other)
+      // Ended in this pane again later, while the other pane was killed without an archive.
+      panes.set(TARGET, pane())
+      await resume.observeHookStatus(hookStatus(), panes.get(TARGET), OLD_SERVER)
+      panes.delete(OTHER_TARGET)
+      await exitOn(resume)
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(1)
+    })
+
+    it('never resumes it while the conversation runs in another pane', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      const other = pane({ id: '%2', targetId: OTHER_TARGET, processId: 501 })
+      await recordOn(OLD_SERVER, resume, other)
+      expect(resumes.has(TARGET)).toBe(false)
+      expect(resume.retry(TARGET, OLD_SERVER)).toBe(0)
+    })
+
+    it('archives it and restores it with its Resume, never typed', async () => {
+      const resume = await recordOn(OLD_SERVER)
+      await exitOn(resume)
+      const agents = resume.archivedAgents([TARGET])
+      expect(agents[TARGET]).toMatchObject({ sessionId: SESSION, ended: true })
+      resume.forgetTargets([TARGET])
+      expect(resumes.has(TARGET)).toBe(false)
+
+      resume.restoreArchived(agents)
+      resume.reconcile([panes.get(TARGET)!], OLD_SERVER)
+      expect(resumes.get(TARGET)?.state).toBe('ended')
+      await advance(30_000)
+      expect(sent).toEqual([])
+    })
+  })
+
+  it('does not type into a shell that is asking a question', async () => {
+    const question = '[autoenv] Authorize this file? (y/n/d) '
+    const resume = await recordOn(OLD_SERVER, service({ readPromptLine: async () => question }))
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    resume.reconcile([panes.get(TARGET)!], NEW_SERVER)
+    await advance(10_000)
+    expect(sent).toEqual([])
+    expect(resumes.get(TARGET)).toMatchObject({ state: 'failed', error: expect.stringContaining('“[autoenv] Authorize this file? (y/n/d)” Answer it in the pane, then retry.') })
+  })
+
+  it('says what the agent printed when it exited straight away', async () => {
+    let command = ''
+    const resume = await recordOn(OLD_SERVER, service({
+      readPaneTail: async () => `old output\n➜ repo ${command}\nNo conversation found with session ID: ${SESSION}\n➜ repo\n`,
+    }))
+    command = resume.get(TARGET)!.command
+    panes.set(TARGET, pane({ command: 'zsh' }))
+    resume.reconcile([panes.get(TARGET)!], NEW_SERVER)
+    await advance(25_000)
+    expect(resumes.get(TARGET)).toMatchObject({ state: 'failed', error: `The agent exited straight away: “No conversation found with session ID: ${SESSION}”` })
+  })
+
+  describe('resuming a conversation in a pane at its shell', () => {
+    const conversation = { provider: 'claude' as const, sessionId: SESSION, path: '/repo', command: `claude --resume ${SESSION}` }
+
+    it('types it from the conversation folder when the shell has moved', async () => {
+      const resume = service()
+      panes.set(TARGET, pane({ command: 'zsh', path: '/somewhere else' }))
+      resume.resumeInPane(TARGET, conversation, OLD_SERVER)
+      await advance(3_000)
+      expect(sent).toEqual([{ paneId: '%1', command: `cd /repo && claude --resume ${SESSION}`, clearLine: true }])
+    })
+
+    it('refuses a conversation already queued in another pane', () => {
+      const resume = service()
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      panes.set(OTHER_TARGET, pane({ id: '%2', targetId: OTHER_TARGET, command: 'zsh' }))
+      resume.resumeInPane(OTHER_TARGET, conversation, OLD_SERVER)
+      expect(() => resume.resumeInPane(TARGET, conversation, OLD_SERVER)).toThrow('already open or being resumed in another pane')
+    })
+
+    it('types it like a restored pane and keeps the pane', async () => {
+      const resume = service()
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      resume.resumeInPane(TARGET, conversation, OLD_SERVER)
+      expect(resumes.get(TARGET)).toMatchObject({ state: 'queued', sessionId: SESSION })
+      await advance(3_000)
+      expect(sent).toEqual([{ paneId: '%1', command: conversation.command, clearLine: true }])
+    })
+
+    it('refuses a pane that runs something, or is already resuming', () => {
+      const resume = service()
+      panes.set(TARGET, pane())
+      expect(() => resume.resumeInPane(TARGET, conversation, OLD_SERVER)).toThrow('The pane is running something')
+      panes.set(TARGET, pane({ command: 'zsh' }))
+      resume.resumeInPane(TARGET, conversation, OLD_SERVER)
+      expect(() => resume.resumeInPane(TARGET, conversation, OLD_SERVER)).toThrow('already resuming')
+    })
+  })
+})
+
+describe('isShellQuestion', () => {
+  it.each([
+    '[autoenv] Authorize this file? (y/n/d) ',
+    '[oh-my-zsh] Would you like to update? [Y/n]',
+    'Continue (y/n)',
+    'Overwrite existing file [yes/no]:',
+    'Are you sure?',
+  ])('recognises %j', (line) => expect(isShellQuestion(line)).toBe(true))
+
+  it.each([
+    '➜  repo git:(main) ✗ ',
+    'leo@mac ~/repo % ',
+    '$ ',
+    '~/repo (main) ❯ ',
+  ])('leaves the prompt %j alone', (line) => expect(isShellQuestion(line)).toBe(false))
+})
+
+describe('agentExitOutput', () => {
+  const command = `claude --resume ${SESSION}`
+
+  it('keeps only what came after the typed command, without the next prompt', () => {
+    expect(agentExitOutput(`secret scrollback\n$ ${command}\nError: one\nError: two\n$ `, command)).toBe('Error: one Error: two')
+  })
+
+  it('keeps a Retry\'s error that repeats the one above the typed command', () => {
+    const error = `No conversation found with session ID: ${SESSION}`
+    expect(agentExitOutput(`$ ${command}\n${error}\n$ ${command}\n${error}\n$ `, command)).toBe(error)
+  })
+
+  it('reads nothing when the command is not in view', () => {
+    expect(agentExitOutput('secret scrollback\n$ ', command)).toBeUndefined()
+  })
+
+  it('caps a long output at its end', () => {
+    const output = agentExitOutput(`$ ${command}\n${'x'.repeat(500)}\n$ `, command)!
+    expect(output.startsWith('…')).toBe(true)
+    expect(output.length).toBe(301)
   })
 })

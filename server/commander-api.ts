@@ -107,8 +107,8 @@ type Dependencies = {
   chatSession: (paneId: string) => ChatSessionInfo | undefined; owns: (id: string) => boolean; items: (id: string) => ChatItem[]
   seen: () => Record<string, number>; configDir: (pane: TmuxPane) => Promise<string | undefined>
   screen: (pane: TmuxPane) => Promise<string>; now?: () => number
-  /** Path of a Codex rollout by session id. */
-  codexRollout?: (sessionId: string) => Promise<string | undefined>
+  /** Path of a Codex rollout by session id, under the CODEX_HOME the pane's Codex runs on. */
+  codexRollout?: (sessionId: string, pane: TmuxPane) => Promise<string | undefined>
   /** Every Claude profile, hidden ones included, that Commander may switch to. */
   claudeProfiles?: () => Promise<readonly ClaudeProfile[]>
 }
@@ -158,20 +158,24 @@ export class CommanderApi {
     if (!agent) throw new HttpError(404, 'Agent pane does not exist')
     return this.dependencies.snapshot().panes.find((p) => p.id === id)!
   }
+  /** Where a terminal Claude or Codex agent's conversation is written, when it can be found. */
+  async transcriptFile(pane: TmuxPane): Promise<string | undefined> {
+    const d = this.dependencies, status = d.status(pane.id), sessionId = status?.agentSessionId ?? ''
+    if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return undefined
+    if (status?.provider === 'claude') {
+      const config = await d.configDir(pane)
+      return config ? join(config, 'projects', pane.path.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`) : undefined
+    }
+    return status?.provider === 'codex' ? d.codexRollout?.(sessionId, pane) : undefined
+  }
   /** A terminal agent's recent conversation for Commander's reading pane; its screen when no transcript is found. */
   private async transcript(pane: TmuxPane): Promise<CommanderTranscript> {
-    const d = this.dependencies, status = d.status(pane.id), sessionId = status?.agentSessionId ?? ''
-    if (/^[A-Za-z0-9_-]+$/.test(sessionId)) {
-      try {
-        let file: string | undefined
-        if (status?.provider === 'claude') {
-          const config = await d.configDir(pane)
-          if (config) file = join(config, 'projects', pane.path.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`)
-        } else if (status?.provider === 'codex') file = await d.codexRollout?.(sessionId)
-        const items = !file ? [] : status?.provider === 'claude' ? await claudeTranscriptFileItems(file) : codexRolloutItems((await tailJsonLines(file)).lines)
-        if (items.length) return { source: 'transcript', items }
-      } catch { /* Missing/unreadable transcripts fall back to the rendered screen. */ }
-    }
+    const d = this.dependencies
+    try {
+      const file = await this.transcriptFile(pane)
+      const items = !file ? [] : d.status(pane.id)?.provider === 'claude' ? await claudeTranscriptFileItems(file) : codexRolloutItems((await tailJsonLines(file)).lines)
+      if (items.length) return { source: 'transcript', items }
+    } catch { /* Missing/unreadable transcripts fall back to the rendered screen. */ }
     return { source: 'screen', items: [], screen: stripVTControlCharacters(await d.screen(pane)).slice(-20_000) }
   }
   private take(caller: TmuxPane): boolean {
@@ -222,15 +226,13 @@ export class CommanderApi {
         let source: 'chat' | 'transcript' | 'screen' = 'screen', turns: CommanderTurn[] = []
         if (d.owns(pane.id)) { source = 'chat'; turns = chatTurns(d.items(pane.id)) }
         else {
-          const status = d.status(pane.id)
-          if (status?.provider === 'claude' && /^[A-Za-z0-9_-]+$/.test(status.agentSessionId ?? '')) {
-            const config = await d.configDir(pane)
-            if (config) {
-              try {
-                turns = await claudeTranscriptTurns(join(config, 'projects', pane.path.replace(/[^a-zA-Z0-9]/g, '-'), `${status.agentSessionId}.jsonl`))
-                if (turns.length) source = 'transcript'
-              } catch { /* Missing/unreadable transcripts fall back to the rendered screen. */ }
-            }
+          const provider = d.status(pane.id)?.provider
+          if (provider === 'claude' || provider === 'codex') {
+            try {
+              const file = await this.transcriptFile(pane)
+              if (file) turns = provider === 'claude' ? await claudeTranscriptTurns(file) : chatTurns(codexRolloutItems((await tailJsonLines(file)).lines))
+              if (turns.length) source = 'transcript'
+            } catch { /* Missing/unreadable transcripts fall back to the rendered screen. */ }
           }
           if (source === 'screen') turns = [{ assistant: stripVTControlCharacters(await d.screen(pane)).slice(-8000) }]
         }

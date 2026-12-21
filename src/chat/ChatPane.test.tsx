@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TmuxPane } from '../../shared/protocol'
 import type { ChatItem, ChatState } from '../../shared/agent-chat'
-import { ChatPane } from './ChatPane'
+import { ChatErrorBoundary, ChatPane } from './ChatPane'
+import * as commandoUi from '../../shared/commando-ui'
 import { deriveTimelineRows, patchLines, pendingRequests, shortPath, thoughtLabel, workSummary } from '../../shared/chat-timeline'
 
 afterEach(cleanup)
@@ -62,6 +63,18 @@ describe('timeline rows', () => {
 })
 
 describe('ChatPane', () => {
+  it('offers local checkout only with creation services and uses the chat session directory', async () => {
+    const state = chat({ session: { ...chat().session, provider: 'cursor', cloud: { provider: 'cursor', repoUrl: 'https://github.com/acme/app', branch: 'cursor/fix' } } })
+    const handlers = { onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onFocus: vi.fn(), onConfigure: vi.fn() }
+    const { rerender } = render(<ChatPane chat={state} connected focused={false} {...handlers} />)
+    expect(screen.queryByRole('button', { name: 'Check out locally' })).not.toBeInTheDocument()
+    const cloudCheckout = { startSession: vi.fn(async () => ({ id: 'checkout', name: 'fix', cwd: '/work', stage: 'fetching' as const, startedAt: 1 })), creations: [], onCreated: vi.fn(), dismissCreation: vi.fn(async () => {}) }
+    rerender(<ChatPane chat={state} connected focused={false} cloudCheckout={cloudCheckout} {...handlers} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check out locally' }))
+    await waitFor(() => expect(cloudCheckout.startSession).toHaveBeenCalledWith({ name: 'fix', autoName: true, cwd: '/work', worktree: { branch: 'cursor/fix', fromRemote: true, repoUrl: 'https://github.com/acme/app' } }))
+    expect(screen.getByRole('button', { name: 'Checking out…' })).toBeDisabled()
+  })
+
   it('reads the provider for composer labels and the empty timeline', () => {
     renderPane(chat({ session: { ...chat().session, provider: 'codex' }, items: [] }))
     expect(screen.getByRole('textbox', { name: 'Message Codex' })).toHaveAttribute('placeholder', 'Ask Codex… / for commands, @ for files')
@@ -128,9 +141,39 @@ describe('ChatPane', () => {
     const answer = screen.getByRole('button', { name: 'Answer' })
     expect(answer).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Redis' }))
-    fireEvent.change(screen.getAllByPlaceholderText('Or type an answer')[1]!, { target: { value: 'sessions' } })
+    fireEvent.change(screen.getByPlaceholderText('Type an answer'), { target: { value: 'sessions' } })
     fireEvent.click(answer)
     expect(handlers.onAnswer).toHaveBeenCalledWith('q1', { kind: 'question', answers: { 'Which store?': 'Redis', 'Name?': 'sessions' } })
+  })
+
+  it('masks a secret answer, offers no typed answer where only options count, and lets optional questions stay blank', () => {
+    const request: ChatItem = {
+      ...base, id: 'request-q2', status: 'running', kind: 'request', requestId: 'q2', requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', detail: 'Where should it deploy?',
+      questions: [
+        { question: 'Environment', options: [{ label: 'Staging' }, { label: 'Production' }], multiSelect: false, optionsOnly: true },
+        { question: 'API token?', options: [], multiSelect: false, secret: true },
+        { question: 'Note', options: [], multiSelect: false, optional: true },
+      ],
+    }
+    const handlers = renderPane(chat({}, [request]))
+    expect(screen.getByText('Where should it deploy?')).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Or type an answer')).toBeNull()
+    const token = screen.getByLabelText('API token?')
+    expect(token).toHaveAttribute('type', 'password')
+    fireEvent.click(screen.getByRole('button', { name: 'Staging' }))
+    const answer = screen.getByRole('button', { name: 'Answer' })
+    expect(answer).toBeDisabled()
+    fireEvent.change(token, { target: { value: ' sk-1 ' } })
+    fireEvent.click(answer)
+    // A secret is sent exactly as typed.
+    expect(handlers.onAnswer).toHaveBeenCalledWith('q2', { kind: 'question', answers: { Environment: 'Staging', 'API token?': ' sk-1 ', Note: '' } })
+  })
+
+  it('names what Always allow keeps when the agent says so', () => {
+    const request: ChatItem = { ...base, id: 'request-r11', status: 'running', kind: 'request', requestId: 'r11', requestKind: 'approval', toolName: 'apply_patch', title: 'Allow these file changes?', alwaysAllowLabel: 'Allow for this session' }
+    const handlers = renderPane(chat({}, [request]))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this session' }))
+    expect(handlers.onAnswer).toHaveBeenCalledWith('r11', { kind: 'approval', decision: 'allow_always' })
   })
 
   it('disables answers while this browser is offline', () => {
@@ -170,6 +213,24 @@ function pickerChat(session: Partial<ChatState['session']> = {}): ChatState {
 function optionLabels(menu: HTMLElement): string[] {
   return within(menu).getAllByRole('menuitemradio').map((item) => `${item.getAttribute('aria-checked') === 'true' ? '*' : ''}${item.children[1]?.textContent ?? ''}`)
 }
+
+describe('commando-ui answers in ChatPane', () => {
+  it('keeps the blocks from re-rendering when the pane re-renders with new handlers and items', () => {
+    const spy = vi.spyOn(commandoUi, 'settledAnswer')
+    const block = '```commando-ui\n{"component":"choice","prompt":"Pick","options":["a","b"]}\n```'
+    const state = chat({}, [{ ...base, id: 'ui', kind: 'assistant_message', text: block }])
+    const handlers = () => ({ onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onFocus: vi.fn(), onConfigure: vi.fn() })
+    const view = render(<ChatPane chat={state} connected focused={false} {...handlers()} />)
+    const calls = spy.mock.calls.length
+    expect(calls).toBeGreaterThan(0)
+    const more = chat({}, [{ ...base, id: 'ui', kind: 'assistant_message', text: block }, { ...base, id: 'c', kind: 'command', toolUseId: 'c', command: 'ls' }])
+    view.rerender(<ChatPane chat={more} connected focused={false} {...handlers()} />)
+    view.rerender(<ChatPane chat={{ ...more, items: [...more.items] }} connected focused={false} {...handlers()} />)
+    expect(spy.mock.calls.length).toBe(calls)
+    fireEvent.click(screen.getByRole('button', { name: 'b' }))
+    spy.mockRestore()
+  })
+})
 
 describe('composer pickers', () => {
   it('names the running model and effort, and switches model from the menu', () => {
@@ -235,7 +296,16 @@ describe('context meter', () => {
     expect(popup).toHaveTextContent('84k / 200k · 42%')
     expect(popup).toHaveTextContent('Messages54k')
     expect(popup).toHaveTextContent('Auto-compacts at 92%')
+    // Native terminals and web tiles beside the chat take the clicks of anything they are not told is on top.
+    expect(popup.closest('[data-native-terminal-occluder]')).not.toBeNull()
     fireEvent.click(within(popup).getByRole('button', { name: 'Compact now' }))
+    expect(handlers.onSend).toHaveBeenCalledWith('/compact')
+  })
+
+  it('compacts a Codex chat on demand too', () => {
+    const handlers = renderPane(pickerChat({ provider: 'codex', contextUsage: usage }))
+    fireEvent.click(screen.getByRole('button', { name: 'Context window 42% used' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Compact now' }))
     expect(handlers.onSend).toHaveBeenCalledWith('/compact')
   })
 
@@ -245,6 +315,75 @@ describe('context meter', () => {
     expect(ring).toHaveAttribute('data-overloaded', 'true')
     fireEvent.click(ring)
     expect(screen.getByRole('button', { name: 'Compact now' })).toBeDisabled()
+  })
+})
+
+describe('session usage badge', () => {
+  it('shows cumulative tokens and billed cost in the footer and opens a breakdown popover', () => {
+    renderPane(pickerChat({
+      provider: 'cursor',
+      sessionUsage: {
+        inputTokens: 10_000,
+        outputTokens: 2_500,
+        cacheReadTokens: 1_200,
+        cacheWriteTokens: 500,
+        reasoningTokens: 800,
+        totalTokens: 14_200,
+        chargedCents: 4.2,
+        rawCostCents: 5.5,
+        updatedAt: 1_000,
+      },
+    }))
+    const badge = screen.getByTestId('session-usage-badge')
+    expect(badge).toHaveTextContent('14k tok · $0.04')
+    fireEvent.click(badge)
+    const popup = screen.getByRole('dialog', { name: 'Session usage' })
+    expect(popup).toHaveTextContent('Total tokens14k')
+    expect(popup).toHaveTextContent('Input10k')
+    expect(popup).toHaveTextContent('Output3k')
+    expect(popup).toHaveTextContent('Cache read1k')
+    expect(popup).toHaveTextContent('Cache write500')
+    expect(popup).toHaveTextContent('Reasoning800')
+    expect(popup).toHaveTextContent('Billed$0.04')
+    expect(popup).toHaveTextContent('Undiscounted$0.06')
+  })
+
+  it('notes plan-included usage in the breakdown and omits absent breakdown rows', () => {
+    renderPane(pickerChat({
+      provider: 'cursor',
+      sessionUsage: {
+        inputTokens: 10_000,
+        outputTokens: 4_000,
+        totalTokens: 14_000,
+        chargedCents: 0,
+        rawCostCents: 12.5,
+        updatedAt: 1_000,
+      },
+    }))
+    const badge = screen.getByTestId('session-usage-badge')
+    expect(badge).toHaveTextContent('14k tok')
+    fireEvent.click(badge)
+    const popup = screen.getByRole('dialog', { name: 'Session usage' })
+    expect(popup).toHaveTextContent('Plan-included ($0.00)')
+    expect(popup).toHaveTextContent('Undiscounted$0.13')
+    expect(popup).not.toHaveTextContent('Cache read')
+    expect(popup).not.toHaveTextContent('Cache write')
+    expect(popup).not.toHaveTextContent('Reasoning')
+  })
+
+  it('stays hidden when contextUsage is reported or totalTokens is zero', () => {
+    renderPane(pickerChat({
+      contextUsage: { usedTokens: 50_000, maxTokens: 200_000, autoCompact: true, categories: [] },
+      sessionUsage: { inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500, updatedAt: 1_000 },
+    }))
+    expect(screen.queryByTestId('session-usage-badge')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Context window 25% used' })).toBeInTheDocument()
+    cleanup()
+    renderPane(pickerChat({
+      provider: 'cursor',
+      sessionUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, updatedAt: 1_000 },
+    }))
+    expect(screen.queryByTestId('session-usage-badge')).toBeNull()
   })
 })
 
@@ -412,5 +551,59 @@ describe('Commander chat inbox slot', () => {
     expect(inbox.compareDocumentPosition(screen.getByRole('textbox', { name: 'Message Claude' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     rerender(<ChatPane chat={chat()} paneId="%6" commander={commander} connected focused={false} {...handlers} />)
     expect(screen.queryByTestId('agents-inbox')).toBeNull()
+  })
+})
+
+it('renders the cloud strip and names the provider Cursor cloud', () => {
+  const state = chat()
+  state.session = { ...state.session, provider: 'cursor', permissionMode: 'plan', cloud: { provider: 'cursor', repoUrl: 'https://github.com/acme/app' } }
+  state.items = []
+  renderPane(state)
+  expect(screen.getByRole('region', { name: 'Cursor cloud' })).toHaveTextContent('acme/app')
+  expect(screen.getByRole('textbox', { name: 'Message Cursor cloud' })).toBeInTheDocument()
+  expect(screen.getByText('Ask Cursor cloud anything about this repository.')).toBeInTheDocument()
+})
+
+describe('ChatPane cross-provider handoff', () => {
+  it('displays a refused handoff error in the composer alert banner', async () => {
+    const onHandoff = vi.fn(async () => { throw new Error('Wait for the current turn to finish before handing off') })
+    const handlers = { onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onFocus: vi.fn(), onConfigure: vi.fn() }
+    const state = chat({
+      session: {
+        ...chat().session,
+        hostVersion: 8,
+        models: [{ value: 'opus', displayName: 'Opus 5.5' }],
+        selectedModel: 'opus',
+      },
+    })
+    render(
+      <ChatPane
+        chat={state}
+        paneId="%5"
+        connected
+        focused={false}
+        providerModels={{ cursor: [{ value: 'claude-4-sonnet', displayName: 'Claude 4 Sonnet' }] }}
+        onHandoff={onHandoff}
+        {...handlers}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Opus 5.5' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Claude 4 Sonnet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hand off' }))
+    expect(onHandoff).toHaveBeenCalledWith({ provider: 'cursor', model: 'claude-4-sonnet' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Wait for the current turn to finish before handing off')
+  })
+})
+
+describe('ChatErrorBoundary', () => {
+  it('shows the error and logs the component stack that a minified build leaves out of the message', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    function Broken(): never { throw new Error('Minified React error #185') }
+    render(<ChatErrorBoundary><Broken /></ChatErrorBoundary>)
+    expect(screen.getByRole('alert')).toHaveTextContent('The chat view failed to render: Minified React error #185')
+    const logged = error.mock.calls.find(([message]) => message === '[commando] The chat view failed to render')
+    expect(logged?.[1]).toBeInstanceOf(Error)
+    expect(logged?.[2]).toContain('Broken')
+    error.mockRestore()
   })
 })

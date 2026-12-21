@@ -640,6 +640,68 @@ describe('SessionTree', () => {
     expect(indicator()).toHaveAttribute('title', 'Claude: idle - Claude pane')
   })
 
+  it('marks sessions that need you, are unread or have gone quiet, with ages and group counts', async () => {
+    const now = Date.now()
+    const day = 86_400_000
+    const panes = [pane('%1', 0, 'Blocked'), { ...pane('%2', 0, 'Unread'), sessionId: '$2' }, { ...pane('%3', 0, 'Quiet'), sessionId: '$3' }]
+    const blocked = { ...agentStatus('%1', 'claude', 'needs_input'), details: { recentActivities: [], checks: [], attention: 'Allow Bash: xcodebuild' } }
+    const { container } = render(
+      <SessionTree
+        token="token"
+        sessions={[
+          { id: '$1', name: 'blocked', attached: true, activeWindowId: '@1', windowIds: ['@1'] },
+          { id: '$2', name: 'unread', attached: false, activeWindowId: '@1', windowIds: ['@1'] },
+          { id: '$3', name: 'quiet', attached: false, activeWindowId: '@1', windowIds: ['@1'] },
+        ]}
+        panes={panes}
+        displayedPaneIds={[]}
+        statuses={{ '%1': blocked, '%2': { ...agentStatus('%2', 'claude', 'done'), settledAt: now - 60_000 }, '%3': { ...agentStatus('%3', 'claude', 'done'), settledAt: now - 3 * day } }}
+        seen={{ '%3': now }}
+        activity={{ '%1': now - 4 * 60_000, '%2': now - 60_000, '%3': now - 3 * day }}
+        selectedSessionId={null}
+        onSelectSession={vi.fn()}
+        onSelectPane={vi.fn()}
+        onSessionsChanged={vi.fn()}
+        onPreferencesChanged={vi.fn()}
+      />,
+    )
+    const row = (name: string) => screen.getByText(name, { selector: '.session-identity-name' }).closest('article')!
+    await waitFor(() => expect(row('blocked')).toHaveClass('needs-you', 'unread'))
+    expect(within(row('blocked')).getByText('Allow Bash: xcodebuild')).toHaveClass('session-row-reason')
+    expect(within(row('blocked')).getByText('Needs you')).toHaveClass('session-attention-pill')
+    expect(within(row('blocked')).getByText('4m')).toHaveClass('session-row-age')
+    expect(row('unread')).toHaveClass('unread')
+    expect(row('unread')).not.toHaveClass('needs-you', 'quiet')
+    expect(row('quiet')).toHaveClass('quiet')
+    expect(within(row('quiet')).getByText('3d')).toBeInTheDocument()
+    expect(container.querySelector('.session-group-counts')).toHaveAttribute('aria-label', '1 needs you · 1 finished since you looked')
+  })
+
+  it('points to a pane in another window whose agent could not be resumed', async () => {
+    const panes = [pane('%1', 0, 'Shell'), { ...pane('%2', 1, 'Agent'), windowId: '@2' }]
+    const onSelectPane = vi.fn()
+    render(
+      <SessionTree
+        token="token"
+        sessions={[{ id: '$1', name: 'native next', attached: true, activeWindowId: '@1', windowIds: ['@1', '@2'] }]}
+        panes={panes}
+        displayedPaneIds={[]}
+        statuses={{}}
+        resumes={{ [panes[1].targetId]: { targetId: panes[1].targetId, paneId: '%2', provider: 'claude', command: 'claude --resume x', state: 'failed', error: 'The agent did not start.', updatedAt: 1 } }}
+        selectedSessionId={null}
+        onSelectSession={vi.fn()}
+        onSelectPane={onSelectPane}
+        onSessionsChanged={vi.fn()}
+        onPreferencesChanged={vi.fn()}
+      />,
+    )
+    // The tree re-renders once its preferences load: click the pill it settles on.
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Resume failed' }))
+      expect(onSelectPane).toHaveBeenCalledWith('%2')
+    })
+  })
+
   it('folds pane marks into the status indicator', () => {
     const panes = [pane('%1', 0, 'Release pane'), pane('%2', 1, 'API pane')]
     const onSelectPane = vi.fn()
@@ -859,6 +921,20 @@ describe('SessionTree', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Delete session and worktree' }))
       await waitFor(() => expect(sessionApi.deleteSession).toHaveBeenCalledWith(main.id, true, [helper.id], []))
       expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('• native_app-cleanup'))
+    })
+
+    it('lists scheduled run sessions under Scheduled runs, out of their saved group', async () => {
+      const run = { id: '$21', name: 'daily-brief-run-3', attached: false, activeWindowId: '@21', windowIds: ['@21'] }
+      const other = { id: '$22', name: 'Feature', attached: false, activeWindowId: '@22', windowIds: ['@22'] }
+      sessionApi.loadPreferences.mockResolvedValue({ version: 1, groupingMode: 'manual', groups: [{ id: 'work', name: 'Work', sessionIds: [run.id, other.id] }], ungroupedSessionIds: [] })
+      renderTree({
+        sessions: [run, other], scheduledSessionIds: new Set([run.id]),
+        panes: [{ ...pane('%21', 0, 'agent'), sessionId: run.id, windowId: '@21' }, { ...pane('%22', 0, 'agent'), sessionId: other.id, windowId: '@22' }],
+      })
+      const scheduled = await screen.findByRole('button', { name: 'Collapse Scheduled runs' })
+      expect(scheduled.closest('section')).toHaveTextContent(run.name)
+      expect(screen.getByRole('button', { name: 'Collapse Work' }).closest('section')).not.toHaveTextContent(run.name)
+      expect(screen.getByRole('button', { name: 'Collapse Work' }).closest('section')).toHaveTextContent(other.name)
     })
 
     it('keeps generated sessions in the collapsible background section in manual mode', async () => {

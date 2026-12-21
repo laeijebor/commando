@@ -83,6 +83,16 @@ describe('McpSettings', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("This session isn't running")
     expect(screen.getByText('github')).toBeInTheDocument()
   })
+
+  it('shows Cursor-specific config instructions when a Cursor chat has no MCP servers', async () => {
+    renderSettings(() => ({ servers: [] }), { agentLabel: 'Cursor', provider: 'cursor' })
+    expect(await screen.findByText(/\.cursor\/mcp\.json/)).toBeInTheDocument()
+  })
+
+  it('shows Codex config instructions when a Codex chat has no MCP servers', async () => {
+    renderSettings(() => ({ servers: [] }), { agentLabel: 'Codex', provider: 'codex' })
+    expect(await screen.findByText(/codex mcp add/)).toBeInTheDocument()
+  })
 })
 
 describe('McpSettings action errors', () => {

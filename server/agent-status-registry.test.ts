@@ -720,6 +720,27 @@ describe('AgentStatusRegistry', () => {
     expect(registry.get(paneId)?.settledAt).toBe(80)
   })
 
+  it('settles a done first seen after a restart at the last recorded activity', () => {
+    const registry = new AgentStatusRegistry({ lastActivity: (id) => id === paneId ? 40 : undefined })
+    registry.applyInferred(inferred({ status: 'done', updatedAt: 500 }))
+    expect(registry.get(paneId)?.settledAt).toBe(40)
+
+    // A turn that runs in this daemon settles when it ends, whatever was recorded before.
+    registry.applyClaudeHook(paneId, claudePayload('UserPromptSubmit', { prompt_id: 'one' }), 600)
+    registry.applyClaudeHook(paneId, claudePayload('Stop', { finalMessage: 'Done' }), 700)
+    expect(registry.get(paneId)?.settledAt).toBe(700)
+
+    const fresh = new AgentStatusRegistry()
+    fresh.applyInferred(inferred({ status: 'done', updatedAt: 500 }))
+    expect(fresh.get(paneId)?.settledAt).toBe(500)
+
+    // Quiet working output that then finishes is a turn ending now.
+    const quiet = new AgentStatusRegistry({ lastActivity: () => 40 })
+    quiet.applyInferred(inferred({ status: 'stale', updatedAt: 800 }))
+    quiet.applyInferred(inferred({ status: 'done', updatedAt: 900 }))
+    expect(quiet.get(paneId)?.settledAt).toBe(900)
+  })
+
   it('marks the turn declared when the agent ran --state complete', () => {
     const registry = new AgentStatusRegistry()
     registry.applyClaudeHook(paneId, claudePayload('UserPromptSubmit', { prompt_id: 'one' }), 1)
@@ -888,6 +909,15 @@ describe('AgentStatusRegistry', () => {
       details: { recap: { summary: 'OpenCode finished' } },
     })
     expect(openCode.applyInferred(inferred({ provider: 'opencode' }))).toBeNull()
+  })
+
+  it('retains a Codex recap through process exit; Codex has no session-end event to drop it', () => {
+    const codex = new AgentStatusRegistry()
+    codex.applyCodexEvent(paneId, codexEvent({ 'last-assistant-message': 'Codex finished' }), 1, 'codex')
+    expect(codex.removeIfProcessChanged(paneId, 'zsh')).toBeNull()
+    expect(codex.get(paneId)).toMatchObject({ provider: 'codex', status: 'done', details: { recap: { summary: 'Codex finished' } } })
+    expect(codex.applyInferred(inferred({ provider: 'codex' }))).toBeNull()
+    expect(codex.get(paneId)?.details?.recap?.summary).toBe('Codex finished')
   })
 
   it('retains blocked recaps through Claude SessionEnd and process exit', () => {
@@ -1361,6 +1391,32 @@ describe('AgentStatusRegistry', () => {
     }), 11, 'codex')).toMatchObject({
       status: { agentSessionId: 'codex:%9', summary: 'Codex completed the turn' },
     })
+  })
+
+  it('ignores the hidden title turn Codex runs on a side thread after the first turn', () => {
+    const registry = new AgentStatusRegistry()
+    registry.applyCodexEvent(paneId, codexEvent({
+      'input-messages': ['Reply with the single word PING.'],
+      'last-assistant-message': 'PING',
+    }), 10, 'codex')
+
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'thread-id': 'title-thread',
+      'input-messages': ['Generate a concise, single-line task title of at most 36 characters.\n\nUser prompt:\nReply with the single word PING.'],
+      'last-assistant-message': '{"title":"Reply PING"}',
+    }), 11, 'codex')).toBeNull()
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'thread-id': 'title-thread',
+      'input-messages': ['Write a short title for this task'],
+      'last-assistant-message': '{"title":"Reply PING"}',
+    }), 12, 'codex')).toBeNull()
+    expect(registry.get(paneId)).toMatchObject({ agentSessionId: codexThreadId, summary: 'PING' })
+
+    // The pane's own thread may still answer with title-shaped JSON.
+    expect(registry.applyCodexEvent(paneId, codexEvent({
+      'input-messages': ['Return {"title":"x"} as JSON'],
+      'last-assistant-message': '{"title":"x"}',
+    }), 13, 'codex')).toMatchObject({ type: 'upsert', status: { agentSessionId: codexThreadId } })
   })
 
   it('treats a red Codex quick recap as needing attention and ignores unknown events', () => {

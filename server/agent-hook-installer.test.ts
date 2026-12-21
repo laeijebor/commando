@@ -78,6 +78,24 @@ async function loadOpenCodePlugin(
   return module.CommandoAgentStatusPlugin({ directory: '/workspace', client })
 }
 
+describe('portable Board CLI', () => {
+  it('installs a standalone private CLI and points agent instructions at it', async () => {
+    const home = await temporaryHome(), paths = await new AgentHookInstaller({ home }).install()
+    const source = await readFile(paths.boardCliPath, 'utf8')
+    expect(source).toContain('commando-board add')
+    expect(source).toContain(JSON.stringify(paths.tokenPath))
+    expect((await stat(paths.boardCliPath)).mode & 0o777).toBe(0o700)
+    const bridge = await readFile(paths.claudeBridgePath, 'utf8')
+    expect(bridge).toContain(paths.boardCliPath)
+    const result = await new Promise<{ code: number | null; text: string }>((resolve) => {
+      const child = spawn(process.execPath, [paths.boardCliPath, '--help'], { cwd: home })
+      let text = ''; child.stdout.on('data', (chunk) => { text += chunk })
+      child.on('close', (code) => resolve({ code, text }))
+    })
+    expect(result.code).toBe(0); expect(result.text).toContain('commando-board group')
+  })
+})
+
 describe('agent hook token', () => {
   it('persists a private token in a private directory', async () => {
     const home = await temporaryHome()
@@ -296,8 +314,21 @@ describe('agent hook installer', () => {
     }
     expect(await run('SessionStart')).toContain(`Resume command for this conversation: ${launcher} --resume d227943a-841a-4dfa-94c7-afe2e0774487`)
     expect(await run('UserPromptSubmit')).not.toContain('Resume command')
+    expect(await run('UserPromptSubmit')).toContain('Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
     // A terminal pane doesn't draw Markdown images.
     expect(await run('SessionStart')).not.toContain(CHAT_IMAGE_INSTRUCTIONS)
+  })
+
+  it('describes the chat conventions accurately and briefly', () => {
+    const text = CHAT_IMAGE_INSTRUCTIONS
+    expect(text.split(/(?<=\.)\s+/).length).toBeLessThanOrEqual(7)
+    for (const convention of ['![Slide preview](', 'SVG', 'backticked path', ':line', 'card list', '```mermaid', '```pr-diagram', '```commando-ui',
+      'choice, approve, checklist, table or stats', 'at most one interactive block per reply', 'never repeat its question in prose', 'commando-ui skill']) {
+      expect(text).toContain(convention)
+    }
+    // Backticked existing paths are chips now, so the old advice would mislead.
+    expect(text).not.toContain('is not shown')
+    expect(text).not.toContain('Keep listing paths')
   })
 
   it('gives a chat pane its own resume command instead of the TUI launcher', async () => {
@@ -340,6 +371,38 @@ describe('agent hook installer', () => {
         hookEventName: event, additionalContext: expect.stringContaining(paths.prMarkerCliPath),
       } })
     }
+  })
+
+  it('tells Claude on its next prompt about the asks the user dismissed', async () => {
+    const home = await temporaryHome()
+    const paths = await new AgentHookInstaller({ home }).install()
+    const settings = JSON.parse(await readFile(paths.claudeSettingsPath, 'utf8'))
+    const notice = 'The user dismissed your question "Push now?" (key push) without answering; don\'t ask it again unless it becomes necessary.'
+    const asked: Array<string | undefined> = []
+    const server = createServer((request, response) => {
+      asked.push(request.url)
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(request.url === '/api/session-brief/asks' ? JSON.stringify({ notices: [notice] }) : '{}')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind')
+    const run = async (event: string) => {
+      const command = settings.hooks[event][0].hooks[0]
+      const child = spawn(command.command, command.args, { env: { ...process.env, COMMANDO_PORT: String(address.port), TMUX_PANE: '%42' }, stdio: ['pipe', 'pipe', 'pipe'] })
+      let stdout = ''
+      child.stdout.on('data', (chunk) => { stdout += chunk })
+      child.stdin.end(JSON.stringify({ hook_event_name: event, session_id: 'test', prompt: 'next' }))
+      await new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject) })
+      return JSON.parse(stdout).hookSpecificOutput.additionalContext as string
+    }
+    expect(await run('UserPromptSubmit')).toContain(`\n${notice}`)
+    expect(asked).toContain('/api/session-brief/asks')
+    // Only a prompt reads them: the daemon marks each told once it hands it out.
+    asked.length = 0
+    expect(await run('SessionStart')).not.toContain(notice)
+    expect(asked).not.toContain('/api/session-brief/asks')
   })
 
   it('keeps installer writes inside the test home when profile variables are inherited', async () => {
@@ -549,6 +612,38 @@ describe('agent hook installer', () => {
     ])
   })
 
+  it("links an aside's PRs to its main pane", async () => {
+    const home = await temporaryHome()
+    const paths = await new AgentHookInstaller({ home }).install()
+    const marker = '<!-- commando:v1 target=f6cd7500-3b37-431a-b20e-00220177d293 relation=created -->'
+    const panes: unknown[] = []
+    const server = createServer((request, response) => {
+      panes.push(request.headers['x-commando-pane'])
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ marker }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind')
+    const run = (env: Record<string, string>) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, [paths.prMarkerCliPath], {
+        env: { ...process.env, COMMANDO_PORT: String(address.port), ...env },
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => { stdout += chunk })
+      child.stderr.on('data', (chunk) => { stderr += chunk })
+      child.on('exit', (code) => resolve({ code, stdout, stderr }))
+    })
+    expect(await run({ COMMANDO_ASIDE: 'abcd1234', COMMANDO_ASIDE_PANE: '%7' })).toEqual({ code: 0, stdout: `${marker}\n`, stderr: '' })
+    expect(panes).toEqual(['%7'])
+    const unknown = await run({ COMMANDO_ASIDE: 'abcd1234' })
+    expect(unknown.code).toBe(1)
+    expect(unknown.stderr).toContain('This aside does not know its main pane')
+    expect(panes).toHaveLength(1)
+  })
+
   it('installs the Codex notify bridge into config.toml', async () => {
     const home = await temporaryHome()
     await mkdir(join(home, '.codex'), { recursive: true })
@@ -707,6 +802,12 @@ describe('agent hook installer', () => {
       void (async () => {
         let body = ''
         for await (const chunk of request) body += chunk
+        // A prompt also reads the asks the user dismissed; that is not a status hook.
+        if (request.url === '/api/session-brief/asks') {
+          response.writeHead(200, { 'Content-Type': 'application/json' })
+          response.end('{"notices":[]}')
+          return
+        }
         received.push({
           authorization: request.headers.authorization,
           body: JSON.parse(body),
@@ -2750,6 +2851,79 @@ describe('generated chat CLI', () => {
 
 
 describe('generated session title CLI', () => {
+  it('fails a zero-capture grouping error and reports counts on partial success', async () => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token')
+    await writeFile(tokenPath, 'fake-token')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const previous = process.exitCode
+    try {
+      for (const captured of [0, 1]) {
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => url.endsWith('/folders') ? { captured, errors: ['One image failed'] } : { brief: {} } })))
+        const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ["--screenshots", "/tmp/shots-${captured}", "--board-group", "evidence"]`)
+        process.exitCode = 0
+        await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+        expect(process.exitCode).toBe(captured ? 0 : 1)
+      }
+      expect(error).toHaveBeenCalledWith('Screenshots published; Board grouping failed: One image failed')
+      expect(log).toHaveBeenCalledWith(JSON.stringify({ captured: 1, errors: ['One image failed'] }))
+    } finally { process.exitCode = previous; error.mockRestore(); log.mockRestore() }
+  })
+  it.each([
+    ['--screenshots', '/tmp/board-shots', '--board-group', 'evidence'],
+    ['--board-group', 'review', '--screenshots', '/tmp/board-shots'],
+  ])('publishes and groups screenshot evidence in flag order %j using fake transport', async (...args) => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token')
+    await writeFile(tokenPath, 'fake-token')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(async () => ({ ok: true, json: async () => ({ brief: {} }) }))
+    vi.stubGlobal('fetch', request)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+      await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      const group = args[args.indexOf('--board-group') + 1]
+      expect(request).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:4410/api/session-brief', expect.objectContaining({
+        body: JSON.stringify({ screenshots: { dir: '/tmp/board-shots', boardGroup: group } }),
+      }))
+      expect(request).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:4410/api/boards/by-pane/%2542/folders', expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Commando-Pane': '%42' }),
+        body: JSON.stringify({ dir: '/tmp/board-shots', group }),
+      }))
+    } finally { log.mockRestore() }
+  })
+  it('rejects a standalone or invalid board group before transport', async () => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(); vi.stubGlobal('fetch', request)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const previous = process.exitCode
+    try {
+      for (const args of [['--board-group', 'evidence'], ['--screenshots', '/tmp/board-shots', '--board-group', '../bad']]) {
+        const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+        await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      }
+      expect(request).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith('--board-group requires --screenshots')
+      expect(error).toHaveBeenCalledWith('Invalid --board-group')
+    } finally { process.exitCode = previous; error.mockRestore() }
+  })
+  it.each(['publish', 'group'])('reports a %s failure without claiming the evidence was grouped', async (stage) => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token')
+    await writeFile(tokenPath, 'fake-token')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(async (url: string) => ({ ok: stage === 'group' && url.endsWith('/api/session-brief'), json: async () => ({ error: 'Unavailable' }) }))
+    vi.stubGlobal('fetch', request)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const previous = process.exitCode
+    try {
+      const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', 'const args = ["--screenshots", "/tmp/board-shots", "--board-group", "evidence"]')
+      await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      expect(request).toHaveBeenCalledTimes(stage === 'publish' ? 1 : 2)
+      expect(error).toHaveBeenCalledWith(stage === 'publish' ? 'Unavailable' : 'Screenshots published; Board grouping failed: Unavailable')
+    } finally { process.exitCode = previous; error.mockRestore() }
+  })
   it('sends --title in the patch using a fake transport', async () => {
     const home = await temporaryHome()
     const tokenPath = join(home, 'token')
@@ -2768,5 +2942,90 @@ describe('generated session title CLI', () => {
         body: JSON.stringify({ title: 'Stable conversation titles' }),
       }))
     } finally { log.mockRestore() }
+  })
+})
+
+describe('aside hook isolation', () => {
+  it('makes generated Claude, Codex and Muse bridges ignore a pane when COMMANDO_ASIDE is set', async () => {
+    const home = await temporaryHome()
+    await mkdir(join(home, '.config', 'muse'), { recursive: true })
+    const paths = await new AgentHookInstaller({ home }).install()
+    const payload = JSON.stringify({ type: 'agent-turn-complete', hook_event_name: 'SessionStart', session_id: 'aside-session' })
+    for (const path of [paths.claudeBridgePath, paths.codexBridgePath, paths.museBridgePath]) {
+      const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [path, payload], { env: { ...process.env, TMUX_PANE: '%42', COMMANDO_ASIDE: 'abcd1234', COMMANDO_PORT: '1' }, stdio: 'pipe' })
+        let out = ''; let err = ''
+        child.stdout.on('data', (data) => { out += String(data) })
+        child.stderr.on('data', (data) => { err += String(data) })
+        child.on('error', reject)
+        child.on('close', (code) => resolve({ code, out, err }))
+        child.stdin.end(payload)
+      })
+      expect(result).toEqual({ code: 0, out: '', err: '' })
+    }
+    const muse = await readFile(paths.museBridgePath, 'utf8')
+    expect(muse.indexOf('COMMANDO_ASIDE=')).toBeLessThan(muse.indexOf('const pane = words.find'))
+    expect(muse).toContain('if (inherited.aside) return')
+  })
+  it('refuses pane commands for an aside even if it inherited TMUX_PANE', async () => {
+    const cli = await loadChatCli()
+    const fetchRequest = vi.fn()
+    await expect(cli.chatRequest({ TMUX_PANE: '%42', COMMANDO_ASIDE: 'abcd1234' }, fetchRequest, async () => 'token')).rejects.toThrow('Asides have no pane integration')
+    expect(fetchRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('Muse inherited aside marker', () => {
+  it('stops at an ancestor aside marker before adopting an inherited pane', async () => {
+    const home = await temporaryHome()
+    await mkdir(join(home, '.config', 'muse'), { recursive: true })
+    const paths = await new AgentHookInstaller({ home }).install()
+    const bin = join(home, 'bin')
+    await mkdir(bin)
+    await writeFile(join(bin, 'ps'), '#!/bin/sh\necho COMMANDO_ASIDE=abcd1234 TMUX_PANE=%42\n', { mode: 0o700 })
+    const result = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [paths.museBridgePath], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMUX_PANE: '', COMMANDO_ASIDE: '', COMMANDO_PORT: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
+      })
+      let out = ''
+      child.stdout.on('data', (data) => { out += String(data) })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code, out }))
+      child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'aside-session' }))
+    })
+    expect(result).toEqual({ code: 0, out: '' })
+  })
+})
+
+
+describe('generated --brief-file hook', () => {
+  it('reads JSON and sends it with the ask in the same call', async () => {
+    const home = await temporaryHome(), tokenPath = join(home, 'token'), path = join(home, 'brief.json')
+    const brief = { lede: 'Continue?', why: 'Save the result', options: [], checks: [], gaps: [], timeline: [], sources: [] }
+    await writeFile(tokenPath, 'fake-token'); await writeFile(path, JSON.stringify(brief))
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(async () => ({ ok: true, json: async () => ({ brief: {} }) })); vi.stubGlobal('fetch', request)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const args = ['--ask', 'Continue?', '--key', 'decision', '--brief-file', path]
+      const source = generatedSessionBriefCli(tokenPath).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+      await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      expect(request).toHaveBeenCalledWith('http://127.0.0.1:4410/api/session-brief', expect.objectContaining({ body: JSON.stringify({ ask: { question: 'Continue?', options: [], key: 'decision', brief } }) }))
+    } finally { log.mockRestore() }
+  })
+  it('fails invalid JSON and a missing ask before transport with a clear message', async () => {
+    const home = await temporaryHome(), path = join(home, 'invalid.json'); await writeFile(path, '{invalid')
+    vi.stubEnv('TMUX_PANE', '%42'); vi.stubEnv('COMMANDO_PORT', '4410')
+    const request = vi.fn(); vi.stubGlobal('fetch', request)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {}), previous = process.exitCode
+    try {
+      for (const args of [['--ask', 'Continue?', '--key', 'decision', '--brief-file', path], ['--brief-file', path]]) {
+        const source = generatedSessionBriefCli(join(home, 'token')).replace('const args = process.argv.slice(2)', `const args = ${JSON.stringify(args)}`)
+        await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+      }
+      expect(request).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Invalid --brief-file:'))
+      expect(error).toHaveBeenCalledWith('--brief-file requires --ask in the same call first')
+    } finally { process.exitCode = previous; error.mockRestore() }
   })
 })

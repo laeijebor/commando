@@ -1,25 +1,40 @@
-import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
+import { router } from 'expo-router'
 
-import { hostTakesTurnFlow, type ChatItem, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
-import { findSubagent, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
+import { answerDelivery, hostTakesTurnFlow, type ChatItem, type ChatLogin, type ChatSessionStatus, type ChatState, type ChatSubagentTranscript, type ChatTaskAction } from '@commando/agent-chat'
+import { findSubagent, relaysToSubagents, subagentLabel, subagentLive, switcherSubagents } from '@commando/chat-subagents'
 import { pendingRequests, withExternalAgentRuns, type SubagentItem } from '@commando/chat-timeline'
 import { parseTileEventIds, withTileEvents, type ChatCardEvent } from '@commando/chat-tile-events'
 
+import type { PaneScreenshotFolder, SessionAsk } from '@commando/protocol'
+import { askAnchors, askMarkerCounts, paneAsks } from '@commando/pane-asks'
+import { conversationRecords } from '@commando/turn-cards'
+
 import type { DaemonClient } from '../daemon/client'
+import { useDaemonStore } from '../daemon/store'
+import { useScreenshotViewer } from '../pane/ScreenshotViewer'
 import type { ConnectionPhase } from '../daemon/state'
 import type { Host } from '../hosts/types'
+import { routeParams } from '../layout/routeParams'
+import { usePanePrs } from '../pane/usePanePrs'
 import { useTheme } from '../theme'
 import { providerPresentation } from '../ui/providerPresentation'
-import { withAlpha } from '../ui/primitives'
+import { Button, withAlpha } from '../ui/primitives'
 import { useChatChannel, type ChatChannel } from './channel'
 import { ChatComposer } from './ChatComposer'
 import { ChatTimeline } from './ChatTimeline'
 import { Markdown } from './Markdown'
 import { RequestCard } from './RequestCard'
 import { useExternalRuns, useTileEvents } from './store'
+import { AsideThreads, type ThreadOptions } from './AsideThreads'
 import { AgentSwitcher, SubagentHeader, useNow } from './Subagents'
+import { prKey, ReplyServicesContext, type KnownPr, type ReplyServices, type ResourceTileAction } from './replyContext'
+import { requestResourceAction } from './resourceActions'
+import { AskTray } from './AskTray'
+import { askAnswersMessage, askReplyInsert, type AskAnswer, type AskReplyInsert } from './asks'
+import { TurnCardActionsContext, type TurnCardActions } from './TurnCard'
 
 type TranscriptState = { loading: true } | ({ loading: false } & ChatSubagentTranscript)
 
@@ -54,9 +69,18 @@ export function chatStatusWord(status: ChatSessionStatus): string {
  * request, and the composer. The phone's pane screen and the iPad cockpit's
  * centre column both show it, through `PaneView`.
  */
-export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }: {
+export function ChatView(props: Omit<React.ComponentProps<typeof ChatThread>, 'mainPaneId'>): React.JSX.Element {
+  return <AsideThreads key={`${props.host.id}:${props.chat.paneId}`} host={props.host} main={props.chat} client={props.client} phase={props.phase}
+    renderThread={(chat, options) => <ChatThread {...props} chat={chat} mainPaneId={props.chat.paneId} threadOptions={options}
+      onOpenTile={chat.session.aside ? undefined : props.onOpenTile} openTileIds={chat.session.aside ? undefined : props.openTileIds} />} />
+}
+
+function ChatThread({ host, chat, mainPaneId, client, phase, onOpenTile, openTileIds, threadOptions }: {
+  threadOptions?: ThreadOptions
   host: Host
   chat: ChatState
+  /** The tmux pane the chat runs in; an aside's resources open beside it. */
+  mainPaneId: string
   client: DaemonClient | undefined
   phase: ConnectionPhase
   /** Opens a redline or canvas tile from its chat card. */
@@ -65,12 +89,15 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
   openTileIds?: ReadonlySet<string> | undefined
 }): React.JSX.Element {
   const theme = useTheme()
+  const active = threadOptions?.active ?? true
   const [sendVersion, setSendVersion] = useState(0)
   const { channel, sendError, dismissSendError, actionError, dismissActionError } = useChatChannel(client, chat.paneId)
-  const externalRuns = useExternalRuns(host.id, chat.paneId)
+  // The new-aside composer uses Main's channel, with an empty timeline of its own.
+  const timelineKey = threadOptions?.newAside ? undefined : chat.paneId
+  const externalRuns = useExternalRuns(host.id, timelineKey)
   // External runs (`codex exec`, `claude -p`) join the turn that launched them, as on the web.
   const items = useMemo(() => (externalRuns.length ? withExternalAgentRuns(chat.items, externalRuns) : chat.items), [chat.items, externalRuns])
-  const tileEvents = useTileEvents(host.id, chat.paneId)
+  const tileEvents = useTileEvents(host.id, timelineKey, chat.session.sessionId)
   // Cards only join the main timeline; requests and subagents read the conversation itself.
   const timelineItems = useMemo(() => {
     const shown = loadedTileEvents(items, tileEvents, chat.omittedItems ?? 0)
@@ -84,6 +111,47 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
   const view = useSubagentView(items, channel, hostTakesTurnFlow(chat.session))
   const { agent, agents, relay } = view
   const request = requests[0]
+  const replyServices = useReplyServices({ host, chat, mainPaneId, channel, connected, active, sendError: sendError?.refused, onSent: () => setSendVersion((version) => version + 1) })
+  const pane = usePaneContext(host.id, mainPaneId, !chat.session.aside && !threadOptions?.newAside)
+  const asks = pane.asks
+  const turnRecords = useMemo(() => conversationRecords(pane.turnRecords, chat.session), [pane.turnRecords, chat.session.provider, chat.session.sessionId])
+  const anchors = useMemo(() => askAnchors(items, asks), [items, asks])
+  const askMarkers = useMemo(() => askMarkerCounts(anchors), [anchors])
+  const anchored = useMemo(() => new Set(anchors.keys()), [anchors])
+  const [askTraySignal, setAskTraySignal] = useState(0)
+  const [askReply, setAskReply] = useState<AskReplyInsert>()
+  const [focusItem, setFocusItem] = useState<{ id: string; nonce: number }>()
+  const showAsks = useCallback(() => setAskTraySignal((value) => value + 1), [])
+  const clearFocus = useCallback(() => setFocusItem(undefined), [])
+  // Answers follow the composer's rules: none while the host would drop them, and while the
+  // turn runs (or waits on a request) they queue like a typed message, or join a Codex turn.
+  const asksDisabled = !channel || !connected || !chat.hostConnected || chat.session.status === 'closed' || chat.session.status === 'error'
+    || (chat.session.provider !== 'cursor' && Boolean(chat.session.claudeCodeSwitch))
+  const answerAsks = (answers: readonly AskAnswer[]) => {
+    if (!channel) return
+    const { text, options } = askAnswersMessage(answers)
+    channel.send(text, undefined, { ...answerDelivery(chat.session), ...options })
+    setSendVersion((version) => version + 1)
+  }
+  // An answer goes to the main agent, never to a subagent picked for a relay.
+  const replyToAsk = (ask: SessionAsk, picked: readonly AskAnswer[], current?: string) => {
+    view.setRelay(undefined)
+    setAskReply((previous) => askReplyInsert((previous?.id ?? 0) + 1, ask, picked, current))
+  }
+  const jumpToAsk = (ask: SessionAsk) => {
+    const id = anchors.get(ask.key)
+    if (!id) return
+    view.select(undefined)
+    setFocusItem((previous) => ({ id, nonce: (previous?.nonce ?? 0) + 1 }))
+  }
+  const screenshots = useScreenshotViewer(host)
+  const cardActions = useMemo<TurnCardActions>(() => ({
+    onOpenPr: replyServices.openPr,
+    ...(onOpenTile && openTileIds ? { onOpenTile: (id: string) => { if (openTileIds.has(id)) onOpenTile(id) } } : {}),
+    ...(asks.length ? { onShowAsks: showAsks } : {}),
+    folders: pane.screenshots,
+    onOpenScreenshot: (folder) => { void screenshots.open(folder) },
+  }), [replyServices.openPr, onOpenTile, openTileIds, asks.length, showAsks, pane.screenshots, screenshots.open])
   // A reconnect that finishes within the grace period changes nothing on screen.
   const reconnecting = useLingering(!connected, RECONNECT_BANNER_DELAY_MS)
   const banner = reconnecting
@@ -93,6 +161,8 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
       : null
 
   return (
+    <ReplyServicesContext value={replyServices}>
+    <TurnCardActionsContext value={cardActions}>
     <View style={styles.root} testID="chat-view">
       {banner ? <Banner icon="wifi-off" text={banner} tone="amber" /> : null}
       {chat.session.status === 'error' && chat.session.error ? <Banner icon="alert-circle" text={chat.session.error} tone="red" /> : null}
@@ -104,11 +174,12 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
             items={items}
             now={view.now}
             onBack={() => view.select(undefined)}
-            onMessage={() => agent.agentId && view.setRelay({ agentId: agent.agentId, label: subagentLabel(agent) })}
+            onMessage={relaysToSubagents(chat.session.provider) ? () => agent.agentId && view.setRelay({ agentId: agent.agentId, label: subagentLabel(agent) }) : undefined}
             onTask={view.task}
             provider={provider}
           />
           <SubagentTimeline
+            active={active}
             agent={agent}
             baseUrl={host.baseUrl}
             cwd={chat.session.cwd}
@@ -122,6 +193,7 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
         </>
       ) : (
         <ChatTimeline
+          active={active}
           baseUrl={host.baseUrl}
           omittedItems={chat.omittedItems}
           onLoadEarlier={channel ? () => channel.loadHistory() : undefined}
@@ -129,12 +201,17 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
           cwd={chat.session.cwd}
           items={timelineItems}
           onOpenSubagent={view.turnFlow ? view.select : undefined}
+          onOpenReport={threadOptions?.onOpenReport}
           onOpenTile={onOpenTile}
           onTask={view.task}
           openTileIds={openTileIds}
           provider={chat.session.provider}
           sendVersion={sendVersion}
           working={working}
+          turnRecords={turnRecords}
+          {...(askMarkers.size ? { askMarkers, onShowAsks: showAsks } : {})}
+          focusItem={focusItem}
+          onFocused={clearFocus}
         />
       )}
       {agents.length ? (
@@ -157,6 +234,13 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
           tone="accent"
         />
       ) : null}
+      {chat.session.login ? (
+        <CursorLoginBanner
+          disabled={!hostConnected || !channel}
+          login={chat.session.login}
+          onSend={(text) => { channel?.send(text) }}
+        />
+      ) : null}
       {request && channel ? (
         <RequestCard
           provider={chat.session.provider}
@@ -168,8 +252,19 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
           request={request}
         />
       ) : null}
+      {asks.length ? (
+        <AskTray host={host} paneId={chat.paneId} anchored={anchored} asks={asks} disabled={asksDisabled} onAnswer={answerAsks} onJump={jumpToAsk} onReply={replyToAsk} openSignal={askTraySignal} />
+      ) : null}
       {channel ? (
         <View testID="chat-composer-dock" style={styles.composerDock}><ChatComposer
+          askReply={askReply}
+          openAsks={asks}
+          active={active}
+          newAside={threadOptions?.newAside}
+          composerDisabled={threadOptions?.composerDisabled}
+          onStartAside={threadOptions?.onStartAside}
+          reportDraft={threadOptions?.reportDraft}
+          onReportDraftTaken={threadOptions?.onReportDraftTaken}
           actionError={actionError}
           carried={chat.carried}
           channel={channel}
@@ -186,8 +281,87 @@ export function ChatView({ host, chat, client, phase, onOpenTile, openTileIds }:
       ) : (
         <Text style={[styles.waiting, { color: theme.muted }]}>Connecting…</Text>
       )}
+      {screenshots.viewer}
     </View>
+    </TurnCardActionsContext>
+    </ReplyServicesContext>
   )
+}
+
+const NO_ASKS: readonly SessionAsk[] = []
+const NO_FOLDERS: readonly PaneScreenshotFolder[] = []
+
+/**
+ * What the daemon knows about the chat's pane beyond the chat: its open asks,
+ * its finished turns and its screenshot folders. An aside has none of its own.
+ * Narrow selectors, so a status change elsewhere doesn't re-render the chat.
+ */
+function usePaneContext(hostId: string, paneId: string, main: boolean) {
+  const brief = useDaemonStore((state) => (main ? state.byHost[hostId]?.briefs[paneId] : undefined))
+  const targetId = useDaemonStore((state) => (main ? state.byHost[hostId]?.snapshot?.panes.find((pane) => pane.id === paneId)?.targetId : undefined))
+  const turnRecords = useDaemonStore((state) => (targetId ? state.byHost[hostId]?.turnRecords[targetId] : undefined))
+  const asks = useMemo(() => (brief ? paneAsks(brief, targetId ? { targetId } : undefined) : NO_ASKS), [brief, targetId])
+  return { asks, turnRecords, screenshots: brief?.screenshots ?? NO_FOLDERS }
+}
+
+const NO_PANES: readonly string[] = []
+const NO_TEXTS: readonly string[] = []
+
+/** A reply links a GitHub pull request somewhere, so its chips want the pane's PR list. */
+function linksPullRequests(items: readonly ChatItem[]): boolean {
+  return items.some((item) => item.kind === 'assistant_message' && item.text.includes('github.com/') && item.text.includes('/pull/'))
+}
+
+/**
+ * What the chat's rich blocks can do from the phone, as the web's ChatPane
+ * wires them: open a file or deck as a tile on the Mac (the pane's resource
+ * route), open a linked PR in the app's PR screen, and send a commando-ui
+ * answer as a chat message. Answers follow the composer's rules: none while
+ * the host would drop them, and queued like a typed message while the turn
+ * runs. PR state comes from the pane's linked-PR list, read only once a
+ * reply links a PR.
+ */
+function useReplyServices({ host, chat, mainPaneId, channel, connected, active, sendError, onSent }: {
+  host: Host
+  chat: ChatState
+  mainPaneId: string
+  channel: ChatChannel | null
+  connected: boolean
+  active: boolean
+  sendError: readonly { requestId: string }[] | undefined
+  onSent: () => void
+}): ReplyServices {
+  const { session } = chat
+  const wantsPrs = useMemo(() => linksPullRequests(chat.items), [chat.items])
+  const panePrs = usePanePrs(host, wantsPrs ? [mainPaneId] : NO_PANES, active && connected)[0]?.data?.pullRequests
+  const prs = useMemo(() => new Map<string, KnownPr>((panePrs ?? []).map((pr) => [prKey(pr.repo, pr.number), { title: pr.title, state: pr.state === 'open' && pr.isDraft ? 'draft' : pr.state }])), [panePrs])
+  const answersDisabled = !channel || !connected || !chat.hostConnected || session.status === 'closed' || session.status === 'error'
+    || (session.provider !== 'cursor' && Boolean(session.claudeCodeSwitch))
+  // Stable, so streaming flushes don't re-render every block: the changing inputs are read from a ref.
+  const send = useRef({ channel, session, onSent })
+  send.current = { channel, session, onSent }
+  const onAnswer = useCallback((text: string) => {
+    const { channel: current, session: latest, onSent: sent } = send.current
+    if (!current) return undefined
+    const id = current.send(text, undefined, answerDelivery(latest))
+    sent()
+    return id
+  }, [])
+  const resourceAction = useCallback((path: string, action: ResourceTileAction) => requestResourceAction(host, mainPaneId, path, action), [host, mainPaneId])
+  const openPr = useCallback((repo: string, number: number) => {
+    router.push({ pathname: '/(host)/[hostId]/pr/[number]', params: routeParams({ hostId: host.id, number: String(number), repo, paneId: mainPaneId, from: 'chat' }) })
+  }, [host.id, mainPaneId])
+  const queue = session.queue
+  const queued = useMemo(() => (queue?.length ? queue.map((message) => message.text.trim()) : NO_TEXTS), [queue])
+  const refused = useMemo(() => (sendError?.length ? sendError.map((entry) => entry.requestId) : NO_TEXTS), [sendError])
+  return useMemo<ReplyServices>(() => ({
+    resourceAction,
+    openPr,
+    prs,
+    queued,
+    refused,
+    ...(answersDisabled ? {} : { onAnswer }),
+  }), [resourceAction, openPr, prs, queued, refused, answersDisabled, onAnswer])
 }
 
 /** How long the socket may be down before the chat says it is reconnecting. */
@@ -275,7 +449,8 @@ function useSubagentView(items: readonly ChatItem[], channel: ChatChannel | null
  * One subagent's own turns: live from items tagged with its Agent call, or
  * from its saved transcript when none are in the chat (after a resume).
  */
-function SubagentTimeline({ agent, items, transcript, provider, cwd, baseUrl, onOpenSubagent, onRetry }: {
+function SubagentTimeline({ active, agent, items, transcript, provider, cwd, baseUrl, onOpenSubagent, onRetry }: {
+  active: boolean
   agent: SubagentItem
   items: readonly ChatItem[]
   transcript: TranscriptState | undefined
@@ -320,6 +495,8 @@ function SubagentTimeline({ agent, items, transcript, provider, cwd, baseUrl, on
     ) : null
   return (
     <ChatTimeline
+      active={active}
+      answerable={false}
       baseUrl={baseUrl}
       cwd={cwd}
       emptyText={error ? '' : loading ? "Loading the subagent's transcript…" : agent.state === 'running' ? 'The subagent is starting…' : 'This subagent left no transcript.'}
@@ -331,6 +508,67 @@ function SubagentTimeline({ agent, items, transcript, provider, cwd, baseUrl, on
       scope={live ? agent.id : undefined}
       working={agent.state === 'running'}
     />
+  )
+}
+
+function safeHttpsUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    return new URL(url).protocol === 'https:' ? url : null
+  } catch {
+    return null
+  }
+}
+
+function CursorLoginBanner({ login, disabled, onSend }: {
+  login: ChatLogin
+  disabled: boolean
+  onSend: (text: string) => void
+}): React.JSX.Element {
+  const theme = useTheme()
+  const url = safeHttpsUrl(login.url)
+  const message = login.state === 'required'
+    ? login.reason || 'Cursor needs you to log in.'
+    : 'Finish logging in to Cursor in your browser.'
+  return (
+    <View
+      accessibilityRole="alert"
+      style={[styles.loginBanner, { backgroundColor: theme.surface, borderColor: theme.borderMid }]}
+      testID="cursor-login-banner"
+    >
+      <View style={styles.loginRow}>
+        <Feather color={theme.accent} name="log-in" size={14} />
+        <Text style={[styles.bannerText, { color: theme.textSoft }]}>{message}</Text>
+      </View>
+      <View style={styles.loginActions}>
+        {login.state === 'required' ? (
+          <Button
+            disabled={disabled}
+            label="Log in to Cursor"
+            onPress={() => onSend('/login')}
+            style={styles.loginButton}
+            variant="primary"
+          />
+        ) : (
+          <>
+            {url ? (
+              <Button
+                label="Open login page"
+                onPress={() => { void Promise.resolve(Linking.openURL(url)).catch(() => undefined) }}
+                style={styles.loginButton}
+                variant="primary"
+              />
+            ) : null}
+            <Button
+              disabled={disabled}
+              label="Cancel"
+              onPress={() => onSend('/login cancel')}
+              style={styles.loginButton}
+            />
+          </>
+        )}
+      </View>
+    </View>
   )
 }
 
@@ -363,6 +601,10 @@ const styles = StyleSheet.create({
   composerDock: { flexShrink: 0 },
   banner: { flexShrink: 0, marginBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 12, marginTop: 6, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
   bannerText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
+  loginBanner: { flexShrink: 0, gap: 8, marginHorizontal: 12, marginTop: 6, marginBottom: 6, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
+  loginRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  loginActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  loginButton: { paddingVertical: 7, paddingHorizontal: 12, minHeight: 34, borderRadius: 9 },
   waiting: { fontSize: 13, textAlign: 'center', padding: 12 },
   task: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 16, gap: 4 },
   taskHead: { flexDirection: 'row', alignItems: 'center', gap: 5 },

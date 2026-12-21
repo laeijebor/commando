@@ -61,6 +61,30 @@
       ],
       "@commando/canvas-feedback": [
         "../../shared/canvas-feedback.ts"
+      ],
+      "@commando/commando-ui": [
+        "../../shared/commando-ui.ts"
+      ],
+      "@commando/pr-diagram": [
+        "../../shared/pr-diagram.ts"
+      ],
+      "@commando/rich-links": [
+        "../../shared/rich-links.ts"
+      ],
+      "@commando/turn-recap": [
+        "../../shared/turn-recap.ts"
+      ],
+      "@commando/turn-recap-items": [
+        "../../shared/turn-recap-items.ts"
+      ],
+      "@commando/turn-cards": [
+        "../../shared/turn-cards.ts"
+      ],
+      "@commando/pane-asks": [
+        "../../shared/pane-asks.ts"
+      ],
+      "@commando/session-asks": [
+        "../../shared/session-asks.ts"
       ]
     }
   },
@@ -82,7 +106,15 @@
     "../../shared/canvas-manifest.ts",
     "../../shared/chat-subagents.ts",
     "../../shared/chat-tile-events.ts",
-    "../../shared/canvas-feedback.ts"
+    "../../shared/canvas-feedback.ts",
+    "../../shared/commando-ui.ts",
+    "../../shared/pr-diagram.ts",
+    "../../shared/rich-links.ts",
+    "../../shared/turn-recap.ts",
+    "../../shared/turn-recap-items.ts",
+    "../../shared/turn-cards.ts",
+    "../../shared/pane-asks.ts",
+    "../../shared/session-asks.ts"
   ],
   "exclude": [
     "node_modules"

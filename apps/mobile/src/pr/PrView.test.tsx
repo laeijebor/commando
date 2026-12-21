@@ -161,6 +161,15 @@ describe('Merge PR', () => {
     alert.mockRestore()
   })
 
+  it('says a stacked PR merges with the ones below it', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined)
+    await renderView({ ...demoPrPreview(), stack: { number: 7, position: 2, size: 3, baseRefName: 'main' } })
+    expect(screen.getByText('Merge PR & stack below')).toBeTruthy()
+    fireEvent.press(screen.getByLabelText('Merge #257'))
+    expect(alert.mock.calls.at(-1)![1]).toBe('This merges feat/remote-chat into main on GitHub. The open pull requests below it in the stack merge too.')
+    alert.mockRestore()
+  })
+
   it('shows the daemon\'s reason when GitHub refuses', async () => {
     mergeResponse = () => new Response(JSON.stringify({ error: 'The PR has new commits. Resync and try again.' }), { status: 409 })
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined)

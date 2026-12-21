@@ -1,3 +1,4 @@
+import { chatMessageSummary } from '../shared/agent-chat'
 import { relativeTime } from './relativeTime'
 import {
   AlertTriangle,
@@ -58,6 +59,8 @@ function providerInitials(provider: AgentProvider) {
       return 'MU'
     case 'deepseek':
       return 'DS'
+    case 'gpt':
+      return 'GP'
     case 'unknown':
       return 'AG'
   }
@@ -311,5 +314,5 @@ export function AgentHudCard({
 export function visibleAgentTask(value: string | undefined): string | undefined {
   const text = value?.trim()
   if (!text || /^<task-notification(?:\s[^>]*)?>/i.test(text)) return undefined
-  return text
+  return chatMessageSummary(text)
 }

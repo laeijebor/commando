@@ -1,12 +1,24 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { hookNodeCommand } from './commando-node.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatSessionInfo } from '../shared/agent-chat.js'
 import type { AgentChatFailure, AgentChatInput, AgentChatLaunch, AgentChatResult } from '../shared/agent-chats.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
-import { CHAT_PERMISSION_MODES, CURSOR_CHAT_PERMISSION_MODES, chatLaunchPermission, chatLaunchProvider, chatPermissionModes, isChatLaunchProvider, type ChatLaunchProvider, requireSessionAgentLaunch, sanitizeBranchName, SESSION_AGENT_EXECUTABLES, TmuxAgentLaunchCompatibilityError, type ChatPermissionMode, type SessionAgentLaunch, type SessionAgentProvider, type TmuxCreateResponse } from '../shared/tmux-create.js'
+import { CHAT_PERMISSION_MODES, CURSOR_CHAT_PERMISSION_MODES, chatLaunchPermission, chatLaunchProvider, chatPermissionModes, chatUsesClaudeProfile, isChatLaunchProvider, type ChatLaunchProvider, requireSessionAgentLaunch, sanitizeBranchName, SESSION_AGENT_EXECUTABLES, TmuxAgentLaunchCompatibilityError, type ChatPermissionMode, type SessionAgentLaunch, type SessionAgentProvider, type TmuxCreateResponse } from '../shared/tmux-create.js'
+import {
+  PERMISSION_RANK,
+  chatPermissionRank,
+  effectivePermissionRank,
+  grantPermissionRank,
+  handoffPermissionMode,
+  inheritedPermissionMode,
+  launchPermissionModeFor,
+} from '../shared/chat-handoff.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
+import { launchCodexHome } from './codex-home.js'
+import type { CodexTurnPolicy } from './external-agents/codex-rollout.js'
 import { launchFlags, type AgentLaunch } from './agent-resume-command.js'
 import type { ChatPlanStore } from './chat-plans.js'
 import { TokenBucketRateLimiter } from './client-messages.js'
@@ -15,7 +27,6 @@ import type { RepoPrepareCommands } from './repo-prepare-commands.js'
 import { TmuxCreateCommandError, validClaudeConfigDir, type TmuxCreator } from './tmux-create.js'
 
 const ROOT = '/api/agent-chats'
-const PERMISSION_RANK: Record<ChatPermissionMode, number> = { plan: 0, default: 1, auto: 1, acceptEdits: 2, bypassPermissions: 3 }
 const MAX_PROMPT_BYTES = 256 * 1024
 const MAX_PANE_PROMPT_BYTES = 7_800
 const CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u
@@ -38,68 +49,28 @@ type Dependencies = {
   requests: AgentChatRequests
   /** The CLI running in a terminal pane: its argv and profile variables. */
   agentLaunch?: (panePid: number, provider: 'claude' | 'codex' | 'muse') => Promise<AgentLaunch | undefined>
+  /** A terminal Codex conversation's newest turn policy, from its rollout under `codexHome`. */
+  codexPolicy?: (sessionId: string, codexHome: string | undefined) => Promise<CodexTurnPolicy | undefined>
   chatCliPath?: string
   now?: () => number
 }
 
-/**
- * What a chat in `mode` needs its caller to allow. Compare each provider's modes by their access,
- * rather than their shared mode names. Codex's default (workspace access) edits and runs commands
- * without asking, like Claude's acceptEdits; so does Muse's, inside its sandbox. Muse's
- * approve-everything skips every prompt, so only a bypass caller may open one.
- */
-function effectiveRank(provider: string, mode: ChatPermissionMode): number {
-  if (provider === 'cursor-chat') {
-    const ranks: Partial<Record<ChatPermissionMode, number>> = {
-      bypassPermissions: PERMISSION_RANK.bypassPermissions,
-      auto: PERMISSION_RANK.bypassPermissions,
-      default: PERMISSION_RANK.acceptEdits,
-      plan: PERMISSION_RANK.plan,
-    }
-    return ranks[mode] ?? PERMISSION_RANK[mode]
-  }
-  if (provider === 'muse-chat' && mode === 'acceptEdits') return PERMISSION_RANK.bypassPermissions
-  return (provider === 'codex-chat' || provider === 'muse-chat') && mode === 'default' ? PERMISSION_RANK.acceptEdits : PERMISSION_RANK[mode]
-}
-
-/** Claude auto and unrecognized modes retain their existing asking-first fallback. */
-function launchMode(chat: Pick<ChatSessionInfo, 'provider' | 'permissionMode'> | undefined): ChatPermissionMode {
-  if (chat?.permissionMode === 'auto' && chat.provider !== 'cursor') return 'default'
-  return chat?.permissionMode && Object.hasOwn(PERMISSION_RANK, chat.permissionMode) ? chat.permissionMode as ChatPermissionMode : 'default'
-}
-
-/**
- * What a caller in `mode` may hand on. Muse's approve-everything keeps its sandbox, so it
- * grants no more than acceptEdits; Muse's full access (--yolo) is a real bypass.
- */
-function grantRank(provider: string, mode: ChatPermissionMode): number {
-  return provider === 'muse-chat' && mode === 'acceptEdits' ? PERMISSION_RANK.acceptEdits : effectiveRank(provider, mode)
-}
-
-function chatRank(chat: Pick<ChatSessionInfo, 'provider' | 'permissionMode' | 'sandboxed'>): number {
-  const mode = launchMode(chat)
-  // Earlier Muse hosts ran bypassPermissions inside the sandbox. Only a host that says its
-  // sandbox is off grants full access; any other Muse bypass grants what its sandbox allows.
-  if (chat.provider === 'muse' && mode === 'bypassPermissions' && chat.sandboxed !== false) return grantRank('muse-chat', 'acceptEdits')
-  return grantRank(chatLaunchProvider(chat.provider), mode)
-}
-
-/** The most permissive mode `provider` supports that does not exceed what `rank` allows, if any does. */
-function inheritedMode(provider: ChatLaunchProvider, rank: number): ChatPermissionMode | undefined {
-  return [...chatPermissionModes(provider)].map((mode) => mode.value)
-    .filter((mode) => effectiveRank(provider, mode) <= rank)
-    // On a tie, the more permissive mode: a bypass caller gets Muse's full access, not its sandboxed one.
-    .sort((left, right) => effectiveRank(provider, right) - effectiveRank(provider, left) || PERMISSION_RANK[right] - PERMISSION_RANK[left])[0]
-}
+const effectiveRank = effectivePermissionRank
+const launchMode = launchPermissionModeFor
+const grantRank = grantPermissionRank
+const chatRank = chatPermissionRank
+const inheritedMode = inheritedPermissionMode
 
 /** The mode a chat started from `chat` gets: as permissive as it, never more. */
 export function inheritedChatPermissionMode(chat: Pick<ChatSessionInfo, 'provider' | 'permissionMode' | 'sandboxed'>, provider: ChatLaunchProvider): ChatPermissionMode {
-  return inheritedMode(provider, chatRank(chat)) ?? 'plan'
+  return handoffPermissionMode(chat, provider)
 }
 
-type TerminalCaller = { provider: ChatLaunchProvider; rank: number; configDir?: string; warning?: string }
+type TerminalCaller = { provider: ChatLaunchProvider; rank: number; configDir?: string; codexHome?: string; warning?: string }
+type CallerDependencies = Pick<Dependencies, 'status' | 'agentLaunch' | 'codexPolicy'>
 
-const modeOfRank = (rank: number): ChatPermissionMode =>
+/** The Claude-named mode a permission rank stands for. */
+export const modeOfRank = (rank: number): ChatPermissionMode =>
   (Object.keys(PERMISSION_RANK) as ChatPermissionMode[]).find((mode) => PERMISSION_RANK[mode] === rank) ?? 'default'
 
 function flagValue(flags: readonly string[], ...names: string[]): string | undefined {
@@ -140,6 +111,58 @@ export function terminalLaunchRank(provider: 'claude' | 'codex' | 'muse', args: 
   const readOnly = flagValue(flags, '-s', '--sandbox') === 'read-only' || /^sandbox_mode\s*=\s*["']?read-only/u.test(config ?? '')
   // Codex's default sandbox writes the workspace without asking, like Claude's acceptEdits.
   return readOnly ? PERMISSION_RANK.plan : effectiveRank('codex-chat', 'default')
+}
+
+/**
+ * How permissive the policy a terminal Codex's newest turn ran under makes it. Undefined for a
+ * sandbox this doesn't know, so the launch flags decide.
+ */
+export function codexPolicyRank(policy: CodexTurnPolicy): number | undefined {
+  const sandbox = policy.sandbox.replace(/[-_]/gu, '').toLowerCase()
+  if (sandbox === 'readonly') return PERMISSION_RANK.plan
+  // Full access without approvals is what --dangerously-bypass-approvals-and-sandbox sets.
+  if (sandbox === 'dangerfullaccess' && policy.approval === 'never') return PERMISSION_RANK.bypassPermissions
+  if (sandbox === 'dangerfullaccess' || sandbox === 'workspacewrite' || sandbox === 'externalsandbox') return effectiveRank('codex-chat', 'default')
+  return undefined
+}
+
+/**
+ * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
+ * own Claude profile or CODEX_HOME and no more permissive than the flags it was launched
+ * with. A Codex caller's newest turn, when its rollout records one, can only lower that, as
+ * a TUI switch to read-only does: the rollout is found through a thread id the hook reports,
+ * so it cannot grant more than the process itself was started with.
+ */
+export async function readTerminalCaller(caller: TmuxPane, dependencies: CallerDependencies): Promise<TerminalCaller | undefined> {
+  const status = dependencies.status(caller.id)
+  const provider = status?.provider
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'muse') return undefined
+  const hosted = chatLaunchProvider(provider)
+  const launch = caller.processId === undefined ? undefined
+    : await dependencies.agentLaunch?.(caller.processId, provider).catch(() => undefined)
+  if (!launch) return { provider: hosted, rank: PERMISSION_RANK.default, warning: `Could not read the caller's ${provider} process; the chat uses the default profile and asks before edits.` }
+  const rank = terminalLaunchRank(provider, launch.args)
+  if (provider === 'codex') {
+    const codexHome = launchCodexHome(launch)
+    const sessionId = status?.agentSessionId
+    const policy = sessionId && /^[A-Za-z0-9_-]+$/u.test(sessionId) ? await dependencies.codexPolicy?.(sessionId, codexHome).catch(() => undefined) : undefined
+    const policyRank = policy && codexPolicyRank(policy)
+    return { provider: hosted, rank: policyRank === undefined ? rank : Math.min(policyRank, rank), ...(codexHome ? { codexHome } : {}) }
+  }
+  const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
+  if (!configDir) return { provider: hosted, rank }
+  return validClaudeConfigDir(configDir) ? { provider: hosted, rank, configDir }
+    : { provider: hosted, rank, warning: `The caller's CLAUDE_CONFIG_DIR ${JSON.stringify(configDir)} is not a ~/.claude… folder; the chat uses the default profile.` }
+}
+
+/**
+ * How permissive the agent in `caller` is, by the rank that also caps the chats it opens: a
+ * chat's from its session, a terminal's from its launch flags (and a Codex's newest turn).
+ * A caller that can't be read counts as asking before edits.
+ */
+export async function callerPermissionRank(caller: TmuxPane, dependencies: CallerDependencies & Pick<Dependencies, 'chatSession'>): Promise<number> {
+  const chat = dependencies.chatSession(caller.id)
+  return chat ? chatRank(chat) : (await readTerminalCaller(caller, dependencies))?.rank ?? PERMISSION_RANK.default
 }
 
 class HttpError extends Error {
@@ -231,27 +254,9 @@ export class AgentChatsApi {
     return pane
   }
 
-  /**
-   * A terminal Claude Code or Codex caller opens the matching hosted chat, on the caller's
-   * own Claude profile and no more permissive than the flags it was launched with.
-   */
-  private async terminalCaller(caller: TmuxPane): Promise<TerminalCaller | undefined> {
-    const provider = this.dependencies.status(caller.id)?.provider
-    if (provider !== 'claude' && provider !== 'codex' && provider !== 'muse') return undefined
-    const hosted = chatLaunchProvider(provider)
-    const launch = caller.processId === undefined ? undefined
-      : await this.dependencies.agentLaunch?.(caller.processId, provider).catch(() => undefined)
-    if (!launch) return { provider: hosted, rank: PERMISSION_RANK.default, warning: `Could not read the caller's ${provider} process; the chat uses the default profile and asks before edits.` }
-    const rank = terminalLaunchRank(provider, launch.args)
-    const configDir = provider === 'claude' ? launch.env.CLAUDE_CONFIG_DIR : undefined
-    if (!configDir) return { provider: hosted, rank }
-    return validClaudeConfigDir(configDir) ? { provider: hosted, rank, configDir }
-      : { provider: hosted, rank, warning: `The caller's CLAUDE_CONFIG_DIR ${JSON.stringify(configDir)} is not a ~/.claude… folder; the chat uses the default profile.` }
-  }
-
   private async launch(input: AgentChatInput, caller: TmuxPane): Promise<{ launch: AgentChatLaunch; warning?: string }> {
     const chat = this.dependencies.chatSession(caller.id)
-    const terminal = chat ? undefined : await this.terminalCaller(caller)
+    const terminal = chat ? undefined : await readTerminalCaller(caller, this.dependencies)
     const provider = input.agent ?? (chat ? chatLaunchProvider(chat.provider) : terminal?.provider ?? this.dependencies.status(caller.id)?.provider)
     if (!provider || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) throw new HttpError(400, 'Unknown caller agent provider; specify --agent')
     const hosted = isChatLaunchProvider(provider)
@@ -266,9 +271,11 @@ export class AgentChatsApi {
     if (!permissionMode) throw new HttpError(403, `${provider} has no permission mode as restricted as ${callerMode}; its most careful mode runs sandboxed tools without asking`)
     if (effectiveRank(provider, permissionMode) > callerRank) throw new HttpError(403, `Cannot raise permission mode from ${callerMode} to ${permissionMode}`)
     if (!hosted) return { launch: { provider: provider as SessionAgentProvider } }
-    const configDir = provider !== 'claude-chat' ? undefined : chat ? (chatLaunchProvider(chat.provider) === 'claude-chat' ? chat.configDir : undefined) : terminal?.configDir
+    const configDir = !chatUsesClaudeProfile(provider) ? undefined : chat ? (chatUsesClaudeProfile(chatLaunchProvider(chat.provider)) ? chat.configDir : undefined) : terminal?.configDir
+    // A Codex child runs on its Codex caller's login; any other caller leaves the daemon's.
+    const codexHome = provider !== 'codex-chat' ? undefined : chat ? (chat.provider === 'codex' ? chat.codexHome : undefined) : terminal?.codexHome
     // The caller's rank already allows a Muse bypass, so the child gets full access as asked.
-    return { launch: { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}) }, ...(terminal?.warning && provider === terminal.provider ? { warning: terminal.warning } : {}) }
+    return { launch: { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(codexHome ? { codexHome } : {}) }, ...(terminal?.warning && provider === terminal.provider ? { warning: terminal.warning } : {}) }
   }
 
   private take(buckets: Map<string, TokenBucketRateLimiter>, caller: TmuxPane, capacity: number, seconds: number): boolean {
@@ -385,12 +392,12 @@ export class AgentChatsApi {
       const cwd = input.location === 'session' && repo ? repo.root : caller.path
       const worktree = branch ? { branch, prepareCommand: await this.dependencies.prepareCommands.get(repo!.root) } : undefined
       const cliPath = this.dependencies.chatCliPath ?? join(homedir(), '.commando', 'hooks', 'commando-chat.mjs')
-      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: node "${cliPath}" report "<message>".\n---\n${input.prompt}`
+      const prompt = `You were opened by another agent (${this.dependencies.agentLabel(caller.id) ?? launch.provider}, pane ${caller.id}, session ${session.name}${repo?.branch ? `, branch ${repo.branch}` : ''}) at the user's request. Its brief follows. Work independently; the parent is not waiting on you. When you finish, or if you are blocked, send one line back with: ${hookNodeCommand(launch.provider)} "${cliPath}" report "<message>".\n---\n${input.prompt}`
       const agent: SessionAgentLaunch = { ...launch, prompt }
       if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
         const file = await this.dependencies.plans.stash(prompt)
         agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
-        if (agent.provider === 'claude-chat') agent.readableDir = file.dir
+        if (chatUsesClaudeProfile(agent.provider) || agent.provider === 'cursor-chat') agent.readableDir = file.dir
       }
       let result: TmuxCreateResponse
       try {

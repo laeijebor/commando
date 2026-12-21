@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import type { PrAutofixSnapshot } from './pr-autofix.js'
-import { prMergeDisabledReason } from '../shared/pr-merge.js'
+import { GH_WORKFLOW_SCOPE_FIX, PR_MERGE_STILL_CHECKING, prMergeDisabledReason, type PrMergeResult } from '../shared/pr-merge.js'
 import { PrConflictInspector } from './pr-conflicts.js'
 import { PrStackService } from './pr-stacks.js'
 import { PrReadCache } from './pr-read-cache.js'
@@ -12,6 +12,7 @@ import { PanePrRecords, isPanePrRef, recordRecency, recordRelation, type PanePrR
 import { resolvePrImpact, type PrImpactReport } from './pane-pr-impacts.js'
 import type { PrDetails, PrReviewThread } from '../shared/pr-quick-look.js'
 import { PrEntities } from '../shared/pr-entities.js'
+import { parsePrChipSummary, type PrChipSummary } from '../shared/rich-links.js'
 import { stripHtmlComments } from '../shared/chat-tile-events.js'
 import type { PrStateFilter, PrScope, PrCheckState, PrCheckRun, PrChecks, PrReview, PrSummary, PrList, PrStatus, PanePrSummary, PanePrList } from '../shared/pr-types.js'
 export type { PrStateFilter, PrScope, PrCheckState, PrCheckRun, PrChecks, PrReview, PrSummary, PrList, PrStatus, PanePrSummary, PanePrList } from '../shared/pr-types.js'
@@ -22,6 +23,11 @@ import {
 } from '../shared/pane-target.js'
 
 const COMMAND_TIMEOUT_MS = 20_000
+// A merge on a large repo can take longer than a read; a timed-out merge may still land.
+const MERGE_TIMEOUT_MS = 60_000
+// Waits before re-reading the PR after a failed merge write; one per attempt.
+const MERGE_RETRY_DELAYS_MS = [2_000, 5_000, 5_000]
+const TOKEN_SCOPES_TTL_MS = 2 * 60_000
 const COMMAND_BUFFER_BYTES = 4 * 1024 * 1024
 const GIT_COMMAND_TIMEOUT_MS = 5_000
 const GIT_COMMAND_BUFFER_BYTES = 64 * 1024
@@ -59,6 +65,8 @@ const RATE_LIMIT_BACKOFF_MS = 60_000
 const MAX_RATE_LIMIT_BACKOFF_MS = 15 * 60_000
 const RATE_LIMIT_FIELD = 'rateLimit { remaining resetAt cost limit }'
 const PR_METADATA_TTL_MS = 5 * 60_000
+/** Chat PR chips each read one PR; a long chat must not start dozens of `gh` processes at once. */
+const MAX_CONCURRENT_SUMMARIES = 4
 // Background pane reads (session tree counts) poll every 5 minutes, so a page
 // load can reuse any pane list fetched within that window instead of
 // searching GitHub once per pane.
@@ -194,7 +202,7 @@ export type PrPreferences = {
   lastScope: PrScope
 }
 
-export type GhRunner = (args: string[]) => Promise<string>
+export type GhRunner = (args: string[], options?: { timeoutMs?: number }) => Promise<string>
 export type GitRunner = (args: string[], cwd: string) => Promise<string>
 
 export class PrServiceError extends Error {
@@ -213,13 +221,13 @@ export class PrServiceError extends Error {
   declare readonly output?: string
 }
 
-const defaultRunner: GhRunner = (args) =>
+const defaultRunner: GhRunner = (args, options) =>
   new Promise((resolve, reject) => {
     execFile(
       'gh',
       args,
       {
-        timeout: COMMAND_TIMEOUT_MS,
+        timeout: options?.timeoutMs ?? COMMAND_TIMEOUT_MS,
         maxBuffer: COMMAND_BUFFER_BYTES,
         env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
       },
@@ -280,7 +288,7 @@ export type GithubGate = {
   rateLimited(resource: 'rest' | 'graphql', stderr: string): void
 }
 
-function classifyGhFailure(error: import('node:child_process').ExecFileException, stderr: string): PrServiceError {
+export function classifyGhFailure(error: import('node:child_process').ExecFileException, stderr: string): PrServiceError {
   if (error.code === 'ENOENT') {
     return new PrServiceError(503, 'gh_unavailable', 'The gh CLI is not installed on the daemon host')
   }
@@ -289,6 +297,13 @@ function classifyGhFailure(error: import('node:child_process').ExecFileException
   }
   if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(stderr)) {
     return new PrServiceError(401, 'auth_required', 'gh is not authenticated — run `gh auth login` on the daemon host')
+  }
+  // GitHub checks whether a merge touches .github/workflows, which a token needs the
+  // workflow scope for. On a large repo that check can time out, and GitHub then refuses.
+  if (/workflows?`?\s+scope/i.test(stderr)) {
+    return /due to timeout/i.test(stderr)
+      ? new PrServiceError(403, 'workflow_check_timeout', `GitHub timed out checking whether this merge changes workflow files, and the gh token has no \`workflow\` scope to skip that check. Run \`${GH_WORKFLOW_SCOPE_FIX}\` on the daemon host, then merge again.`)
+      : new PrServiceError(403, 'workflow_scope_required', `This merge changes GitHub Actions workflow files, which needs the \`workflow\` scope on the gh token. Run \`${GH_WORKFLOW_SCOPE_FIX}\` on the daemon host, then merge again.`)
   }
   const throttle = githubThrottle(stderr)
   if (throttle) {
@@ -299,6 +314,26 @@ function classifyGhFailure(error: import('node:child_process').ExecFileException
   }
   const detail = stderr.trim().split(/\r?\n/, 1)[0]?.slice(0, 200)
   return new PrServiceError(502, 'github_failed', detail ? `GitHub request failed: ${detail}` : 'GitHub request failed')
+}
+
+/** Merge write failures that can pass on a second try, and may hide a merge that landed. */
+export function isRetryableMergeFailure(error: unknown): boolean {
+  if (!(error instanceof PrServiceError)) return false
+  if (error.code === 'github_timeout' || error.code === 'workflow_check_timeout') return true
+  return error.code === 'github_failed' && /HTTP 50[0234]|Base branch was modified/i.test(error.message)
+}
+
+/** Reads `gh auth status --json hosts`; the active github.com account's missing merge scopes. */
+export function missingMergeScopes(output: string): string[] {
+  let parsed: unknown
+  try { parsed = JSON.parse(output) } catch { return [] }
+  const hosts = isRecord(parsed) && isRecord(parsed.hosts) ? parsed.hosts : null
+  const accounts = hosts && Array.isArray(hosts['github.com']) ? hosts['github.com'] : []
+  const active = accounts.find((account) => isRecord(account) && account.active === true)
+  // Fine-grained and app tokens list no scopes, so nothing is known to be missing.
+  if (!isRecord(active) || typeof active.scopes !== 'string' || !active.scopes.trim()) return []
+  const scopes = new Set(active.scopes.split(',').map((scope) => scope.trim()))
+  return scopes.has('workflow') ? [] : ['workflow']
 }
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -793,6 +828,8 @@ export class PrService {
   private readonly entities = new PrEntities()
   private readonly conflictInspector = new PrConflictInspector()
   private readonly merging = new Set<string>()
+  private summaryReads = 0
+  private readonly summaryWaiters: Array<() => void> = []
   private readonly runner: GhRunner
   private readonly gitRunner: GitRunner
   private readonly preferences: PrPreferencesStore
@@ -817,6 +854,8 @@ export class PrService {
   private githubTokenCache: CacheEntry<string> | null = null
   private readonly assetCache = new Map<string, Promise<GithubAsset>>()
   private readonly assetFetcher: typeof fetch
+  private readonly sleep: (ms: number) => Promise<void>
+  private tokenScopesCache: CacheEntry<string[]> | null = null
   private graphqlPausedUntil = 0
   private paneBatch: {
     waiters: Map<string, Array<{ resolve: (list: PanePrList) => void; reject: (cause: unknown) => void }>>
@@ -840,6 +879,7 @@ export class PrService {
     /** Where each pane's known PRs are kept across restarts; memory only when unset. */
     panePrRecordsPath?: string
     assetFetcher?: typeof fetch
+    sleep?: (ms: number) => Promise<void>
   }) {
     this.paneBatchWindowMs = options?.paneBatchWindowMs ?? PANE_BATCH_WINDOW_MS
     const disabledReason = options?.githubDisabledReason
@@ -852,7 +892,7 @@ export class PrService {
       for (const key of this.listCache.keys()) if (key.toLowerCase().startsWith(`${repo.toLowerCase()}::`)) this.listCache.delete(key)
       for (const key of this.impactedSummaries.keys()) if (key.startsWith(`${repo.toLowerCase()}#`)) this.impactedSummaries.delete(key)
       this.paneListCache.clear()
-    })
+    }, { now: () => this.now(), sleep: (ms) => this.sleep(ms) })
     this.gitRunner = options?.gitRunner ?? defaultGitRunner
     this.preferences = new PrPreferencesStore(options?.preferencesPath)
     this.listTtlMs = options?.listTtlMs ?? LIST_CACHE_TTL_MS
@@ -860,6 +900,7 @@ export class PrService {
     this.repoContextTtlMs = options?.repoContextTtlMs ?? REPO_CONTEXT_CACHE_TTL_MS
     this.now = options?.now ?? Date.now
     this.assetFetcher = options?.assetFetcher ?? fetch
+    this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => { setTimeout(resolve, ms) }))
     this.panePrRecords = new PanePrRecords(options?.panePrRecordsPath, this.now)
     this.metadataCache = new PrReadCache(PR_METADATA_TTL_MS, this.now)
     this.commentPagesCache = new PrReadCache(PR_CONVERSATION_TTL_MS, this.now, 300)
@@ -867,7 +908,7 @@ export class PrService {
     this.checksCache = new PrReadCache(PR_CHECKS_TTL_MS, this.now)
   }
 
-  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown): Promise<{ merged: true }> {
+  async mergePullRequest(repoInput: unknown, numberInput: unknown, headInput: unknown, baseInput?: unknown, shownStack?: unknown): Promise<PrMergeResult> {
     const repo = validateRepo(repoInput)
     const number = validatePrNumber(numberInput)
     if (typeof headInput !== 'string' || !/^[a-f0-9]{40}$/i.test(headInput)) {
@@ -877,39 +918,72 @@ export class PrService {
     const key = `${repo.toLowerCase()}::${number}`
     if (this.merging.has(key)) throw new PrServiceError(409, 'merge_in_progress', 'This pull request is already being merged')
     this.merging.add(key)
-    let merged = false
-    try {
+    let merged: number[] = []
+    // After a failed write, a MERGED PR at the same head means that write landed.
+    const readyToMerge = async (afterWrite: boolean): Promise<'ready' | 'merged'> => {
       const current = parseGhObject(await this.runner([
         'pr', 'view', String(number), '--repo', repo,
         '--json', `state,isDraft,mergeable,mergeStateStatus,headRefOid${baseInput !== undefined ? ',baseRefName' : ''}`,
       ]))
+      if (afterWrite && current.state === 'MERGED' && current.headRefOid === headInput) return 'merged'
       const reason = prMergeDisabledReason({
         state: typeof current.state === 'string' ? current.state : '',
         isDraft: current.isDraft !== false,
         mergeable: typeof current.mergeable === 'string' ? current.mergeable : undefined,
         mergeStateStatus: typeof current.mergeStateStatus === 'string' ? current.mergeStateStatus : undefined,
       })
-      if (reason) throw new PrServiceError(409, 'not_mergeable', reason)
+      // Right after a failed write GitHub often recomputes mergeability; the SHA-pinned
+      // retry is still safe, as GitHub refuses it if the PR has stopped being mergeable.
+      if (reason && !(afterWrite && reason === PR_MERGE_STILL_CHECKING)) throw new PrServiceError(409, 'not_mergeable', reason)
       if (current.headRefOid !== headInput) throw new PrServiceError(409, 'head_changed', 'The PR has new commits. Resync and try again.')
       if (baseInput !== undefined && current.baseRefName !== baseInput) throw new PrServiceError(409, 'target_changed', 'The PR merge target changed. Resync and review the new target before merging.')
+      return 'ready'
+    }
+    try {
+      await readyToMerge(false)
       const settings = parseGhObject(await this.runner(['api', `repos/${repo}`]))
       const method = settings.allow_merge_commit === true ? 'merge'
         : settings.allow_squash_merge === true ? 'squash'
         : settings.allow_rebase_merge === true ? 'rebase' : null
       if (!method) throw new PrServiceError(409, 'not_mergeable', 'No merge method is enabled for this repository')
-      const result = parseGhObject(await this.runner([
+      const { stack } = parseGhObject(await this.runner(['api', `repos/${repo}/pulls/${number}`]))
+      if (isRecord(stack)) {
+        merged = await this.stacks.merge(repo, stack.number, number, headInput, method, shownStack,
+          async () => await readyToMerge(true).catch(() => null) === 'merged')
+        return { merged: true, numbers: merged }
+      }
+      // The write is pinned to the head SHA, so a retry can only merge what was reviewed.
+      const mergeArgs = [
         'api', '--method', 'PUT', `repos/${repo}/pulls/${number}/merge`,
         '-f', `sha=${headInput}`, '-f', `merge_method=${method}`,
-      ]))
-      if (result.merged !== true) throw new PrServiceError(409, 'merge_failed', typeof result.message === 'string' ? result.message : 'GitHub did not merge this pull request')
-      merged = true
-      return { merged: true }
+      ]
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const result = parseGhObject(await this.runner(mergeArgs, { timeoutMs: MERGE_TIMEOUT_MS }))
+          if (result.merged !== true) throw new PrServiceError(409, 'merge_failed', typeof result.message === 'string' ? result.message : 'GitHub did not merge this pull request')
+          merged = [number]
+          return { merged: true }
+        } catch (error) {
+          const retryable = isRetryableMergeFailure(error)
+          // A refusal after a retry can mean an earlier, timed-out attempt has since merged.
+          if (!retryable && attempt === 1) throw error
+          if (retryable) await this.sleep(MERGE_RETRY_DELAYS_MS[attempt - 1] ?? 0)
+          const state = await readyToMerge(true).catch(() => null)
+          if (state === 'merged') {
+            merged = [number]
+            return { merged: true }
+          }
+          if (!retryable || state !== 'ready' || attempt >= MERGE_RETRY_DELAYS_MS.length) throw error
+        }
+      }
     } finally {
       this.merging.delete(key)
-      this.impactedSummaries.delete(prKey({ repo, number }))
-      this.invalidateDetailCaches(repo, number)
       this.entities.invalidate(repo)
-      if (merged) this.entities.markMerged(repo, number, this.now())
+      for (const changed of new Set([number, ...merged])) {
+        this.impactedSummaries.delete(prKey({ repo, number: changed }))
+        this.invalidateDetailCaches(repo, changed)
+      }
+      for (const landed of merged) this.entities.markMerged(repo, landed, this.now())
       // A failed/ambiguous write can still have changed GitHub state.
       for (const cacheKey of this.listCache.keys()) {
         if (cacheKey.toLowerCase().startsWith(`${repo.toLowerCase()}::`)) this.listCache.delete(cacheKey)
@@ -1089,6 +1163,11 @@ export class PrService {
     // Open-only reads reach past the newest page for auto-fix, which checks its one PR directly.
     const recorded = openOnly ? undefined : await this.recordedPullRequests([targetId], result)
     return this.paneListFrom(result, targetId, openOnly, false, recorded)
+  }
+
+  /** The PRs a pane is recorded as having created or impacted, for its turn recap. */
+  async paneRecords(targetIdInput: unknown): Promise<PanePrRecord[]> {
+    return this.panePrRecords.list(validatePaneTargetId(targetIdInput))
   }
 
   /** Records a pane's new PRs (reported by its agent or created here) so they show before search indexes them. */
@@ -1605,6 +1684,34 @@ export class PrService {
     }, refresh)
   }
 
+  /** Title and state for a chat PR chip; shares PR Quick Look's cached metadata read. At most four run at once. */
+  async pullRequestSummary(repoInput: unknown, numberInput: unknown): Promise<PrChipSummary> {
+    const repo = validateRepo(repoInput)
+    const number = validatePrNumber(numberInput)
+    // A finished read hands its slot straight to the next waiter.
+    if (this.summaryReads >= MAX_CONCURRENT_SUMMARIES) await new Promise<void>((resolve) => this.summaryWaiters.push(resolve))
+    else this.summaryReads++
+    let pr: JsonRecord
+    try {
+      pr = (await this.metadata(repo, number)).value
+    } finally {
+      const next = this.summaryWaiters.shift()
+      if (next) next()
+      else this.summaryReads--
+    }
+    const user = optionalObject(pr, 'user')
+    const head = optionalObject(pr, 'head')
+    const state = pr.merged === true || typeof pr.merged_at === 'string' ? 'merged'
+      : pr.state === 'closed' ? 'closed' : pr.draft === true ? 'draft' : 'open'
+    const summary = parsePrChipSummary({
+      title: pr.title, state,
+      author: typeof user?.login === 'string' ? user.login : undefined,
+      branch: typeof head?.ref === 'string' ? head.ref : undefined,
+    })
+    if (!summary) throw invalidUpstream()
+    return summary
+  }
+
   async pullRequestDetails(repoInput: unknown, numberInput: unknown, options: { refresh?: boolean } = {}): Promise<PrDetails> {
     const repo = validateRepo(repoInput)
     const number = validatePrNumber(numberInput)
@@ -1904,6 +2011,20 @@ export class PrService {
     asset.catch(() => { if (this.assetCache.get(url) === asset) this.assetCache.delete(url) })
     while (this.assetCache.size > GITHUB_ASSET_CACHE_SIZE) this.assetCache.delete(this.assetCache.keys().next().value!)
     return asset
+  }
+
+  /**
+   * Merge scopes the gh token lacks, so the UI can warn before a merge fails.
+   * Empty when gh can't say (older gh, fine-grained tokens), as that isn't known to be missing.
+   */
+  missingMergeScopes(): Promise<string[]> {
+    const cached = this.tokenScopesCache
+    if (cached && this.now() - cached.at < TOKEN_SCOPES_TTL_MS) return cached.promise
+    const promise = this.runner(['auth', 'status', '--json', 'hosts'])
+      .then((output) => missingMergeScopes(output))
+      .catch(() => [])
+    this.tokenScopesCache = { at: this.now(), promise }
+    return promise
   }
 
   private githubToken(): Promise<string> {

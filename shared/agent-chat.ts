@@ -1,3 +1,4 @@
+import { isCursorEnvironmentName } from './cursor-cloud-agents.js'
 /**
  * Chat panes: an agent host process runs inside a tmux pane, drives the agent
  * through its SDK, and streams typed turn items to the daemon, which relays
@@ -7,8 +8,9 @@
 
 import { parseChatMcpRequest, parseChatMcpResult, type ChatMcpRequest, type ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
+import { isAnswerableAskKey, MAX_ASKS } from './session-asks.js'
 
-export const AGENT_HOST_PROTOCOL_VERSION = 8
+export const AGENT_HOST_PROTOCOL_VERSION = 12
 /**
  * Hosts from this version accept `configure` and report their picker state.
  * Older hosts keep running after a merge until restarted, so check before
@@ -34,11 +36,21 @@ export const CHAT_FLOW_HOST_VERSION = 4
 export function hostTakesTurnFlow(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_FLOW_HOST_VERSION
 }
+/**
+ * How an answer to one of the agent's own questions goes out while its turn runs. Codex keeps a
+ * turn open while it waits for the answer, and a steer joins that turn without cutting it short.
+ * Other agents' steers can end the turn early, so their answers queue like a typed message.
+ */
+export function answerDelivery(session: { hostVersion: number; provider?: ChatProvider; status: ChatSessionInfo['status'] }): Pick<ChatSendOptions, 'delivery'> {
+  const busy = session.status === 'running' || session.status === 'waiting'
+  if (!busy || !hostTakesTurnFlow(session)) return {}
+  return { delivery: session.provider === 'codex' ? 'steer' : 'queue' }
+}
 /** Hosts from this version can hand their conversation to Claude Code in the same pane. */
 export const CHAT_SWITCH_HOST_VERSION = 5
 
-export function hostTakesSwitch(session: { hostVersion: number; provider?: ChatProvider }): boolean {
-  return session.provider !== 'deepseek' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
+export function hostTakesSwitch(session: { hostVersion: number; provider?: ChatProvider; aside?: ChatAsideInfo }): boolean {
+  return !session.aside && session.provider !== 'deepseek' && session.provider !== 'gpt' && session.hostVersion >= CHAT_SWITCH_HOST_VERSION
 }
 /** Hosts from this version list and manage their agent's MCP servers. */
 export const CHAT_MCP_HOST_VERSION = 6
@@ -59,18 +71,127 @@ export const CHAT_STEER_ALL_HOST_VERSION = 8
 export function hostTakesSteerAll(session: { hostVersion: number }): boolean {
   return session.hostVersion >= CHAT_STEER_ALL_HOST_VERSION
 }
+export const CHAT_ASIDES_HOST_VERSION = 10
+
+export function hostTakesAsides(session: { hostVersion: number }): boolean {
+  return session.hostVersion >= CHAT_ASIDES_HOST_VERSION
+}
+/** Cursor cloud accepts only Full access and Plan, so a cloud chat has no read-only asides (quick answers, Make read-only). */
+export function takesReadOnlyAsides(session: { cloud?: unknown }): boolean {
+  return !session.cloud
+}
+/**
+ * Hosts from this version take their plan limits from the daemon (`plan_usage`),
+ * which reads them once per Claude login, instead of asking Claude themselves.
+ */
+export const CHAT_PLAN_USAGE_HOST_VERSION = 11
+
+export function hostTakesPlanUsage(session: { hostVersion: number }): boolean {
+  return session.hostVersion >= CHAT_PLAN_USAGE_HOST_VERSION
+}
+/** Hosts from this version move a Claude chat to another profile (`configure` with `configDir`). */
+export const CHAT_PROFILE_SWITCH_HOST_VERSION = 12
+
+/** Only a main Claude chat can change its profile: asides follow Main, and DeepSeek has its own login. */
+export function hostTakesProfileSwitch(session: { hostVersion: number; provider?: ChatProvider; aside?: ChatAsideInfo }): boolean {
+  return !session.aside && session.provider === 'claude' && session.hostVersion >= CHAT_PROFILE_SWITCH_HOST_VERSION
+}
+
+export type ChatAsideMode = 'read-only' | 'inherit'
+export interface ChatForkPoint { sessionId: string; at?: string; itemId?: string }
+export interface ChatAsideRecord {
+  id: string
+  title: string
+  mode: ChatAsideMode
+  method: 'fork' | 'brief'
+  readOnlyEnforced: boolean
+  sessionId?: string
+  forkedFrom: ChatForkPoint
+  status: 'open' | 'closed' | 'discarded' | 'promoted'
+  ephemeral?: true
+  createdAt: number
+  closedAt?: number
+  lastError?: string
+}
+export type ChatAsideInfo = { parentPaneId: string } & Pick<ChatAsideRecord, 'id' | 'title' | 'mode' | 'method' | 'readOnlyEnforced' | 'forkedFrom' | 'createdAt' | 'ephemeral'>
+export type ChatAsideAction =
+  | { action: 'open'; text: string; images?: ChatImageRef[]; mode?: ChatAsideMode; at?: string; ephemeral?: true }
+  | { action: 'close' | 'reopen' | 'refork' | 'keep' | 'discard' | 'promote'; asideId: string }
+  | { action: 'mode'; asideId: string; mode: ChatAsideMode }
+export interface ChatAsideResult { ok: boolean; asideId?: string; promotedPaneId?: string; error?: string }
+
+export function asideKey(paneId: string, asideId: string): string {
+  return `${paneId}~${asideId}`
+}
+
+export const ASIDE_REPORT_PROMPT = 'Report to Main: write a short report of this aside for the main conversation — what was asked and what you found or concluded, as a one-line headline and up to 5 short bullets. Include file paths or next steps only if relevant. Reply with only the report: no preamble and no status or 🟢 line.'
+
+export interface AsideReport { asideId: string; title: string; body: string }
+export type AsideMessageSegment = ({ kind: 'report' } & AsideReport) | { kind: 'text'; text: string }
+const ASIDE_REPORT_END = '<!-- /commando-aside -->'
+
+/** Keep the envelope heading on one line even when a title contains newlines. */
+export function asideReportText({ asideId, title, body }: AsideReport): string {
+  const heading = title.replace(/\\/g, '\\\\').replace(/\r/g, '\\r').replace(/\n/g, '\\n')
+  return `**From aside “${heading}”**\n<!-- commando-aside:${encodeURIComponent(asideId)} -->\n\n${body}\n${ASIDE_REPORT_END}`
+}
+
+/** Parse complete, line-delimited envelopes without consuming the following message. */
+export function parseAsideReports(text: string): AsideMessageSegment[] {
+  const segments: AsideMessageSegment[] = []
+  const envelope = /^\*\*From aside “([^\n]*)”\*\*\n<!-- commando-aside:([^\s]+) -->\n\n([\s\S]*?)\n<!-- \/commando-aside -->(?=\n|$)/gm
+  let end = 0
+  for (const match of text.matchAll(envelope)) {
+    let asideId: string
+    try { asideId = decodeURIComponent(match[2]!) } catch { continue }
+    const preceding = text.slice(end, match.index).trim()
+    if (preceding) segments.push({ kind: 'text', text: preceding })
+    segments.push({ kind: 'report', asideId, title: match[1]!.replace(/\\(\\|n|r)/g, (_, char: string) => char === 'n' ? '\n' : char === 'r' ? '\r' : '\\'), body: match[3]! })
+    end = match.index + match[0].length
+  }
+  const remaining = text.slice(end).trim()
+  if (remaining) segments.push({ kind: 'text', text: remaining })
+  return segments
+}
+
+/** Convenience for callers that expect exactly one report and no typed text. */
+export function parseAsideReport(text: string): AsideReport | null {
+  const segments = parseAsideReports(text)
+  const segment = segments[0]
+  if (segments.length !== 1 || segment?.kind !== 'report') return null
+  const { kind: _kind, ...report } = segment
+  return report
+}
+
+/** Human-readable task/queue text; summarise before any surface applies a length limit. */
+export function chatMessageSummary(text: string): string {
+  return parseAsideReports(stripAttachmentNotes(text)).map((segment) => segment.kind === 'report'
+    ? `From aside “${segment.title.replace(/\s+/g, ' ').trim()}”: ${segment.body.trim().split(/\r?\n/)[0] ?? ''}`
+    // Older reports and saved hook summaries have no closing marker. Their body
+    // boundary is unknowable, but their heading and first line can still be displayed cleanly.
+    : segment.text.replace(/\*\*From aside “([^\n]*)”\*\*\s+<!-- commando-aside:[^>]*?(?:-->|$)(?:\s*([\s\S]*))?/g,
+      (_, title: string, body: string | undefined) => `From aside “${title}”${body ? `: ${body.split(/\r?\n/)[0]}` : ''}`)).join('\n\n')
+}
+export function parseAsideKey(key: string): { paneId: string; asideId: string } | null {
+  const match = /^(%\d+)~([a-z0-9]{8})$/.exec(key)
+  return match ? { paneId: match[1]!, asideId: match[2]! } : null
+}
+export function isChatKey(value: unknown): value is string {
+  return isPaneId(value) || (typeof value === 'string' && parseAsideKey(value) !== null)
+}
+
 /** WebSocket close code the daemon uses when a host does not run in the pane it claims. */
 export const HOST_REFUSED_CLOSE_CODE = 4003
 export const AGENT_HOST_WS_PATH = '/agent-host/ws'
 
-export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek'
-export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek']
+export type ChatProvider = 'claude' | 'codex' | 'muse' | 'cursor' | 'deepseek' | 'gpt'
+export const CHAT_PROVIDERS: readonly ChatProvider[] = ['claude', 'codex', 'muse', 'cursor', 'deepseek', 'gpt']
 /** The provider's own terminal UI, which a chat can hand its conversation to. */
 export function providerTuiLabel(provider: ChatProvider | undefined): string {
   return provider === 'codex' ? 'Codex TUI' : provider === 'muse' ? 'Muse TUI' : provider === 'cursor' ? 'Cursor' : 'Claude Code'
 }
 export function providerName(provider: ChatProvider | undefined): string {
-  return provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
+  return provider === 'gpt' ? 'GPT' : provider === 'deepseek' ? 'DeepSeek' : provider === 'codex' ? 'Codex' : provider === 'muse' ? 'Muse' : provider === 'cursor' ? 'Cursor' : 'Claude'
 }
 export function isChatProvider(value: unknown): value is ChatProvider {
   return typeof value === 'string' && (CHAT_PROVIDERS as readonly string[]).includes(value)
@@ -95,6 +216,12 @@ export interface ChatQuestion {
   header?: string
   options: ChatQuestionOption[]
   multiSelect: boolean
+  /** Only a listed option answers it; no typed answer is offered. */
+  optionsOnly?: boolean
+  /** It may be left blank. */
+  optional?: boolean
+  /** A typed answer the chat masks and never keeps (a password or token); it has no options. */
+  secret?: boolean
 }
 
 /** What the user decided about a request; kept on the item once answered. */
@@ -222,6 +349,21 @@ export function chatImageContentType(id: string): string {
   return id.endsWith('.svg.png') ? 'image/png' : chatImageType(id)
 }
 
+/** A slides deck a reply resource resolves to: `folder` holds deck.html, and `manifest` is the page to present. */
+export type ChatReplyDeck = { folder: string; manifest: string; title: string; slides: number; first?: string }
+
+/** Local files and folders explicitly referenced by an assistant reply. */
+export type ChatReplyResource = { ref: string; path: string; missing: true } | {
+  ref: string
+  path: string
+  kind: 'file' | 'folder'
+  size?: number
+  mtimeMs?: number
+  entries?: number
+  line?: number
+  deck?: ChatReplyDeck
+}
+
 /** Why a reply image isn't shown: no file there, one the daemon can't read, not an image, or the store failed. */
 export type ChatReplyImageError = 'missing' | 'unreadable' | 'unsupported' | 'too_large' | 'empty' | 'failed'
 
@@ -230,11 +372,55 @@ export type ChatReplyImageError = 'missing' | 'unreadable' | 'unsupported' | 'to
  * `src` is the address exactly as the Markdown parser reads it, so the
  * renderer can match it; the daemon stores the file and gives it an id.
  */
-export type ChatReplyImage = { src: string; id: string } | {
+export type ChatReplyImage = {
+  src: string
+  id: string
+  /** The file the daemon stored, so the renderer can reveal or tile it. */
+  path?: string
+} | {
   src: string
   error: ChatReplyImageError
   /** The file the daemon looked for, when `src` is relative or `~/`. */
   path?: string
+}
+
+/** Why a ```pr-diagram fence has no picture: see `ChatReplyDiagram`. */
+export type ChatReplyDiagramError = 'invalid' | 'too_large' | 'timeout' | 'failed' | 'renderer_missing'
+
+/**
+ * A ```pr-diagram fence the daemon rendered, attached under `prDiagramHash`
+ * of its source (shared/pr-diagram.ts). `id` is the stored SVG; `message`
+ * says what the renderer reported for an invalid document.
+ */
+export type ChatReplyDiagram = { hash: string; id: string } | {
+  hash: string
+  error: ChatReplyDiagramError
+  message?: string
+}
+
+/** Why a reply's HTML mock-up or canvas shows as a chip instead of a frame. */
+export type ChatReplyEmbedError = 'missing' | 'not-embeddable' | 'invalid'
+
+/** A frame of a canvas embed: its artifact URL and size in world pixels, for the thumbnail strip. */
+export type ChatReplyEmbedFrame = { id: string; title: string; url: string; w?: number; h?: number }
+
+/**
+ * An HTML mock-up or canvas board an agent shows in its reply with image
+ * syntax, `![Accounts](.canvas/settings/Accounts.html)`. `src` is the address
+ * as the Markdown parser reads it; `url` is where the daemon serves it from
+ * its artifact registry, only when the file passes the tile safety rules
+ * (server/artifact-folders.ts). Anything else carries `error` and shows as a chip.
+ */
+export type ChatReplyEmbed = {
+  src: string
+  kind: 'html' | 'canvas'
+  /** The file or canvas folder on this machine, for tile and chip actions. */
+  path?: string
+  url?: string
+  /** A canvas's manifest title. */
+  title?: string
+  frames?: ChatReplyEmbedFrame[]
+  error?: ChatReplyEmbedError
 }
 
 function decodedAddress(value: string): string {
@@ -253,6 +439,13 @@ export function findChatReplyImage(images: readonly ChatReplyImage[] | undefined
   if (!images?.length) return undefined
   const wanted = decodedAddress(src)
   return images.find((image) => image.src === src || decodedAddress(image.src) === wanted)
+}
+
+/** The reply embed a rendered `<img>` means; addresses compare decoded, as for images. */
+export function findChatReplyEmbed(embeds: readonly ChatReplyEmbed[] | undefined, src: string): ChatReplyEmbed | undefined {
+  if (!embeds?.length) return undefined
+  const wanted = decodedAddress(src)
+  return embeds.find((embed) => embed.src === src || decodedAddress(embed.src) === wanted)
 }
 
 /** An image in a message or tool result, stored by the daemon or host. */
@@ -293,6 +486,8 @@ export interface ChatQueuedMessage {
   id: string
   text: string
   images?: ChatImageRef[]
+  /** A message for a subagent, which the main agent forwards; it goes out on its own. */
+  relayTo?: { agentId: string; label: string }
 }
 
 /**
@@ -354,9 +549,14 @@ export type ChatItem = ChatItemBase & (
       text: string
       /** Local images the reply shows with Markdown; added by the daemon. */
       images?: ChatReplyImage[]
+      resources?: ChatReplyResource[]
+      /** Rendered ```pr-diagram fences; added by the daemon. */
+      diagrams?: ChatReplyDiagram[]
+      /** HTML mock-ups and canvas boards the reply shows inline; added by the daemon. */
+      embeds?: ChatReplyEmbed[]
     }
   | { kind: 'reasoning'; text: string }
-  | { kind: 'command'; toolUseId: string; command: string; description?: string; output?: string; isError?: boolean }
+  | { kind: 'command'; toolUseId: string; command: string; cwd?: string; description?: string; output?: string; isError?: boolean }
   | {
       kind: 'file_change'
       toolUseId: string
@@ -382,6 +582,10 @@ export type ChatItem = ChatItemBase & (
       reason?: string
       /** The agent won't keep an "always allow" for this request, so only once or deny are offered. */
       noAlwaysAllow?: boolean
+      /** What "Always allow" keeps, when the agent remembers something narrower than every such request (e.g. this session only). */
+      alwaysAllowLabel?: string
+      /** A link the user opens to answer, e.g. an MCP sign-in; the card's primary action opens it, then allows. */
+      url?: string
       questions?: ChatQuestion[]
       answer?: ChatRequestAnswer
     }
@@ -406,6 +610,12 @@ export type ChatItem = ChatItemBase & (
       prompt?: string
       /** Runs in the background: the Agent call returned at once and the turn went on. */
       background?: boolean
+      /**
+       * A background terminal Codex left running (a unified-exec process), not an agent: its
+       * agentId is the process id, Stop terminates it, and it takes no messages. Its output is
+       * a command item nested under it.
+       */
+      shell?: boolean
       state: ChatSubagentState
       toolUses?: number
       durationMs?: number
@@ -452,6 +662,21 @@ export interface ChatContextUsage {
   categories: { name: string; tokens: number }[]
 }
 
+/** Cumulative token counts and optional billed cost (when context window size isn't reported). */
+export interface ChatSessionUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
+  totalTokens: number
+  /** Billed cost in USD cents, when reported by the provider. */
+  chargedCents?: number
+  /** Undiscounted model token cost in USD cents, when reported. */
+  rawCostCents?: number
+  updatedAt: number
+}
+
 export type ChatPlanSeverity = 'normal' | 'warning' | 'critical'
 
 /** One of the plan's rate-limit windows, as Claude's `/usage` reports it. */
@@ -485,6 +710,11 @@ export interface ChatSettingsChange {
   effort?: ChatEffort
   fast?: boolean
   permissionMode?: ChatSessionPermissionMode
+  /**
+   * Move the conversation to this Claude profile once the chat is idle (the
+   * chat restarts on it). The chat's current profile cancels a waiting switch.
+   */
+  configDir?: string
 }
 
 export interface ChatLogin {
@@ -494,6 +724,8 @@ export interface ChatLogin {
 }
 
 export interface ChatSessionInfo {
+  cloud?: { provider: 'cursor'; environment?: string; repoUrl: string; startingRef?: string; branch?: string; prUrl?: string; webUrl?: string }
+  aside?: ChatAsideInfo
   login?: ChatLogin
   /** tmux pane id (`%N`) the session belongs to. */
   paneId: string
@@ -516,10 +748,17 @@ export interface ChatSessionInfo {
   sandboxed?: boolean
   models?: ChatModelOption[]
   contextUsage?: ChatContextUsage
+  /** Cumulative token counts and optional billed cost when context window size isn't reported. */
+  sessionUsage?: ChatSessionUsage
   /** Plan rate limits; absent before the first reading and for API-key logins. */
   planUsage?: ChatPlanUsage
   /** Claude config directory (`~/.claudep`, `~/.claudew`); decides the login used. */
   configDir?: string
+  /**
+   * Codex only: the chat's CODEX_HOME (`~/.codex` unless set), which decides its login.
+   * Kept apart from `configDir`, which callers read as a Claude profile.
+   */
+  codexHome?: string
   hostPid: number
   hostVersion: number
   /** Fingerprint of the host's source; the daemon compares it with the checkout. */
@@ -536,6 +775,8 @@ export interface ChatSessionInfo {
   prePlanPermissionMode?: ChatSessionPermissionMode
   /** A switch to Claude Code in this pane: waiting for the turn to end, or under way. */
   claudeCodeSwitch?: ChatClaudeCodeSwitch
+  /** The Claude profile this chat moves to once it and its asides are idle. */
+  profileSwitch?: string
 }
 
 /**
@@ -589,6 +830,8 @@ export function selectedModelOption(session: Pick<ChatSessionInfo, 'models' | 's
 
 /** A chat as the daemon relays it to clients: session plus its items in order. */
 export interface ChatState {
+  asides?: ChatAsideRecord[]
+  asidesError?: string
   paneId: string
   targetId?: string
   session: ChatSessionInfo
@@ -608,6 +851,8 @@ export interface ChatState {
 // ---- host ⇄ daemon ----
 
 export type HostToDaemonMessage =
+  | ({ type: 'aside_result'; paneId: string; requestId: string } & ChatAsideResult)
+  | { type: 'asides'; paneId: string; asides: ChatAsideRecord[]; error?: string }
   | { type: 'hello'; hostId: string; version: number; mode: 'pane' | 'shared'; pid: number }
   /** Full state for one session: sent on (re)connect and when a session starts. */
   | { type: 'session_snapshot'; session: ChatSessionInfo; items: ChatItem[] }
@@ -615,6 +860,8 @@ export type HostToDaemonMessage =
   /** Upserts by item id, in order; `replace` drops the earlier items first (after /clear). */
   | { type: 'items'; paneId: string; items: ChatItem[]; replace?: true }
   | { type: 'session_closed'; paneId: string }
+  /** The session couldn't use an answer (it didn't fit the request), so the request still waits for one. */
+  | { type: 'answer_refused'; paneId: string; chatRequestId: string }
   /** The full command list; replaces the previous one. */
   | { type: 'commands'; paneId: string; commands: ChatCommand[] }
   | ({ type: 'file_search_result'; paneId: string; requestId: string } & ChatFileSearchResult)
@@ -640,6 +887,8 @@ export interface ChatSendOptions {
   /** Switch to this permission mode first (Implement leaves plan mode). */
   permissionMode?: ChatSessionPermissionMode
   relayTo?: { agentId: string; label: string }
+  /** The message answers the pane's open asks with these keys (or this key); the daemon closes them once sent. */
+  answersAsk?: string | string[]
 }
 
 export type ChatQueueAction =
@@ -672,6 +921,7 @@ export type ChatAnswer =
   | { kind: 'question'; answers: Record<string, string> }
 
 export type DaemonToHostMessage =
+  | { type: 'aside'; paneId: string; requestId: string; action: ChatAsideAction }
   | { type: 'welcome'; version: number }
   | ({ type: 'send'; paneId: string; text: string; images?: ChatImageRef[]; requestId: string } & ChatSendOptions)
   | ({ type: 'queue'; paneId: string; requestId: string } & ChatQueueAction)
@@ -693,6 +943,8 @@ export type DaemonToHostMessage =
   | { type: 'switch'; paneId: string; action: ChatSwitchAction; requestId: string }
   /** Answers `handoff`: false when the daemon couldn't keep it, and the switch is off. */
   | { type: 'handoff_saved'; paneId: string; ok: boolean; error?: string }
+  /** The plan limits of the chat's Claude login, read by the daemon for every chat on it. */
+  | { type: 'plan_usage'; paneId: string; usage: ChatPlanUsage }
 
 // ---- validation (host and client input both cross a trust boundary) ----
 
@@ -733,6 +985,17 @@ export function isModelValue(value: unknown): value is string {
   return typeof value === 'string' && MODEL_VALUE.test(value)
 }
 
+/** An absolute folder path without control characters; the daemon checks it names a profile. */
+/** An absolute, normalised folder for CODEX_HOME: no `.`/`..` segments, trailing slash or control characters. */
+export function isCodexHomePath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 1 && value.length <= 1024 && value.startsWith('/') && !value.endsWith('/')
+    && !/[\u0000-\u001f\u007f]/u.test(value) && !value.split('/').some((segment, index) => index > 0 && (!segment || segment === '.' || segment === '..'))
+}
+
+function isConfigDirPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 1024 && value.startsWith('/') && !/[\u0000-\u001f\u007f]/u.test(value)
+}
+
 /** A picker change from the client or daemon: known fields only, at least one set. */
 export function parseChatSettingsChange(value: unknown): ChatSettingsChange | null {
   if (!isRecord(value)) return null
@@ -740,7 +1003,8 @@ export function parseChatSettingsChange(value: unknown): ChatSettingsChange | nu
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
   if (value.fast !== undefined && typeof value.fast !== 'boolean') return null
   if (value.permissionMode !== undefined && !isChatPermissionMode(value.permissionMode)) return null
-  const change = withOptional({} as ChatSettingsChange, { model: value.model, effort: value.effort, fast: value.fast, permissionMode: value.permissionMode })
+  if (value.configDir !== undefined && !isConfigDirPath(value.configDir)) return null
+  const change = withOptional({} as ChatSettingsChange, { model: value.model, effort: value.effort, fast: value.fast, permissionMode: value.permissionMode, configDir: value.configDir })
   return Object.keys(change).length ? change : null
 }
 
@@ -776,6 +1040,32 @@ function parseContextUsage(value: unknown): ChatContextUsage | undefined {
   return withOptional({ usedTokens: value.usedTokens, maxTokens: value.maxTokens, autoCompact: value.autoCompact === true, categories } as ChatContextUsage, {
     autoCompactThreshold: finiteCount(value.autoCompactThreshold) ? value.autoCompactThreshold : undefined,
   })
+}
+
+function parseSessionUsage(value: unknown): ChatSessionUsage | undefined {
+  if (!isRecord(value)) return undefined
+  if (!finiteCount(value.inputTokens) || !finiteCount(value.outputTokens) || !finiteCount(value.totalTokens) || !finiteCount(value.updatedAt)) {
+    return undefined
+  }
+  const optionalFields = ['cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'chargedCents', 'rawCostCents'] as const
+  for (const field of optionalFields) {
+    if (value[field] !== undefined && !finiteCount(value[field])) return undefined
+  }
+  return withOptional(
+    {
+      inputTokens: value.inputTokens,
+      outputTokens: value.outputTokens,
+      totalTokens: value.totalTokens,
+      updatedAt: value.updatedAt,
+    } as ChatSessionUsage,
+    {
+      cacheReadTokens: value.cacheReadTokens,
+      cacheWriteTokens: value.cacheWriteTokens,
+      reasoningTokens: value.reasoningTokens,
+      chargedCents: value.chargedCents,
+      rawCostCents: value.rawCostCents,
+    },
+  )
 }
 const PLAN_SEVERITIES = new Set<ChatPlanSeverity>(['normal', 'warning', 'critical'])
 
@@ -841,18 +1131,31 @@ function parseTodos(value: unknown): ChatTodo[] | null {
   })
 }
 
+/** The most questions one request card carries; the parser drops the rest. */
+export const MAX_CHAT_QUESTIONS = 16
+/** The most options a question carries, and the longest question and option label it keeps. */
+export const MAX_CHAT_OPTIONS = 32
+export const MAX_CHAT_QUESTION_TEXT = 4096
+export const MAX_CHAT_OPTION_LABEL = 500
+
 function parseQuestions(value: unknown): ChatQuestion[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.slice(0, 16).flatMap((question) => {
+  return value.slice(0, MAX_CHAT_QUESTIONS).flatMap((question) => {
     if (!isRecord(question) || typeof question.question !== 'string') return []
     const options = Array.isArray(question.options)
-      ? question.options.slice(0, 32).flatMap((option) => (
+      ? question.options.slice(0, MAX_CHAT_OPTIONS).flatMap((option) => (
           isRecord(option) && typeof option.label === 'string'
-            ? [withOptional({ label: option.label.slice(0, 500) } as ChatQuestionOption, { description: optionalText(option.description, 2000) })]
+            ? [withOptional({ label: option.label.slice(0, MAX_CHAT_OPTION_LABEL) } as ChatQuestionOption, { description: optionalText(option.description, 2000) })]
             : []
         ))
       : []
-    return [withOptional({ question: question.question.slice(0, 4096), options, multiSelect: question.multiSelect === true } as ChatQuestion, { header: optionalText(question.header, 200) })]
+    const secret = question.secret === true
+    return [withOptional({ question: question.question.slice(0, MAX_CHAT_QUESTION_TEXT), options: secret ? [] : options, multiSelect: question.multiSelect === true } as ChatQuestion, {
+      header: optionalText(question.header, 200),
+      optionsOnly: question.optionsOnly === true && options.length && !secret ? true : undefined,
+      optional: question.optional === true ? true : undefined,
+      secret: secret ? true : undefined,
+    })]
   })
 }
 
@@ -876,6 +1179,39 @@ function optionalImages(value: unknown): ChatImageRef[] | undefined {
   return refs?.length ? refs : undefined
 }
 
+function parseChatReplyDeck(value: unknown): ChatReplyDeck | undefined {
+  if (!isRecord(value)) return undefined
+  const { folder, manifest, title, slides, first } = value
+  if (typeof folder !== 'string' || !folder.startsWith('/') || folder.length > 4096 || /[\u0000-\u001f\u007f-\u009f]/u.test(folder) ||
+    typeof manifest !== 'string' || !/^[^/\\\u0000-\u001f]{1,250}\.html$/.test(manifest) || manifest.startsWith('.') ||
+    typeof title !== 'string' || !title || title.length > 200 ||
+    typeof slides !== 'number' || !Number.isSafeInteger(slides) || slides < 1 || slides > 10_000) return undefined
+  return withOptional({ folder, manifest, title, slides }, { first: typeof first === 'string' && first && first.length <= 200 ? first : undefined })
+}
+
+function parseChatReplyResources(value: unknown): ChatReplyResource[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const resources = value.slice(0, 50).flatMap((resource): ChatReplyResource[] => {
+    if (!isRecord(resource) || typeof resource.ref !== 'string' || !resource.ref || resource.ref.length > 4096 ||
+      typeof resource.path !== 'string' || !resource.path.startsWith('/') || resource.path.length > 4096 || /[\u0000-\u001f\u007f-\u009f]/u.test(resource.path)) return []
+    const base = { ref: resource.ref, path: resource.path }
+    if (resource.missing === true) return [{ ...base, missing: true }]
+    if (resource.kind !== 'file' && resource.kind !== 'folder') return []
+    for (const key of ['size', 'mtimeMs', 'entries', 'line'] as const) {
+      const number = resource[key]
+      if (number !== undefined && (typeof number !== 'number' || !Number.isFinite(number) || number < 0 ||
+        (key === 'entries' && (!Number.isInteger(number) || number > 9999)) ||
+        (key === 'line' && (!Number.isSafeInteger(number) || number < 1)))) return []
+    }
+    return [withOptional({ ...base, kind: resource.kind }, {
+      size: resource.size as number | undefined, mtimeMs: resource.mtimeMs as number | undefined,
+      entries: resource.entries as number | undefined, line: resource.line as number | undefined,
+      deck: parseChatReplyDeck(resource.deck),
+    })]
+  })
+  return resources.length ? resources : undefined
+}
+
 const REPLY_IMAGE_ERRORS: readonly ChatReplyImageError[] = ['missing', 'unreadable', 'unsupported', 'too_large', 'empty', 'failed']
 
 /** A reply's images; one that doesn't parse is dropped, and the reply shows its address instead. */
@@ -883,12 +1219,72 @@ function parseChatReplyImages(value: unknown): ChatReplyImage[] | undefined {
   if (!Array.isArray(value)) return undefined
   const images = value.slice(0, MAX_ITEM_IMAGES).flatMap((image): ChatReplyImage[] => {
     if (!isRecord(image) || typeof image.src !== 'string' || !image.src || image.src.length > 4096) return []
-    if (isChatReplyImageId(image.id)) return [{ src: image.src, id: image.id }]
+    if (isChatReplyImageId(image.id)) {
+      const path = typeof image.path === 'string' && image.path.startsWith('/') && image.path.length <= 4096 && !/[\u0000-\u001f\u007f-\u009f]/u.test(image.path) ? image.path : undefined
+      return [withOptional({ src: image.src, id: image.id }, { path })]
+    }
     if (!REPLY_IMAGE_ERRORS.includes(image.error as ChatReplyImageError)) return []
     const path = typeof image.path === 'string' && image.path && image.path.length <= 4096 && image.path !== image.src ? image.path : undefined
     return [withOptional({ src: image.src, error: image.error as ChatReplyImageError }, { path })]
   })
   return images.length ? images : undefined
+}
+
+const REPLY_DIAGRAM_ERRORS: readonly ChatReplyDiagramError[] = ['invalid', 'too_large', 'timeout', 'failed', 'renderer_missing']
+const MAX_REPLY_DIAGRAMS = 10
+
+/** A reply's rendered diagrams; one that doesn't parse is dropped, and its fence shows as code. */
+export function parseChatReplyDiagrams(value: unknown): ChatReplyDiagram[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const diagrams = value.slice(0, MAX_REPLY_DIAGRAMS).flatMap((diagram): ChatReplyDiagram[] => {
+    if (!isRecord(diagram) || typeof diagram.hash !== 'string' || !/^[0-9a-f]{64}$/.test(diagram.hash)) return []
+    if (isChatReplyImageId(diagram.id) && diagram.id.endsWith('.svg')) return [{ hash: diagram.hash, id: diagram.id }]
+    if (!REPLY_DIAGRAM_ERRORS.includes(diagram.error as ChatReplyDiagramError)) return []
+    const message = typeof diagram.message === 'string' && diagram.message.trim() ? diagram.message.slice(0, 2000) : undefined
+    return [withOptional({ hash: diagram.hash, error: diagram.error as ChatReplyDiagramError }, { message })]
+  })
+  return diagrams.length ? diagrams : undefined
+}
+
+const REPLY_EMBED_ERRORS: readonly ChatReplyEmbedError[] = ['missing', 'not-embeddable', 'invalid']
+export const MAX_REPLY_EMBEDS = 10
+const MAX_EMBED_FRAMES = 50
+/** Only the daemon's own artifact routes: an embed never points a frame anywhere else. */
+const ARTIFACT_URL = /^\/redline\/artifacts\/[0-9a-f]{16}\/[^\s\\?#]*$/
+/** An artifact URL a browser resolves to itself: no `.` or `..` segment, however it is encoded. */
+function embedUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 4096 || !ARTIFACT_URL.test(value)) return false
+  return value.split('/').every((part) => {
+    let decoded: string
+    try { decoded = decodeURIComponent(part) } catch { return false }
+    return decoded !== '.' && decoded !== '..' && !decoded.includes('/') && !decoded.includes('\\')
+  })
+}
+const embedSize = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100_000 ? value : undefined
+
+/** A reply's embeds; one that doesn't parse is dropped, and the reply shows its address instead. */
+export function parseChatReplyEmbeds(value: unknown): ChatReplyEmbed[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const embeds = value.slice(0, MAX_REPLY_EMBEDS).flatMap((embed): ChatReplyEmbed[] => {
+    if (!isRecord(embed) || typeof embed.src !== 'string' || !embed.src || embed.src.length > 4096) return []
+    if (embed.kind !== 'html' && embed.kind !== 'canvas') return []
+    const path = typeof embed.path === 'string' && embed.path.startsWith('/') && embed.path.length <= 4096 && !/[\u0000-\u001f\u007f-\u009f]/u.test(embed.path) ? embed.path : undefined
+    const base = withOptional({ src: embed.src, kind: embed.kind } as ChatReplyEmbed, { path })
+    if (embed.error !== undefined) {
+      if (!REPLY_EMBED_ERRORS.includes(embed.error as ChatReplyEmbedError)) return []
+      return [{ ...base, error: embed.error as ChatReplyEmbedError }]
+    }
+    if (!embedUrl(embed.url)) return []
+    const title = typeof embed.title === 'string' && embed.title.trim() ? embed.title.slice(0, 200) : undefined
+    if (embed.kind === 'html') return [withOptional({ ...base, url: embed.url }, { title })]
+    const frames = (Array.isArray(embed.frames) ? embed.frames : []).slice(0, MAX_EMBED_FRAMES).flatMap((frame): ChatReplyEmbedFrame[] => {
+      if (!isRecord(frame) || typeof frame.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(frame.id) ||
+        typeof frame.title !== 'string' || !embedUrl(frame.url)) return []
+      return [withOptional({ id: frame.id, title: frame.title.slice(0, 200), url: frame.url } as ChatReplyEmbedFrame, { w: embedSize(frame.w), h: embedSize(frame.h) })]
+    })
+    return [withOptional({ ...base, url: embed.url, frames }, { title })]
+  })
+  return embeds.length ? embeds : undefined
 }
 
 const COMMAND_NAME = /^[\w][\w:.@-]{0,127}$/
@@ -934,13 +1330,20 @@ function parseRelayTarget(value: unknown): { agentId: string; label: string } | 
   return { agentId: value.agentId, label: value.label.replace(/[\r\n"]/g, ' ').slice(0, RELAY_LABEL_MAX) }
 }
 
+function isAskKeys(value: unknown): value is string | string[] {
+  if (!Array.isArray(value)) return isAnswerableAskKey(value)
+  // The agent's asks and as many derived from blocks.
+  return value.length > 0 && value.length <= 2 * MAX_ASKS && value.every(isAnswerableAskKey) && new Set(value).size === value.length
+}
+
 /** The optional delivery fields of a send; null when one is malformed. */
 export function parseChatSendOptions(value: Record<string, unknown>): ChatSendOptions | null {
   if (value.delivery !== undefined && value.delivery !== 'queue' && value.delivery !== 'steer') return null
   if (value.permissionMode !== undefined && !isChatPermissionMode(value.permissionMode)) return null
   const relayTo = parseRelayTarget(value.relayTo)
   if (relayTo === null) return null
-  return withOptional({} as ChatSendOptions, { delivery: value.delivery, permissionMode: value.permissionMode, relayTo })
+  if (value.answersAsk !== undefined && !isAskKeys(value.answersAsk)) return null
+  return withOptional({} as ChatSendOptions, { delivery: value.delivery, permissionMode: value.permissionMode, relayTo, answersAsk: value.answersAsk })
 }
 
 /** The most messages the host holds in a chat's queue. */
@@ -974,7 +1377,7 @@ function parseQueue(value: unknown): ChatQueuedMessage[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.slice(0, MAX_QUEUED).flatMap((entry) => {
     if (!isRecord(entry) || !shortString(entry.id) || typeof entry.text !== 'string') return []
-    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images) })]
+    return [withOptional({ id: entry.id, text: entry.text.slice(0, MAX_TEXT) } as ChatQueuedMessage, { images: optionalImages(entry.images), relayTo: parseRelayTarget(entry.relayTo) ?? undefined })]
   })
 }
 
@@ -1017,14 +1420,14 @@ export function parseChatItem(value: unknown): ChatItem | null {
         : null
     case 'assistant_message':
       return typeof value.text === 'string'
-        ? withOptional({ ...base, kind: 'assistant_message' as const, text: value.text.slice(0, MAX_TEXT) }, { images: parseChatReplyImages(value.images) })
+        ? withOptional({ ...base, kind: 'assistant_message' as const, text: value.text.slice(0, MAX_TEXT) }, { images: parseChatReplyImages(value.images), resources: parseChatReplyResources(value.resources), diagrams: parseChatReplyDiagrams(value.diagrams), embeds: parseChatReplyEmbeds(value.embeds) })
         : null
     case 'reasoning':
       return typeof value.text === 'string' ? { ...base, kind: value.kind, text: value.text.slice(0, MAX_TEXT) } : null
     case 'command':
       if (!shortString(value.toolUseId) || typeof value.command !== 'string') return null
       return withOptional({ ...base, kind: 'command' as const, toolUseId: value.toolUseId, command: value.command.slice(0, 16_384) }, {
-        description: optionalText(value.description, 2000), output: optionalText(value.output), isError,
+        cwd: optionalText(value.cwd, 4096), description: optionalText(value.description, 2000), output: optionalText(value.output), isError,
       })
     case 'file_change':
       if (!shortString(value.toolUseId) || typeof value.path !== 'string' || typeof value.toolName !== 'string') return null
@@ -1049,7 +1452,8 @@ export function parseChatItem(value: unknown): ChatItem | null {
         ...base, kind: 'request' as const, requestId: value.requestId, requestKind: value.requestKind as 'approval' | 'question', toolName: value.toolName.slice(0, 200), title: value.title.slice(0, 1000),
       }, {
         detail: optionalText(value.detail, 16_384), reason: optionalText(value.reason, 1000), noAlwaysAllow: value.noAlwaysAllow === true ? true : undefined,
-        questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
+        alwaysAllowLabel: value.noAlwaysAllow === true ? undefined : optionalText(value.alwaysAllowLabel, 200),
+        url: optionalWebLink(value.url), questions: parseQuestions(value.questions), answer: parseRequestAnswer(value.answer),
       })
     case 'notice':
       return (value.level === 'info' || value.level === 'error') && typeof value.text === 'string'
@@ -1068,6 +1472,7 @@ export function parseChatItem(value: unknown): ChatItem | null {
         agentId: isAgentId(value.agentId) ? value.agentId : undefined,
         prompt: optionalText(value.prompt, 16_384),
         background: value.background === true ? true : undefined,
+        shell: value.shell === true ? true : undefined,
         toolUses: optionalCount(value.toolUses),
         durationMs: optionalCount(value.durationMs),
         totalTokens: optionalCount(value.totalTokens),
@@ -1080,6 +1485,12 @@ export function parseChatItem(value: unknown): ChatItem | null {
   }
 }
 
+/** An http(s) link of at most 2048 characters, else undefined. */
+function optionalWebLink(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try { return ['http:', 'https:'].includes(new URL(value).protocol) ? value : undefined } catch { return undefined }
+}
+
 function parseChatLogin(value: unknown): ChatLogin | undefined {
   if (!isRecord(value) || (value.state !== 'required' && value.state !== 'pending')) return undefined
   let url: string | undefined
@@ -1089,23 +1500,47 @@ function parseChatLogin(value: unknown): ChatLogin | undefined {
   return { state: value.state, ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, 500) } : {}), ...(url ? { url } : {}) }
 }
 
+function parseChatCloud(value: unknown): ChatSessionInfo['cloud'] {
+  if (!isRecord(value) || value.provider !== 'cursor' || !shortString(value.repoUrl, 4096)) return undefined
+  const repoUrl = value.repoUrl
+  if (!/^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/.test(repoUrl) || repoUrl !== repoUrl.trim() || repoUrl.endsWith('.git') || /\/(?:\.|\.\.)$/.test(repoUrl)) return undefined
+  const ref = (value: unknown) => shortString(value, 200) && /^[A-Za-z0-9._/-]{1,200}$/.test(value) && value === value.trim() && !value.startsWith('-') && !value.includes('..') ? value : undefined
+  let prUrl: string | undefined
+  if (shortString(value.prUrl, 4096) && /^https:\/\//i.test(value.prUrl) && !/[\s\\\u0000-\u001f\u007f]/.test(value.prUrl)) {
+    try {
+      const url = new URL(value.prUrl)
+      if (url.protocol === 'https:' && url.hostname === 'github.com' && !url.username && !url.password && !url.port) prUrl = value.prUrl
+    } catch { /* Drop invalid links. */ }
+  }
+  const webUrl = shortString(value.webUrl, 4096) && /^https:\/\/cursor\.com\/agents\/bc-[A-Za-z0-9][A-Za-z0-9-]*$/.test(value.webUrl) && value.webUrl === value.webUrl.trim() ? value.webUrl : undefined
+  return withOptional({ provider: 'cursor', repoUrl } as NonNullable<ChatSessionInfo['cloud']>, { environment: isCursorEnvironmentName(value.environment) ? value.environment : undefined, startingRef: ref(value.startingRef), branch: ref(value.branch), prUrl, webUrl })
+}
+
 export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
   if (!isRecord(value)) return null
-  if (!isPaneId(value.paneId) || !isChatProvider(value.provider) || typeof value.cwd !== 'string') return null
+  if (!isChatKey(value.paneId) || !isChatProvider(value.provider) || typeof value.cwd !== 'string') return null
   if (!SESSION_STATUSES.has(value.status as ChatSessionStatus)) return null
   if (typeof value.hostPid !== 'number' || typeof value.hostVersion !== 'number') return null
   for (const key of ['sessionId', 'model', 'permissionMode', 'configDir', 'error', 'hostBuild', 'title', 'resumeCommand'] as const) {
     if (!optionalString(value[key], 4096)) return null
   }
+  if (value.codexHome !== undefined && !isCodexHomePath(value.codexHome)) return null
   if (value.selectedModel !== undefined && !isModelValue(value.selectedModel)) return null
   if (value.effort !== undefined && !isChatEffort(value.effort)) return null
+  const aside = value.aside === undefined ? undefined : parseChatAsideInfo(value.aside)
+  if (value.aside !== undefined && (!aside || value.paneId !== asideKey(aside.parentPaneId, aside.id))) return null
+  if (parseAsideKey(value.paneId) && !aside) return null
   const login = parseChatLogin(value.login)
   const models = parseChatModelOptions(value.models)
   const contextUsage = parseContextUsage(value.contextUsage)
+  const sessionUsage = parseSessionUsage(value.sessionUsage)
   const planUsage = parsePlanUsage(value.planUsage)
   const queue = parseQueue(value.queue)
+  const cloud = parseChatCloud(value.cloud)
   return {
+    ...(aside ? { aside } : {}),
     paneId: value.paneId,
+    ...(cloud ? { cloud } : {}),
     provider: value.provider,
     cwd: value.cwd,
     status: value.status as ChatSessionStatus,
@@ -1115,6 +1550,7 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(typeof value.model === 'string' ? { model: value.model } : {}),
     ...(typeof value.permissionMode === 'string' ? { permissionMode: value.permissionMode } : {}),
     ...(typeof value.configDir === 'string' ? { configDir: value.configDir } : {}),
+    ...(isCodexHomePath(value.codexHome) ? { codexHome: value.codexHome } : {}),
     ...(typeof value.error === 'string' ? { error: value.error } : {}),
     ...(typeof value.hostBuild === 'string' ? { hostBuild: value.hostBuild } : {}),
     ...(typeof value.title === 'string' ? { title: value.title } : {}),
@@ -1127,10 +1563,12 @@ export function parseChatSessionInfo(value: unknown): ChatSessionInfo | null {
     ...(login ? { login } : {}),
     ...(models ? { models } : {}),
     ...(contextUsage ? { contextUsage } : {}),
+    ...(sessionUsage ? { sessionUsage } : {}),
     ...(planUsage ? { planUsage } : {}),
     ...(queue?.length ? { queue } : {}),
     ...(isChatPermissionMode(value.prePlanPermissionMode) ? { prePlanPermissionMode: value.prePlanPermissionMode } : {}),
     ...(CLAUDE_CODE_SWITCHES.has(value.claudeCodeSwitch as ChatClaudeCodeSwitch) ? { claudeCodeSwitch: value.claudeCodeSwitch as ChatClaudeCodeSwitch } : {}),
+    ...(isConfigDirPath(value.profileSwitch) ? { profileSwitch: value.profileSwitch } : {}),
   }
 }
 
@@ -1143,6 +1581,16 @@ function parseItems(value: unknown): ChatItem[] | null {
 export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
   if (!isRecord(value)) return null
   switch (value.type) {
+    case 'aside_result': {
+      const result = parseChatAsideResult(value)
+      return isPaneId(value.paneId) && shortString(value.requestId) && result
+        ? { type: 'aside_result', paneId: value.paneId, requestId: value.requestId, ...result } : null
+    }
+    case 'asides': {
+      const asides = parseChatAsideRecords(value.asides)
+      return isPaneId(value.paneId) && asides && optionalString(value.error, 4096)
+        ? { type: 'asides', paneId: value.paneId, asides, ...(typeof value.error === 'string' ? { error: value.error } : {}) } : null
+    }
     case 'hello':
       if (!shortString(value.hostId) || typeof value.version !== 'number' || typeof value.pid !== 'number') return null
       if (value.mode !== 'pane' && value.mode !== 'shared') return null
@@ -1158,31 +1606,33 @@ export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
     }
     case 'items': {
       const items = parseItems(value.items)
-      return isPaneId(value.paneId) && items ? { type: 'items', paneId: value.paneId, items, ...(value.replace === true ? { replace: true } : {}) } : null
+      return isChatKey(value.paneId) && items ? { type: 'items', paneId: value.paneId, items, ...(value.replace === true ? { replace: true } : {}) } : null
     }
     case 'session_closed':
-      return isPaneId(value.paneId) ? { type: 'session_closed', paneId: value.paneId } : null
+      return isChatKey(value.paneId) ? { type: 'session_closed', paneId: value.paneId } : null
+    case 'answer_refused':
+      return isChatKey(value.paneId) && shortString(value.chatRequestId) ? { type: 'answer_refused', paneId: value.paneId, chatRequestId: value.chatRequestId } : null
     case 'commands': {
       const commands = parseChatCommands(value.commands)
-      return isPaneId(value.paneId) && commands ? { type: 'commands', paneId: value.paneId, commands } : null
+      return isChatKey(value.paneId) && commands ? { type: 'commands', paneId: value.paneId, commands } : null
     }
     case 'file_search_result': {
       const entries = parseFileEntries(value.entries)
-      if (!isPaneId(value.paneId) || !shortString(value.requestId) || !entries) return null
+      if (!isChatKey(value.paneId) || !shortString(value.requestId) || !entries) return null
       return withOptional({ type: 'file_search_result' as const, paneId: value.paneId, requestId: value.requestId, entries, truncated: value.truncated === true }, {
         error: optionalText(value.error, 1000),
       })
     }
     case 'subagent_transcript_result': {
       const items = parseItems(value.items)
-      if (!isPaneId(value.paneId) || !shortString(value.requestId) || !items) return null
+      if (!isChatKey(value.paneId) || !shortString(value.requestId) || !items) return null
       return withOptional({ type: 'subagent_transcript_result' as const, paneId: value.paneId, requestId: value.requestId, items }, {
         error: optionalText(value.error, 1000),
       })
     }
     case 'mcp_result': {
       const result = parseChatMcpResult(value)
-      if (!isPaneId(value.paneId) || !shortString(value.requestId) || !result) return null
+      if (!isChatKey(value.paneId) || !shortString(value.requestId) || !result) return null
       return { type: 'mcp_result', paneId: value.paneId, requestId: value.requestId, ...result }
     }
     case 'handoff': {
@@ -1190,7 +1640,7 @@ export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
       const flags = Array.isArray(value.returnFlags) && value.returnFlags.length <= 64 && value.returnFlags.every((flag) => typeof flag === 'string' && flag.length <= 4096 && !flag.includes('\0'))
         ? value.returnFlags as string[]
         : null
-      if (!isPaneId(value.paneId) || !shortString(value.sessionId) || !shortString(value.cwd, 4096) || !queue || !flags) return null
+      if (!isChatKey(value.paneId) || !shortString(value.sessionId) || !shortString(value.cwd, 4096) || !queue || !flags) return null
       if (value.provider !== undefined && !isChatProvider(value.provider)) return null
       return withOptional({ type: 'handoff' as const, paneId: value.paneId, sessionId: value.sessionId, cwd: value.cwd, queue, returnFlags: flags }, {
         provider: value.provider as ChatProvider | undefined,
@@ -1204,10 +1654,15 @@ export function parseHostMessage(value: unknown): HostToDaemonMessage | null {
 export function parseDaemonMessage(value: unknown): DaemonToHostMessage | null {
   if (!isRecord(value)) return null
   switch (value.type) {
+    case 'aside': {
+      const action = parseChatAsideAction(value.action)
+      return isPaneId(value.paneId) && shortString(value.requestId) && action
+        ? { type: 'aside', paneId: value.paneId, requestId: value.requestId, action } : null
+    }
     case 'welcome':
       return typeof value.version === 'number' ? { type: 'welcome', version: value.version } : null
     case 'send': {
-      if (!isPaneId(value.paneId) || typeof value.text !== 'string' || value.text.length > MAX_TEXT || !shortString(value.requestId)) return null
+      if (!isChatKey(value.paneId) || typeof value.text !== 'string' || value.text.length > MAX_TEXT || !shortString(value.requestId)) return null
       const images = value.images === undefined ? [] : parseChatImageRefs(value.images)
       const options = parseChatSendOptions(value)
       if (!images || !options) return null
@@ -1215,53 +1670,57 @@ export function parseDaemonMessage(value: unknown): DaemonToHostMessage | null {
     }
     case 'queue': {
       const action = parseChatQueueAction(value)
-      return isPaneId(value.paneId) && action && shortString(value.requestId) ? { type: 'queue', paneId: value.paneId, requestId: value.requestId, ...action } : null
+      return isChatKey(value.paneId) && action && shortString(value.requestId) ? { type: 'queue', paneId: value.paneId, requestId: value.requestId, ...action } : null
     }
     case 'task':
-      return isPaneId(value.paneId) && (value.action === 'stop' || value.action === 'background') && isAgentId(value.agentId) && shortString(value.toolUseId) && shortString(value.requestId)
+      return isChatKey(value.paneId) && (value.action === 'stop' || value.action === 'background') && isAgentId(value.agentId) && shortString(value.toolUseId) && shortString(value.requestId)
         ? { type: 'task', paneId: value.paneId, action: value.action, agentId: value.agentId, toolUseId: value.toolUseId, requestId: value.requestId }
         : null
     case 'subagent_transcript':
-      return isPaneId(value.paneId) && isAgentId(value.agentId) && shortString(value.requestId)
+      return isChatKey(value.paneId) && isAgentId(value.agentId) && shortString(value.requestId)
         ? { type: 'subagent_transcript', paneId: value.paneId, agentId: value.agentId, requestId: value.requestId }
         : null
     case 'mcp': {
       const request = parseChatMcpRequest(value.request)
-      return isPaneId(value.paneId) && request && shortString(value.requestId)
+      return isChatKey(value.paneId) && request && shortString(value.requestId)
         ? { type: 'mcp', paneId: value.paneId, request, requestId: value.requestId }
         : null
     }
     case 'file_search':
-      return isPaneId(value.paneId) && typeof value.query === 'string' && value.query.length <= MAX_FILE_QUERY && shortString(value.requestId)
+      return isChatKey(value.paneId) && typeof value.query === 'string' && value.query.length <= MAX_FILE_QUERY && shortString(value.requestId)
         ? { type: 'file_search', paneId: value.paneId, query: value.query, requestId: value.requestId }
         : null
     case 'interrupt': {
       const dropQueued = parseQueueIds(value.dropQueued)
-      return isPaneId(value.paneId) && shortString(value.requestId) && dropQueued !== null
+      return isChatKey(value.paneId) && shortString(value.requestId) && dropQueued !== null
         ? withOptional({ type: 'interrupt' as const, paneId: value.paneId, requestId: value.requestId }, { dropQueued })
         : null
     }
     case 'restart':
-      return isPaneId(value.paneId) && shortString(value.requestId)
+      return isChatKey(value.paneId) && shortString(value.requestId)
         ? { type: 'restart', paneId: value.paneId, requestId: value.requestId }
         : null
     case 'configure': {
       const settings = parseChatSettingsChange(value.settings)
-      return isPaneId(value.paneId) && settings && shortString(value.requestId)
+      return isChatKey(value.paneId) && settings && shortString(value.requestId)
         ? { type: 'configure', paneId: value.paneId, settings, requestId: value.requestId }
         : null
     }
     case 'switch':
-      return isPaneId(value.paneId) && isChatSwitchAction(value.action) && shortString(value.requestId)
+      return isChatKey(value.paneId) && isChatSwitchAction(value.action) && shortString(value.requestId)
         ? { type: 'switch', paneId: value.paneId, action: value.action, requestId: value.requestId }
         : null
     case 'handoff_saved':
-      return isPaneId(value.paneId) && typeof value.ok === 'boolean'
+      return isChatKey(value.paneId) && typeof value.ok === 'boolean'
         ? withOptional({ type: 'handoff_saved' as const, paneId: value.paneId, ok: value.ok }, { error: optionalText(value.error, 1000) })
         : null
+    case 'plan_usage': {
+      const usage = parsePlanUsage(value.usage)
+      return isChatKey(value.paneId) && usage ? { type: 'plan_usage', paneId: value.paneId, usage } : null
+    }
     case 'answer': {
       const answer = parseChatAnswer(value.answer)
-      return isPaneId(value.paneId) && shortString(value.chatRequestId) && answer && shortString(value.requestId)
+      return isChatKey(value.paneId) && shortString(value.chatRequestId) && answer && shortString(value.requestId)
         ? { type: 'answer', paneId: value.paneId, chatRequestId: value.chatRequestId, answer, requestId: value.requestId }
         : null
     }
@@ -1294,4 +1753,67 @@ export function mergeChatItems(current: readonly ChatItem[], updates: readonly C
     }
   }
   return next.length > limit ? next.slice(next.length - limit) : next
+}
+
+
+export function isChatAsideMode(value: unknown): value is ChatAsideMode {
+  return value === 'read-only' || value === 'inherit'
+}
+function isAsideId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9]{8}$/.test(value)
+}
+function parseForkPoint(value: unknown): ChatForkPoint | null {
+  if (!isRecord(value) || !shortString(value.sessionId) || !optionalString(value.at, MAX_ID) || value.at === '' || !optionalString(value.itemId, MAX_ID) || value.itemId === '') return null
+  return { sessionId: value.sessionId, ...(typeof value.at === 'string' ? { at: value.at } : {}), ...(typeof value.itemId === 'string' ? { itemId: value.itemId } : {}) }
+}
+export function parseChatAsideInfo(value: unknown): ChatAsideInfo | null {
+  if (!isRecord(value) || !isPaneId(value.parentPaneId) || !isAsideId(value.id)
+    || !shortString(value.title, 60) || !isChatAsideMode(value.mode)
+    || (value.method !== 'fork' && value.method !== 'brief') || typeof value.readOnlyEnforced !== 'boolean'
+    || (value.ephemeral !== undefined && value.ephemeral !== true)
+    || typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt) || value.createdAt < 0) return null
+  const forkedFrom = parseForkPoint(value.forkedFrom)
+  return forkedFrom ? { parentPaneId: value.parentPaneId, id: value.id, title: value.title, mode: value.mode,
+    method: value.method, readOnlyEnforced: value.readOnlyEnforced, forkedFrom, createdAt: value.createdAt, ...(value.ephemeral === true ? { ephemeral: true } : {}) } : null
+}
+export function parseChatAsideRecord(value: unknown): ChatAsideRecord | null {
+  if (!isRecord(value)) return null
+  const info = parseChatAsideInfo({ ...value, parentPaneId: '%0' })
+  if (!info || !['open', 'closed', 'discarded', 'promoted'].includes(value.status as string)
+    || !optionalString(value.lastError, 4096)
+    || !optionalString(value.sessionId, MAX_ID) || value.sessionId === ''
+    || (value.closedAt !== undefined && (typeof value.closedAt !== 'number' || !Number.isFinite(value.closedAt) || value.closedAt < info.createdAt))) return null
+  const { parentPaneId: _parent, ...fields } = info
+  return { ...fields, status: value.status as ChatAsideRecord['status'], ...(typeof value.sessionId === 'string' ? { sessionId: value.sessionId } : {}),
+    ...(typeof value.closedAt === 'number' ? { closedAt: value.closedAt } : {}),
+    ...(typeof value.lastError === 'string' ? { lastError: value.lastError } : {}) }
+}
+export function parseChatAsideRecords(value: unknown): ChatAsideRecord[] | null {
+  if (!Array.isArray(value)) return null
+  const records = value.map(parseChatAsideRecord)
+  if (records.some((record) => record === null)) return null
+  const result = records as ChatAsideRecord[]
+  // Crashed asides keep open records; the host caps live sessions, not saved tabs.
+  if (new Set(result.map((record) => record.id)).size !== result.length) return null
+  return result
+}
+export function parseChatAsideResult(value: unknown): ChatAsideResult | null {
+  if (!isRecord(value) || typeof value.ok !== 'boolean' || (value.asideId !== undefined && !isAsideId(value.asideId))
+    || !optionalString(value.error, 4096) || (value.promotedPaneId !== undefined && !isPaneId(value.promotedPaneId))) return null
+  return { ok: value.ok, ...(typeof value.asideId === 'string' ? { asideId: value.asideId } : {}), ...(typeof value.promotedPaneId === 'string' ? { promotedPaneId: value.promotedPaneId } : {}),
+    ...(typeof value.error === 'string' ? { error: value.error } : {}) }
+}
+export function parseChatAsideAction(value: unknown): ChatAsideAction | null {
+  if (!isRecord(value)) return null
+  if (value.action === 'open') {
+    const images = value.images === undefined ? undefined : parseChatImageRefs(value.images)
+    if (typeof value.text !== 'string' || value.text.length > MAX_TEXT || value.text.includes('\0') || images === null
+      || !optionalString(value.at, MAX_ID) || value.at === '' || (value.ephemeral !== undefined && value.ephemeral !== true)
+      || (!value.text.trim() && !images?.length) || (value.mode !== undefined && !isChatAsideMode(value.mode))) return null
+    return { action: 'open', text: value.text, ...(images ? { images } : {}), ...(isChatAsideMode(value.mode) ? { mode: value.mode } : {}), ...(typeof value.at === 'string' ? { at: value.at } : {}), ...(value.ephemeral === true ? { ephemeral: true } : {}) }
+  }
+  if (!isAsideId(value.asideId)) return null
+  if (value.action === 'mode') return isChatAsideMode(value.mode) ? { action: 'mode', asideId: value.asideId, mode: value.mode } : null
+  return value.action === 'close' || value.action === 'reopen' || value.action === 'refork' || value.action === 'keep' || value.action === 'discard' || value.action === 'promote'
+    ? { action: value.action, asideId: value.asideId } : null
 }

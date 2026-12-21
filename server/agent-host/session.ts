@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { claudeConfigDirOf } from './claude-profile-move.js'
 import { getSessionInfo, getSessionMessages, getSubagentMessages, query, type CanUseTool, type FastModeDisabledReason, type FastModeState, type ModelInfo, type PermissionMode, type PermissionResult, type Query, type SDKControlGetContextUsageResponse, type SDKMessage, type SDKUserMessage, type SlashCommand } from '@anthropic-ai/claude-agent-sdk'
 import {
   AGENT_HOST_PROTOCOL_VERSION,
@@ -7,12 +8,15 @@ import {
   chatImageType,
   isChatVideoId,
   isChatEffort,
+  providerName,
   isChatPermissionMode,
   isModelValue,
   selectedModelOption,
   stripAttachmentNotesFromSummary,
   RETURNED_FROM_CLAUDE_CODE,
   type ChatAnswer,
+  type ChatAsideInfo,
+  type ChatForkPoint,
   type ChatCommand,
   type ChatContextUsage,
   type ChatEffort,
@@ -20,6 +24,7 @@ import {
   type ChatImageRef,
   type ChatItem,
   type ChatModelOption,
+  type ChatPlanUsage,
   type ChatQueueAction,
   type ChatQueuedMessage,
   type ChatSendOptions,
@@ -36,19 +41,32 @@ import { WorkspaceFileIndex } from './file-index.js'
 import { runClaudeMcp, type ClaudeMcpHandle } from './claude-mcp.js'
 import type { ChatMcpRequest, ChatMcpResult } from '../../shared/chat-mcp.js'
 import { shellQuote } from '../agent-resume-command.js'
-import { commanderAllowedTools } from '../commander-tools.js'
+import { hostedChatAllowedTools } from '../commander-tools.js'
+import { asideEnv, asideInstructions, QUICK_ANSWER_INTERACTION_DENIED } from './aside-brief.js'
+import { AsideTimeline, countTimelineMessages } from './aside-timeline.js'
 import { DEEPSEEK_MODELS, DEEPSEEK_RUNTIME_ENV } from './deepseek.js'
+import { GPT_MODELS } from './gpt/models.js'
 import type { ChatProviderSession, ChatProviderSessionEvents, ChatProviderTui } from './provider.js'
-import { NO_PLAN_LIMITS, applyRateLimitEvent, toPlanUsage } from './plan-usage.js'
+import { applyRateLimitEvent } from './plan-usage.js'
 
 export interface AgentSessionSpec {
+  cursorCloud?: { repoUrl: string; startingRef?: string; environment?: string }
   /** The model provider when reusing Claude Code as the runtime. */
-  claudeProvider?: 'deepseek'
+  claudeProvider?: 'deepseek' | 'gpt'
+  /** GPT only: Claude Code settings that outrank the profile's own. */
+  settingsFile?: string
+  /** Told each conversation id the chat takes on. */
+  onSessionId?: (sessionId: string) => void
+  /** GPT only: the page to sign in with ChatGPT on, while there is no sign-in. */
+  signInUrl?: () => Promise<string | undefined>
   paneId: string
   cwd: string
   /** Claude config dir; picks the login (`~/.claudep`, `~/.claudew`). */
   configDir?: string
   resume?: string
+  fork?: ChatForkPoint
+  aside?: ChatAsideInfo
+  readOnly?: boolean
   model?: string
   effort?: ChatEffort
   /** Fast mode: quicker output on a model that offers it. */
@@ -66,6 +84,8 @@ export interface AgentSessionSpec {
   initialImages?: ChatImageRef[]
   /** Resumes this conversation as a chat pane, without the session id (hooks append it). */
   resumeCommand?: string
+  /** Reads the asks the user dismissed since the agent last heard, for providers without Commando's prompt hook. */
+  askNotices?: () => Promise<string[]>
   hostBuild?: string
   /** Where uploaded images are read from and tool-result images are kept. */
   images?: SessionImageStore
@@ -122,7 +142,7 @@ export function claudeCodeSwitchCommand(args: ClaudeCodeSettings, claudePath: st
   return `exec /bin/bash -c ${shellQuote(`set -m; ${tui}; ${back}`)}`
 }
 
-type TranscriptMessage = { type: string; message: unknown; parent_tool_use_id: string | null }
+type TranscriptMessage = { uuid?: string; type: string; message: unknown; parent_tool_use_id: string | null }
 
 /** Reads saved transcripts and titles; swapped out in tests. */
 export interface SessionStore {
@@ -154,10 +174,6 @@ export const PLAN_CAPTURED_MESSAGE = "The client captured your proposed plan. St
 
 /** Turn results that only mean the turn was cut short (a steer or Stop), not that it failed. */
 const ABORTED_REASONS = new Set(['aborted_streaming', 'aborted_tools'])
-/** Experimental in the SDK: a rename shows up as a type error here when the SDK is upgraded. */
-const PLAN_USAGE_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' satisfies keyof Query
-const PLAN_USAGE_TURN_REFRESH_MS = 60_000
-const PLAN_USAGE_IDLE_REFRESH_MS = 5 * 60_000
 
 /** The picker's value for "no explicit model": Claude Code's own default. */
 const DEFAULT_MODEL = 'default'
@@ -165,6 +181,9 @@ const DEFAULT_MODEL = 'default'
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+/** The models offered where Claude Code runs another provider's. */
+const PROVIDER_MODELS = { deepseek: DEEPSEEK_MODELS, gpt: GPT_MODELS }
 
 export function toModelOption(model: ModelInfo): ChatModelOption[] {
   if (!isModelValue(model.value)) return []
@@ -341,7 +360,11 @@ export class AgentSession implements ChatProviderSession {
     handOver: () => this.handOver(),
     endSwitch: (notice) => this.endSwitch(notice),
   }
+  private lastAssistant?: string
+  private lastAssistantTurn?: string
+  private finishedAssistant?: string
   private readonly mapper: ClaudeItemMapper
+  private readonly asideTimeline: AsideTimeline
   private readonly input = new InputQueue<SDKUserMessage>()
   private readonly pending = new Map<string, PendingRequest>()
   private readonly listeners: { [K in keyof AgentSessionEvents]: AgentSessionEvents[K][] } = { items: [], session: [], commands: [], closed: [], switchReady: [], restart: [] }
@@ -350,14 +373,10 @@ export class AgentSession implements ChatProviderSession {
   /** Set once Claude reports session_state_changed; it then decides idle and running. */
   private stateEvents = false
   private contextReads = 0
-  private planUsageReads = 0
-  /** When the plan limits were last asked for; turns closer together than a minute reuse the reading. */
-  private planUsageAskedAt = 0
-  /** Set when the account has no plan limits (API key, Bedrock) or the SDK lost the method. */
+  /** Set for logins without Anthropic plan limits (DeepSeek). */
   private planUsageOff = false
-  /** The read awaiting its answer, or 0. */
-  private planUsageInFlight = 0
-  private planUsageTimer: NodeJS.Timeout | undefined
+  /** When a rate-limit event last changed the reading; a daemon reading requested before it is older. */
+  private planEventAt = 0
   /** Set by interrupt(); the turn's error result then reads as interrupted. */
   private interruptRequested = false
   /**
@@ -391,6 +410,8 @@ export class AgentSession implements ChatProviderSession {
   private fastNotice: string | null = null
   /** Claude's own fastMode flag, which can lag the chat's pick when turning it off fails. */
   private fastFlag = false
+  /** Set once the host starts moving the conversation to another profile. */
+  private profileSwitching = false
   /**
    * Names the session's image folder. A new conversation is given this id up
    * front, so a resume (which keeps the id) finds the folder its notes name.
@@ -403,18 +424,20 @@ export class AgentSession implements ChatProviderSession {
     private readonly now: () => number = Date.now,
     private readonly store: SessionStore = sdkSessionStore,
   ) {
-    if (spec.claudeProvider === 'deepseek') {
+    if (spec.claudeProvider) {
       this.tui = undefined
       this.planUsageOff = true
     }
     if (spec.configDir && this.tui) this.tui.env.CLAUDE_CONFIG_DIR = spec.configDir
     this.mapper = new ClaudeItemMapper(now, spec.images)
+    this.asideTimeline = new AsideTimeline(spec.aside)
     this.heldSends = spec.resume ? [] : null
     this.imageSessionId = spec.resume ?? randomUUID()
     this.info = {
+      ...(spec.aside ? { aside: spec.aside } : {}),
       paneId: spec.paneId,
       provider: spec.claudeProvider ?? 'claude',
-      ...(spec.claudeProvider === 'deepseek' ? { models: DEEPSEEK_MODELS } : {}),
+      ...(spec.claudeProvider ? { models: PROVIDER_MODELS[spec.claudeProvider] } : {}),
       cwd: spec.cwd,
       status: 'starting',
       hostPid: process.pid,
@@ -440,8 +463,17 @@ export class AgentSession implements ChatProviderSession {
     return this.spec.paneId
   }
 
+  forkPoint(itemId?: string): ChatForkPoint | null {
+    const items = this.mapper.list()
+    const item = itemId ? items.find((entry) => entry.id === itemId) : undefined
+    const at = itemId ? item && this.mapper.forkPoints.get(item.turnId) : this.finishedAssistant
+    const turn = item?.turnId ?? [...this.mapper.forkPoints].reverse().find(([, uuid]) => uuid === at)?.[0]
+    const anchor = itemId ?? items.filter((entry) => entry.turnId === turn && !entry.parentToolUseId).at(-1)?.id
+    return this.info.sessionId && at ? { sessionId: this.info.sessionId, at, ...(anchor ? { itemId: anchor } : {}) } : null
+  }
+
   snapshot(): { session: ChatSessionInfo; items: ChatItem[] } {
-    return { session: { ...this.info }, items: this.mapper.list() }
+    return { session: { ...this.info }, items: this.asideTimeline.snapshot(this.mapper.list()) }
   }
 
   /** The `/` menu's list, once Claude has reported it. */
@@ -455,6 +487,7 @@ export class AgentSession implements ChatProviderSession {
   }
 
   async start(): Promise<void> {
+    this.emitItems([])
     if (this.spec.claudeProvider === 'deepseek' && !this.spec.env.ANTHROPIC_AUTH_TOKEN) {
       const error = `DeepSeek needs an API key. Add {"env":{"DEEPSEEK_API_KEY":"your-key"}} to ${this.spec.configDir}/settings.json, then restart this chat. Get a key at https://platform.deepseek.com/api_keys.`
       this.info = { ...this.info, error }
@@ -463,17 +496,26 @@ export class AgentSession implements ChatProviderSession {
       return
     }
     let notedSessions: string[] = []
-    if (this.spec.resume) {
+    const historySession = this.spec.resume ?? (this.spec.aside ? this.spec.fork?.sessionId : undefined)
+    if (historySession) {
       // Show the conversation so far before Claude continues it.
       try {
-        const history = await this.store.messages(this.spec.resume, this.spec.cwd)
-        const items = this.mapper.replay(history)
-        if (items.length) this.emitItems(items)
-        notedSessions = await this.restageNotedImages(history)
+        const history = await this.store.messages(historySession, this.spec.cwd)
+        if (this.spec.resume) {
+          const last = [...history].reverse().find((entry) => entry.type === 'assistant' && !entry.parent_tool_use_id && entry.uuid && (entry.message as { stop_reason?: string })?.stop_reason === 'end_turn')
+          this.finishedAssistant = last?.uuid
+        }
+        const visible = this.asideTimeline.cut(history, (entry) => entry.uuid,
+          (hidden) => countTimelineMessages(new ClaudeItemMapper().replay(hidden)))
+        // A fresh fork has no aside turns yet; the source may already have newer main turns.
+        const items = this.mapper.replay(this.spec.resume ? visible : [])
+        this.emitItems(items)
+        if (this.spec.resume) notedSessions = await this.restageNotedImages(history)
       } catch (error) {
-        this.emitItems(this.mapper.notice('error', `Couldn't load earlier turns: ${error instanceof Error ? error.message : String(error)}`))
+        // Counting a fresh fork's hidden messages is optional; the SDK can still fork it.
+        if (this.spec.resume) this.emitItems(this.mapper.notice('error', `Couldn't load earlier turns: ${error instanceof Error ? error.message : String(error)}`))
       }
-      void this.refreshTitle()
+      if (this.spec.resume) void this.refreshTitle()
     }
     if (this.spec.returnedFromClaudeCode) this.emitItems(this.mapper.notice('info', RETURNED_FROM_CLAUDE_CODE))
     const canUseTool: CanUseTool = (toolName, input, options) => this.requestPermission(toolName, input, options)
@@ -484,15 +526,15 @@ export class AgentSession implements ChatProviderSession {
       options: {
         cwd: this.spec.cwd,
         env: {
-          ...this.spec.env,
+          ...(this.spec.aside ? asideEnv(this.spec.env, this.spec.aside.id) : this.spec.env),
           ...(this.spec.configDir ? { CLAUDE_CONFIG_DIR: this.spec.configDir } : {}),
           // Commando's SessionStart hook pins this as the pane's resume command.
-          ...(this.spec.resumeCommand ? { COMMANDO_CHAT_RESUME: this.spec.resumeCommand } : {}),
+          ...(!this.spec.aside && this.spec.resumeCommand ? { COMMANDO_CHAT_RESUME: this.spec.resumeCommand } : {}),
           // Idle and running come from Claude itself, so queued or folded-in sends never leave the chat stuck.
           CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
         },
         ...(this.spec.claudePath ? { pathToClaudeCodeExecutable: this.spec.claudePath } : {}),
-        ...(this.spec.resume ? { resume: this.spec.resume } : this.spec.images ? { sessionId: this.imageSessionId } : {}),
+        ...(this.spec.fork ? { resume: this.spec.fork.sessionId, forkSession: true, ...(this.spec.fork.at ? { resumeSessionAt: this.spec.fork.at } : {}) } : this.spec.resume ? { resume: this.spec.resume } : this.spec.images ? { sessionId: this.imageSessionId } : {}),
         // Claude's tools can open this chat's attached images (and the plan it was started with)
         // without asking, and no other chat's.
         ...(readableDirs.length ? { additionalDirectories: readableDirs } : {}),
@@ -502,34 +544,35 @@ export class AgentSession implements ChatProviderSession {
         ...(this.spec.claudeProvider === 'deepseek' ? { settings: {
           fastMode: false,
           env: DEEPSEEK_RUNTIME_ENV,
-        } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
+        } } : this.spec.claudeProvider === 'gpt' ? { settings: this.spec.settingsFile ?? { fastMode: false } } : this.spec.fast ? { settings: { fastMode: true } } : {}),
         // Summaries make the reasoning rows readable; Claude omits thinking text otherwise.
         thinking: { type: 'adaptive', display: 'summarized' },
-        permissionMode: this.spec.permissionMode,
-        // Commander may run its own CLI without asking; nothing else is pre-approved.
-        ...(commanderAllowedTools(this.spec.cwd).length ? { allowedTools: commanderAllowedTools(this.spec.cwd) } : {}),
+        // Read-only blocks edit tools and drops bypass/acceptEdits to default; Bash still follows the user's permission rules and prompts.
+        permissionMode: this.spec.readOnly && this.spec.permissionMode !== 'plan' ? 'default' : this.spec.permissionMode,
+        ...(this.spec.readOnly || this.spec.aside?.ephemeral ? { disallowedTools: [
+          ...(this.spec.readOnly ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : []),
+          ...(this.spec.aside?.ephemeral ? ['Bash', 'Agent', 'Task', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'] : []),
+        ] } : {}),
+        // Commander may run its own CLI and a scheduled run may report; nothing else is pre-approved.
+        ...(!this.spec.aside?.ephemeral ? { allowedTools: hostedChatAllowedTools(this.spec.cwd) } : {}),
         ...(this.info.bypassAllowed ? { allowDangerouslySkipPermissions: true } : {}),
         // Load the same settings, skills, CLAUDE.md and hooks the TUI would.
         settingSources: ['user', 'project', 'local'],
-        systemPrompt: { type: 'preset', preset: 'claude_code' },
+        systemPrompt: { type: 'preset', preset: 'claude_code', ...(this.spec.aside ? { append: asideInstructions(this.spec.aside.mode, this.spec.aside.ephemeral) } : {}) },
         includePartialMessages: true,
         // Subagents' own text and thinking, so a subagent's transcript can be shown live.
         forwardSubagentText: true,
         canUseTool,
+        ...(this.spec.aside?.ephemeral ? { onElicitation: async () => ({ action: 'decline' as const }) } : {}),
       },
     })
     this.setStatus('idle')
+    void this.offerSignIn()
     void this.consume(this.queryHandle)
     void this.loadModels(this.queryHandle)
     void this.loadStartingModel(this.queryHandle)
     void this.loadCommands(this.queryHandle)
     void this.refreshContext()
-    void this.refreshPlanUsage()
-    // Windows reset and other chats spend the same plan while this one sits idle.
-    if (!this.planUsageOff) {
-      this.planUsageTimer = setInterval(() => void this.refreshPlanUsage(), PLAN_USAGE_IDLE_REFRESH_MS)
-      this.planUsageTimer.unref?.()
-    }
     const held = this.heldSends ?? []
     this.heldSends = null
     if (hasInitialTurn(this.spec)) this.send(this.spec.initialPrompt ?? '', this.spec.initialImages)
@@ -550,8 +593,9 @@ export class AgentSession implements ChatProviderSession {
       this.heldSends.push({ text: trimmed, images, options })
       return
     }
-    if (this.info.claudeCodeSwitch === 'switching') {
-      this.emitItems(this.mapper.notice('error', `The chat is switching to Claude Code, so your message wasn't sent.${trimmed ? ` It was: "${quote(trimmed)}"` : ''}`))
+    if (this.info.claudeCodeSwitch === 'switching' || this.profileSwitching) {
+      const target = this.profileSwitching ? 'another profile' : 'Claude Code'
+      this.emitItems(this.mapper.notice('error', `The chat is switching to ${target}, so your message wasn't sent.${trimmed ? ` It was: "${quote(trimmed)}"` : ''}`))
       return
     }
     if (options.delivery === 'queue' && this.turnOpen) {
@@ -694,6 +738,10 @@ export class AgentSession implements ChatProviderSession {
       return
     }
     if (current === action || (current === 'now' && action === 'after_turn')) return
+    if (this.info.profileSwitch) {
+      this.emitItems(this.mapper.notice('error', 'This chat is moving to another profile; switch to Claude Code once it has.'))
+      return
+    }
     this.info = { ...this.info, claudeCodeSwitch: action }
     this.emitSession()
     if (action === 'now' && (this.turnOpen || this.info.status === 'running' || this.info.status === 'waiting')) await this.interrupt()
@@ -809,7 +857,8 @@ export class AgentSession implements ChatProviderSession {
       this.emitItems(this.mapper.notice('error', `This session has ended, so your message wasn't sent. Start commando-agent again in this pane to continue it.${text ? ` Your message was: "${quote(text)}"` : ''}`))
       return
     }
-    this.emitItems(this.mapper.startTurn(text, images, { ...(steer ? { steered: true } : {}), ...(relayTo ? { relayTo } : {}) }))
+    const uuid = randomUUID()
+    this.emitItems(this.mapper.startTurn(text, images, { ...(steer ? { steered: true } : {}), ...(relayTo ? { relayTo } : {}) }, uuid))
     if (steer) this.steersPending += 1
     this.turnOpen = true
     this.unseenDelivery = true
@@ -819,7 +868,7 @@ export class AgentSession implements ChatProviderSession {
     const prompt = relayTo ? relayPrompt(text, relayTo) : text
     const withNotes = [prompt, ...notes].filter(Boolean).join('\n\n')
     this.input.push({
-      type: 'user',
+      type: 'user', uuid,
       // Images first: a /command in a text block after them still expands.
       message: { role: 'user', content: blocks.length ? [...blocks, ...(withNotes ? [{ type: 'text', text: withNotes }] : [])] : withNotes },
       parent_tool_use_id: null,
@@ -924,6 +973,14 @@ export class AgentSession implements ChatProviderSession {
 
   /** Switches model, effort, speed or permission mode for the rest of the session. */
   async configure(change: ChatSettingsChange): Promise<void> {
+    if (change.configDir !== undefined) {
+      // Before the running check: a chat whose login stopped working is the one to move.
+      const { configDir, ...rest } = change
+      this.requestProfileSwitch(configDir)
+      if (!Object.keys(rest).length) return
+      change = rest
+    }
+    if (this.spec.readOnly && change.permissionMode) change = { ...change, permissionMode: 'default' }
     const handle = this.queryHandle
     if (!handle || this.info.status === 'closed' || this.info.status === 'error') {
       this.emitItems(this.mapper.notice('error', "This session isn't running, so its settings can't change."))
@@ -932,7 +989,7 @@ export class AgentSession implements ChatProviderSession {
     if (change.model !== undefined) {
       const option = this.info.models?.find((model) => model.value === change.model)
       if (this.info.models && !option) {
-        this.emitItems(this.mapper.notice('error', `${this.info.provider === 'deepseek' ? 'DeepSeek' : 'Claude'} doesn't offer the model ${change.model} here.`))
+        this.emitItems(this.mapper.notice('error', `${providerName(this.info.provider)} doesn't offer the model ${change.model} here.`))
       } else {
         try {
           // "default" means no explicit model, so a resume follows Claude Code's default too.
@@ -1002,6 +1059,39 @@ export class AgentSession implements ChatProviderSession {
     this.emitSession()
   }
 
+  /**
+   * Asks the host to move this conversation to another Claude profile once the
+   * chat and its asides are idle. Its current profile withdraws a waiting switch.
+   */
+  private requestProfileSwitch(configDir: string): void {
+    if (this.spec.aside || this.spec.claudeProvider) {
+      this.emitItems(this.mapper.notice('error', this.spec.aside ? 'Switch the profile from Main: its asides move with it.' : this.spec.claudeProvider === 'deepseek' ? 'DeepSeek chats use their own login.' : "A GPT chat stays on the Claude profile it started with."))
+      return
+    }
+    if (this.profileSwitching) return
+    if (this.info.claudeCodeSwitch) {
+      this.emitItems(this.mapper.notice('error', 'This chat is switching to Claude Code; cancel that first to change its profile.'))
+      return
+    }
+    const { profileSwitch: _previous, ...rest } = this.info
+    this.info = configDir === claudeConfigDirOf(this.spec.configDir) ? rest : { ...rest, profileSwitch: configDir }
+    this.emitSession()
+  }
+
+  /** The host has started moving the conversation: sends are refused from now on. */
+  startProfileSwitch(): void {
+    this.profileSwitching = true
+  }
+
+  /** The host couldn't switch profile: the chat carries on where it is. */
+  cancelProfileSwitch(notice: string): void {
+    this.profileSwitching = false
+    const { profileSwitch: _previous, ...rest } = this.info
+    this.info = rest
+    this.emitItems(this.mapper.notice('error', notice))
+    this.emitSession()
+  }
+
   /** Switches the permission mode; false (with a notice) when Claude refuses. */
   private async switchPermissionMode(mode: ChatSessionPermissionMode): Promise<boolean> {
     const handle = this.queryHandle
@@ -1037,7 +1127,6 @@ export class AgentSession implements ChatProviderSession {
   }
 
   close(): void {
-    this.stopPlanUsage()
     this.input.end()
     this.queryHandle?.close()
   }
@@ -1050,9 +1139,18 @@ export class AgentSession implements ChatProviderSession {
     this.fastNotice = notice
   }
 
+  private async offerSignIn(): Promise<void> {
+    try {
+      const url = await this.spec.signInUrl?.()
+      if (url) this.emitItems(this.mapper.notice('info', `To use your ChatGPT plan here, sign in with ChatGPT: ${url}`))
+    } catch (error) {
+      this.emitItems(this.mapper.notice('error', errorText(error)))
+    }
+  }
+
   private async loadModels(handle: Query): Promise<void> {
     try {
-      const models = this.spec.claudeProvider === 'deepseek' ? DEEPSEEK_MODELS : (await handle.supportedModels()).flatMap(toModelOption)
+      const models = this.spec.claudeProvider ? PROVIDER_MODELS[this.spec.claudeProvider] : (await handle.supportedModels()).flatMap(toModelOption)
       this.info = { ...this.info, models }
       this.emitSession()
     } catch (error) {
@@ -1128,53 +1226,19 @@ export class AgentSession implements ChatProviderSession {
     }
   }
 
-  /** Reads the plan's rate limits (Claude's `/usage`), for the composer's usage meter. */
-  private async refreshPlanUsage(): Promise<void> {
-    const handle = this.queryHandle
-    if (!handle || this.planUsageOff) return
-    const readUsage = handle[PLAN_USAGE_METHOD]
-    if (typeof readUsage !== 'function') {
-      this.stopPlanUsage()
-      return
-    }
-    const read = ++this.planUsageReads
-    this.planUsageAskedAt = this.now()
-    this.planUsageInFlight = read
-    try {
-      const report = await readUsage.call(handle, { skipBehaviors: true })
-      if (read !== this.planUsageReads) return
-      const usage = toPlanUsage(report, this.now())
-      if (usage === NO_PLAN_LIMITS) {
-        this.stopPlanUsage()
-        if (!this.info.planUsage) return
-        const { planUsage: _gone, ...rest } = this.info
-        this.info = rest
-      } else if (usage) {
-        this.info = { ...this.info, planUsage: usage }
-      } else {
-        // The usage fetch failed this time; the last reading stands and shows as stale once it ages.
-        this.spec.log?.("Couldn't read plan usage: Claude returned no limits")
-        return
-      }
-      this.emitSession()
-    } catch (error) {
-      // The meter keeps the last reading, which shows as stale once it ages.
-      if (this.info.status !== 'closed' && this.info.status !== 'error') this.spec.log?.(`Couldn't read plan usage: ${errorText(error)}`)
-    } finally {
-      if (this.planUsageInFlight === read) this.planUsageInFlight = 0
-    }
-  }
-
-  private stopPlanUsage(): void {
-    this.planUsageOff = true
-    if (this.planUsageTimer) clearInterval(this.planUsageTimer)
-    this.planUsageTimer = undefined
+  /**
+   * The login's plan limits, read by the daemon once for every chat on the login
+   * (the usage endpoint is rate limited per account). Rate-limit events fold into it.
+   */
+  applyPlanUsage(usage: ChatPlanUsage): void {
+    if (this.planUsageOff || this.info.status === 'closed' || usage.updatedAt < this.planEventAt) return
+    this.info = { ...this.info, planUsage: usage }
+    this.emitSession()
   }
 
   /** After a turn: the meter changed, and a model list that failed to load gets another try. */
   private refreshBetweenTurns(): void {
     void this.refreshContext()
-    if (this.now() - this.planUsageAskedAt >= PLAN_USAGE_TURN_REFRESH_MS) void this.refreshPlanUsage()
     if (!this.info.models && this.queryHandle) void this.loadModels(this.queryHandle)
   }
 
@@ -1204,6 +1268,7 @@ export class AgentSession implements ChatProviderSession {
     input: Record<string, unknown>,
     options: Parameters<CanUseTool>[2],
   ): Promise<PermissionResult> {
+    if (this.spec.aside?.ephemeral) return Promise.resolve({ behavior: 'deny', message: QUICK_ANSWER_INTERACTION_DENIED })
     const requestId = options.requestId || options.toolUseID
     if (toolName === 'ExitPlanMode' && !options.agentID) {
       // The plan becomes a card with Implement and Refine; without a plan, the generic approval below.
@@ -1260,14 +1325,18 @@ export class AgentSession implements ChatProviderSession {
         this.setQueue([])
         this.emitItems(this.mapper.notice('error', `The session ended with messages still queued, so they weren't sent: ${texts}`))
       }
-      this.stopPlanUsage()
       for (const listener of this.listeners.closed) listener()
     }
   }
 
   private handleMessage(message: SDKMessage): void {
     if ('session_id' in message && typeof message.session_id === 'string' && message.session_id && message.session_id !== this.info.sessionId) {
+      this.finishedAssistant = undefined
+      if (this.info.sessionId) this.mapper.forkPoints.clear()
+      this.lastAssistant = undefined
+      this.lastAssistantTurn = undefined
       this.info = { ...this.info, sessionId: message.session_id }
+      this.spec.onSessionId?.(message.session_id)
       this.emitSession()
     }
     if (message.type === 'system' && message.subtype === 'session_state_changed') {
@@ -1281,6 +1350,9 @@ export class AgentSession implements ChatProviderSession {
       return
     }
     if (message.type === 'conversation_reset') {
+      this.finishedAssistant = undefined
+      this.lastAssistant = undefined
+      this.lastAssistantTurn = undefined
       // /clear starts a new conversation, which gets its own title and an empty timeline.
       if (this.info.title) {
         const { title: _previous, ...rest } = this.info
@@ -1301,7 +1373,12 @@ export class AgentSession implements ChatProviderSession {
         this.emitSession()
       }
     }
+    if (message.type === 'assistant' && !message.parent_tool_use_id) this.lastAssistant = message.uuid
     if (message.type === 'result') {
+      if (message.subtype === 'success' && this.lastAssistant && !this.interruptRequested && !ABORTED_REASONS.has(message.terminal_reason ?? '')) this.finishedAssistant = this.lastAssistant
+      if (this.finishedAssistant && this.lastAssistant === this.finishedAssistant) this.mapper.forkPoints.set(this.lastAssistantTurn ?? this.mapper.currentTurnId, this.finishedAssistant)
+      this.lastAssistant = undefined
+      this.lastAssistantTurn = undefined
       const interrupted = this.interruptRequested
       this.interruptRequested = false
       this.reportFastMode(message.fast_mode_state, message.fast_mode_disabled_reason)
@@ -1336,12 +1413,7 @@ export class AgentSession implements ChatProviderSession {
       if (this.planUsageOff) return
       const usage = applyRateLimitEvent(this.info.planUsage, message.rate_limit_info, this.now())
       if (usage && usage !== this.info.planUsage) {
-        // A /usage read already under way predates this; drop it, and let the next turn read again.
-        if (this.planUsageInFlight) {
-          this.planUsageReads += 1
-          this.planUsageAskedAt = 0
-          this.planUsageInFlight = 0
-        }
+        this.planEventAt = this.now()
         this.info = { ...this.info, planUsage: usage }
         this.emitSession()
       }
@@ -1351,7 +1423,9 @@ export class AgentSession implements ChatProviderSession {
       // A turn Claude started itself (a background task finished) holds the queue too.
       this.turnOpen = true
     }
-    this.emitItems(this.mapper.handle(message))
+    const changed = this.mapper.handle(message)
+    if (message.type === 'assistant' && !message.parent_tool_use_id) this.lastAssistantTurn = changed.find((item) => !item.parentToolUseId)?.turnId ?? this.mapper.currentTurnId
+    this.emitItems(changed)
   }
 
   /** Claude names conversations after a turn or two; pick that up for the pane title. */
@@ -1383,6 +1457,7 @@ export class AgentSession implements ChatProviderSession {
   }
 
   private emitItems(items: ChatItem[], replace?: true): void {
+    items = this.asideTimeline.updates(items, replace)
     if (!items.length && !replace) return
     for (const listener of this.listeners.items) listener(items, replace)
   }

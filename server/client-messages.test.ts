@@ -64,6 +64,15 @@ describe('client message validation', () => {
     ).toBe(false)
   })
 
+  it('accepts an ask dismissal for an agent or block key only', () => {
+    expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd1' }))
+      .toEqual({ ok: true, message: { type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd1' } })
+    expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'ui:storage', requestId: 'd2' }).ok).toBe(true)
+    for (const invalid of [{ key: 'bad key' }, { key: '' }, { paneId: 'nope' }, { requestId: undefined }]) {
+      expect(parseClientMessage({ type: 'dismiss_ask', paneId: '%1', key: 'push-1', requestId: 'd3', ...invalid }).ok).toBe(false)
+    }
+  })
+
   it('accepts one bounded paste message and rejects empty, null, and oversized data', () => {
     const data = 'é'.repeat(MAX_PASTE_BYTES / 2)
     expect(
@@ -700,5 +709,22 @@ describe('chat pane messages', () => {
     expect(parseClientMessage({ type: 'chat_interrupt', paneId: '%4', dropQueued: ['queued-1'], requestId: 'r5' }))
       .toEqual({ ok: true, message: { type: 'chat_interrupt', paneId: '%4', dropQueued: ['queued-1'], requestId: 'r5' } })
     expect(parseClientMessage({ type: 'chat_interrupt', paneId: '%4', dropQueued: 'queued-1', requestId: 'r5' }).ok).toBe(false)
+  })
+})
+
+describe('tiles_on_screen messages', () => {
+  it('accepts up to the tile limit of tile ids, deduplicated', () => {
+    expect(parseClientMessage({ type: 'tiles_on_screen', tileIds: ['w-1', 'w-1', 'w-2'] })).toEqual({
+      ok: true,
+      message: { type: 'tiles_on_screen', tileIds: ['w-1', 'w-2'] },
+    })
+    expect(parseClientMessage({ type: 'tiles_on_screen', tileIds: [] })).toMatchObject({ ok: true })
+  })
+
+  it('rejects malformed or too many ids', () => {
+    expect(parseClientMessage({ type: 'tiles_on_screen', tileIds: ['../x'] })).toMatchObject({ ok: false })
+    expect(parseClientMessage({ type: 'tiles_on_screen', tileIds: [1] })).toMatchObject({ ok: false })
+    expect(parseClientMessage({ type: 'tiles_on_screen', tileIds: Array.from({ length: 65 }, (_, i) => `w-${i}`) })).toMatchObject({ ok: false })
+    expect(parseClientMessage({ type: 'tiles_on_screen' })).toMatchObject({ ok: false })
   })
 })

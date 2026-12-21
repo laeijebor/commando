@@ -134,9 +134,12 @@ describe('Muse chat launch', () => {
 })
 
 describe('Cursor chat launch arguments', () => {
-  it('defaults to full access without carrying Claude directories', () => {
-    expect(sessionAgentArgv({ provider: 'cursor-chat', configDir: '/unused', readableDir: '/unused' }))
+  it('defaults to full access and forwards readableDir before --prompt while ignoring configDir', () => {
+    const dir = `/home/me/.commando/chat-plans/${'e'.repeat(32)}`
+    expect(sessionAgentArgv({ provider: 'cursor-chat', configDir: '/unused' }))
       .toEqual(['commando-agent', 'cursor', '--permission-mode', 'bypassPermissions'])
+    expect(sessionAgentArgv({ provider: 'cursor-chat', configDir: '/unused', readableDir: dir, prompt: 'PLEASE IMPLEMENT --now' }))
+      .toEqual(['commando-agent', 'cursor', '--permission-mode', 'bypassPermissions', '--readable-dir', dir, '--prompt', 'PLEASE IMPLEMENT --now'])
   })
   it('places resume before arbitrary prompt data', () => {
     expect(sessionAgentArgv({ provider: 'cursor-chat', permissionMode: 'auto', resume: 'agent-12345678-0000', prompt: '--model injected\nhello' }))
@@ -146,6 +149,15 @@ describe('Cursor chat launch arguments', () => {
 
 
 it('launches DeepSeek without inheriting Claude profile or readable-directory flags', () => {
+  expect(sessionAgentArgv({ provider: 'gpt-chat', configDir: '/h/.claudew', model: 'gpt-6.2-sol', prompt: 'hello' }))
+    .toEqual(['commando-agent', 'gpt', '--config-dir', '/h/.claudew', '--model', 'gpt-6.2-sol', '--permission-mode', 'default', '--prompt', 'hello'])
   expect(sessionAgentArgv({ provider: 'deepseek-chat', configDir: '/unused', readableDir: '/unused', permissionMode: 'plan', resume: 'session-1234', prompt: 'hello' }))
     .toEqual(['commando-agent', 'deepseek', '--permission-mode', 'plan', '--resume', 'session-1234', '--prompt', 'hello'])
+})
+
+it('puts Cursor cloud flags before the final literal prompt', () => {
+  expect(sessionAgentArgv({ provider: 'cursor-chat', cursorCloud: { repoUrl: 'https://github.com/acme/app', ref: 'feature/cloud', environment: 'App Dev' }, permissionMode: 'plan', prompt: '--runtime local\nFix it' })).toEqual([
+    'commando-agent', 'cursor', '--permission-mode', 'plan', '--runtime', 'cloud', '--cloud-repo', 'https://github.com/acme/app', '--cloud-ref', 'feature/cloud', '--cloud-env', 'App Dev', '--prompt', '--runtime local\nFix it',
+  ])
+  expect(sessionAgentArgv({ provider: 'cursor-chat' })).not.toContain('--runtime')
 })

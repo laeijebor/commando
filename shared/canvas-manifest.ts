@@ -1,3 +1,4 @@
+export const CANVAS_COLORS = ['lavender', 'peach', 'mint', 'blue', 'rose', 'lemon'] as const
 export const CANVAS_STATUSES = ['idea', 'in-progress', 'ready-for-review', 'ready-for-dev', 'shipped'] as const
 export const CANVAS_ANNOTATION_KINDS = ['development', 'important', 'design', 'question'] as const
 /** Each page has its own coordinate space. A manifest without `pages` is one page and parses with `pages: []`.
@@ -9,6 +10,10 @@ export type CanvasFrame = {
   variant?: { title: string; context?: string; description?: string }
 }
 export type CanvasSection = {
+  color?: typeof CANVAS_COLORS[number]
+  linksTo?: string[]
+  /** Agent-authored explanation of the latest revision. */
+  updated?: string
   id: string; title: string; ticket?: string; status: typeof CANVAS_STATUSES[number]; frames: string[]; page?: string
 }
 export type CanvasAnnotation = {
@@ -134,6 +139,7 @@ export function parseCanvasManifest(input: unknown): CanvasManifestResult {
   const frameError = (frame: string, page?: string) => !framePages.has(frame) ? `unknown frame "${frame}"`
     : framePages.get(frame) !== page ? `frame "${frame}" is on another page` : null
   const annotationPaths = new Map<CanvasAnnotation, string>()
+  const links: { section: CanvasSection; targets: unknown[]; path: string }[] = []
   entries.sections.forEach(({ value, path, page }) => {
     if (!record(value)) { fail(path.slice(0, -1), 'must be an object'); return }
     const sectionId = id(value, path), title = string(value, 'title', path, true), ticket = string(value, 'ticket', path)
@@ -146,8 +152,33 @@ export function parseCanvasManifest(input: unknown): CanvasManifestResult {
       if (error) fail(`${path}frames[${i}]`, error)
       else frames.push(frame as string)
     })
-    if (sectionId && title && status) manifest.sections.push({ id: sectionId, title, ticket, status, frames, ...at(page) })
+    const color = CANVAS_COLORS.find((color) => color === value.color)
+    if (value.color !== undefined && !color) fail(path + 'color', 'must be one of ' + CANVAS_COLORS.join(', '))
+    const updated = string(value, 'updated', path)
+    if (sectionId && title && status) {
+      const section: CanvasSection = { id: sectionId, title, ticket, status, frames, ...at(page) }
+      if (color) section.color = color
+      if (updated) section.updated = updated
+      manifest.sections.push(section)
+      if (Array.isArray(value.linksTo)) links.push({ section, targets: value.linksTo, path })
+      else if (value.linksTo !== undefined) fail(path + 'linksTo', 'must be an array of section ids')
+    }
   })
+  // Resolve after parsing so arrows may point forwards in the walkthrough.
+  const bySection = new Map(manifest.sections.map((section) => [section.id, section]))
+  for (const { section, targets, path } of links) {
+    const seen = new Set<string>()
+    targets.forEach((id, index) => {
+      const target = typeof id === 'string' && bySection.get(id)
+      const key = path + 'linksTo[' + index + ']'
+      if (!target) fail(key, 'unknown section')
+      else if (target.page !== section.page) fail(key, 'section is on another page')
+      else if (target === section || seen.has(target.id)) fail(key, 'self or duplicate link')
+      else if (!target.frames.length || !section.frames.length) fail(key, 'both sections need frames')
+      else seen.add(target.id)
+    })
+    section.linksTo = [...seen]
+  }
   entries.annotations.forEach(({ value, path, page }) => {
     if (!record(value)) { fail(path.slice(0, -1), 'must be an object'); return }
     const annotationId = id(value, path)

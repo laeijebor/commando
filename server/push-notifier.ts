@@ -46,6 +46,8 @@ export type PushNotifierOptions = {
   /** Resolves the tmux session a pane belongs to, as the snapshot sees it. */
   paneContext: (paneId: string) => PushPaneContext | null
   principalActive?: (id: string) => boolean
+  /** Panes whose routine `done` is not news, such as scheduled runs, which push only what they flag. */
+  quietDone?: (paneId: string) => boolean
   now?: () => number
   debounceMs?: number
   logger?: Pick<Console, 'warn'>
@@ -58,6 +60,7 @@ export function providerLabel(provider: AgentProvider): string {
   if (provider === 'cursor') return 'Cursor'
   if (provider === 'muse') return 'Muse'
   if (provider === 'deepseek') return 'DeepSeek'
+  if (provider === 'gpt') return 'GPT'
   return 'Agent'
 }
 
@@ -326,7 +329,7 @@ export class PushNotifier {
     const context = this.options.paneContext(status.paneId)
     if (!context) return
     const notification = buildNotification(status, previous, context)
-    if (notification) this.deliver(notification)
+    if (notification && !(notification.kind === 'done' && this.options.quietDone?.(status.paneId))) this.deliver(notification)
   }
 
   private deliver(notification: PushNotification): void {

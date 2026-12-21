@@ -1,17 +1,30 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, extname, relative, isAbsolute, join, sep } from 'node:path'
+import { REDLINE_ARTIFACT_TTL_MS, type RedlineArtifactRegistry } from './redline-artifacts.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   TmuxPaneActions,
   validateTmuxPaneId,
   validateTmuxPaneTitle,
 } from './tmux-pane-actions.js'
-import { openFolderInFinder, revealInFinder } from './open-folder.js'
+import { openFolderInFinder, revealInFinder, openResource, openResourceInEditor, validResourcePath, type FolderOpenExecutor } from './open-folder.js'
 import type { PaneScreenshotRegistry } from './pane-screenshots.js'
 import { runCommand, validateRunCommand } from './run-command.js'
 import { validatePaneMarkInput, type PaneMarkInput } from './pane-marks.js'
-import type { PaneMark } from '../shared/protocol.js'
+import type { PaneMark, WebPaneEngine } from '../shared/protocol.js'
+import { isDeckPath, parseDeck } from '../shared/deck.js'
+import { canvasRelativePath } from '../shared/canvas-manifest.js'
+import { broadDirectoryRealpaths, containsPath, daemonStateDirectory, servableArtifactFolder } from './artifact-folders.js'
+import { replaceWithCopy } from './durable-decks.js'
 
 const API_ROOT = '/api/pane-management'
 const MAX_REQUEST_BYTES = 16 * 1024
+const MAX_DECK_BYTES = 2 * 1024 * 1024
+const DECK_SNAPSHOT_LIMITS = { files: 2000, bytes: 100 * 1024 * 1024 }
+/** Hidden folders a deck may live in and still be served directly. */
+const SERVABLE_DOT_FOLDERS = new Set(['.slides', '.redline', '.canvas', '.pr'])
 
 type PaneManagementDependencies = {
   actions?: TmuxPaneActions
@@ -24,11 +37,33 @@ type PaneManagementDependencies = {
   onPaneMarkChanged?: (change: { type: 'upsert'; mark: PaneMark } | { type: 'remove'; targetId: string }) => void
   openFolder?: (path: string) => Promise<void>
   revealFile?: (path: string) => Promise<void>
+  resourceExecutor?: FolderOpenExecutor
+  platform?: NodeJS.Platform
+  resourceHome?: string
+  resourceTempRoots?: readonly string[]
+  resourceTileRoot?: string
+  /** A presented deck's copy was replaced; an open tab watching it must rebind and reload. */
+  onDeckReplaced?: (artifactId: string) => void
+  /** Most a deck snapshot copies before Present falls back to Open. */
+  deckSnapshotLimits?: { files: number; bytes: number }
+  resourceNow?: () => number
+  artifacts?: Pick<RedlineArtifactRegistry, 'register' | 'hasDirectory'>
+  /**
+   * Opens a registered artifact URL as a tile beside the pane. `content` makes it a canvas, as slides decks and
+   * canvas folders are; `engine` chromium is for redline review (a canvas is always WebKit).
+   */
+  openResourceTile?: (paneId: string, url: string, content?: { kind: 'canvas'; artifactId: string; manifest: string }, engine?: WebPaneEngine) => string
   screenshots?: PaneScreenshotRegistry
   runCommand?: (command: string, cwd: string) => Promise<void>
   beforePaneDeleted?: (paneId: string) => void | Promise<void>
   onPanesChanged?: () => void | Promise<void>
+  /** When each pane was last viewed, and which are on a screen now. */
+  paneViews?: () => PaneViewsSnapshot
 }
+
+type ViewTimes = { viewedAt: Record<string, number>; viewing: string[] }
+/** When each tmux pane and each tile was last on a screen, and which are on one now. */
+export type PaneViewsSnapshot = ViewTimes & { tiles?: ViewTimes }
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -74,10 +109,10 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   return value as Record<string, unknown>
 }
 
-type PaneAction = 'rename' | 'delete' | 'open' | 'reveal' | 'run' | 'shell' | 'mark' | 'acknowledge-mark'
+type PaneAction = 'resource' | 'rename' | 'delete' | 'open' | 'reveal' | 'run' | 'shell' | 'mark' | 'acknowledge-mark' | 'capture'
 
 function paneRoute(pathname: string): { paneId: string; action: PaneAction } | null {
-  const match = /^\/api\/pane-management\/panes\/([^/]+)\/(rename|delete|open|reveal|run|shell|mark)(?:\/(acknowledge))?$/.exec(pathname)
+  const match = /^\/api\/pane-management\/panes\/([^/]+)\/(rename|delete|open|reveal|run|shell|mark|capture|resource)(?:\/(acknowledge))?$/.exec(pathname)
   if (!match) return null
   try {
     return {
@@ -92,6 +127,8 @@ function paneRoute(pathname: string): { paneId: string; action: PaneAction } | n
 }
 
 export class PaneManagementApi {
+  private lastResourcePruneAt: number | undefined
+  private resourcePruning: Promise<void> | undefined
   private readonly actions: TmuxPaneActions
   private readonly openFolder: (path: string) => Promise<void>
   private readonly runCommand: (command: string, cwd: string) => Promise<void>
@@ -104,10 +141,199 @@ export class PaneManagementApi {
     this.runCommand = dependencies.runCommand ?? runCommand
   }
 
+  private async pruneResourceSnapshots(root: string): Promise<void> {
+    if (this.resourcePruning) return this.resourcePruning
+    const now = (this.dependencies.resourceNow ?? Date.now)()
+    if (this.lastResourcePruneAt !== undefined && now - this.lastResourcePruneAt < 60 * 60 * 1000) return
+    this.lastResourcePruneAt = now
+    const prune = async () => {
+      let entries
+      try { entries = await readdir(root, { withFileTypes: true }) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{16}$/.test(entry.name)) continue
+        const path = join(root, entry.name)
+        try {
+          if ((await stat(path)).mtimeMs >= now - REDLINE_ARTIFACT_TTL_MS) continue
+          if (this.dependencies.artifacts?.hasDirectory(await realpath(path))) continue
+          await rm(path, { recursive: true, force: true })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+    }
+    this.resourcePruning = prune()
+    try { await this.resourcePruning } finally { this.resourcePruning = undefined }
+  }
+
+  /** Opens a tile, turning a web-pane HTTP error into this API's. */
+  private openTile(open: () => string): string {
+    try {
+      return open()
+    } catch (error) {
+      const status = (error as { status?: number }).status
+      if (status && status >= 400 && status <= 599) throw new HttpError(status, error instanceof Error ? error.message : 'Unable to open resource tile')
+      throw error
+    }
+  }
+
+  private async resource(paneId: string, body: Record<string, unknown>) {
+    if (!validResourcePath(body.path)) throw new HttpError(400, 'path must be absolute, at most 4096 bytes, and contain no control characters')
+    if (!['open', 'reveal', 'editor', 'tile', 'slides'].includes(body.action as string)) throw new HttpError(400, 'Invalid resource action')
+    if (body.line !== undefined && (typeof body.line !== 'number' || !Number.isSafeInteger(body.line) || body.line < 1)) throw new HttpError(400, 'line must be a positive integer')
+    if (body.engine !== undefined && (body.action !== 'tile' || (body.engine !== 'webkit' && body.engine !== 'chromium'))) throw new HttpError(400, 'engine must be webkit or chromium, for a tile')
+    const platform = this.dependencies.platform ?? process.platform
+    if (platform !== 'darwin') throw new HttpError(501, 'Resource actions are only available on macOS')
+    let path: string
+    try { path = await realpath(body.path) } catch { throw new HttpError(404, 'Resource does not exist') }
+    const roots = [this.dependencies.resourceHome ?? homedir(), this.dependencies.panePath(paneId),
+      ...(this.dependencies.resourceTempRoots ?? [tmpdir(), '/private/tmp', '/tmp'])].filter((root): root is string => Boolean(root))
+    const allowed = await Promise.all(roots.map(async (root) => {
+      try {
+        const rel = relative(await realpath(root), path)
+        return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+      } catch { return false }
+    }))
+    if (!allowed.some(Boolean)) throw new HttpError(403, 'Resource is outside the home, pane, and temporary directories')
+    const stats = await stat(path)
+    if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, 'Resource must be a file or folder')
+    const execute = this.dependencies.resourceExecutor
+    if (body.action === 'reveal') await revealInFinder(path, execute, platform)
+    if (body.action === 'open') return { ok: true, performed: await openResource(path, execute, platform) }
+    if (body.action === 'editor') {
+      if (!stats.isFile()) throw new HttpError(400, 'Only files can be opened in an editor')
+      await openResourceInEditor(path, body.line as number | undefined, execute, platform)
+    }
+    if (body.action === 'slides') return this.presentSlides(paneId, path, stats.isDirectory(), execute, platform)
+    if (body.action === 'tile') {
+      const home = this.dependencies.resourceHome ?? homedir()
+      const tempRoots = this.dependencies.resourceTempRoots
+      const engine = body.engine as WebPaneEngine | undefined
+      // A canvas folder, or its manifest, opens as the canvas tile `scripts/commando-canvas` opens.
+      if (stats.isDirectory() || /\.json$/i.test(path)) {
+        const canvas = stats.isDirectory() ? path : await realpath(dirname(path))
+        const manifest = stats.isDirectory() ? 'canvas.json' : basename(path)
+        if (canvasRelativePath(manifest) !== manifest) throw new HttpError(400, 'This canvas manifest name is not supported')
+        if (stats.isDirectory() && !await stat(join(canvas, manifest)).then((manifestStats) => manifestStats.isFile(), () => false)) {
+          throw new HttpError(400, 'This folder is not a canvas (it has no canvas.json)')
+        }
+        if (!await servableArtifactFolder(canvas, { cwd: this.dependencies.panePath(paneId), home, tempRoots })) {
+          return { ok: true, performed: await openResource(path, execute, platform) }
+        }
+        if (!this.dependencies.artifacts || !this.dependencies.openResourceTile) throw new HttpError(503, 'Canvas tiles are unavailable')
+        const { id } = this.dependencies.artifacts.register(canvas)
+        const content = { kind: 'canvas' as const, artifactId: id, manifest }
+        return { ok: true, performed: 'tile', webPaneId: this.openTile(() => this.dependencies.openResourceTile!(paneId, `/redline/artifacts/${id}/`, content)) }
+      }
+      if (!stats.isFile() || !/\.(?:html?|svg|png|jpe?g|gif|webp|pdf)$/i.test(extname(path))) throw new HttpError(400, 'This resource cannot be opened as a tile')
+      const parent = await realpath(dirname(path))
+      const broadRealpaths = await broadDirectoryRealpaths(home, tempRoots)
+      if (broadRealpaths.includes(parent)) return { ok: true, performed: await openResource(path, execute, platform) }
+      const root = this.dependencies.resourceTileRoot ?? join(home, '.commando', 'resource-tiles')
+      const stateDirectory = await daemonStateDirectory(home)
+      let directory = parent
+      let snapshotDirectory: string | undefined
+      const html = /\.html?$/i.test(path)
+      if (html) {
+        const folder = await servableArtifactFolder(parent, { cwd: this.dependencies.panePath(paneId), home, tempRoots })
+        if (!folder) return { ok: true, performed: await openResource(path, execute, platform) }
+        directory = folder
+      }
+      if (!this.dependencies.artifacts || !this.dependencies.openResourceTile) throw new HttpError(503, 'Resource tiles are unavailable')
+      await this.pruneResourceSnapshots(root)
+      if (!html) {
+        const key = createHash('sha256').update(path).digest('hex').slice(0, 16)
+        directory = join(root, key)
+        await mkdir(root, { recursive: true, mode: 0o700 })
+        await mkdir(directory, { recursive: true, mode: 0o700 })
+        snapshotDirectory = join(await realpath(root), key)
+        directory = await realpath(directory)
+        if (directory !== snapshotDirectory) return { ok: true, performed: await openResource(path, execute, platform) }
+        const temporary = join(directory, `.${basename(path)}.${randomBytes(8).toString('hex')}.tmp`)
+        try {
+          await copyFile(path, temporary)
+          await rename(temporary, join(directory, basename(path)))
+        } finally { await rm(temporary, { force: true }) }
+      }
+      // Only a per-file directory under the snapshot root may expose any daemon state path.
+      if (containsPath(stateDirectory, directory) && (html || directory !== snapshotDirectory)) {
+        return { ok: true, performed: await openResource(path, execute, platform) }
+      }
+      const { id } = this.dependencies.artifacts.register(directory)
+      const file = html ? relative(directory, path).split(sep).map(encodeURIComponent).join('/') : encodeURIComponent(basename(path))
+      const url = `/redline/artifacts/${id}/${file}`
+      return { ok: true, performed: 'tile', webPaneId: this.openTile(() => engine ? this.dependencies.openResourceTile!(paneId, url, undefined, engine) : this.dependencies.openResourceTile!(paneId, url)) }
+    }
+    return { ok: true, performed: body.action }
+  }
+
+  /**
+   * Opens a slides deck as a canvas tile, as `scripts/commando-slides` does. `path` is a real path inside an allowed root.
+   * The tile is served from an unauthenticated artifact URL, so it always serves a copy without hidden files or
+   * `node_modules`, refreshed on each Present: a file added to the deck folder later never becomes reachable.
+   * Hidden folders such as `~/.ssh` (which keep secrets in ordinary files) are refused.
+   */
+  private async presentSlides(paneId: string, path: string, directory: boolean, execute: FolderOpenExecutor | undefined, platform: NodeJS.Platform) {
+    const folder = directory ? path : dirname(path)
+    const manifest = directory ? 'deck.html' : basename(path)
+    const notDeck = new HttpError(400, 'Only a slides deck can be presented')
+    // The slides tile reads only lowercase .html pages as decks (`isDeckPath`).
+    if (!isDeckPath(manifest) || manifest.startsWith('.')) throw notDeck
+    let text: string
+    try {
+      if (!(await stat(join(folder, 'deck.html'))).isFile()) throw notDeck
+      const page = await stat(join(folder, manifest))
+      if (!page.isFile() || page.size > MAX_DECK_BYTES) throw notDeck
+      text = await readFile(join(folder, manifest), 'utf8')
+    } catch { throw notDeck }
+    if (!parseDeck(text, manifest).deck.slides.length) throw notDeck
+    const home = await realpath(this.dependencies.resourceHome ?? homedir()).catch(() => undefined)
+    const broad = await Promise.all([home, home ? dirname(home) : undefined, '/', '/Users', '/Volumes', tmpdir(), '/tmp', '/private/tmp',
+      ...(this.dependencies.resourceTempRoots ?? [])].map((entry) => entry ? realpath(entry).catch(() => undefined) : undefined))
+    const statePath = join(this.dependencies.resourceHome ?? homedir(), '.commando')
+    const state = await realpath(statePath).catch(() => home ? join(home, '.commando') : statePath)
+    // Decks agents keep under ~/.commando/decks are the one part of the daemon's state folder a deck may live in.
+    const decks = join(state, 'decks')
+    const durable = folder !== decks && containsPath(decks, folder)
+    // Agent worktrees (`<repo>/.claude/worktrees/…`, `~/.codex/worktrees/…`) are ordinary checkouts, judged like any other.
+    const segments = (durable ? relative(decks, folder) : folder).split(sep)
+    const hidden = segments.some((segment, index) => segment.startsWith('.') && !SERVABLE_DOT_FOLDERS.has(segment) && segments[index + 1] !== 'worktrees')
+    if (broad.includes(folder) || (containsPath(state, folder) && !durable) || containsPath(folder, state) || hidden) throw new HttpError(403, 'This folder cannot be presented')
+    if (!this.dependencies.artifacts || !this.dependencies.openResourceTile) throw new HttpError(503, 'Slides tiles are unavailable')
+    const root = this.dependencies.resourceTileRoot ?? join(this.dependencies.resourceHome ?? homedir(), '.commando', 'resource-tiles')
+    await this.pruneResourceSnapshots(root)
+    const snapshot = await this.snapshotDeck(folder, root)
+    if (!snapshot) return { ok: true, performed: await openResource(path, execute, platform) }
+    const { id } = this.dependencies.artifacts.register(snapshot)
+    try {
+      const webPaneId = this.dependencies.openResourceTile(paneId, `/redline/artifacts/${id}/`, { kind: 'canvas', artifactId: id, manifest })
+      // A tab already showing this deck is reused as it is, still watching the copy that was just replaced.
+      this.dependencies.onDeckReplaced?.(id)
+      return { ok: true, performed: 'slides', webPaneId }
+    } catch (error) {
+      const status = (error as { status?: number }).status
+      if (status && status >= 400 && status <= 599) throw new HttpError(status, error instanceof Error ? error.message : 'Unable to open the slides')
+      throw error
+    }
+  }
+
+  /** Copies a deck into a private per-deck folder under the snapshot root, replacing an earlier copy. */
+  private async snapshotDeck(folder: string, root: string): Promise<string | undefined> {
+    const key = createHash('sha256').update(`deck:${folder}`).digest('hex').slice(0, 16)
+    return (await replaceWithCopy(folder, root, key, this.dependencies.deckSnapshotLimits ?? DECK_SNAPSHOT_LIMITS))?.dir
+  }
+
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (url.pathname !== API_ROOT && !url.pathname.startsWith(`${API_ROOT}/`)) return false
 
     try {
+      if (url.pathname === `${API_ROOT}/views`) {
+        if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed')
+        writeJson(response, 200, this.dependencies.paneViews?.() ?? { viewedAt: {}, viewing: [] })
+        return true
+      }
       const route = paneRoute(url.pathname)
       if (!route) throw new HttpError(404, 'Not found')
       if (!this.dependencies.currentPaneIds().includes(route.paneId)) {
@@ -126,6 +352,20 @@ export class PaneManagementApi {
         await this.actions.rename(route.paneId, title)
         await this.dependencies.onPanesChanged?.()
         writeJson(response, 200, { ok: true, paneId: route.paneId, title })
+        return true
+      }
+
+      if (route.action === 'capture') {
+        if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed')
+        const text = await this.actions.capture(route.paneId)
+        writeJson(response, 200, { paneId: route.paneId, text })
+        return true
+      }
+
+      if (route.action === 'resource') {
+        if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
+        const result = await this.resource(route.paneId, await readJson(request))
+        writeJson(response, 200, result)
         return true
       }
 
@@ -237,7 +477,7 @@ export class PaneManagementApi {
     } catch (error) {
       if (error instanceof HttpError) {
         if (error.status === 405) {
-          response.setHeader('Allow', url.pathname.endsWith('/delete') ? 'DELETE' : url.pathname.endsWith('/mark') ? 'POST, DELETE' : 'POST')
+          response.setHeader('Allow', url.pathname.endsWith('/delete') ? 'DELETE' : url.pathname.endsWith('/mark') ? 'POST, DELETE' : /\/(capture|views)$/.test(url.pathname) ? 'GET' : 'POST')
         }
         writeJson(response, error.status, { error: error.message })
         return true

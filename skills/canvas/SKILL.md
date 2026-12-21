@@ -1,19 +1,111 @@
 ---
 name: canvas
-description: Use when laying out multiple HTML mockups as frames in a Commando canvas tab for visual comparison, ticket sections, variants, and author notes.
+description: Use for visual planning, walkthroughs, linked groups of slides, moodboards and designs, pr-diagram diagrams and mockup review in Commando Canvas.
 argument-hint: <screens or variants to lay out>
 ---
 
 # Agent canvas
 
-Use a canvas for a spatial board of screens, flows or alternatives. Use a
+Use a canvas for spatial planning, designs, flows and alternatives. Use a
 redline document for a linear plan, report or proposal that needs prose and
-review of document elements. Canvas displays inert frames with a label overview.
+review of document elements. Open the board title or use ⌘/Ctrl K with
+the board focused to search sections, frames, notes and component labels.
+The overview also holds threads, questions and frame exports.
 Double-click an interactive frame to enter it; its Live chip indicates that
 controls and scrolling work. Esc or clicking the canvas background leaves it.
 Static frames never become live. The comment tool takes precedence over live input.
 ▶ Play starts at focus 1 (or the first interactive frame), fits it, and follows
 prototype links. Back retraces up to 50 frame visits; Esc exits Play.
+
+## Plan a project together
+
+For large plans, start with a visual overview and let the reader choose a
+part to explore. Give each group a short name and one purpose. For example,
+lay out the pitch slides as a contact sheet above a collage of references
+on the left. Point both groups at the designs in the middle. Put the
+architecture on the right and the rollout below it. Show the actual content
+in the frames. Use the diagram helper below for the technical sections.
+Keep unrelated detail on another page. Omit frame `focus` to start fitted
+to the entire board.
+
+A planning board is an ordinary canvas. This small example assumes an HTML
+mockup and a diagram generated from `storage.json` alongside the manifest:
+
+```json
+{
+  "title": "Offline trails",
+  "sections": [
+    { "id": "designs", "title": "Trail designs", "status": "idea", "frames": ["save"],
+      "color": "mint", "linksTo": ["system"] },
+    { "id": "system", "title": "Architecture", "status": "idea", "frames": ["storage"],
+      "color": "blue" }
+  ],
+  "frames": [
+    { "id": "save", "title": "Save trail", "src": "save.html", "x": 0, "y": 0, "w": 390, "h": 844 },
+    { "id": "storage", "title": "Offline map storage", "src": "storage.diagram.html",
+      "x": 960, "y": 0, "w": 1250, "h": 874 }
+  ],
+  "annotations": [
+    { "id": "q-map", "kind": "question", "title": "Map download", "x": 0, "y": 1050, "w": 460,
+      "target": { "frame": "save" }, "text": "Should saving a trail also download its map?",
+      "items": ["Each map takes 38 MB."], "options": ["Download on save", "Ask first"] }
+  ]
+}
+```
+
+- Walk through visits nonempty sections in array order on this page, then
+  ungrouped frames. Click a title or frame to focus the group and a frame
+  inside it to inspect it. Left and right move between groups. Esc backs out.
+  Play remains available for interactive prototypes.
+- Each section may specify one of `lavender`, `peach`, `mint`, `blue`, `rose`
+  or `lemon` as `color`. The default cycles by section order.
+- `linksTo` lists other nonempty section ids on this page. For two inputs,
+  put the destination id in both source sections. No self or repeated
+  links. Arrows follow moved frames. Leave a clear gap between groups.
+  Each box extends 60px around its frames and 146px above them, plus
+  room for variants. Allow about 400–600px between groups. Keep notes out
+  of the path. Arrows between overlapping boxes are hidden.
+- Anchor an open question to the frame it affects. Clicking the sticky
+  brings the frame and answer controls together. Keep the prompt short
+  and put supporting context in `items`. Untargeted questions answer inline.
+- After the user sends a decision, re-read the manifest. Update only affected
+  frames and diagrams, record `answer` on the question and set `updated`
+  on each changed section to a short explanation, e.g. `"Download starts
+  on save"`. Clear earlier `updated` strings when starting a new round.
+  Canvas shows the agent's markers until cleared. Always preserve the user's
+  layout and statuses. Offer a spotlight for a detail that deserves attention.
+
+## Diagrams from laeijebor/pr-diagram
+
+When a board explains architecture, a flow or a rollout, use the installed
+`pr-diagram` skill. Pick the type by the question. All 11 types work here:
+`architecture` (zones or focus), `sequence`, `before-after`, `decision-flow`,
+`state-machine`, `timeline`, `data-model`, `screen-flow`, `measure`, `pipeline`
+and `change-map`. Use real screenshots in screen flows and measured data in
+measure diagrams. Separate proposed changes from observed behavior.
+
+Read that skill's `references/document.md` and adapt its `example <type>`.
+Write a JSON document named after a stable frame id beside canvas.json.
+Render explicitly in the author's shell, without a PR or upload:
+
+```sh
+{{COMMANDO_REPO}}/scripts/commando-canvas diagram .canvas/trails/storage.json
+```
+
+The helper finds the skill in the active Claude profile or standard Codex,
+Claude, Agents and Cursor skill folders. Set `COMMANDO_PR_DIAGRAM_BIN` to
+the absolute path of `bin/pr-diagram.mjs` for another installation. No
+renderer is needed to view the result. Resolve any validation errors in
+the source JSON. Keep screenshot paths relative to that file.
+
+The command creates or replaces `storage.diagram.html` containing the
+animated SVG and prints one frame object with the title and measured w/h.
+Put the object in `frames`, choose x/y and add its id to a section. Check
+it visually. To revise, rerun the command, preserve id and placement and
+update dimensions if they changed. The .diagram.html file is generated.
+Never put diagram JSON in a frame's src or use canvas.json as the input.
+
+## Create a board
 
 Create plain HTML files with local assets and no build step:
 
@@ -32,6 +124,29 @@ scripts/commando-canvas .canvas/settings
 # Or: scripts/commando-canvas .canvas/settings --manifest board.json
 ```
 
+Choose where the board appears on each call:
+
+- `--tile` (the default with neither flag): opens it as a side tile beside
+  your pane and prints the webPaneId. Use it for a review loop (comments,
+  threads, spotlight) or a board the user will work in for a while.
+- `--inline`: registers and validates the board without opening a tile, and
+  prints one Markdown line, such as `![Settings, regrouped](/abs/.canvas/settings)`.
+  Put that line in your reply exactly as printed: the chat shows the board
+  there as a strip of frame thumbnails, which the user can maximise over the
+  chat or move to a tile. Use it for a quick look at a few screens. `--inline`
+  needs the manifest at the top of the canvas folder and works without a
+  tmux pane.
+
+A single HTML mock-up shows inline the same way, with image syntax:
+`![Accounts mock-up](.canvas/settings/Accounts.html)`. Inline boards and
+mock-ups must live in a `.canvas`, `.redline` or `.pr` folder inside your
+working directory; anything else shows as a file chip instead.
+
+After opening, group the artifact for the work with one command (use its key
+from `commando-board list`):
+`node "$HOME/.commando/hooks/commando-board.mjs" place "<canvas-key>" --group spec`.
+Use a work-specific group name; never set Board pixel positions.
+
 The scripts live in the **Commando repo checkout**, not the artifact/project
 folder. Invoke `/absolute/path/to/commando/scripts/commando-canvas` and
 `/absolute/path/to/commando/scripts/commando-feedback` when working elsewhere.
@@ -44,8 +159,9 @@ agent-hook-token as `Authorization: Bearer <token>`, read from
 
 | CLI action | Raw HTTP fallback |
 |---|---|
-| Open: register directory | `POST /api/redline/artifacts` with `{"dir":"/absolute/canvas/folder"}`; retain returned `id` and `url` |
+| Open: register directory | `POST /api/redline/artifacts` with `{"dir":"/absolute/canvas/folder","keep":true}`; retain returned `id` and `url`. With `keep`, a folder in a temporary folder (`/tmp`, `$TMPDIR`) gets a backup its tabs show once a restart empties it (`backup` in the response, or `warning` when it is too large); keep editing the folder itself |
 | Open: validate manifest | `GET /api/redline/artifacts/:id/canvas?manifest=canvas.json` (or custom manifest) |
+| Open `--inline` | Skip creating the tab; write `![<manifest title>](/absolute/canvas/folder)` in the reply |
 | Open: create/select tab | `POST /api/web-panes` with `{"url":"<registered url>","anchor":"<TMUX_PANE>","engine":"webkit","content":{"kind":"canvas","artifactId":"<id>","manifest":"canvas.json"}}`; retain `webPaneId` |
 | Feedback / `--wait` | `GET /api/web-panes/:webPaneId/feedback?wait=30&cursor=<last cursor>`; first poll omits cursor, next poll acknowledges returned cursor; fetch attachments before acknowledging; repeat while review is active |
 | Threads | `GET /api/web-panes/:webPaneId/threads` |
@@ -117,7 +233,7 @@ Frame roles:
   `items`, width (default 300) and target `{frame, label?}`. Kinds are
   `development` (implementation guidance, green), `important` (cautions,
   amber), `design` (design reasoning, accent), `question` (open decisions,
-  teal). Notes hides variants, annotations and their connectors.
+  yellow sticky). Notes hides variants, annotations and their connectors.
 - Notes are laid out like margin comments. A targeted note placed to the
   left or right of its frame is a gutter note: the canvas lines it up with
   its label, keeps gutter notes in label order and stacks them without
@@ -134,8 +250,8 @@ Frame roles:
 Split a large canvas into pages when one board would be hard to navigate or
 heavy to load; you decide when that helps. Each page is its own board: it
 holds its own `sections`, `frames` and `annotations`, with its own
-coordinates. Only the open page's frames load. The sidebar lists the pages
-above the open page's components (a toolbar menu on narrow tiles), and the
+coordinates. Only the open page's frames load. The toolbar lists pages while the overview is closed. The overview lists
+them above the open page's components, and the
 tab remembers each page's zoom and the last page opened.
 
 ```json
@@ -297,7 +413,10 @@ completion. The journal remains the source of truth across daemon restarts.
 
 ## User layout and section status
 
-Users can drag frame label rows, and notes, whenever comment mode is off and Play isn't running. Positions snap to 10 world pixels
+Users can drag a section title to move its frames together (up to 100 in
+one write). A frame in two sections belongs to both, so prefer distinct
+groups. Fixed notes stay in place. Users can also drag frame label rows
+and notes whenever comment mode is off and Play isn't running. Moves snap to 10 world pixels
 and are written atomically to the manifest; a dragged note is saved with `fixed: true`. Users can also choose any of the
 five statuses from a section's status chip. This writes the new status and
 queues then sends a feedback note with section, ticket and status context

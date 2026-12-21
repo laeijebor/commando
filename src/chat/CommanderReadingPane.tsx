@@ -92,7 +92,8 @@ function ReadingPane({ peek, full }: { peek: CommanderPeek; full: boolean }) {
       </Menu> : null}
       {full ? null : <Button size="icon-xs" variant="ghost-muted" onClick={peek.onClose} aria-label="Close" title="Close"><X aria-hidden="true" /></Button>}
     </header>
-    <div className="commander-reading-body flex min-h-0 flex-1 flex-col">{peek.view}</div>
+    {/* A maximised inline mock-up covers the transcript and composer, below the header (EmbedFrame.tsx). */}
+    <div className="commander-reading-body flex min-h-0 flex-1 flex-col" data-chat-overlay-root="">{peek.view}</div>
   </section>
 }
 
@@ -102,7 +103,7 @@ type TranscriptState = { loading: boolean; result?: CommanderTranscript; error?:
  * A terminal agent's saved transcript, read-only, refreshed when its turn
  * changes. Messages are relayed and wait for the agent's turn to end.
  */
-export function CommanderTranscriptView({ token, row, provider, cwd, refreshKey, disabled, onRelay }: {
+export function CommanderTranscriptView({ token, row, provider, cwd, refreshKey, disabled, aboveComposer, onRelay }: {
   token: string
   row: CommanderInboxRow
   provider: ChatProvider
@@ -110,6 +111,7 @@ export function CommanderTranscriptView({ token, row, provider, cwd, refreshKey,
   /** Changes when the agent's turn starts or ends. */
   refreshKey: string
   disabled?: boolean
+  aboveComposer?: ReactNode
   onRelay: (relay: CommanderRelay) => void
 }) {
   const { daemonFetch } = useHost()
@@ -134,6 +136,7 @@ export function CommanderTranscriptView({ token, row, provider, cwd, refreshKey,
     <div className="px-4 pb-1 text-2xs text-muted-foreground">
       {result?.source === 'screen' ? "No transcript found; showing the pane's screen." : 'Read-only transcript; it refreshes when the turn changes.'} Messages wait for the agent's turn to end.
     </div>
+    {aboveComposer}
     <RelayComposer token={token} row={row} disabled={disabled} onRelay={onRelay} />
   </>
 }

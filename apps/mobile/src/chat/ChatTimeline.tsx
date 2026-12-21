@@ -3,7 +3,7 @@ import { ActivityIndicator, FlatList, Image, Platform, Pressable, ScrollView, St
 import Feather from '@expo/vector-icons/Feather'
 import * as Clipboard from 'expo-clipboard'
 
-import { PLAN_IMPLEMENTATION_PREFIX, chatPlanTitle, isChatVideoId, type ChatImageRef, type ChatItem } from '@commando/agent-chat'
+import { parseAsideReports, type AsideReport, PLAN_IMPLEMENTATION_PREFIX, chatPlanTitle, isChatVideoId, type ChatImageRef, type ChatItem } from '@commando/agent-chat'
 import {
   canCollapsePlan,
   collapsedPlanPreview,
@@ -30,9 +30,14 @@ import { ImageViewer, type ViewableImage } from './ImageViewer'
 import { chatImageUri } from './images'
 import { VideoTile } from './VideoTile'
 import { Markdown } from './Markdown'
+import { RenderBoundary } from './RenderBoundary'
+import { AnswerPositionsContext, NO_POSITIONS, stableAnswerPositions } from './replyContext'
 import { SubagentGroup, useNow, type SubagentTask } from './Subagents'
 import { ChatEventCard } from './TileEventCard'
 import { isNearTimelineEnd, shouldFollowTimeline, type TimelineScrollReason } from './timelineScroll'
+import { TurnCard } from './TurnCard'
+import { recordsByChatTurn, turnCardRows } from '@commando/turn-cards'
+import type { TurnRecord } from '@commando/turn-recap'
 
 const MONO = Platform.OS === 'ios' ? 'Menlo' : 'monospace'
 
@@ -42,8 +47,11 @@ const TimelineContext = createContext<{
   cwd: string
   provider: string
   onOpenTile?: ((webPaneId: string) => void) | undefined
+  onOpenReport?: ((report: AsideReport) => void) | undefined
   openTileIds?: ReadonlySet<string> | undefined
-}>({ baseUrl: '', cwd: '', provider: 'Agent' })
+  /** Whether replies' commando-ui blocks take answers; a subagent's never do. */
+  answerable: boolean
+}>({ baseUrl: '', cwd: '', provider: 'Agent', answerable: true })
 
 /**
  * What subagent rows need: every item (their metrics read the subagent's own),
@@ -59,7 +67,17 @@ const SubagentContext = createContext<{
   controlsDisabled?: boolean | undefined
 }>({ items: [], now: 0, provider: 'Agent' })
 
+/** Replies the agent asked its open questions in (how many each), and how the inline marker opens the tray. */
+const AskMarkersContext = createContext<{ markers?: ReadonlyMap<string, number> | undefined; onShowAsks?: (() => void) | undefined }>({})
+
 type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
+
+const NO_CARDS: ReadonlyMap<number, TurnRecord> = new Map()
+
+/** The rows that hold `itemId`, for a jump back to where the agent asked. */
+function rowHolding(entries: readonly Entry[], itemId: string): number {
+  return entries.findIndex((entry) => entry.kind !== 'working' && ('item' in entry ? entry.item.id === itemId : entry.items.some((item) => item.id === itemId)))
+}
 
 /**
  * The chat's turns, drawn from the same rows as the web's ChatTimeline:
@@ -67,7 +85,21 @@ type Entry = QuietTimelineRow | { kind: 'working'; id: 'working' }
  * follows the newest turn on open/send and while already near the bottom.
  * A reader who scrolls up keeps their place while the agent streams.
  */
-export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds }: {
+export function ChatTimeline({ active = true, answerable = true, items, cwd, baseUrl, working, provider, sendVersion = 0, omittedItems = 0, onLoadEarlier, scope, header, footer, emptyText, onOpenSubagent, onTask, controlsDisabled, onOpenTile, openTileIds, onOpenReport, turnRecords, askMarkers, onShowAsks, focusItem, onFocused }: {
+  active?: boolean
+  /** The current conversation's finished turns; each gets a card after its last reply. */
+  turnRecords?: readonly TurnRecord[] | undefined
+  /** Replies that asked the open questions, with how many each. */
+  askMarkers?: ReadonlyMap<string, number> | undefined
+  onShowAsks?: (() => void) | undefined
+  /** Scrolls to this item (a jump back to where the agent asked) once; `onFocused` says it was used, so a remount doesn't jump again. */
+  focusItem?: { id: string; nonce: number } | undefined
+  onFocused?: (() => void) | undefined
+  /**
+   * Whether the replies' commando-ui blocks take answers. A subagent's view
+   * passes false: an answer would go to the main agent, which never asked.
+   */
+  answerable?: boolean
   sendVersion?: number
   /** Older items the daemon left on the Mac (a bounded replay), and how to fetch them. */
   omittedItems?: number
@@ -89,6 +121,7 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
   controlsDisabled?: boolean | undefined
   /** Opens a redline or canvas tile from its chat card; only tiles in `openTileIds` still exist. */
   onOpenTile?: ((webPaneId: string) => void) | undefined
+  onOpenReport?: ((report: AsideReport) => void) | undefined
   openTileIds?: ReadonlySet<string> | undefined
 }): React.JSX.Element {
   const theme = useTheme()
@@ -101,9 +134,15 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
     const entries: Entry[] = rows.slice()
     return working && !streaming && !liveWork ? [...entries, { kind: 'working', id: 'working' }] : entries
   }, [rows, working, streaming, liveWork])
-  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds }), [baseUrl, cwd, provider, onOpenTile, openTileIds])
+  // Cards sit outside the rows, so a record arriving re-renders only its card.
+  const cardsByRow = useMemo(() => scope || !turnRecords?.length ? NO_CARDS : turnCardRows(rows, recordsByChatTurn(items, turnRecords)), [rows, items, turnRecords, scope])
+  const asks = useMemo(() => ({ markers: askMarkers, onShowAsks }), [askMarkers, onShowAsks])
+  const context = useMemo(() => ({ baseUrl, cwd, provider: providerPresentation(provider).name, onOpenTile, openTileIds, onOpenReport, answerable }), [baseUrl, cwd, provider, onOpenTile, openTileIds, onOpenReport, answerable])
   const now = useNow(rows.some((row) => row.kind === 'subagents' && row.live))
   const subagents = useMemo(() => ({ items, now, provider: context.provider, onOpenSubagent, onTask, controlsDisabled }), [items, now, context.provider, onOpenSubagent, onTask, controlsDisabled])
+  // Where each reply sits among the user's messages, so a commando-ui block finds the answer given after it.
+  const lastPositions = useRef(NO_POSITIONS)
+  const positions = useMemo(() => (lastPositions.current = stableAnswerPositions(lastPositions.current, items)), [items])
   const list = useRef<FlatList<Entry>>(null)
   const [scrolledBack, setScrolledBack] = useState(false)
   const following = useRef(true)
@@ -111,7 +150,7 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
   const frame = useRef<number | null>(null)
   const previousSend = useRef(sendVersion)
   const follow = useCallback((reason: TimelineScrollReason) => {
-    if (!shouldFollowTimeline(reason, following.current, userScrolling.current)) return
+    if (!active || !shouldFollowTimeline(reason, following.current, userScrolling.current)) return
     following.current = true
     userScrolling.current = false
     setScrolledBack(false)
@@ -121,22 +160,43 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
       frame.current = null
       list.current?.scrollToEnd({ animated: false })
     })
-  }, [])
-  useEffect(() => {
-    follow('open')
-    return () => { if (frame.current !== null) cancelAnimationFrame(frame.current) }
+  }, [active])
+  const opened = useRef(false)
+  // A jump waiting to land (opened from a subagent's view) takes the place of the open scroll to the end.
+  const pendingJump = useRef(focusItem)
+  pendingJump.current = focusItem
+  useLayoutEffect(() => {
+    if (active && !opened.current) { opened.current = true; if (!pendingJump.current) follow('open') }
+    // Cancel before a frame can scroll a thread that has just been hidden.
+    return () => { if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null } }
   }, [follow])
   useLayoutEffect(() => {
     if (sendVersion === previousSend.current) return
     previousSend.current = sendVersion
     follow('send')
   }, [sendVersion, follow])
+  const jumpTo = useCallback((index: number) => {
+    following.current = false
+    setScrolledBack(true)
+    list.current?.scrollToIndex({ index, animated: true, viewPosition: 0.25 })
+  }, [])
+  useEffect(() => {
+    if (!focusItem || !active) return
+    const index = rowHolding(data, focusItem.id)
+    if (index >= 0) jumpTo(index)
+    // Used up: the owner clears it, so a remount or coming back on screen doesn't jump again.
+    onFocused?.()
+    // Only a new jump scrolls; the rows changing under it don't.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusItem?.nonce, focusItem?.id, active])
   const trackPosition = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!active) return
     following.current = isNearTimelineEnd(event.nativeEvent)
     setScrolledBack(!following.current)
   }
 
   const beginUserScroll = () => {
+    if (!active) return
     userScrolling.current = true
     following.current = false
     if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
@@ -144,7 +204,7 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
   const endUserScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     // iOS also ends a programmatic scrollToEnd with onMomentumScrollEnd; following it
     // would scroll again every frame and swallow taps on the rows.
-    if (!userScrolling.current) return
+    if (!active || !userScrolling.current) return
     trackPosition(event)
     userScrolling.current = false
     follow('content')
@@ -152,7 +212,9 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
 
   return (
     <TimelineContext value={context}>
+      <AskMarkersContext value={asks}>
       <SubagentContext value={subagents}>
+      <AnswerPositionsContext value={positions}>
       <View testID="chat-timeline-viewport" style={styles.viewport}>
         <FlatList
           contentContainerStyle={[styles.content, data.length === 0 && styles.emptyContent]}
@@ -192,7 +254,16 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
           onMomentumScrollBegin={beginUserScroll}
           onMomentumScrollEnd={endUserScroll}
           ref={list}
-          renderItem={({ item }) => <Row entry={item} />}
+          extraData={cardsByRow}
+          onScrollToIndexFailed={(info) => {
+            // Rows above haven't been measured yet: get close, then land on it once they have.
+            list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false })
+            requestAnimationFrame(() => { if (info.index < data.length) list.current?.scrollToIndex({ index: info.index, animated: true, viewPosition: 0.25 }) })
+          }}
+          renderItem={({ item, index }) => {
+            const card = cardsByRow.get(index)
+            return card ? <><Row entry={item} /><TurnCard cwd={cwd} record={card} /></> : <Row entry={item} />
+          }}
           scrollEventThrottle={100}
           style={styles.list}
           testID="chat-timeline"
@@ -208,15 +279,66 @@ export function ChatTimeline({ items, cwd, baseUrl, working, provider, sendVersi
           </Pressable>
         ) : null}
       </View>
+      </AnswerPositionsContext>
       </SubagentContext>
+      </AskMarkersContext>
     </TimelineContext>
   )
 }
 
-/** A reply, with the local images it shows (stored by the daemon) loaded from the paired Mac. */
+/** How long a reply's status line ("Path copied") stays. */
+const REPLY_NOTICE_MS = 2_500
+
+/**
+ * A reply, with what the daemon attached to it: local images loaded from the
+ * paired Mac, path chips, diagrams, embeds and commando-ui blocks. A chip's
+ * action reports back in a short line under the reply.
+ */
 function AssistantRow({ item }: { item: Extract<ChatItem, { kind: 'assistant_message' }> }) {
-  const { baseUrl } = use(TimelineContext)
-  return <View style={styles.assistant}><Markdown text={item.text} images={item.images} baseUrl={baseUrl} running={item.status === 'running'} /></View>
+  const theme = useTheme()
+  const { baseUrl, cwd, answerable } = use(TimelineContext)
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), REPLY_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [notice])
+  return (
+    <View style={styles.assistant}>
+      <RenderBoundary fallback={<Text selectable style={[styles.replyFallback, { color: theme.textSoft }]}>{item.text}</Text>} resetKey={item.text} what="A reply">
+      <Markdown
+        text={item.text}
+        images={item.images}
+        resources={item.resources}
+        diagrams={item.diagrams}
+        embeds={item.embeds}
+        baseUrl={baseUrl}
+        cwd={cwd}
+        running={item.status === 'running'}
+        itemId={item.id}
+        answerable={answerable}
+        notify={setNotice}
+      />
+      </RenderBoundary>
+      {notice ? <Text accessibilityLiveRegion="polite" accessibilityRole="text" style={[styles.replyNotice, { color: theme.muted }]} testID="chat-reply-notice">{notice}</Text> : null}
+      <AskMarker itemId={item.id} />
+    </View>
+  )
+}
+
+/** "Asked you 2 things: see Waiting on you" under the reply that asked them, opening the tray. */
+function AskMarker({ itemId }: { itemId: string }): React.JSX.Element | null {
+  const theme = useTheme()
+  const { markers, onShowAsks } = use(AskMarkersContext)
+  const count = markers?.get(itemId)
+  if (!count) return null
+  return (
+    <Pressable accessibilityRole="button" disabled={!onShowAsks} hitSlop={6} onPress={onShowAsks} style={styles.askMarker} testID="ask-marker">
+      <Text style={[styles.askMarkerText, { color: theme.muted }]}>
+        <Text style={{ color: theme.purple }}>◆ </Text>Asked you {count === 1 ? '1 thing' : `${count} things`}: see Waiting on you
+      </Text>
+    </Pressable>
+  )
 }
 
 const Row = memo(function Row({ entry }: { entry: Entry }) {
@@ -251,7 +373,8 @@ const Row = memo(function Row({ entry }: { entry: Entry }) {
 
 function UserRow({ item }: { item: Extract<ChatItem, { kind: 'user_message' }> }): React.JSX.Element {
   const theme = useTheme()
-  const { provider, onOpenTile, openTileIds } = use(TimelineContext)
+  const { provider, onOpenTile, openTileIds, onOpenReport } = use(TimelineContext)
+  const segments = parseAsideReports(item.text)
   // A message Commando sent for a redline, canvas or auto-fix is its card, not the prompt it typed.
   if (item.tileEvents?.length) {
     return (
@@ -277,11 +400,21 @@ function UserRow({ item }: { item: Extract<ChatItem, { kind: 'user_message' }> }
         </View>
       ) : null}
       {item.images?.length ? <ImageStrip images={item.images} /> : null}
-      {item.text ? (
-        <View style={[styles.bubble, { backgroundColor: theme.surfaceSoft, borderColor: theme.border }]}>
-          <UserText text={item.text} />
+      {segments.map((segment, index) => (
+        <View key={index} testID={segment.kind === 'report' ? 'aside-report-bubble' : undefined} style={[styles.bubble,
+          segment.kind === 'report' ? [styles.reportBubble, { backgroundColor: withAlpha(theme.cyan, 0.08), borderColor: withAlpha(theme.cyan, 0.3) }] : { backgroundColor: theme.surfaceSoft }]}>
+          {segment.kind === 'report' ? <>
+            <View testID="aside-report-header" style={styles.reportHeader}>
+              <View style={styles.reportHeading}>
+                <Text style={[styles.reportTag, { color: theme.cyan, backgroundColor: withAlpha(theme.cyan, 0.12) }]}>From aside</Text>
+                <Text numberOfLines={2} style={[styles.reportTitle, { color: theme.textSoft }]}>{segment.title}</Text>
+              </View>
+              {onOpenReport ? <Pressable accessibilityRole="button" accessibilityLabel={`Open aside ${segment.title}`} onPress={() => onOpenReport(segment)} style={styles.reportLink}><Text style={{ color: theme.cyan }}>Open aside</Text></Pressable> : null}
+            </View>
+            <View testID="aside-report-body" style={styles.reportBody}><Markdown text={segment.body} /></View>
+          </> : <UserText text={segment.text} />}
         </View>
-      ) : null}
+      ))}
     </View>
   )
 }
@@ -566,6 +699,8 @@ function SubagentRow({ row }: { row: Extract<TimelineRow, { kind: 'subagents' }>
 }
 
 const styles = StyleSheet.create({
+  askMarker: { alignSelf: 'flex-start', marginTop: 4 },
+  askMarkerText: { fontSize: 12 },
   cards: { gap: 6, paddingTop: 4, paddingBottom: 20 },
   // Height belongs to the flex viewport, never to the transcript's intrinsic size.
   viewport: { flex: 1, height: 0, minHeight: 0, overflow: 'hidden' },
@@ -585,12 +720,21 @@ const styles = StyleSheet.create({
   userTag: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '85%' },
   userTagText: { fontSize: 11.5 },
   bubble: { maxWidth: '88%', borderWidth: 0, borderRadius: 18, borderBottomRightRadius: 5, paddingHorizontal: 12, paddingVertical: 8 },
+  reportBubble: { width: '88%', borderWidth: 1, gap: 8, flexShrink: 0 },
+  reportHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  reportHeading: { flex: 1, minWidth: 0, gap: 4 },
+  reportTag: { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, fontSize: 10.5, fontWeight: '700' },
+  reportTitle: { fontSize: 12.5, fontWeight: '600' },
+  reportLink: { flexShrink: 0, paddingVertical: 4 },
+  reportBody: { alignSelf: 'stretch', flexShrink: 0, minWidth: 0 },
   userText: { fontSize: 15, lineHeight: 21 },
   planText: { fontSize: 13.5, lineHeight: 19, marginTop: 6 },
   imagesScroll: { flexGrow: 0, maxWidth: '85%' },
   images: { gap: 6 },
   image: { width: 72, height: 72, borderRadius: 10, borderWidth: 1 },
   assistant: { paddingBottom: 24 },
+  replyNotice: { fontSize: 12, marginTop: 6 },
+  replyFallback: { fontSize: 15, lineHeight: 21 },
   notice: { flexDirection: 'row', gap: 6, paddingBottom: 10 },
   noticeIcon: { marginTop: 2 },
   noticeText: { flex: 1, fontSize: 12.5, lineHeight: 18 },

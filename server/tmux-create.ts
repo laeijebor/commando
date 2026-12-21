@@ -1,13 +1,14 @@
+import { isCursorEnvironmentName } from '../shared/cursor-cloud-agents.js'
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, readdir, realpath, stat } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import {
   autoSessionName,
   CHAT_PERMISSION_MODES,
   chatPermissionModes,
+  chatUsesClaudeProfile,
   isChatLaunchProvider,
   defaultWorktreePath,
   EMPTY_PANE_OPTION,
@@ -27,9 +28,11 @@ import {
   type SessionCreationProgress,
 } from '../shared/tmux-create.js'
 import { isChatConversationSessionId } from '../shared/chat-conversations.js'
-import { isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
+import { isCodexHomePath, isModelValue, parseChatImageRefs } from '../shared/agent-chat.js'
 import { SESSION_ADJECTIVES, SESSION_ANIMALS } from '../shared/session-identity.js'
 import { isChatPlanDir } from './chat-plans-dir.js'
+import { GitCursorCloud, normaliseGithubUrl } from './git-cursor-cloud.js'
+import { COMMANDO_ROOT } from './commando-root.js'
 import { GitWorktreeError, type CreateWorktreeInput, type CreateWorktreeResult } from './git-worktree.js'
 
 const COMMAND_TIMEOUT_MS = 3_000
@@ -54,7 +57,7 @@ const CREATE_FORMAT = [
 ].join(FIELD_SEPARATOR)
 
 /** Chat panes run this checkout's agent host, so it always matches the daemon. */
-export const COMMANDO_AGENT_LAUNCHER = fileURLToPath(new URL('../scripts/commando-agent', import.meta.url))
+export const COMMANDO_AGENT_LAUNCHER = join(COMMANDO_ROOT, 'scripts', 'commando-agent')
 
 const CLAUDE_CONFIG_DIR_NAME = /^\.claude[A-Za-z0-9_-]*$/
 
@@ -112,6 +115,15 @@ async function lastClaudeActivity(projectsDir: string): Promise<number | undefin
   return latest
 }
 
+/** The model a profile's settings.json picks; undefined when it sets none or can't be read. */
+async function settingsModel(configDir: string): Promise<string | undefined> {
+  try {
+    const settings: unknown = JSON.parse(await readFile(join(configDir, 'settings.json'), 'utf8'))
+    const model = settings && typeof settings === 'object' ? (settings as { model?: unknown }).model : undefined
+    return typeof model === 'string' && model.trim() ? model.trim() : undefined
+  } catch { return undefined }
+}
+
 /** Claude config dirs in the home folder that have been used (they hold settings or sessions). */
 export async function listClaudeProfiles(home = homedir()): Promise<ClaudeProfile[]> {
   const entries = await readdir(home, { withFileTypes: true }).catch(() => [])
@@ -126,7 +138,8 @@ export async function listClaudeProfiles(home = homedir()): Promise<ClaudeProfil
     if (!used) continue
     // Sessions write to projects/, so its newest transcript says which login is in use.
     const lastUsedAt = await lastClaudeActivity(join(configDir, 'projects'))
-    profiles.push({ name: entry.name.slice(1), configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }) })
+    const defaultModel = await settingsModel(configDir)
+    profiles.push({ name: entry.name.slice(1), configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }), ...(defaultModel ? { defaultModel } : {}) })
   }
   return profiles.sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -152,10 +165,14 @@ export async function resolveAgentExecutable(command: string, env: LaunchEnviron
   throw new Error(`Cannot start ${command}: executable not found on the daemon PATH. Install the CLI on the daemon host.`)
 }
 
-function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
+function validateCloudRepoUrl(repoUrl: unknown): asserts repoUrl is string {
+  if (typeof repoUrl !== 'string' || normaliseGithubUrl(repoUrl) !== repoUrl || !repoUrl.startsWith('https://github.com/') || repoUrl.endsWith('.git')) throw new Error('Cursor cloud requires an https://github.com/<owner>/<repo> URL without credentials, query, fragment, port or .git')
+}
+
+export function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agent must be an object')
-  const { provider, prompt, configDir, permissionMode, readableDir, resume, fullAccess, model, fast, images } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown }
+  const { provider, prompt, configDir, codexHome, permissionMode, readableDir, resume, fullAccess, model, fast, images, cursorCloud } = value as { provider?: unknown; prompt?: unknown; configDir?: unknown; codexHome?: unknown; permissionMode?: unknown; readableDir?: unknown; resume?: unknown; fullAccess?: unknown; model?: unknown; fast?: unknown; images?: unknown; cursorCloud?: unknown }
   if (typeof provider !== 'string' || !Object.hasOwn(SESSION_AGENT_EXECUTABLES, provider)) {
     throw new Error('Unsupported session agent provider')
   }
@@ -166,6 +183,8 @@ function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
     throw new Error('Only a chat accepts a permission mode and readable folder')
   }
   if (configDir !== undefined && !isChatLaunchProvider(provider) && provider !== 'claude') throw new Error('Only Claude accepts a profile')
+  if (codexHome !== undefined && provider !== 'codex-chat' && provider !== 'codex') throw new Error('Only Codex accepts a CODEX_HOME')
+  if (codexHome !== undefined && !isCodexHomePath(codexHome)) throw new Error('CODEX_HOME must be an absolute folder')
   if (model !== undefined && (!isModelValue(model) || (!isChatLaunchProvider(provider) && provider !== 'claude' && provider !== 'codex'))) {
     throw new Error('Only a chat, Claude or Codex accepts a model id')
   }
@@ -176,8 +195,20 @@ function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (resume !== undefined && !isChatLaunchProvider(provider) && provider !== 'cursor' && provider !== 'opencode') throw new Error('This provider cannot resume a conversation')
   if (resume !== undefined && !isChatConversationSessionId(resume)) throw new Error('Invalid conversation id to resume')
   if (fullAccess !== undefined && (fullAccess !== true || provider !== 'muse-chat' || permissionMode !== 'bypassPermissions')) throw new Error('Only a Muse chat in bypassPermissions can ask for full access')
-  const chatName = provider === 'deepseek-chat' ? 'DeepSeek' : provider === 'codex-chat' ? 'Codex' : provider === 'muse-chat' ? 'Muse' : provider === 'cursor-chat' ? 'Cursor' : 'Claude'
-  if (chatName !== 'Claude' && (configDir !== undefined || readableDir !== undefined)) throw new Error(`${chatName} chat does not accept a Claude profile or readable folder`)
+  let cloud: SessionAgentLaunch['cursorCloud']
+  if (cursorCloud !== undefined) {
+    if (provider !== 'cursor-chat') throw new Error('Only Cursor chat accepts Cursor cloud')
+    if (!cursorCloud || typeof cursorCloud !== 'object' || Array.isArray(cursorCloud)) throw new Error('cursorCloud must be an object')
+    const { repoUrl, ref, environment } = cursorCloud as { repoUrl?: unknown; ref?: unknown; environment?: unknown }
+    if (environment !== undefined && !isCursorEnvironmentName(environment)) throw new Error('Invalid Cursor cloud environment')
+    validateCloudRepoUrl(repoUrl)
+    if (!(ref === undefined && (resume !== undefined || environment !== undefined)) && (typeof ref !== 'string' || ref !== ref.trim() || !/^[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.startsWith('-') || ref.includes('..'))) throw new Error('Invalid Cursor cloud ref')
+    if (permissionMode !== undefined && permissionMode !== 'bypassPermissions' && permissionMode !== 'plan') throw new Error('Cursor cloud supports only Full access and Plan')
+    cloud = { repoUrl, ...(typeof ref === 'string' ? { ref } : {}), ...(isCursorEnvironmentName(environment) ? { environment } : {}) }
+  }
+  const chatName = provider === 'gpt-chat' ? 'GPT' : provider === 'deepseek-chat' ? 'DeepSeek' : provider === 'codex-chat' ? 'Codex' : provider === 'muse-chat' ? 'Muse' : provider === 'cursor-chat' ? 'Cursor' : 'Claude'
+  if (isChatLaunchProvider(provider) && !chatUsesClaudeProfile(provider) && configDir !== undefined) throw new Error(`${chatName} chat does not accept a Claude profile`)
+  if (!['Claude', 'GPT', 'Cursor'].includes(chatName) && readableDir !== undefined) throw new Error(`${chatName} chat does not accept a readable folder`)
   if (isChatLaunchProvider(provider) && permissionMode !== undefined && !chatPermissionModes(provider).some((mode) => mode.value === permissionMode)) throw new Error(`Unsupported ${chatName} permission mode`)
   // Only one stashed plan's own folder: a chat must not be handed any other path.
   if (readableDir !== undefined && !isChatPlanDir(readableDir)) {
@@ -186,13 +217,15 @@ function validatedAgent(value: unknown): SessionAgentLaunch | undefined {
   if (configDir !== undefined && (typeof configDir !== 'string' || !validClaudeConfigDir(configDir))) {
     throw new Error('Claude profile must be a ~/.claude… folder')
   }
-  if (provider !== 'cursor-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
+  if (provider !== 'cursor-chat' && provider !== 'codex-chat' && permissionMode !== undefined && !CHAT_PERMISSION_MODES.some((mode) => mode.value === permissionMode)) {
     throw new Error('Unsupported permission mode')
   }
   return {
     provider: provider as SessionAgentLaunch['provider'],
+    ...(cloud ? { cursorCloud: cloud } : {}),
     ...(typeof prompt === 'string' ? { prompt } : {}),
     ...(typeof configDir === 'string' ? { configDir } : {}),
+    ...(typeof codexHome === 'string' ? { codexHome } : {}),
     ...(typeof model === 'string' ? { model } : {}),
     ...(fast === true ? { fast: true as const } : {}),
     ...(imageRefs?.length ? { images: imageRefs } : {}),
@@ -477,6 +510,13 @@ export class TmuxCreator {
     private readonly defaultClaudeConfigDir: () => Promise<string | undefined> = async () => undefined,
   ) {}
 
+  private async checkCursorCloud(agent: SessionAgentLaunch | undefined, cwd: string | undefined, worktree?: unknown): Promise<void> {
+    if (!agent?.cursorCloud) return
+    if (worktree !== undefined) throw new Error('Cursor cloud cannot create a local worktree')
+    if (!cwd) throw new Error('A working directory is required for Cursor cloud')
+    if (!agent.resume && !agent.cursorCloud.environment) await new GitCursorCloud().assertPushed(cwd, agent.cursorCloud.repoUrl, agent.cursorCloud.ref!)
+  }
+
   /** resumeCommand is server-owned; HTTP creation handlers never forward it. */
   async createSession(input: CreateTmuxSessionRequest, resumeCommand?: string, onProgress?: SessionCreationProgress): Promise<TmuxCreateResponse> {
     if (input.autoName !== undefined && typeof input.autoName !== 'boolean') throw new Error('autoName must be a boolean')
@@ -484,6 +524,7 @@ export class TmuxCreator {
     const windowName = optionalName(input.windowName, 'window name')
     const cwd = validatedPath(input.cwd)
     const agent = validatedAgent(input.agent)
+    await this.checkCursorCloud(agent, cwd, input.worktree)
     const names = autoName ? autoNameCandidates(input.name, agent) : [validatedName(input.name, 'session name', true)]
     if (input.empty !== undefined && typeof input.empty !== 'boolean') throw new Error('empty must be a boolean')
     const empty = input.empty === true
@@ -515,6 +556,9 @@ export class TmuxCreator {
     if (!cwd) throw new Error('A working directory is required to create a worktree')
     // An auto-named session names its branch too, and must not borrow one that already exists.
     const branchFromName = autoName && !input.worktree.branch
+    if (input.worktree.fromRemote !== undefined && input.worktree.fromRemote !== true) throw new Error('fromRemote must be true')
+    if (input.worktree.repoUrl !== undefined) validateCloudRepoUrl(input.worktree.repoUrl)
+    if (input.worktree.fromRemote && branchFromName) throw new Error('A branch is required for remote checkout')
     const chosenBranch = branchFromName ? undefined : validatedName(input.worktree.branch, 'branch name')
     const worktreePath = validatedPath(input.worktree.path)
     const prepareCommand = optionalPrepareCommand(input.worktree.prepareCommand)
@@ -536,6 +580,7 @@ export class TmuxCreator {
           path: worktreePath ?? defaultWorktreePath(repo.mainRoot, branch, repo.worktreesParent),
           ...(repo.defaultBranch ? { defaultBranch: repo.defaultBranch, remote: repo.remote } : {}),
           ...(branchFromName ? { newBranchOnly: true } : {}),
+          ...(input.worktree.fromRemote ? { fromRemote: true, ...(input.worktree.repoUrl ? { repoUrl: input.worktree.repoUrl } : {}) } : {}),
           ...(onProgress ? { onProgress } : {}),
         })
       } catch (error) {
@@ -610,7 +655,7 @@ export class TmuxCreator {
 
   private async agentArgv(agent: SessionAgentLaunch): Promise<string[]> {
     // Without a profile, Claude would sign in with the bare ~/.claude login, which may not be the one in use.
-    const configDir = (agent.provider === 'claude-chat' || agent.provider === 'claude') && !agent.configDir ? await this.defaultClaudeConfigDir().catch(() => undefined) : undefined
+    const configDir = (chatUsesClaudeProfile(agent.provider) || agent.provider === 'claude') && !agent.configDir ? await this.defaultClaudeConfigDir().catch(() => undefined) : undefined
     const argv = sessionAgentArgv(configDir ? { ...agent, configDir } : agent)
     argv[0] = isChatLaunchProvider(agent.provider)
       ? COMMANDO_AGENT_LAUNCHER
@@ -619,6 +664,8 @@ export class TmuxCreator {
     // The bare ~/.claude profile is Claude's own default, so the variable is cleared rather than set.
     const profile = agent.provider === 'claude' ? agent.configDir ?? configDir : undefined
     if (profile) return profile === join(homedir(), '.claude') ? ['/usr/bin/env', '-u', 'CLAUDE_CONFIG_DIR', ...argv] : ['/usr/bin/env', `CLAUDE_CONFIG_DIR=${profile}`, ...argv]
+    // A Codex chat or terminal carries its caller's login; the host keeps it across restarts.
+    if (agent.codexHome) return ['/usr/bin/env', `CODEX_HOME=${agent.codexHome}`, ...argv]
     return argv
   }
 
@@ -697,6 +744,7 @@ export class TmuxCreator {
   async launchInEmptyPane(input: LaunchTmuxPaneRequest): Promise<void> {
     if (typeof input.paneId !== 'string' || !PANE_ID.test(input.paneId)) throw new Error('Invalid tmux pane id')
     const agent = validatedAgent(input.agent)
+    if (agent?.cursorCloud) throw new Error('Start Cursor cloud from New session')
     const agentArgv = agent ? await this.agentArgv(agent) : undefined
     // The daemon is the only launcher, so this keeps a second request from killing the first.
     if (this.launching.has(input.paneId)) throw new Error('This pane is already starting something')
@@ -730,6 +778,7 @@ export class TmuxCreator {
   async respawnChatPane(paneId: string, cwd: string, launch?: SessionAgentLaunch, resumeCommand?: string): Promise<void> {
     if (!PANE_ID.test(paneId)) throw new Error('Invalid tmux pane id')
     const agent = validatedAgent(launch)
+    if (agent?.cursorCloud) throw new Error('Start Cursor cloud from New session')
     const resumeArgv = this.resumeArgv(resumeCommand, agent)
     if (!resumeArgv && (!agent || (!isChatLaunchProvider(agent.provider) && !((agent.provider === 'cursor' || agent.provider === 'opencode') && agent.resume)))) throw new Error('Only a chat or resumed TUI can take over a chat pane')
     const directory = validatedPath(cwd)
@@ -753,6 +802,7 @@ export class TmuxCreator {
     const name = optionalName(input.name, 'window name')
     const cwd = validatedPath(input.cwd)
     const agent = validatedAgent(input.agent)
+    await this.checkCursorCloud(agent, cwd)
     const agentArgv = this.resumeArgv(resumeCommand, agent) ?? (agent ? await this.agentArgv(agent) : undefined)
     const args = [
       ...this.socketArgs,
@@ -789,12 +839,15 @@ export class TmuxCreator {
     }
     let cwd = validatedPath(input.cwd)
     const agent = validatedAgent(input.agent)
+    await this.checkCursorCloud(agent, cwd, input.worktree)
     if (input.empty !== undefined && typeof input.empty !== 'boolean') throw new Error('empty must be a boolean')
     const empty = input.empty === true
     if (empty && (agent || resumeCommand !== undefined)) throw new Error('An empty pane cannot also start an agent')
     const agentArgv = this.resumeArgv(resumeCommand, agent) ?? (agent ? await this.agentArgv(agent) : undefined)
     if (input.worktree !== undefined && (!input.worktree || typeof input.worktree !== 'object' || Array.isArray(input.worktree))) throw new Error('worktree must be an object')
     const branch = input.worktree ? validatedName(input.worktree.branch, 'branch name') : undefined
+    if (input.worktree?.repoUrl !== undefined) validateCloudRepoUrl(input.worktree.repoUrl)
+    if (input.worktree?.fromRemote !== undefined && input.worktree.fromRemote !== true) throw new Error('fromRemote must be true')
     const path = input.worktree ? validatedPath(input.worktree.path) : undefined
     const prepareCommand = input.worktree ? optionalPrepareCommand(input.worktree.prepareCommand) : undefined
     if (input.worktree && (!this.worktrees || !cwd)) throw new Error('A working directory and worktree service are required')
@@ -806,6 +859,7 @@ export class TmuxCreator {
       const result = await this.worktrees!.createWorktree({
         mainRoot: repo.mainRoot, branch: branch!, path: path ?? defaultWorktreePath(repo.mainRoot, branch!, repo.worktreesParent),
         ...(repo.defaultBranch ? { defaultBranch: repo.defaultBranch, remote: repo.remote } : {}),
+        ...(input.worktree.fromRemote ? { fromRemote: true, ...(input.worktree.repoUrl ? { repoUrl: input.worktree.repoUrl } : {}) } : {}),
       })
       worktree = result.worktree
       rollback = result.rollback

@@ -12,8 +12,11 @@ import { RedlineArtifactError, type RedlineArtifactRegistry } from './redline-ar
 import { canvasContentHash, writeCanvas } from './canvas-write.js'
 import type { CanvasSnapshotsStore } from './canvas-snapshots.js'
 import { WebPaneError } from './web-panes.js'
+import type { FolderBackups } from './durable-decks.js'
 
 const require_ = createRequire(import.meta.url)
+/** An artifact id the registry no longer knows at all. */
+const UNKNOWN_ARTIFACT = 'Commando no longer has this folder: it was deleted, moved, or not opened for over a week. Ask the agent to open it again.'
 const staticDir = join(dirname(fileURLToPath(import.meta.url)), 'static')
 
 const MAX_REQUEST_BYTES = 16 * 1024
@@ -22,6 +25,7 @@ const ARTIFACT_ID = /^[0-9a-f]{16}$/
 const CONTENT_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
@@ -108,10 +112,15 @@ type RedlineApiDependencies = {
   agentToken: string
   ownerAuthorized: (request: IncomingMessage, url: URL) => Promise<boolean>
   artifacts: RedlineArtifactRegistry
+  readOnlyArtifact?: (artifactId: string) => boolean
   /** Origin artifacts are reachable at, e.g. http://127.0.0.1:4310 */
   baseUrl: string
   snapshots?: CanvasSnapshotsStore
   screenshot?: (url: string, width: number, height: number) => Promise<Buffer>
+  /** Backs up folders registered with `keep` that are in a temporary folder. */
+  backups?: Pick<FolderBackups, 'keep'>
+  /** A folder was registered: tabs already showing it (a rebuilt folder, say) reload. */
+  onRegistered?: (artifactId: string) => void
 }
 
 /**
@@ -172,6 +181,10 @@ export class RedlineApi {
       this.serveFile(response, join(staticDir, 'canvas-frame.js'))
       return
     }
+    if (pathname === '/redline/embed-frame.js') {
+      this.serveFile(response, join(staticDir, 'embed-frame.js'))
+      return
+    }
     const design = /^\/redline\/design\/([^/]+)$/.exec(pathname)
     if (design && designFiles[design[1]]) {
       this.serveFile(response, designFiles[design[1]]())
@@ -187,11 +200,18 @@ export class RedlineApi {
     if (artifact || snapshot) {
       const file = artifact ? this.dependencies.artifacts.resolve(artifact[1], artifact[2])
         : this.dependencies.snapshots?.resolve(snapshot![1], snapshot![2], snapshot![3])
-      if (!file) throw new HttpError(404, 'Not found')
+      if (!file) {
+        // 410 says the whole folder is gone, with why; 404 is one missing file in a folder that is still there.
+        const reason = artifact ? this.dependencies.artifacts.unavailableReason(artifact[1]) : null
+        if (reason) throw new HttpError(410, reason)
+        if (artifact && !this.dependencies.artifacts.directory(artifact[1])) throw new HttpError(404, UNKNOWN_ARTIFACT)
+        throw new HttpError(404, 'Not found')
+      }
       // Artifacts change during a review loop — never cache them.
       const frameId = url.searchParams.get('canvas-frame')
       if (frameId !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(frameId)) throw new HttpError(400, 'Invalid canvas frame id')
-      this.serveFile(response, file, { cache: 'no-store', cached: false, frameId: frameId ?? undefined, rewriteLoopback: remoteReader })
+      const chatEmbed = url.searchParams.get('chat-embed') === '1'
+      this.serveFile(response, file, { cache: 'no-store', cached: false, frameId: frameId ?? undefined, chatEmbed, rewriteLoopback: remoteReader })
       return
     }
     throw new HttpError(404, 'Not found')
@@ -223,7 +243,7 @@ export class RedlineApi {
   private serveFile(
     response: ServerResponse,
     filePath: string,
-    options: { cache?: string; cached?: boolean; frameId?: string; rewriteLoopback?: boolean } = {},
+    options: { cache?: string; cached?: boolean; frameId?: string; chatEmbed?: boolean; rewriteLoopback?: boolean } = {},
   ): void {
     const cached = options.cached ?? true
     let body = cached ? this.fileCache.get(filePath) : undefined
@@ -235,8 +255,13 @@ export class RedlineApi {
       }
       if (cached) this.fileCache.set(filePath, body)
     }
-    if (options.frameId && extname(filePath).toLowerCase() === '.html') {
-      const script = `<script src="/redline/canvas-frame.js" data-canvas-frame="${options.frameId}"></script>`
+    const extension = extname(filePath).toLowerCase()
+    if ((options.frameId && extension === '.html') || (options.chatEmbed && (extension === '.html' || extension === '.htm'))) {
+      const script = [
+        options.frameId ? `<script src="/redline/canvas-frame.js" data-canvas-frame="${options.frameId}"></script>` : '',
+        // A page a chat reply shows inline relays Esc out of its sandbox (src/chat/EmbedFrame.tsx).
+        options.chatEmbed ? '<script src="/redline/embed-frame.js"></script>' : '',
+      ].join('')
       const html = body.toString('utf8')
       const end = [...html.matchAll(/<\/body\s*>/gi)].at(-1)
       body = Buffer.from(end ? html.slice(0, end.index) + script + html.slice(end.index) : html + script)
@@ -280,6 +305,7 @@ export class RedlineApi {
       // Owner only: the agent token is deliberately not accepted for user layout edits.
       if (!await this.dependencies.ownerAuthorized(request, url)) throw new HttpError(401, 'Owner authorization required')
       if (request.method !== 'PATCH') throw new HttpError(405, 'Method not allowed')
+      if (this.dependencies.readOnlyArtifact?.(write[1])) throw new HttpError(409, 'This saved copy is read-only; restore it to a folder before editing')
       this.writeJson(response, 200, writeCanvas(this.dependencies.artifacts, write[1], await this.readJson(request), write[2] as 'frames' | 'annotations' | 'sections'))
       return
     }
@@ -309,11 +335,16 @@ export class RedlineApi {
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
       const body = await this.readJson(request)
       if (typeof body.dir !== 'string') throw new HttpError(400, 'dir must be a string')
+      if (body.keep !== undefined && typeof body.keep !== 'boolean') throw new HttpError(400, 'keep must be a boolean')
       const { id } = this.dependencies.artifacts.register(body.dir)
+      // With `keep`, a folder in /tmp gets a backup that its tabs show once a restart has emptied /tmp.
+      const kept = body.keep && this.dependencies.backups ? await this.dependencies.backups.keep(id) : {}
+      this.dependencies.onRegistered?.(id)
       this.writeJson(response, 201, {
         ok: true,
         id,
         url: `${this.dependencies.baseUrl}/redline/artifacts/${id}/`,
+        ...kept,
       })
       return
     }

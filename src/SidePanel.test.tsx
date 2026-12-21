@@ -78,7 +78,7 @@ describe('SidePanel', () => {
     expect(screen.getByRole('tab', { name: /Changes/ })).toHaveAttribute('aria-selected', 'true')
     summary = { isRepo: true, target: 'main', files: [] }
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     expect(onSelect).not.toHaveBeenCalled()
     summary = changed
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
@@ -101,10 +101,10 @@ describe('SidePanel', () => {
     expect(screen.getAllByRole('button', { name: 'Open PRs' })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Open PRs' }))
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ key: 'pr:acme:widgets:4' }))
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Session', 'Terminal', '#4', '#3', '#2', '#1'])
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Board', 'Terminal', '#4', '#3', '#2', '#1'])
     expect(screen.getByRole('tab', { name: '#4 open' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getAllByRole('button', { name: /Close PR #\d+ tab/ })).toHaveLength(4)
-    expect(screen.queryByRole('button', { name: 'Close Session' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close Board' })).not.toBeInTheDocument()
     const first = screen.getByLabelText('State of pr:acme:widgets:4')
     fireEvent.change(first, { target: { value: 'retained' } })
     view.rerender(element('pr:acme:widgets:3'))
@@ -123,8 +123,8 @@ describe('SidePanel', () => {
     expect(screen.getByRole('tab', { name: '#3 draft' })).toHaveAttribute('aria-selected', 'true')
     prs = []
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Session', 'Terminal'])
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Board', 'Terminal'])
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('dismisses only PR tabs, falls forward, restores from the menu and filters the rail', async () => {
@@ -145,7 +145,7 @@ describe('SidePanel', () => {
     let view!: ReturnType<typeof render>
     await act(async () => { view = render(element()) })
     expect(screen.queryByRole('button', { name: 'Close Changes' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Close Session' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close Board' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Add web tab' }))
     expect(screen.queryByRole('heading', { name: 'Closed PRs' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Add web tab' }))
@@ -200,7 +200,7 @@ describe('SidePanel', () => {
     } else {
       expect(onUnavailable).toHaveBeenCalledOnce()
       expect(onVisible).not.toHaveBeenCalled()
-      expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     }
     fireEvent.click(screen.getByRole('button', { name: 'Collapse side panel' }))
     view.rerender(<PendingPanel windowId="@2" />)
@@ -209,9 +209,9 @@ describe('SidePanel', () => {
 
   it('shows failed resume attention in the collapsed rail and expanded Session tab', () => {
     const view = render(<SidePanel windowId="@1" tabs={[]} focusedPaneId="%12" paneLabel="pane" titles={{}} simulatorNames={{}} sessionAttention={{ '%12': true }} sessionWarnings={{ '%12': true }} onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={() => null}>{null}</SidePanel>)
-    expect(screen.getByLabelText('Session resume failed')).toHaveClass('is-warning')
-    fireEvent.click(screen.getByRole('button', { name: 'Open Session' }))
-    expect(screen.getByRole('tab', { name: /Session/ }).querySelector('.is-warning')).toBeInTheDocument()
+    expect(screen.getByLabelText('Board resume failed')).toHaveClass('is-warning')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Board' }))
+    expect(screen.getByRole('tab', { name: /Board/ }).querySelector('.is-warning')).toBeInTheDocument()
     expect(view.container.querySelector('.side-panel-add-menu')).not.toBeInTheDocument()
   })
 
@@ -239,7 +239,7 @@ describe('SidePanel', () => {
     expect(layout).not.toHaveClass('is-collapsed')
     view.rerender(panel('%12', vi.fn(), []))
     expect(layout).not.toHaveClass('is-collapsed')
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     expect(localStorage.getItem('commando.side-panel.collapsed.@1')).toBeNull()
   })
 
@@ -297,10 +297,60 @@ describe('SidePanel', () => {
     expect(view.container.querySelector('.window-panel-layout')).not.toBeNull()
     expect(screen.getByRole('complementary')).toBeInTheDocument()
     expect(view.container.querySelector('.window-panel-layout')).toHaveClass('is-collapsed')
-    fireEvent.click(screen.getByRole('button', { name: 'Open Session' }))
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Board' }))
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     expect(localStorage.getItem('commando.side-panel.collapsed.@1')).toBe('false')
     expect(screen.queryByRole('separator')).toBeInTheDocument()
+  })
+})
+
+describe('popped-out tiles', () => {
+  const element = (mode: 'standalone' | 'detached', revealRequest?: { tabId: string; onVisible: () => void }, actions?: ReactNode) =>
+    <SidePanel windowId="@1" mode={mode} tabs={tabs} focusedPaneId="%12" paneLabel="%12 · claude" simulatorNames={{}} titles={{}}
+      revealRequest={revealRequest} actions={actions}
+      onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={(tab) => <iframe title={tab.id} />}><div>Terminal grid</div></SidePanel>
+
+  it('fills the tiles window with the panel, which cannot collapse, even when it was collapsed in the workspace', () => {
+    localStorage.setItem('commando.side-panel.collapsed.@1', 'true')
+    const view = render(element('standalone', undefined, <button type="button">Pin to this chat</button>))
+    const layout = view.container.querySelector('.window-panel-layout') as HTMLElement
+    expect(layout).toHaveClass('is-standalone')
+    expect(layout).not.toHaveClass('is-collapsed')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).toHaveAttribute('hidden')
+    expect(view.container.querySelector('.side-panel-splitter')).toHaveAttribute('hidden')
+    expect(screen.queryByRole('button', { name: 'Collapse side panel' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pin to this chat' })).toBeInTheDocument()
+    expect(screen.getByTitle(tabs[0].id).closest('[role="tabpanel"]')).not.toHaveAttribute('hidden')
+  })
+
+  it('is never the narrow bottom drawer, so a small or zoomed tiles window still shows the panel', () => {
+    const css = readFileSync('src/styles.css', 'utf8')
+    const rule = css.match(/\.window-panel-layout\.is-standalone \.side-panel\s*\{([^}]+)\}/)![1]
+    // Beats the narrow layout's `.window-panel-layout .side-panel` drawer on specificity.
+    expect(rule).toMatch(/position:\s*relative/)
+    expect(rule).toMatch(/transform:\s*none/)
+    expect(rule).toMatch(/visibility:\s*visible/)
+    expect(rule).toMatch(/pointer-events:\s*auto/)
+    expect(rule).toMatch(/height:\s*auto/)
+  })
+
+  it('leaves the workspace only its panes while the tiles are popped out, settling reveals at once', () => {
+    const onVisible = vi.fn()
+    const view = render(element('detached', { tabId: tabs[0].id, onVisible }))
+    expect(view.container.querySelector('.side-panel')).toHaveAttribute('hidden')
+    expect(view.container.querySelector('.side-panel-splitter')).toHaveAttribute('hidden')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).not.toHaveAttribute('hidden')
+    expect(screen.getByTitle(tabs[0].id).closest('[role="tabpanel"]')).toHaveAttribute('hidden')
+    expect(onVisible).toHaveBeenCalledTimes(1)
+    // A reveal must not quietly expand the docked panel for when the tiles come back.
+    expect(localStorage.getItem('commando.side-panel.collapsed.@1')).toBeNull()
+  })
+
+  it('keeps the panes in view when a tab was maximized before popping out', () => {
+    const view = render(<SidePanel windowId="@1" mode="detached" tabs={tabs} focusedPaneId="%12" maximizedTabId={tabs[0].id} paneLabel="%12 · claude"
+      simulatorNames={{}} titles={{}} onSelect={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} renderTab={(tab) => <iframe title={tab.id} />}><div>Terminal grid</div></SidePanel>)
+    expect(view.container.querySelector('.window-panel-layout')).not.toHaveClass('is-panel-maximized')
+    expect(screen.getByText('Terminal grid').closest('.window-terminal-grid')).not.toHaveAttribute('hidden')
   })
 })
 
@@ -358,6 +408,10 @@ describe('narrow tabs drawer', () => {
     const api = {
       summary: vi.fn(async () => summary),
       fileDiff: vi.fn(async () => ({ file: 'a.ts', diff: 'DIFF' })),
+      fileContents: vi.fn().mockResolvedValue({ file: "", old: null, new: null }),
+      blame: vi.fn().mockResolvedValue({ file: "", rev: "worktree", commits: {}, lines: [] }),
+      navigate: vi.fn().mockResolvedValue({ kind: "definition", source: "text", rev: "worktree", locations: [], truncated: false }),
+      fileAt: vi.fn().mockResolvedValue({ file: "", rev: "worktree", contents: null, unavailable: "missing" }),
       search: vi.fn(async (query: string) => ({ query, matches: [], files: [], totalMatches: 0, matchingFiles: 0, truncated: false })),
       repo: vi.fn(async () => ({ isRepo: false })),
       branches: vi.fn(async () => ({ isRepo: true, branches: ['main'] })),
@@ -505,7 +559,7 @@ describe('narrow tabs drawer', () => {
     const view = render(<Drawer />)
     const drawer = view.container.querySelector<HTMLElement>('.side-panel')!
     expect(view.container.querySelector('.side-panel-rail')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Open Session' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Board' })).not.toBeInTheDocument()
     expect(drawer).toHaveAttribute('inert')
     expect(drawer).toHaveAttribute('aria-hidden', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Pane tabs' }))

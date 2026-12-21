@@ -40,6 +40,84 @@ function renderComposer(props: Partial<Parameters<typeof ChatComposer>[0]> = {})
 const menu = () => screen.getByTestId('composer-menu')
 const options = () => within(menu()).queryAllByRole('option').map((option) => option.textContent)
 
+describe('aside permission controls', () => {
+  const asideInfo: NonNullable<ChatSessionInfo['aside']> = {
+    id: 'abcdefgh', parentPaneId: '%5', title: 'Aside', mode: 'read-only', method: 'fork',
+    readOnlyEnforced: true, forkedFrom: { sessionId: 'main' }, createdAt: 1,
+  }
+
+  it.each([true, false])('shows a static read-only chip when enforcement is %s', (readOnlyEnforced) => {
+    const { onConfigure } = renderComposer({ session: { ...session, aside: { ...asideInfo, readOnlyEnforced } } })
+    const label = readOnlyEnforced ? 'Read-only' : 'Read-only (advisory)'
+    const chip = screen.getByText(label)
+    expect(chip.tagName).toBe('SPAN')
+    expect(chip.closest('button')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Ask before edits' })).toBeNull()
+    fireEvent.click(chip)
+    expect(screen.queryByRole('menu', { name: 'Permissions' })).toBeNull()
+    expect(onConfigure).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, { ...asideInfo, mode: 'inherit' as const }])('keeps the permission picker for Main and full-access asides (%j)', async (aside) => {
+    const { onConfigure } = renderComposer({ session: { ...session, aside } })
+    expect(screen.queryByText('Read-only')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask before edits' }))
+    const permissions = await screen.findByRole('menu', { name: 'Permissions' })
+    fireEvent.click(within(permissions).getByRole('menuitemradio', { name: /Plan mode/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ permissionMode: 'plan' })
+  })
+
+  it("shows a static Main's permissions chip while composing a new aside", () => {
+    renderComposer({ newAside: true })
+    expect(screen.getByText('Main’s permissions').closest('button')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Ask before edits' })).toBeNull()
+  })
+})
+
+describe('approval panel', () => {
+  const approval = (fields: Partial<Extract<ChatItem, { kind: 'request' }>> = {}): Extract<ChatItem, { kind: 'request' }> => ({
+    id: 'request-1', turnId: 't', status: 'running', createdAt: 1, updatedAt: 1,
+    kind: 'request', requestId: 'r1', requestKind: 'approval', toolName: 'deploy', title: 'Allow deploy?', ...fields,
+  })
+
+  it('opens a link request in a new tab, then allows it', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const url = 'https://deploy.example/login'
+    const onAnswer = vi.fn()
+    render(<ChatComposer session={session} hostConnected requests={[approval({ title: 'Open a deploy link?', detail: `Sign in to deploy\n${url}`, url, noAlwaysAllow: true })]} commands={commands} services={services()} onSend={vi.fn()} onInterrupt={vi.fn()} onAnswer={onAnswer} onConfigure={vi.fn()} />)
+    expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url)
+    expect(screen.getByText('Sign in to deploy')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Always/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open link' }))
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer')
+    expect(onAnswer).toHaveBeenCalledWith('r1', { kind: 'approval', decision: 'allow' })
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(onAnswer).toHaveBeenLastCalledWith('r1', { kind: 'approval', decision: 'deny' })
+    open.mockRestore()
+  })
+
+  it('keeps Allow once for an ordinary approval', () => {
+    render(<ChatComposer session={session} hostConnected requests={[approval({ detail: 'npm test' })]} commands={commands} services={services()} onSend={vi.fn()} onInterrupt={vi.fn()} onAnswer={vi.fn()} onConfigure={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open link' })).toBeNull()
+  })
+})
+
+describe('profile picker', () => {
+  it('stays usable when Claude has stopped, so the chat can move to a working login', async () => {
+    const claudeProfiles = vi.fn(async () => [{ name: 'p', configDir: '/Users/me/.claudep' }, { name: 'w', configDir: '/Users/me/.claudew' }])
+    const { onConfigure, input } = renderComposer({
+      session: { ...session, hostVersion: 12, status: 'error', configDir: '/Users/me/.claudew' },
+      services: services({ claudeProfiles }),
+    })
+    expect(input).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'claudew' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /^p/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudep' })
+  })
+})
+
 beforeEach(() => {
   let next = 0
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => `blob:preview-${next++}`), revokeObjectURL: vi.fn() }))
@@ -583,7 +661,9 @@ describe('images in the timeline', () => {
     expect(screen.getByRole('img', { name: 'web' })).toHaveAttribute('src', 'https://example.com/chart.png')
     expect(screen.getByRole('img', { name: "Image isn't available: javascript:alert(1)" })).toBeInTheDocument()
     expect(document.querySelector('img[src^="javascript:"], img[src^="/Users/"]')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Open PR diagram' }))
+    // A screenshot enlarges on click; an SVG is a diagram block with its own tools.
+    expect(screen.getByRole('button', { name: 'Open Slide preview' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('figure', { name: 'PR diagram' })).getByRole('button', { name: 'Expand' }))
     const viewer = await screen.findByRole('dialog', { name: 'PR diagram' })
     expect(within(viewer).getByRole('img', { name: 'PR diagram' })).toHaveAttribute('src', `/chat-images/${svg}`)
   })

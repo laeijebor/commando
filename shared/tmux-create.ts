@@ -20,25 +20,33 @@ export type TmuxSplitPlacement = 'before' | 'after'
  * Interactive CLIs supported by creation; provider names are not executable names.
  * `claude-chat` runs Claude through Commando's agent host and shows it as a chat.
  */
-export type SessionAgentProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'claude' | 'codex' | 'opencode' | 'cursor'
+export type SessionAgentProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'gpt-chat' | 'claude' | 'codex' | 'opencode' | 'cursor'
 /** The providers that run through Commando's agent host as a chat. */
-export type ChatLaunchProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat'
+export type ChatLaunchProvider = 'claude-chat' | 'codex-chat' | 'muse-chat' | 'cursor-chat' | 'deepseek-chat' | 'gpt-chat'
 export function isChatLaunchProvider(provider: unknown): provider is ChatLaunchProvider {
-  return provider === 'claude-chat' || provider === 'codex-chat' || provider === 'muse-chat' || provider === 'cursor-chat' || provider === 'deepseek-chat'
+  return provider === 'claude-chat' || provider === 'codex-chat' || provider === 'muse-chat' || provider === 'cursor-chat' || provider === 'deepseek-chat' || provider === 'gpt-chat'
+}
+/** Chats that run Claude Code on a chosen Claude profile: its MCP servers, connectors, skills and hooks. */
+export function chatUsesClaudeProfile(provider: unknown): provider is 'claude-chat' | 'gpt-chat' {
+  return provider === 'claude-chat' || provider === 'gpt-chat'
 }
 /** The agent host's name for a chat provider: `commando-agent <name>`. */
 export function chatHostProvider(provider: ChatLaunchProvider): ChatProvider {
-  return provider === 'deepseek-chat' ? 'deepseek' : provider === 'codex-chat' ? 'codex' : provider === 'muse-chat' ? 'muse' : provider === 'cursor-chat' ? 'cursor' : 'claude'
+  return provider === 'gpt-chat' ? 'gpt' : provider === 'deepseek-chat' ? 'deepseek' : provider === 'codex-chat' ? 'codex' : provider === 'muse-chat' ? 'muse' : provider === 'cursor-chat' ? 'cursor' : 'claude'
 }
 export function chatLaunchProvider(provider: ChatProvider): ChatLaunchProvider {
-  return provider === 'deepseek' ? 'deepseek-chat' : provider === 'codex' ? 'codex-chat' : provider === 'muse' ? 'muse-chat' : provider === 'cursor' ? 'cursor-chat' : 'claude-chat'
+  return provider === 'gpt' ? 'gpt-chat' : provider === 'deepseek' ? 'deepseek-chat' : provider === 'codex' ? 'codex-chat' : provider === 'muse' ? 'muse-chat' : provider === 'cursor' ? 'cursor-chat' : 'claude-chat'
 }
 export type ChatPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions' | 'auto'
 export type SessionAgentLaunch = {
   provider: SessionAgentProvider
   prompt?: string
+  /** Cursor chat only: start from a pushed GitHub branch in Cursor's VM; ref may be omitted when resuming. */
+  cursorCloud?: { repoUrl: string; ref?: string; environment?: string }
   /** claude-chat and claude: the Claude config dir (`~/.claudep`, `~/.claudew`) that picks the login. */
   configDir?: string
+  /** codex-chat and codex: the CODEX_HOME that picks the login; absent starts on the daemon's own. */
+  codexHome?: string
   /** Chat providers, claude and codex: the model to start on (a picker value such as `sonnet` or `gpt-6.1-sol`). */
   model?: string
   /** Chat providers only: start in fast mode (the host keeps it only on a model that offers it). */
@@ -47,7 +55,7 @@ export type SessionAgentLaunch = {
   images?: ChatImageRef[]
   /** Chat providers only. */
   permissionMode?: ChatPermissionMode
-  /** claude-chat only: one stashed plan's folder, which this chat alone may read. */
+  /** claude-chat and cursor-chat: one stashed plan's folder, which this chat alone may read. */
   readableDir?: string
   /** Chat providers, Cursor and OpenCode: the conversation to carry on. */
   resume?: string
@@ -72,7 +80,8 @@ export const CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode; label:
 
 export const CODEX_CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode; label: string }[] = [
   { value: 'default', label: 'Workspace access' },
-  { value: 'plan', label: 'Read only' },
+  { value: 'auto', label: 'Auto-review' },
+  { value: 'plan', label: 'Plan mode' },
   { value: 'bypassPermissions', label: 'Full access' },
 ]
 
@@ -82,6 +91,8 @@ export const CURSOR_CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode;
   { value: 'auto', label: 'Auto-review' },
   { value: 'plan', label: 'Plan' },
 ]
+
+export const CURSOR_CLOUD_PERMISSION_MODES = CURSOR_CHAT_PERMISSION_MODES.filter((mode) => mode.value === 'bypassPermissions' || mode.value === 'plan')
 
 /** Muse has no plan mode; "Ask when needed" is its own default. */
 export const MUSE_CHAT_PERMISSION_MODES: readonly { value: ChatPermissionMode; label: string }[] = [
@@ -104,6 +115,8 @@ export type ClaudeProfile = {
   label?: string
   /** Chosen in Settings as the profile for new chats. */
   isDefault?: boolean
+  /** The `model` in the profile's settings.json: what a chat started without a model runs on. */
+  defaultModel?: string
 }
 
 export function claudeProfileLabel(profile: ClaudeProfile): string {
@@ -129,6 +142,7 @@ export const SESSION_AGENT_CHOICES = [
   { value: 'muse-chat', label: 'Muse chat' },
   { value: 'cursor-chat', label: 'Cursor chat' },
   { value: 'deepseek-chat', label: 'DeepSeek chat' },
+  { value: 'gpt-chat', label: 'GPT chat' },
   { value: 'claude', label: 'Claude (terminal)' },
   { value: 'codex', label: 'Codex' },
   { value: 'opencode', label: 'OpenCode' },
@@ -136,7 +150,7 @@ export const SESSION_AGENT_CHOICES = [
 ] as const
 
 export const SESSION_AGENT_EXECUTABLES: Record<SessionAgentProvider, string> = {
-  'claude-chat': 'commando-agent', 'codex-chat': 'commando-agent', 'muse-chat': 'commando-agent', 'cursor-chat': 'commando-agent', 'deepseek-chat': 'commando-agent', claude: 'claude', codex: 'codex', opencode: 'opencode', cursor: 'agent',
+  'claude-chat': 'commando-agent', 'codex-chat': 'commando-agent', 'muse-chat': 'commando-agent', 'cursor-chat': 'commando-agent', 'deepseek-chat': 'commando-agent', 'gpt-chat': 'commando-agent', claude: 'claude', codex: 'codex', opencode: 'opencode', cursor: 'agent',
 }
 
 /** Keep prompt data out of the shell and CLI option/subcommand parsers. */
@@ -146,15 +160,16 @@ export function sessionAgentArgv(launch: SessionAgentLaunch): string[] {
     return [
       executable,
       chatHostProvider(launch.provider),
-      ...(launch.provider === 'claude-chat' && launch.configDir ? ['--config-dir', launch.configDir] : []),
+      ...(chatUsesClaudeProfile(launch.provider) && launch.configDir ? ['--config-dir', launch.configDir] : []),
       ...(launch.model ? ['--model', launch.model] : []),
       ...(launch.fast ? ['--fast'] : []),
       '--permission-mode', launch.permissionMode ?? (launch.provider === 'cursor-chat' ? 'bypassPermissions' : 'default'),
-      ...(launch.provider === 'claude-chat' && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),
+      ...((chatUsesClaudeProfile(launch.provider) || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),
       // Muse full access must be named: a bare bypassPermissions from before it existed stays sandboxed.
       ...(launch.provider === 'muse-chat' && launch.permissionMode === 'bypassPermissions' && launch.fullAccess === true ? ['--yolo'] : []),
       ...(launch.resume ? ['--resume', launch.resume] : []),
       ...(launch.images ?? []).flatMap((image) => ['--image', chatImageArg(image)]),
+      ...(launch.provider === 'cursor-chat' && launch.cursorCloud ? ['--runtime', 'cloud', '--cloud-repo', launch.cursorCloud.repoUrl, ...(launch.cursorCloud.ref ? ['--cloud-ref', launch.cursorCloud.ref] : []), ...(launch.cursorCloud.environment ? ['--cloud-env', launch.cursorCloud.environment] : [])] : []),
       // Last: the host reads everything after --prompt as prompt text.
       ...(launch.prompt?.trim() ? ['--prompt', launch.prompt] : []),
     ]
@@ -186,6 +201,10 @@ export function parseChatImageArg(value: string): ChatImageRef {
 export type CreateTmuxSessionWorktree = {
   /** Branch to create (or reuse when it exists and is not checked out elsewhere). */
   branch: string
+  /** Check out the branch pushed to the remote instead of branching from the default branch. */
+  fromRemote?: true
+  /** Fetch from the remote matching this Cursor cloud GitHub repository. */
+  repoUrl?: string
   /** Absolute worktree path; defaults to `defaultWorktreePath(mainRoot, branch, worktreesParent)` when omitted. */
   path?: string
   /** Multiline shell command to run in the new worktree before opening its interactive shell. */
@@ -252,7 +271,7 @@ export type TmuxCreatedWorktree = {
   /** Ref the branch was created from, e.g. `origin/main`; empty when an existing branch was reused. */
   base: string
   reusedBranch: boolean
-  /** Set when the pre-branch fetch failed and the local remote-tracking ref was used instead. */
+  /** Fetch fallback, or local commits kept instead of updating from the remote. */
   warning?: string
 }
 
@@ -395,6 +414,8 @@ export type GitRepoInfo = {
   name?: string
   branch?: string
   isWorktree?: boolean
+  /** GitHub remote and cached tracking state for the current branch (default branch when detached). */
+  github?: { repoUrl: string; remote: string; ref: string; pushed: boolean; ahead: number; behind: number }
   /** Default branch on the remote, e.g. `main`; undefined without a remote. */
   defaultBranch?: string
   remote?: string
@@ -458,6 +479,7 @@ export function modelProvider(provider: string): ChatProvider | null {
     case 'muse-chat': return 'muse'
     case 'cursor-chat': return 'cursor'
     case 'deepseek-chat': return 'deepseek'
+    case 'gpt-chat': return 'gpt'
     default: return null
   }
 }

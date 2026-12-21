@@ -1,8 +1,13 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
 
-import { mergeChatItems, type ChatState, type ExternalAgentRun } from '@commando/agent-chat'
-import type { ChatCardEvent } from '@commando/chat-tile-events'
+import { mergeChatItems, parseAsideKey, type ChatState, type ExternalAgentRun } from '@commando/agent-chat'
+import { chatCardEvents, type ChatCardEvent } from '@commando/chat-tile-events'
 import type { ServerMessage } from '@commando/protocol'
+
+export function isAsideChat(key: string, chat?: ChatState): boolean {
+  return Boolean(parseAsideKey(key) || chat?.session.aside)
+}
 
 /** One host's chat panes by pane id, as the daemon relays them. */
 export type HostChats = Record<string, ChatState>
@@ -32,6 +37,10 @@ export function applyChatMessage(chats: HostChats, message: ServerMessage): Host
         return { ...chats, [message.paneId]: { ...rest, items: mergeChatItems([], message.items) } }
       }
       return { ...chats, [message.paneId]: { ...chat, items: mergeChatItems(chat.items, message.items) } }
+    }
+    case 'chat_asides': {
+      const chat = chats[message.paneId]
+      return chat ? { ...chats, [message.paneId]: { ...chat, asides: message.asides, asidesError: message.error } } : chats
     }
     case 'chat_commands': {
       const chat = chats[message.paneId]
@@ -128,7 +137,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
 /** The chat a pane hosts, or undefined for a terminal pane (or one handed to Claude Code). */
 export function useChat(hostId: string | undefined, paneId: string | undefined): ChatState | undefined {
-  return useChatStore((state) => (hostId && paneId ? state.byHost[hostId]?.[paneId] : undefined))
+  return useChatStore((state) => (hostId && paneId && !isAsideChat(paneId, state.byHost[hostId]?.[paneId]) ? state.byHost[hostId]?.[paneId] : undefined))
 }
 
 /** The external runs a chat pane launched, as the daemon last listed them. */
@@ -137,6 +146,8 @@ export function useExternalRuns(hostId: string | undefined, paneId: string | und
 }
 
 /** The chat cards for a pane, as the daemon last listed them. */
-export function useTileEvents(hostId: string | undefined, paneId: string | undefined): readonly ChatCardEvent[] {
-  return useChatStore((state) => (hostId && paneId ? state.tileEvents[hostId]?.[paneId] : undefined) ?? EMPTY_EVENTS)
+/** A chat's cards, including its conversation's cards from the pane it ran in before a resume. */
+export function useTileEvents(hostId: string | undefined, paneId: string | undefined, sessionId?: string): readonly ChatCardEvent[] {
+  const host = useChatStore((state) => (hostId ? state.tileEvents[hostId] : undefined) ?? NO_EVENTS)
+  return useMemo(() => (paneId ? chatCardEvents(host, paneId, sessionId) : EMPTY_EVENTS), [host, paneId, sessionId])
 }

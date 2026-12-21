@@ -4,8 +4,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ChatSessionInfo } from '../../shared/agent-chat'
-import { ModelPicker, PermissionPicker } from './ComposerControls'
+import type { ChatModelOption, ChatProvider, ChatSessionInfo } from '../../shared/agent-chat'
+import { ModelPicker, PermissionPicker, ProfilePicker } from './ComposerControls'
 
 const models = [
   { value: 'default', displayName: 'Default (recommended)', resolvedModel: 'claude-opus-5-5', efforts: ['low' as const, 'high' as const] },
@@ -83,11 +83,112 @@ describe('Codex model and permissions controls', () => {
     fireEvent.click(await screen.findByRole('radio', { name: 'Low' }))
     expect(onConfigure).toHaveBeenCalledWith({ effort: 'low' })
   })
-  it('offers workspace access, read only and explicitly enabled full access', async () => {
-    render(<PermissionPicker session={{ ...fresh, provider: 'codex', bypassAllowed: true }} disabled={false} onConfigure={vi.fn()} />)
+  it('offers workspace access, plan mode, auto-review and explicitly enabled full access', async () => {
+    const onConfigure = vi.fn()
+    render(<PermissionPicker session={{ ...fresh, provider: 'codex', bypassAllowed: true, selectedModel: 'gpt', models: [{ value: 'gpt', displayName: 'GPT', supportsAutoMode: true }] }} disabled={false} onConfigure={onConfigure} />)
     fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
-    expect(await screen.findByRole('menuitemradio', { name: /Read only/ })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitemradio', { name: /Plan mode/ })).toBeInTheDocument()
     expect(screen.getByRole('menuitemradio', { name: /Full access/ })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitemradio', { name: /Accept edits|Auto/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: /Accept edits/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Auto-review/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ permissionMode: 'auto' })
+  })
+})
+
+it('offers only Full access and Plan for a Cursor cloud session', async () => {
+  const onConfigure = vi.fn()
+  render(<PermissionPicker session={{ ...fresh, provider: 'cursor', hostVersion: 3, permissionMode: 'bypassPermissions', cloud: { provider: 'cursor', repoUrl: 'https://github.com/acme/app' } }} disabled={false} onConfigure={onConfigure} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Full access' }))
+  const options = await screen.findAllByRole('menuitemradio')
+  expect(options.map((option) => option.children[1]?.textContent)).toEqual(['Full access', 'Plan'])
+  fireEvent.click(screen.getByRole('menuitemradio', { name: /^Plan/ }))
+  expect(onConfigure).toHaveBeenCalledWith({ permissionMode: 'plan' })
+})
+
+it('keeps all local Cursor permission modes', async () => {
+  render(<PermissionPicker session={{ ...fresh, provider: 'cursor', permissionMode: 'bypassPermissions' }} disabled={false} onConfigure={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Full access' }))
+  expect((await screen.findAllByRole('menuitemradio')).map((option) => option.children[1]?.textContent)).toEqual(['Full access', 'Sandboxed', 'Auto-review', 'Plan'])
+})
+
+describe('ModelPicker cross-provider handoff', () => {
+  const providerModels: Partial<Record<ChatProvider, ChatModelOption[]>> = {
+    cursor: [{ value: 'claude-4-sonnet', displayName: 'Claude 4 Sonnet' }],
+    codex: [{ value: 'gpt-5.4', displayName: 'GPT-5.4' }],
+  }
+
+  it('groups other providers below current models and requires inline confirmation before handing off', async () => {
+    const onHandoff = vi.fn(async () => {})
+    render(<ModelPicker session={fresh} disabled={false} onConfigure={vi.fn()} providerModels={providerModels} onHandoff={onHandoff} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Opus 5.5' }))
+    expect(await screen.findByText('Hand off to another provider')).toBeInTheDocument()
+    // Excludes the current provider (Claude) from handoff targets.
+    expect(screen.queryByRole('menu', { name: 'Hand off to Claude' })).toBeNull()
+    expect(screen.getByRole('menu', { name: 'Hand off to Cursor' })).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: 'Hand off to Codex' })).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: 'Hand off to Muse' })).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: 'Hand off to DeepSeek' })).toBeInTheDocument()
+
+    // Clicking a target shows the confirmation strip without immediately handing off.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Claude 4 Sonnet' }))
+    expect(onHandoff).not.toHaveBeenCalled()
+    expect(screen.getByTestId('handoff-confirm')).toHaveTextContent('Hand off to Cursor (Claude 4 Sonnet) in this worktree? Sends a brief of this chat.')
+
+    // Cancelling dismisses the confirmation strip.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByTestId('handoff-confirm')).toBeNull()
+
+    // Confirming invokes onHandoff with the chosen provider and model.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Claude 4 Sonnet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hand off' }))
+    expect(onHandoff).toHaveBeenCalledWith({ provider: 'cursor', model: 'claude-4-sonnet' })
+  })
+
+  it('disables confirmation while a turn is running', async () => {
+    const onHandoff = vi.fn(async () => {})
+    render(<ModelPicker session={{ ...fresh, status: 'running' }} disabled={false} onConfigure={vi.fn()} providerModels={providerModels} onHandoff={onHandoff} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Opus 5.5' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'GPT-5.4' }))
+    expect(screen.getByText('Wait for the current turn to finish before handing off.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hand off' })).toBeDisabled()
+    expect(onHandoff).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProfilePicker', () => {
+  const profiles = [
+    { name: 'p', configDir: '/Users/me/.claudep', label: 'Personal' },
+    { name: 'w', configDir: '/Users/me/.claudew' },
+  ]
+  const chat: ChatSessionInfo = { ...fresh, hostVersion: 12, configDir: '/Users/me/.claudew' }
+
+  it('moves the chat to another profile, and stays put on its current one', async () => {
+    const onConfigure = vi.fn()
+    render(<ProfilePicker session={chat} disabled={false} loadProfiles={async () => profiles} onConfigure={onConfigure} />)
+    fireEvent.click(screen.getByRole('button', { name: 'claudew' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Personal/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudep' })
+    fireEvent.click(screen.getByRole('button', { name: 'w' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /^w/ }))
+    expect(onConfigure).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a waiting switch, and withdraws it from the current profile', async () => {
+    const onConfigure = vi.fn()
+    render(<ProfilePicker session={{ ...chat, profileSwitch: '/Users/me/.claudep' }} disabled={false} loadProfiles={async () => profiles} onConfigure={onConfigure} />)
+    fireEvent.click(screen.getByRole('button', { name: 'claudew → claudep' }))
+    expect(await screen.findByRole('menuitemradio', { name: /Personal/ })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Stay here/ }))
+    expect(onConfigure).toHaveBeenCalledWith({ configDir: '/Users/me/.claudew' })
+  })
+
+  it('is a plain label on an older host or without a profile list', () => {
+    const { rerender } = render(<ProfilePicker session={{ ...chat, hostVersion: 11 }} disabled={false} loadProfiles={async () => profiles} onConfigure={vi.fn()} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText('claudew')).toBeInTheDocument()
+    rerender(<ProfilePicker session={chat} disabled={false} onConfigure={vi.fn()} />)
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })

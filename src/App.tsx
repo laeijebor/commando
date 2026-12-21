@@ -1,9 +1,11 @@
+import { chatMessageSummary } from '../shared/agent-chat'
 import { HostProvider, HostWorkspace, useHost } from './HostContext'
 import { HostSwitcher, HostsSettings } from './HostSwitcher'
-import { commanderInbox, commanderRepoOptions } from './commanderInbox'
+import { commanderInbox, commanderRepoOptions, keepNeedsYouOrder, type CommanderInboxRow, type NeedsYouOrder } from './commanderInbox'
 import { GROUP_ORDER } from './chat/AgentsInbox'
 import { CommanderTranscriptView, type CommanderPeek } from './chat/CommanderReadingPane'
 import { createCommanderApi } from './commanderApi'
+import { disconnectedChat, openedChatsByParent, type OpenedChat } from './openedChats'
 import { initialCommanderClientState, reduceCommanderMessage } from './commanderClientState'
 import { PairPhoneDialog } from './PairPhoneDialog'
 import { isSessionName } from '../shared/session-identity'
@@ -14,6 +16,7 @@ import {
   ArrowRight,
   Bookmark,
   Bot,
+  CalendarCheck,
   Check,
   CircleDotDashed,
   Archive,
@@ -23,6 +26,7 @@ import {
   RotateCcw,
   Trash2,
   Cloud,
+  CalendarClock,
   Command,
   Grid2X2,
   KeyRound,
@@ -39,6 +43,8 @@ import {
   PanelRightOpen,
   PanelTop,
   PanelsTopLeft,
+  PictureInPicture2,
+  Pin,
   PlugZap,
   RefreshCw,
   Rows3,
@@ -83,13 +89,15 @@ import type {
   PaneMark,
   AgentResume,
   PaneMarkTone,
+  ReleaseStatus,
   SavedWorkspace,
   ServerMessage,
+  SessionAsk,
   SessionBrief,
   SessionIde,
   SpecialKey,
   TmuxPane,
-  ClosedWebPane,
+  TmuxSession,
   WebPane,
   WebPaneEngine,
   WebPaneFeedbackInfo,
@@ -115,19 +123,23 @@ import { decodeBase64Bytes, PaneStreamRegistry, type PaneTerminalSink } from './
 import { dispatchBoundedPaste } from './terminalInput'
 import { THEMES, activeTheme, applyTheme, onThemeChange, storedTheme, type ThemeName } from './theme'
 import { type ConnectionPhase, useDaemon } from './useDaemon'
+import { useStableCallback, useStableIds } from './useStableCallback'
 import { useChatPaneMeasurement } from './chatPaneMeasurement'
 import { TerminalPaneRenderer, type TerminalRendererKind } from './TerminalPaneRenderer'
 import { PaneShellTab } from './PaneShellTab'
 import { LinearSection } from './LinearSection'
+import { lookUpLinearIssue } from './linearApi'
 import { PrsSection } from './PrsSection'
 import { GitDiffView } from './GitDiffView'
 import { ResizablePaneLayout } from './ResizablePaneLayout'
 import { createAgentProfilesApi } from './agentProfilesApi'
 import { createDeviceFarmApi } from './DeviceFarmSettings'
+import { ReleaseUpdateBanner } from './ReleaseUpdateBanner'
 import { SessionTree, type SessionActions } from './SessionTree'
 import { auxiliarySessionIds } from '../shared/auxiliary-session'
 import { ARCHIVE_RESTORE_NOTE, PAUSE_RESUME_NOTE, sessionProcesses, sessionProcessesWarning } from './sessionProcesses'
 import type { AgentChatRequest } from '../shared/agent-chats'
+import type { IdeFilePosition } from '../shared/ide-position'
 import { AgentChatRequestCard } from './AgentChatRequestCard'
 import { PaneAttributionToast, usePaneAttribution } from './PaneAttributionToast'
 import { createAgentChatsApi } from './agentChatsApi'
@@ -135,20 +147,31 @@ import type { LineageSnapshot } from './chatLineage'
 import { ideFrameKey, SessionIdeView, type IdeInitialFile } from './SessionIdeView'
 import { createSessionIdesApi } from './sessionIdesApi'
 import { createTmuxHttpApi } from './tmuxCreateApi'
+import { askBriefUrl } from '../shared/ask-briefs'
+import { createAskBriefsApi } from './askBriefsApi'
 import { createSessionNamingApi } from './sessionNamingApi'
 import { createChatConversationsApi } from './chatConversationsApi'
+import { createChatMessagesApi } from './chatMessagesApi'
+import { CommandPalette, type PaletteCommand } from './CommandPalette'
+import { useSentMessageSearch } from './useSentMessageSearch'
+import type { SentMessageMatch } from '../shared/chat-messages'
+import type { ChatFocusMessageRequest } from './chat/ChatTimeline'
 import { ConversationPicker } from './ConversationPicker'
+import { isShellCommand } from '../shared/shell-command'
+import { confirmOpenPane, type ConversationTargets } from './ConversationRows'
 import { PanePaletteMenu, panePaletteEntries, type PanePaletteScreen } from './PanePalette'
 import { McpSettings } from './McpSettings'
 import type { ChatMcpRequest, ChatMcpResult } from '../shared/chat-mcp'
 import { providerLabel } from '../shared/chat-composer'
-import { chatConversationKey } from '../shared/chat-conversations'
+import { chatConversationKey, type ChatConversation, type ChatConversationPlacement } from '../shared/chat-conversations'
+import { isSafeExternalUrl, type DiscoveredExternalAgent } from '../shared/cloud-tasks'
 import { PaneContextMenu, type PaneSplitDirection } from './PaneContextMenu'
 import { createPaneManagementApi, type PaneManagementApiClient } from './paneManagementApi'
 import { PANE_MARK_PRESETS } from './paneMarks'
 import { createWebPanesApi } from './webPanesApi'
 import { WebPaneCard } from './WebPaneCard'
-import { SidePanel, type PanePanelData } from './SidePanel'
+import { SidePanel, tabLabel, type PanePanelData } from './SidePanel'
+import { MAX_WEB_PANES } from '../shared/protocol'
 import { CommanderPeekTabs } from './CommanderPeekTabs'
 import { activePanelTab, builtinPanelTab, openedPanelTabs, effectiveFocusedPane, NARROW_PANEL_QUERY, isNarrowPanel, isBuiltinTab, panelTabKey, panelTabs, prTabSignature, resolveActivePanelTab, type BuiltinPanelTab, type PanelTab } from './sidePanelState'
 import { parsePrPanelKey, prPanelKey, type BuiltinPanelKey, neighbouringTab } from '../shared/web-pane-placement'
@@ -161,26 +184,50 @@ import { createGitDiffApi, type GitDiffApiClient } from './gitApi'
 import { createDiffFiltersApi, resetDiffFilters, setDiffFilters, setDiffFiltersSaver } from './diffFilters'
 import { createPrsApi, type PanePrSummary, type PrsApiClient, type PrSummary } from './prsApi'
 import type { PrQuickLookTab } from './PrQuickLook'
-import { cachedPanePrs, refreshPanePrs } from './prStore'
+import { cachedPanePrs, refreshPanePrs, usePanePrLists } from './prStore'
 import { createCloudTasksApi } from './cloudTasksApi'
 import { CloudTasksSection, CloudTasksHud } from './CloudTasksSection'
+import { ScheduleCreatedToast, SchedulesSection } from './SchedulesSection'
+import { createSchedulesApi, useSchedules } from './schedulesApi'
+import { isUnreadRun, type Schedule } from '../shared/schedules'
+import { createCursorCloudAgentsApi, CursorCloudAgentsStore } from './cursorCloudAgents'
+import { PanesView } from './PanesView'
+import { TilesView } from './TilesView'
+import { TileVisibilityContext, createTileVisibility } from './tileVisibility'
+import { usePageVisible } from './usePoll'
+import type { PaneClosePlan } from './panesList'
 import { PaneGitStats } from './PaneGitStats'
 import { PanePathMenu } from './PanePathMenu'
 import { openPortUrl, PortsSection } from './PortsSection'
 import { AgentHudCard, type AgentHudAnswerState } from './AgentHudCard'
 import { HudPinnedNote } from './HudPinnedNote'
-import { PaneWorklog } from './PaneWorklog'
-import { ChatPane, type ChatFlowServices } from './chat/ChatPane'
+import { BoardTile } from './BoardTile'
+import { turnRecordsByTarget, upsertTurnRecord, type TurnRecordsByTarget } from './turnRecapItems'
+import type { TurnRecord } from '../shared/turn-recap'
+import { publishBoardChange } from './boardsApi'
+import { ChatPane, type ChatFlowServices, type ChatAsideServices } from './chat/ChatPane'
+import type { ChatHandoffTarget } from './chat/ComposerControls'
+import type { CursorCloudCheckout } from './chat/CursorCloudStrip'
+import { chatTakesAskAnswers, paneAsks } from './chat/sessionAsks'
+import { isEmptyPlaceholderBrief } from '../shared/session-brief-placeholder'
+import { TodayDigest } from './TodayDigest'
+import { buildTodayDigest, DEFAULT_DIGEST_WINDOW, todayAttention, withMergedPrs, digestWindowStart, storeDigestLastLook, storedDigestLastLook, type DigestWindowMode } from './todayDigestModel'
+import { askAnswersText } from '../shared/session-asks'
 import { ChatStashContext, createChatStashApi, type ChatStash } from './chat/chatStash'
 import { PlanUsageContext, newestPlanUsage } from './chat/planUsage'
 import { MAX_PANE_PROMPT_BYTES, implementPlanFilePrompt, launchPermissionMode } from './chat/turnFlow'
 import { CHAT_SEND_REFUSAL_MS, type ChatDraft, type ChatInputServices, type ChatSendError } from './chat/ChatComposer'
 import { PaneAgentSwitch, paneChatHandoff } from './PaneAgentSwitch'
-import { openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
+import { handoffChatPane, openPullRequestsForPane, saveChatPlan, stashChatPlan, uploadChatImage, uploadChatVideo } from './chatInputApi'
 import { loadChatLaunch } from './chatLaunchPreferences'
-import { chatLaunchPermission, chatProfileConfigDir, type SessionAgentLaunch, type SessionCreation } from '../shared/tmux-create'
+import { availableProviderModels } from '../shared/chat-handoff'
+import { chatLaunchPermission, chatProfileConfigDir, type ModelCatalogs, type SessionAgentLaunch, type SessionCreation, type TmuxCreatedTarget } from '../shared/tmux-create'
 import { EmptyPane, type EmptyPaneChoice } from './EmptyPane'
 import {
+  asideKey,
+  parseAsideKey,
+  type ChatAsideResult,
+  type ChatAsideAction,
   hostTakesMcp,
   providerName,
   hostTakesSwitch,
@@ -191,6 +238,7 @@ import {
   type ChatFileSearchResult,
   type ChatHandoffInfo,
   type ChatImageRef,
+  type ChatModelOption,
   type ChatSendOptions,
   type ChatSessionPermissionMode,
   type ChatSettingsChange,
@@ -198,9 +246,10 @@ import {
   type ChatSubagentTranscript,
   type ChatSwitchAction,
   type ChatProvider,
+  answerDelivery,
   providerTuiLabel,
 } from '../shared/agent-chat'
-import type { ChatCardEvent } from '../shared/chat-tile-events'
+import { chatCardEvents, type ChatCardEvent } from '../shared/chat-tile-events'
 import type { ChatStashEntry } from '../shared/chat-stash'
 import { createSimsApi, type SimsApiClient } from './simsApi'
 import { PaneScreenshotLightbox, type PaneScreenshotLightboxRequest } from './PaneScreenshotLightbox'
@@ -222,10 +271,11 @@ import { EMPTY_SESSION_TREE_PREFERENCES } from './sessionTreePreferences'
 import { getNativeTerminalBridge, NATIVE_TERMINAL_SHORTCUT_EVENT } from './nativeTerminalBridge'
 import { SessionHistoryNav, useSessionHistory } from './SessionHistoryNav'
 import { useDesktopWindowActivity } from './desktopWindowActivity'
-import { paneAttention, paneAttentionLabels } from './sessionIndicator'
+import { failedResumePane, paneAttention, paneAttentionLabels } from './sessionIndicator'
 import { SessionTokenBroker } from './sessionTokenBroker'
 import { clearToken, getInitialToken, storeToken } from './sessionTokenStorage'
-import { getNativeWindowBridge, useDetachedWebPaneIds } from './nativeWindowBridge'
+import { getNativeWindowBridge, isTilesWindowLocation, useDetachedWebPaneIds, useTilesDetached } from './nativeWindowBridge'
+import { loadTilesPin, storeTilesPin, useTilesFollower, useTilesFollowPublisher, type TilesFollow, type TilesReveal } from './tilesWindow'
 import {
   createOwner,
   getAuthBootstrap,
@@ -334,6 +384,9 @@ function storeLeftPanelWidth(width: number): void {
 
 let requestSequence = 0
 
+const NO_SESSIONS: TmuxSession[] = []
+const NO_PANES: TmuxPane[] = []
+
 function requestId(prefix: string) {
   requestSequence += 1
   return `${prefix}-${Date.now()}-${requestSequence}`
@@ -356,6 +409,25 @@ function connectionLabel(phase: ConnectionPhase) {
   }
 }
 
+const RELOADED_FOR_BUILD_KEY = 'commando.reloadedForBuild'
+
+/**
+ * After a release update the daemon serves a newer build than this page runs.
+ * Reload once to pick it up; the session key stops a loop if the reload still
+ * lands on the old assets.
+ */
+function reloadsForNewBuild(builtCommit: string): boolean {
+  if (__COMMANDO_BUILD_COMMIT__ === 'dev' || builtCommit === __COMMANDO_BUILD_COMMIT__) return false
+  try {
+    if (sessionStorage.getItem(RELOADED_FOR_BUILD_KEY) === builtCommit) return false
+    sessionStorage.setItem(RELOADED_FOR_BUILD_KEY, builtCommit)
+  } catch {
+    return false
+  }
+  window.location.reload()
+  return true
+}
+
 function displayTime(timestamp: number) {
   if (!timestamp) return 'unknown time'
   return new Intl.DateTimeFormat(undefined, {
@@ -370,6 +442,7 @@ type TerminalPaneProps = {
   lineageSnapshot?: LineageSnapshot
   lineageStatuses?: Record<string, AgentStatus>
   commander?: Parameters<typeof ChatPane>[0]['commander']
+  openedChats?: Parameters<typeof ChatPane>[0]['opened']
   onSelectPane?: (id: string) => void
   attributionVisible?: boolean
   agentChatRequests?: AgentChatRequest[]
@@ -412,6 +485,8 @@ type TerminalPaneProps = {
   chat?: ChatState
   externalRuns?: readonly ExternalAgentRun[]
   tileEvents?: readonly ChatCardEvent[]
+  /** The pane's finished-turn records, for the chat's turn cards. */
+  turnRecords?: readonly TurnRecord[]
   onOpenTile?: (webPaneId: string) => boolean
   chatView?: 'chat' | 'terminal'
   onChatView?: (view: 'chat' | 'terminal') => void
@@ -419,10 +494,17 @@ type TerminalPaneProps = {
   onChatInterrupt?: (dropQueued?: string[]) => void
   onChatAnswer?: (requestId: string, answer: ChatAnswer) => void
   onChatConfigure?: (change: ChatSettingsChange) => void
+  chatProviderModels?: Partial<Record<ChatProvider, ChatModelOption[]>>
+  onChatHandoff?: (target: ChatHandoffTarget) => Promise<void>
   onChatRestart?: () => void
   onChatOpenPr?: (repo: string, number: number, tab: PrQuickLookTab) => void
+  cloudCheckout?: CursorCloudCheckout
   onChatDismissPrs?: (prs: PanePrSummary[]) => void
+  onChatDismissAsk?: (ask: SessionAsk) => void
+  onBrief?: (ask: SessionAsk) => void
+  onOpenBriefPage?: (ask: SessionAsk) => void
   chatServices?: ChatInputServices
+  chatAsides?: ChatAsideServices
   chatFlow?: ChatFlowServices
   /** Why the daemon refused one of this pane's chat sends. */
   chatSendError?: ChatSendError
@@ -430,6 +512,8 @@ type TerminalPaneProps = {
   /** Why the daemon refused a queue, subagent or interrupt action in this pane. */
   chatActionError?: string
   onDismissChatActionError?: () => void
+  chatFocusMessage?: ChatFocusMessageRequest
+  onChatFocusMessageHandled?: (seq: number) => void
   /** The pane runs Claude Code on a conversation that started as a chat. */
   claudeCodeFromChat?: boolean
   handoffProvider?: ChatProvider
@@ -462,7 +546,7 @@ type TerminalPaneProps = {
 
 /** What clicking Claude Code in a chat's header does, or why it can't. */
 function claudeCodeSwitchTitle(chat: ChatState): string {
-  if (chat.session.provider === 'cursor' || chat.session.provider === 'deepseek') return `${providerName(chat.session.provider)} chat does not support switching to a terminal UI`
+  if (chat.session.provider === 'cursor' || chat.session.provider === 'deepseek' || chat.session.provider === 'gpt') return `${providerName(chat.session.provider)} chat does not support switching to a terminal UI`
   const label = providerTuiLabel(chat.session.provider)
   if (!chat.hostConnected) return 'The agent host is disconnected'
   if (!hostTakesSwitch(chat.session)) return `This chat started before switching to ${label}; restart it to switch`
@@ -479,6 +563,7 @@ export function TerminalPaneCard({
   lineageSnapshot,
   lineageStatuses = {},
   commander,
+  openedChats,
   onSelectPane,
   attributionVisible,
   agentChatRequests = [],
@@ -503,7 +588,9 @@ export function TerminalPaneCard({
   useXtermFallback,
   gitApi,
   prsApi,
+  paneManagementApi,
   onOpenPath,
+  onOpenScreenshot,
   onFocus,
   onOpenChanges,
   onOpenMenu,
@@ -511,6 +598,7 @@ export function TerminalPaneCard({
   chat,
   externalRuns,
   tileEvents,
+  turnRecords,
   onOpenTile,
   chatView = 'chat',
   onChatView,
@@ -518,15 +606,24 @@ export function TerminalPaneCard({
   onChatInterrupt,
   onChatAnswer,
   onChatConfigure,
+  chatProviderModels,
+  onChatHandoff,
   onChatRestart,
   onChatOpenPr,
+  cloudCheckout,
   onChatDismissPrs,
+  onChatDismissAsk,
+  onBrief,
+  onOpenBriefPage,
   chatServices,
   chatFlow,
+  chatAsides,
   chatSendError,
   onDismissChatSendError,
   chatActionError,
   onDismissChatActionError,
+  chatFocusMessage,
+  onChatFocusMessageHandled,
   claudeCodeFromChat = false,
   handoffProvider,
   chatUploading = false,
@@ -561,6 +658,7 @@ export function TerminalPaneCard({
   const bodyRef = useRef<HTMLDivElement>(null)
   useChatPaneMeasurement(bodyRef, showChat && resizeOwner, measurementKey, `${pane.width}x${pane.height}`, onResize)
   const brief = suppliedBrief && (!suppliedBrief.targetId || suppliedBrief.targetId === pane.targetId) ? suppliedBrief : undefined
+  const taskHeadline = brief?.headline ? chatMessageSummary(brief.headline) : pane.command || pane.path
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [renameValue, setRenameValue] = useState(paneLabel)
   const [renamePending, setRenamePending] = useState(false)
@@ -705,7 +803,7 @@ export function TerminalPaneCard({
               />
             </form>
           ) : <strong>{paneLabel}</strong>}
-          <small title={brief?.headline || pane.command || pane.path}>{brief?.headline || pane.command || pane.path}</small>
+          <small title={taskHeadline}>{taskHeadline}</small>
         </span>
         {panelTrigger ?? (paneTabs.length > 0 && <span className={`pane-tab-count${paneTabs.some((tab) => tab.unseen) ? ' has-new' : ''}`}>
           {paneTabs.length}<span className="pane-tab-count-detail"> {paneTabs.length === 1 ? 'tab' : 'tabs'}{paneTabs.some((tab) => tab.unseen) ? ` · ${paneTabs.filter((tab) => tab.unseen).length} new` : ''}</span>
@@ -807,18 +905,22 @@ export function TerminalPaneCard({
       <div ref={bodyRef} className="terminal-pane-body">
         {showChat && chat ? (
           <ChatPane
+            {...(chatAsides ? { asides: chatAsides } : {})}
             paneId={pane.id}
+            paneManagementApi={paneManagementApi}
             registerFocusable={registerFocusable}
             pane={pane}
             snapshot={lineageSnapshot}
             statuses={lineageStatuses}
             commander={commander}
+            {...(openedChats ? { opened: openedChats } : {})}
             onSelectPane={onSelectPane}
             {...(prsApi ? { prsApi } : {})}
             chat={chat}
             externalRuns={externalRuns}
             {...(tileEvents ? { tileEvents } : {})}
             {...(onOpenTile ? { onOpenTile } : {})}
+            asks={paneAsks(brief, pane)}
             connected={connected}
             focused={focused}
             onFocus={onFocus}
@@ -827,15 +929,29 @@ export function TerminalPaneCard({
             onInterrupt={(dropQueued) => onChatInterrupt?.(dropQueued)}
             onAnswer={(requestId, answer) => onChatAnswer?.(requestId, answer)}
             onConfigure={(change) => onChatConfigure?.(change)}
+            {...(chatProviderModels ? { providerModels: chatProviderModels } : {})}
+            {...(onChatHandoff ? { onHandoff: onChatHandoff } : {})}
             {...(onChatRestart ? { onRestart: onChatRestart } : {})}
             {...(onChatOpenPr ? { onOpenPr: onChatOpenPr } : {})}
+            {...(cloudCheckout ? { cloudCheckout } : {})}
             {...(onChatDismissPrs ? { onDismissPrs: onChatDismissPrs } : {})}
+            {...(onChatDismissAsk ? { onDismissAsk: onChatDismissAsk } : {})}
+            onBrief={onBrief}
+            onOpenBriefPage={onOpenBriefPage}
             {...(chatServices ? { services: chatServices } : {})}
             {...(chatFlow ? { flow: chatFlow } : {})}
             {...(chatSendError ? { sendError: chatSendError } : {})}
             {...(onDismissChatSendError ? { onDismissSendError: onDismissChatSendError } : {})}
             {...(chatActionError ? { actionError: chatActionError } : {})}
             {...(onDismissChatActionError ? { onDismissActionError: onDismissChatActionError } : {})}
+            {...(chatFocusMessage ? { focusMessage: chatFocusMessage } : {})}
+            {...(onChatFocusMessageHandled ? { onFocusMessageHandled: onChatFocusMessageHandled } : {})}
+            {...(turnRecords ? { turnRecords } : {})}
+            turnCardActions={{
+              ...(brief?.screenshots ? { folders: brief.screenshots } : {}),
+              ...(onOpenScreenshot ? { onOpenScreenshot: (folder, file, restoreFocus) => onOpenScreenshot({ folder, ...(file ? { file } : {}), restoreFocus }) } : {}),
+              ...(onOpenChanges ? { onOpenChanges: () => { onFocus(); onOpenChanges() } } : {}),
+            }}
           />
         ) : <TerminalPaneRenderer
           paneId={pane.id}
@@ -954,14 +1070,6 @@ export function PaneActionErrorFeedback({
   )
 }
 
-type PaletteCommand = {
-  id: string
-  label: string
-  detail: string
-  kind: 'pane' | 'session' | 'action' | 'layout'
-  run: () => void
-}
-
 /**
  * Reads a URL out of the palette query so typing one offers "open as a web
  * tile". Accepts full http(s) URLs, bare localhost/loopback hosts, and the
@@ -990,7 +1098,7 @@ export function runCommandFromQuery(query: string): string | null {
   return command || null
 }
 
-type CommandoArea = 'workspace' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud'
+type CommandoArea = 'workspace' | 'today' | 'panes' | 'ide' | 'linear' | 'notes' | 'sims' | 'devices' | 'settings' | 'cloud' | 'schedules'
 
 function defaultOwnerName(email: string | null): string {
   const localPart = email?.split('@')[0] ?? 'Owner'
@@ -1125,20 +1233,20 @@ export function AuthGate({
   )
 }
 
-function PaletteGlyph({ kind }: { kind: PaletteCommand['kind'] }) {
-  if (kind === 'pane') return <Terminal aria-hidden="true" />
-  if (kind === 'session') return <Server aria-hidden="true" />
-  if (kind === 'layout') return <LayoutGrid aria-hidden="true" />
-  return <RefreshCw aria-hidden="true" />
-}
-
 export function App() {
   return <HostProvider><HostWorkspace><HostApp /></HostWorkspace></HostProvider>
 }
 
+/** A reveal for a chat on another host, kept across the remount that switching to that host causes. */
+let pendingTilesReveal: { follow: TilesFollow; reveal: TilesReveal } | null = null
+
 function HostApp() {
   const { activeHost, local, hostName, hosts, daemonFetch, path, switchHost } = useHost()
   const desktopWindowActive = useDesktopWindowActivity()
+  // Tiles rendered visibly here, reported so the Tiles list knows when each was last on screen.
+  const [shownTiles, setShownTiles] = useState('')
+  const tileVisibility = useMemo(() => createTileVisibility((tileIds) => setShownTiles([...tileIds].sort().join('\u0000'))), [])
+  const pageVisible = usePageVisible()
   const [narrowPanel, setNarrowPanel] = useState(() => isNarrowPanel(window.matchMedia(NARROW_PANEL_QUERY)))
   const [openDrawers, setOpenDrawers] = useState<Record<string, boolean>>({})
   useEffect(() => {
@@ -1151,6 +1259,14 @@ function HostApp() {
   useEffect(() => { setOpenDrawers({}) }, [narrowPanel])
   const nativeWindowBridge = local ? getNativeWindowBridge() : null
   const detachedWebPaneIds = useDetachedWebPaneIds()
+  // The desktop app can pop the tiles panel out into its own window: that window runs this app in
+  // tiles mode, showing only the panel of the chat highlighted here (or the one it is pinned to).
+  const [tilesWindow] = useState(() => isTilesWindowLocation())
+  /** The chat whose tabs the tiles window shows; set during render, read by effects. */
+  const tilesPaneRef = useRef<TmuxPane | undefined>(undefined)
+  const tilesNative = useTilesDetached()
+  const tilesBridge = tilesWindow || tilesNative.supported ? getNativeWindowBridge() : null
+  const tilesDetached = !tilesWindow && tilesNative.detached && tilesBridge !== null
   const [pairPhoneOpen, setPairPhoneOpen] = useState(false)
   const [token, setToken] = useState(getInitialToken)
   const [authBootstrap, setAuthBootstrap] = useState<AuthBootstrap | null>(null)
@@ -1160,8 +1276,10 @@ function HostApp() {
   const [snapshot, setSnapshot] = useState<CommandoSnapshot | null>(null)
   const [agentStatuses, setAgentStatuses] = useState<Record<string, AgentStatus>>({})
   const [paneBriefs, setPaneBriefs] = useState<Record<string, SessionBrief>>({})
+  const [turnRecords, setTurnRecords] = useState<TurnRecordsByTarget>({})
   const [paneMarks, setPaneMarks] = useState<Record<string, PaneMark>>({})
   const [paneSeen, setPaneSeen] = useState<Record<string, number>>({})
+  const [paneActivity, setPaneActivity] = useState<Record<string, number>>({})
   const [{ turnBriefs, relays, commanderState }, dispatchCommander] = useReducer(reduceCommanderMessage, initialCommanderClientState)
   // The agent whose chat Commander's reading pane shows.
   const [commanderPeek, setCommanderPeek] = useState<{ paneId: string; targetId: string } | null>(null)
@@ -1172,6 +1290,23 @@ function HostApp() {
   const [externalRuns, setExternalRuns] = useState<Record<string, ExternalAgentRun[]>>({})
   const [tileEvents, setTileEvents] = useState<Record<string, ChatCardEvent[]>>({})
   const [chats, setChats] = useState<Record<string, ChatState>>({})
+  const [asideViews, setAsideViews] = useState<Record<string, string | undefined>>({})
+  // The opened chat each chat shows in place of its own, both by target id.
+  const [openedChatViews, setOpenedChatViews] = useState<Record<string, string | undefined>>({})
+  const chatAsideReplies = useRef(new Map<string, (result: ChatAsideResult) => void>())
+  // Pane consumers only see main chats. Aside states remain available to their chat column.
+  const paneChats = useMemo(() => Object.fromEntries(Object.entries(chats).filter(([key]) => !parseAsideKey(key))), [chats])
+  // A resumed chat lands in a new tmux pane, so its earlier cards are found by conversation too.
+  const chatSessionKey = Object.entries(paneChats).flatMap(([paneId, chat]) => chat.session.sessionId ? [`${paneId} ${chat.session.sessionId}`] : []).join('\n')
+  const chatTileEvents = useMemo(() => {
+    const out: Record<string, readonly ChatCardEvent[]> = { ...tileEvents }
+    for (const entry of chatSessionKey ? chatSessionKey.split('\n') : []) {
+      const [paneId = '', sessionId] = entry.split(' ')
+      const events = chatCardEvents(tileEvents, paneId, sessionId)
+      if (events.length) out[paneId] = events
+    }
+    return out
+  }, [tileEvents, chatSessionKey])
   /** Conversations running in Claude Code that started as a chat. */
   const [chatHandoffs, setChatHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [chatHandoffEntries, setChatHandoffEntries] = useState<ChatHandoffInfo[]>([])
@@ -1204,7 +1339,6 @@ function HostApp() {
   const [pendingSimulatorTileId, setPendingSimulatorTileId] = useState<string | null>(null)
   const [panelRevealRequest, setPanelRevealRequest] = useState<{ tabId: string; onVisible: () => void; onUnavailable?: () => void } | null>(null)
   const [dismissedPrTabs, setDismissedPrTabs] = useState<Record<string, Record<string, string>>>({})
-  const [closedTabs, setClosedTabs] = useState<Record<string, ClosedWebPane[]>>({})
   // Impacted PRs only get a tab once opened from the worklog; created PRs always have one.
   const [openedPrTabs, setOpenedPrTabs] = useState<Record<string, string[]>>({})
   const [panelActiveTabs, setPanelActiveTabs] = useState<Record<string, string>>({})
@@ -1225,10 +1359,14 @@ function HostApp() {
       : visible ? [...current, shellPaneId] : current.filter((id) => id !== shellPaneId))
   }, [])
   const panelTabSets = useRef(new Map<string, PanelTab[]>())
+  // The side panel reports its tabs after every commit. Set state only when the maximised tab has gone:
+  // an update on each report re-renders the app, which reports again, and that loop never settles.
   const rememberPanelTabs = useCallback((tabs: PanelTab[]) => {
-    setMaximizedBuiltinTab((current) => current && !tabs.some((tab) => tab.id === current.id) ? null : current)
+    if (maximizedBuiltinTab && !tabs.some((tab) => tab.id === maximizedBuiltinTab.id)) {
+      setMaximizedBuiltinTab((current) => current?.id === maximizedBuiltinTab.id ? null : current)
+    }
     for (const anchor of new Set(tabs.map((tab) => tab.anchorPaneId))) panelTabSets.current.set(anchor, tabs.filter((tab) => tab.anchorPaneId === anchor))
-  }, [])
+  }, [maximizedBuiltinTab])
   const knownPanelTabs = useRef<Map<string, number> | null>(null)
   const pendingTabSelection = useRef(new Map<string, string>())
   // A broadcast sent before the daemon handled our close must not reselect the closing tab.
@@ -1258,11 +1396,15 @@ function HostApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** The workspace pane whose conversation picker is open. */
   /** The ⌘P palette over one pane, and the screen it shows. */
-  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string } } | null>(null)
+  const [panePalette, setPanePalette] = useState<{ paneId: string; screen: PanePaletteScreen; sessionFilter?: { id: string; name: string }; query?: string } | null>(null)
   const palettePaneId = panePalette?.paneId ?? null
+  /** The palette as it is now, for choices that finish after an await. */
+  const panePaletteRef = useRef(panePalette)
+  panePaletteRef.current = panePalette
   const reopeningConversation = useRef(false)
   const [paletteQuery, setPaletteQuery] = useState('')
-  const [paletteIndex, setPaletteIndex] = useState(0)
+  const [pendingChatMessageFocus, setPendingChatMessageFocus] = useState<{ paneId: string; itemId?: string; text?: string; seq: number } | null>(null)
+  const chatMessageFocusSeq = useRef(0)
   const [themeName, setThemeName] = useState<ThemeName>(() => storedTheme())
   const [leftPanelOpen, setLeftPanelOpen] = useState(false)
   const [rightPanelOpen, setRightPanelOpen] = useState(false)
@@ -1296,6 +1438,8 @@ function HostApp() {
   const [paneActionError, setPaneActionError] = useState('')
   const [screenshotLightbox, setScreenshotLightbox] = useState<PaneScreenshotLightboxRequest | null>(null)
   const [revealInFinder, setRevealInFinder] = useState(false)
+  const [releaseStatus, setReleaseStatus] = useState<ReleaseStatus | null>(null)
+  const [releaseRequestError, setReleaseRequestError] = useState<string>()
   const [pinnedNote, setPinnedNote] = useState<PinnedNote | null>(() => storedPinnedNote(activeHost))
   const [requestedNote, setRequestedNote] = useState<NoteRequest | null>(null)
   const [resizeRetryVersion, setResizeRetryVersion] = useState(0)
@@ -1467,12 +1611,35 @@ function HostApp() {
   }, [])
 
   const [area, setArea] = useState<CommandoArea>('workspace')
+  const [digestMode, setDigestMode] = useState<DigestWindowMode>(DEFAULT_DIGEST_WINDOW)
+  // The look before this visit: "Since last look" counts from it while the page stays open.
+  const [digestLastLook, setDigestLastLook] = useState<number | null>(null)
+  const [digestNow, setDigestNow] = useState(() => Date.now())
+  const onTodayPage = area === 'today'
+  useEffect(() => {
+    if (!onTodayPage) return
+    setDigestLastLook(storedDigestLastLook(activeHost))
+    setDigestNow(Date.now())
+    const tick = window.setInterval(() => setDigestNow(Date.now()), 60_000)
+    // The look ends when the page is left or the window goes away.
+    const leave = () => storeDigestLastLook(Date.now(), activeHost)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.clearInterval(tick)
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [onTodayPage, activeHost])
+  const [panesMode, setPanesMode] = useState<'tiles' | 'panes'>('tiles')
   const [selectedCloudTaskId, setSelectedCloudTaskId] = useState<string | null>(null)
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null)
+  const [schedulesVersion, setSchedulesVersion] = useState(0)
+  /** A schedule an agent just created, announced until dismissed or it times out. */
+  const [createdSchedule, setCreatedSchedule] = useState<Pick<Schedule, 'id' | 'name' | 'createdBy'> | null>(null)
   const [notesMounted, setNotesMounted] = useState(false)
   const paneRefs = useRef(new Map<string, HTMLElement>())
   const paneStreamsRef = useRef<PaneStreamRegistry | null>(null)
   if (!paneStreamsRef.current) paneStreamsRef.current = new PaneStreamRegistry()
-  const paletteInputRef = useRef<HTMLInputElement>(null)
   const previousResizePaneId = useRef<string | null>(null)
   const paneLayoutCapacities = useRef(new Map<string, PaneLayoutCapacity & { key: string }>())
   const lastFocusedResize = useRef<{ paneId: string; cols: number; rows: number } | null>(null)
@@ -1480,8 +1647,16 @@ function HostApp() {
 
   const handleServerMessage = (message: ServerMessage) => {
     switch (message.type) {
+      case 'board:changed':
+        publishBoardChange({ targetId: message.targetId, rev: message.rev, host: activeHost })
+        break
       case 'capabilities':
         setRevealInFinder(local && message.capabilities.revealInFinder)
+        break
+      case 'release_status':
+        if (!local) break
+        if (reloadsForNewBuild(message.status.builtCommit)) return
+        setReleaseStatus(message.status)
         break
       case 'snapshot':
         if (
@@ -1557,15 +1732,27 @@ function HostApp() {
         })
         break
       case 'session_brief':
-        setPaneBriefs((current) => ({
-          ...current,
-          [message.brief.paneId]: message.brief,
-        }))
+        setPaneBriefs((current) => {
+          // A made-up brief with nothing left to carry means the pane has no brief again.
+          if (isEmptyPlaceholderBrief(message.brief)) {
+            if (!(message.brief.paneId in current)) return current
+            const next = { ...current }
+            delete next[message.brief.paneId]
+            return next
+          }
+          return { ...current, [message.brief.paneId]: message.brief }
+        })
         break
       case 'session_brief_snapshot':
         setPaneBriefs(Object.fromEntries(
           message.briefs.map((brief) => [brief.paneId, brief]),
         ))
+        break
+      case 'turn_record':
+        setTurnRecords((current) => upsertTurnRecord(current, message.record))
+        break
+      case 'turn_record_snapshot':
+        setTurnRecords(turnRecordsByTarget(message.records))
         break
       case 'turn_brief':
       case 'turn_brief_snapshot':
@@ -1576,6 +1763,10 @@ function HostApp() {
       case 'diff_filters':
         setDiffFilters(message.filters)
         break
+      case 'schedules_changed':
+        setSchedulesVersion((version) => version + 1)
+        if (message.created?.createdBy.kind === 'agent') setCreatedSchedule(message.created)
+        break
       case 'commander_state':
         commanderStateVersion.current += 1
         dispatchCommander(message)
@@ -1585,6 +1776,9 @@ function HostApp() {
         break
       case 'pane_seen':
         setPaneSeen((current) => message.snapshot ? message.seen : { ...current, ...message.seen })
+        break
+      case 'pane_activity':
+        setPaneActivity((current) => message.snapshot ? message.activity : { ...current, ...message.activity })
         break
       case 'pane_mark_snapshot':
         setPaneMarks(Object.fromEntries(message.marks.map((mark) => [mark.targetId, mark])))
@@ -1670,6 +1864,14 @@ function HostApp() {
         chatTranscripts.current.get(readId)?.(result)
         break
       }
+      case 'chat_asides':
+        setChats((current) => current[message.paneId] ? { ...current, [message.paneId]: { ...current[message.paneId]!, asides: message.asides, asidesError: message.error } } : current)
+        break
+      case 'chat_aside_result': {
+        const { type: _type, paneId: _paneId, requestId, ...result } = message
+        chatAsideReplies.current.get(requestId)?.(result)
+        break
+      }
       case 'chat_mcp_result': {
         const { type: _type, paneId: _paneId, requestId: mcpId, ...result } = message
         chatMcpReplies.current.get(mcpId)?.(result)
@@ -1711,7 +1913,6 @@ function HostApp() {
         }
         setPanelActiveTabs(message.activeTabs ?? {})
         setDismissedPrTabs(message.dismissedPrTabs ?? {})
-        setClosedTabs(message.closedTabs ?? {})
         setWebPanes(message.webPanes)
         setWebPaneFeedback(message.feedback ?? {})
         setWebPaneNavigateRequests(message.navigateRequests ?? {})
@@ -1794,7 +1995,7 @@ function HostApp() {
     : connection.phase === 'unauthorized' || hostHealth === 'unauthorized' ? 'unauthorized'
       : connection.phase === 'reconnecting' || connection.attempt > 0 || hostHealth === 'offline' ? 'offline'
         : 'connecting'
-  const resizeAuthorityActive = desktopWindowActive && connected && area === 'workspace'
+  const resizeAuthorityActive = desktopWindowActive && connected && (tilesWindow || area === 'workspace')
   resizeAuthorityActiveRef.current = resizeAuthorityActive
 
   useEffect(() => {
@@ -1811,7 +2012,7 @@ function HostApp() {
   }, [localAuthRejected, token])
   const maximizedTmuxPaneId =
     maximizedPaneId && !isWebPaneLeafId(maximizedPaneId) ? maximizedPaneId : null
-  const activeResizePaneId = resizeAuthorityActive
+  const activeResizePaneId = resizeAuthorityActive && !tilesWindow
     ? maximizedTmuxPaneId ?? (webLayoutAuthoritative ? null : focusedPaneId)
     : null
 
@@ -1938,6 +2139,24 @@ function HostApp() {
     setFocusedPaneId((current) => effectiveFocusedPane(current, allVisiblePaneIds, tmuxActivePaneId) ?? null)
   }, [snapshot, activeGroup?.windowId, focusedPaneId])
 
+  const tilesTargetFor = (pane: TmuxPane): Omit<TilesFollow, 'activeAt'> =>
+    ({ host: activeHost, sessionId: pane.sessionId, paneId: pane.id, targetId: pane.targetId })
+  const highlightedPane = effectivePaneId ? paneMap.get(effectivePaneId) : undefined
+  const forwardTilesReveal = useTilesFollowPublisher({
+    enabled: tilesDetached,
+    target: highlightedPane ? tilesTargetFor(highlightedPane) : null,
+    active: desktopWindowActive,
+  })
+  /** While the tiles are popped out, a tab is brought forward there, beside its now highlighted chat. */
+  const revealInTilesWindow = (paneId: string, reveal: TilesReveal): boolean => {
+    const pane = paneMap.get(paneId)
+    if (!pane) return false
+    setFocusedPaneId(paneId)
+    forwardTilesReveal(tilesTargetFor(pane), reveal)
+    tilesBridge?.showTiles()
+    return true
+  }
+
   const selectPanelTabLocally = useCallback((tab: PanelTab) => {
     const maximized = maximizedBuiltinTab?.anchorPaneId === tab.anchorPaneId || webPanes.some((pane) => pane.id === maximizedPaneId && pane.dock !== 'split' && pane.anchorPaneId === tab.anchorPaneId)
     if (maximized) {
@@ -1963,15 +2182,18 @@ function HostApp() {
     const previous = knownPanelTabs.current
     if (previous === null) return
     knownPanelTabs.current = new Map(tabs.map((tab) => [tab.id, tab.openRevision ?? 0]))
-    if (!effectivePaneId || !activeGroup || !connected) return
-    const focusedTabs = panelTabs(tabs.filter((tab) => tab.windowId === activeGroup.windowId), effectivePaneId)
+    // A new tab is selected beside the chat its window shows: the highlighted one, or the tiles window's own.
+    const ownerPaneId = tilesWindow ? tilesPaneRef.current?.id : effectivePaneId
+    const ownerWindowId = tilesWindow ? tilesPaneRef.current?.windowId : activeGroup?.windowId
+    if (!ownerPaneId || !ownerWindowId || !connected) return
+    const focusedTabs = panelTabs(tabs.filter((tab) => tab.windowId === ownerWindowId), ownerPaneId)
     const newTabs = openedPanelTabs(focusedTabs, previous)
     const selected = newTabs.filter((tab) => !closingPanelTabs.current.has(tab.id)).at(-1)
     if (!selected) return
-    if (pendingTabSelection.current.get(effectivePaneId) === selected.id) return
-    pendingTabSelection.current.set(effectivePaneId, selected.id)
+    if (pendingTabSelection.current.get(ownerPaneId) === selected.id) return
+    pendingTabSelection.current.set(ownerPaneId, selected.id)
     void selectPanelTab(selected).finally(() => {
-      if (pendingTabSelection.current.get(effectivePaneId) === selected.id) pendingTabSelection.current.delete(effectivePaneId)
+      if (pendingTabSelection.current.get(ownerPaneId) === selected.id) pendingTabSelection.current.delete(ownerPaneId)
     })
   }, [webPanes, effectivePaneId, activeGroup?.windowId, connected, selectPanelTab])
 
@@ -1981,7 +2203,8 @@ function HostApp() {
     allVisiblePaneIds.map((paneId) => paneMap.get(paneId)).find((pane) => pane?.active) ??
     (allVisiblePaneIds[0] ? paneMap.get(allVisiblePaneIds[0]) : undefined)
   )
-  const subscribedPaneIds = area === 'workspace'
+  // The tiles window shows no panes, only tabs: it needs their statuses, not their output.
+  const subscribedPaneIds = area === 'workspace' && !tilesWindow
     ? maximizedPaneId
       ? isWebPaneLeafId(maximizedPaneId) ? allVisiblePaneIds : [maximizedPaneId]
       : allVisiblePaneIds
@@ -2001,8 +2224,13 @@ function HostApp() {
   const statusSubscriptionKey = statusOnlyPaneIds.join('\u0000')
   // The selected session's panes are in front of the user while the window is
   // active, so a turn that ended there is seen rather than left to review.
-  const unseenViewedPaneKey = desktopWindowActive
-    ? [...subscribedPaneIds, ...statusOnlyPaneIds]
+  const viewedOpenedPaneIds = subscribedPaneIds.flatMap((paneId) => {
+    const pane = paneMap.get(paneId)
+    const viewed = pane && chats[paneId] && (chatViews[paneId] ?? 'chat') === 'chat' && !asideViews[paneId] ? openedChatViews[pane.targetId] : undefined
+    return viewed ? (snapshot?.panes ?? []).filter((entry) => entry.targetId === viewed && entry.openedBy === pane!.targetId).map((entry) => entry.id) : []
+  })
+  const unseenViewedPaneKey = desktopWindowActive && !tilesWindow
+    ? [...new Set([...subscribedPaneIds, ...statusOnlyPaneIds, ...viewedOpenedPaneIds])]
         .filter((paneId) => {
           const settledAt = agentStatuses[paneId]?.settledAt
           return settledAt !== undefined && settledAt > (paneSeen[paneId] ?? -Infinity)
@@ -2038,6 +2266,13 @@ function HostApp() {
     send({ type: 'mark_panes_seen', paneIds: unseenViewedPaneKey.split('\u0000').slice(0, 64) })
   }, [connected, unseenViewedPaneKey, send])
 
+  // A hidden page shows nothing; sent again on reconnect, since the daemon forgets a closed socket's tiles.
+  useEffect(() => {
+    if (!connected) return
+    const tileIds = pageVisible && shownTiles ? shownTiles.split('\u0000').slice(0, MAX_WEB_PANES) : []
+    send({ type: 'tiles_on_screen', tileIds })
+  }, [connected, pageVisible, shownTiles, send])
+
   useEffect(() => {
     if (!connected || !selectedSessionId) return
     send({
@@ -2047,11 +2282,12 @@ function HostApp() {
     })
   }, [connected, selectedSessionId, send])
 
-  // The HUD answers requests too, so hooks hold them while this window is open.
+  // The HUD answers requests too, so hooks hold them while this window is open. The tiles window
+  // shows no HUD, so it must not keep hooks waiting once the workspace windows have closed.
   useEffect(() => {
-    if (!connected) return
+    if (!connected || tilesWindow) return
     send({ type: 'watch_interactions', enabled: true, requestId: requestId('watch-interactions') })
-  }, [connected, send])
+  }, [connected, send, tilesWindow])
 
   useEffect(() => {
     if (!connected) return
@@ -2090,17 +2326,17 @@ function HostApp() {
     if (renamingPaneId && !snapshot?.panes.some((pane) => pane.id === renamingPaneId)) {
       setRenamingPaneId(null)
     }
-    setPaneRendererControls((current) => {
-      if (current.size === 0) return current
-      const identities = new Map(
-        snapshot?.panes.map((pane) => [pane.id, paneRendererIdentity(pane)]) ?? [],
-      )
-      const next = new Map(
-        [...current].filter(([paneId, control]) => identities.get(paneId) === control.identity),
-      )
-      return next.size === current.size ? current : next
-    })
-  }, [focusedPaneId, maximizedPaneId, paneMenu, renamingPaneId, snapshot, webPanes])
+    // Only when a control is stale: even an update that keeps the same Map re-renders the app when
+    // other work is pending, and that render runs this effect again.
+    const identities = new Map(snapshot?.panes.map((pane) => [pane.id, paneRendererIdentity(pane)]) ?? [])
+    const current = (paneId: string, control: PaneRendererControl) => identities.get(paneId) === control.identity
+    if ([...paneRendererControls].some(([paneId, control]) => !current(paneId, control))) {
+      setPaneRendererControls((controls) => {
+        const next = new Map([...controls].filter(([paneId, control]) => current(paneId, control)))
+        return next.size === controls.size ? controls : next
+      })
+    }
+  }, [focusedPaneId, maximizedPaneId, paneMenu, renamingPaneId, snapshot, webPanes, paneRendererControls])
 
   const updatePaneRendererControl = (
     paneId: string,
@@ -2175,6 +2411,8 @@ function HostApp() {
   }, [])
 
   useEffect(() => {
+    // The tiles window has no palette, panes or chats for these shortcuts to act on.
+    if (tilesWindow) return
     const handleGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -2199,10 +2437,17 @@ function HostApp() {
   useEffect(() => {
     if (paletteOpen) {
       setPaletteQuery('')
-      setPaletteIndex(0)
-      window.setTimeout(() => paletteInputRef.current?.focus(), 0)
     }
   }, [paletteOpen])
+
+  useEffect(() => {
+    if (!pendingChatMessageFocus) return
+    const seq = pendingChatMessageFocus.seq
+    const timer = window.setTimeout(() => {
+      setPendingChatMessageFocus((current) => current?.seq === seq ? null : current)
+    }, 15_000)
+    return () => window.clearTimeout(timer)
+  }, [pendingChatMessageFocus])
 
   const selectSession = (sessionId: string) => {
     setArea('workspace')
@@ -2213,7 +2458,7 @@ function HostApp() {
   const sessionHistory = useSessionHistory(local ? 'local' : activeHost, snapshot?.sessions, selectedSessionId, selectSession)
 
   /** Opens (attaching if needed) the session's IDE; `file` is shown in it once loaded. */
-  const openSessionIde = async (sessionId: string, options: { paneId?: string; file?: string } = {}) => {
+  const openSessionIde = async (sessionId: string, options: { paneId?: string; file?: string; position?: IdeFilePosition } = {}) => {
     if (!local) return
     setSelectedSessionId(sessionId)
     setArea('ide')
@@ -2231,8 +2476,8 @@ function HostApp() {
       setSessionIdes((current) => current.some((item) => item.id === ide.id)
         ? current.map((item) => item.id === ide.id && item.generation === ide.generation ? { ...item, url: ide.url } : item)
         : [...current, ide])
-      if (options.file && openedIdeFrames.has(ideFrameKey(ide))) await openFileInLoadedIde(sessionId, ide, options.file)
-      else if (options.file) setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: options.file!, revision: 0 } }))
+      if (options.file && openedIdeFrames.has(ideFrameKey(ide))) await openFileInLoadedIde(sessionId, ide, options.file, options.position)
+      else if (options.file) setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: options.file!, position: options.position, revision: 0 } }))
       setOpenedIdeFrames((current) => new Set([...current, ideFrameKey(ide)]))
     } catch (error) {
       setIdeErrors((current) => ({ ...current, [sessionId]: error instanceof Error ? error.message : 'Unable to open IDE' }))
@@ -2243,20 +2488,20 @@ function HostApp() {
   }
 
   /** Opens `file` in the loaded window, reloading it on the file when the daemon cannot target it. */
-  const openFileInLoadedIde = async (sessionId: string, ide: SessionIde, file: string) => {
-    if (await createSessionIdesApi(token, daemonFetch).openFile(sessionId, file) !== 'reload') return
-    setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: file, revision: (current[ideFrameKey(ide)]?.revision ?? 0) + 1 } }))
+  const openFileInLoadedIde = async (sessionId: string, ide: SessionIde, file: string, position?: IdeFilePosition) => {
+    if (await createSessionIdesApi(token, daemonFetch).openFile(sessionId, file, position) !== 'reload') return
+    setIdeInitialFiles((current) => ({ ...current, [ideFrameKey(ide)]: { path: file, position, revision: (current[ideFrameKey(ide)]?.revision ?? 0) + 1 } }))
   }
 
-  /** From a diff: reuse the loaded IDE window, or start the IDE on this file. */
-  const openFileInSessionIde = (sessionId: string, paneId: string, file: string) => {
+  /** From a diff: reuse the loaded IDE window, or start the IDE on this file (at `position`, when given). */
+  const openFileInSessionIde = (sessionId: string, paneId: string, file: string, position?: IdeFilePosition) => {
     const ide = sessionIdes.find((item) => item.sessionIds.includes(sessionId))
-    if (ide?.state !== 'ready' || !openedIdeFrames.has(ideFrameKey(ide))) { void openSessionIde(sessionId, { paneId, file }); return }
+    if (ide?.state !== 'ready' || !openedIdeFrames.has(ideFrameKey(ide))) { void openSessionIde(sessionId, { paneId, file, position }); return }
     setSelectedSessionId(sessionId)
     setArea('ide')
     setLeftPanelOpen(false)
     setIdeErrors((current) => ({ ...current, [sessionId]: '' }))
-    openFileInLoadedIde(sessionId, ide, file).catch((error: unknown) => {
+    openFileInLoadedIde(sessionId, ide, file, position).catch((error: unknown) => {
       setIdeErrors((current) => ({ ...current, [sessionId]: error instanceof Error ? error.message : 'Unable to open file in IDE' }))
     })
   }
@@ -2278,9 +2523,22 @@ function HostApp() {
     }
   }
 
+  /** Going to a pane shows its own chat, not one it opened that was left showing in its place. */
+  const showOwnChat = (paneId: string) => {
+    const targetId = paneMap.get(paneId)?.targetId
+    if (targetId) setOpenedChatViews((current) => current[targetId] ? { ...current, [targetId]: undefined } : current)
+  }
+  /** Goes to a pane from another area, waiting for it where it may still be starting. */
+  const openWorkspacePane = (paneId: string, waitForCreation: boolean) => {
+    showOwnChat(paneId)
+    setArea('workspace')
+    setPendingPaneFocus({ paneId, waitForCreation })
+  }
+
   const jumpToPane = (paneId: string, expectedTargetId?: string, highlight = false) => {
     const pane = paneMap.get(paneId)
     if (!pane) return
+    showOwnChat(paneId)
     setArea('workspace')
     setMaximizedBuiltinTab(null)
     setMaximizedPaneId(null)
@@ -2332,6 +2590,10 @@ function HostApp() {
   }
 
   const revealBuiltinTab = (paneId: string, key: BuiltinPanelKey, persistSelection = true) => {
+    if (tilesDetached) {
+      revealInTilesWindow(paneId, { kind: 'builtin', paneId, key })
+      return
+    }
     const tab = builtinPanelTab(paneId, key)
     setMaximizedPaneId((current) => webPanes.some((pane) => pane.id === current && pane.dock !== 'split' && pane.anchorPaneId === paneId) ? current : null)
     setMaximizedBuiltinTab((current) => current?.id === tab.id ? current : null)
@@ -2354,6 +2616,10 @@ function HostApp() {
   const revealWebPaneTab = (webPaneId: string): boolean => {
     const tab = webPanes.find((pane) => pane.id === webPaneId)
     if (!tab) return false
+    if (tilesDetached) {
+      void selectPanelTab(tab)
+      return revealInTilesWindow(tab.anchorPaneId, { kind: 'web', webPaneId })
+    }
     setFocusedPaneId(tab.anchorPaneId)
     void selectPanelTab(tab)
     setPanelRevealRequest({ tabId: tab.id, onVisible: () => setPanelRevealRequest(null), onUnavailable: () => setPanelRevealRequest(null) })
@@ -2362,6 +2628,7 @@ function HostApp() {
 
   /** Selects a linked PR's side-panel tab on a sub-tab, restoring it first if it was closed. */
   const revealPrTab = (paneId: string, repo: string, number: number, subTab: PrQuickLookTab): boolean | Promise<boolean> => {
+    if (tilesDetached) return revealInTilesWindow(paneId, { kind: 'pr', paneId, repo, number, subTab })
     const key = prPanelKey(repo, number)
     const tab = builtinPanelTab(paneId, key)
     const open = (selected = false) => {
@@ -2375,6 +2642,64 @@ function HostApp() {
       return true
     })
   }
+
+  // Tiles window: follow the highlighted chat unless pinned, and bring forward what the workspace reveals.
+  const [tilesFollow, setTilesFollow] = useState<TilesFollow | null>(() => tilesWindow && pendingTilesReveal?.follow.host === activeHost ? pendingTilesReveal.follow : null)
+  const [tilesPin, setTilesPin] = useState<TilesFollow | null>(() => tilesWindow ? loadTilesPin() : null)
+  const tilesTarget = tilesPin ?? tilesFollow
+  useEffect(() => { if (tilesWindow) storeTilesPin(tilesPin) }, [tilesWindow, tilesPin])
+  useTilesFollower({
+    enabled: tilesWindow,
+    onFollow: (follow) => {
+      // A newer highlighted chat supersedes a tab still waiting for its host.
+      pendingTilesReveal = null
+      setTilesFollow(follow)
+    },
+    onReveal: (follow, reveal) => {
+      setTilesFollow(follow)
+      // Opening a tab for another chat in the main window is an explicit ask to see it here.
+      if (tilesPin && tilesPin.targetId !== follow.targetId) setTilesPin(null)
+      // Another host's tab waits for the switch below, which remounts this app on that host.
+      pendingTilesReveal = follow.host === activeHost ? null : { follow, reveal }
+      if (!pendingTilesReveal) applyTilesReveal(reveal)
+    },
+  })
+  function applyTilesReveal(reveal: TilesReveal) {
+    if (reveal.kind === 'web') revealWebPaneTab(reveal.webPaneId)
+    else if (reveal.kind === 'builtin') revealBuiltinTab(reveal.paneId, reveal.key)
+    else {
+      // The workspace may have opened an impacted PR's tab from its worklog.
+      const key = prPanelKey(reveal.repo, reveal.number)
+      setOpenedPrTabs((current) => current[reveal.paneId]?.includes(key) ? current : { ...current, [reveal.paneId]: [...current[reveal.paneId] ?? [], key] })
+      void revealPrTab(reveal.paneId, reveal.repo, reveal.number, reveal.subTab)
+    }
+  }
+  useEffect(() => {
+    const pending = pendingTilesReveal
+    if (!tilesWindow || !pending || pending.follow.host !== activeHost) return
+    const { reveal } = pending
+    // Tabs arrive after the snapshot; a PR reveal needs them to restore a dismissed tab first.
+    const ready = reveal.kind === 'web' ? webPanes.some((pane) => pane.id === reveal.webPaneId)
+      : paneMap.has(reveal.paneId) && (reveal.kind !== 'pr' || knownPanelTabs.current !== null)
+    if (!ready) return
+    pendingTilesReveal = null
+    applyTilesReveal(reveal)
+  })
+  const tilesPane = tilesWindow && tilesTarget
+    ? snapshot?.panes.find((pane) => pane.id === tilesTarget.paneId && pane.targetId === tilesTarget.targetId)
+      ?? snapshot?.panes.find((pane) => pane.targetId === tilesTarget.targetId)
+    : undefined
+  tilesPaneRef.current = tilesPane
+  // The followed chat's session drives the status subscription its Board and tabs read.
+  useEffect(() => {
+    if (!tilesWindow || !tilesTarget) return
+    if (tilesTarget.host !== activeHost) {
+      switchHost(tilesTarget.host)
+      return
+    }
+    const sessionId = tilesPane?.sessionId ?? tilesTarget.sessionId
+    if (sessionId !== selectedSessionId && snapshot?.sessions.some((session) => session.id === sessionId)) setSelectedSessionId(sessionId)
+  }, [tilesWindow, tilesTarget, tilesPane?.sessionId, activeHost, selectedSessionId, snapshot?.sessions])
 
   const openLoadedPanePr = (pr: PrSummary, subTab: PrQuickLookTab, refresh = true): boolean | Promise<boolean> => {
     const targetId = pr.commandoMarker?.targetId
@@ -2701,6 +3026,17 @@ function HostApp() {
     }
     return id
   }
+  /** Closes an ask without answering it: it leaves the tray and the counts now, and the daemon records it for the agent's next turn. */
+  const dismissAsk = (paneId: string, ask: SessionAsk) => {
+    if (!send({ type: 'dismiss_ask', paneId, key: ask.key, requestId: requestId('dismiss-ask') })) return
+    setPaneBriefs((current) => {
+      const brief = current[paneId]
+      const asks = brief?.asks?.filter((candidate) => candidate.key !== ask.key)
+      if (!brief || !asks || asks.length === brief.asks!.length) return current
+      const { asks: _asks, ...rest } = brief
+      return { ...current, [paneId]: { ...rest, ...(asks.length ? { asks } : {}) } }
+    })
+  }
   const restartChat = (paneId: string) => {
     send({ type: 'chat_restart', paneId, requestId: requestId('chat-restart') })
   }
@@ -2717,7 +3053,10 @@ function HostApp() {
     sendChatAction(paneId, { type: 'chat_interrupt', paneId, ...(dropQueued?.length ? { dropQueued } : {}), requestId: requestId('chat-interrupt') })
   }
   const configureChat = (paneId: string, settings: ChatSettingsChange) => {
-    send({ type: 'chat_configure', paneId, settings, requestId: requestId('chat-configure') })
+    const message = { type: 'chat_configure' as const, paneId, settings, requestId: requestId('chat-configure') }
+    // The daemon refuses a profile it doesn't know; show that in the pane.
+    if (settings.configDir !== undefined) sendChatAction(paneId, message)
+    else send(message)
   }
   const answerChat = (paneId: string, chatRequestId: string, answer: ChatAnswer) => {
     sendChatAction(paneId, { type: 'chat_answer', paneId, chatRequestId, answer, requestId: requestId('chat-answer') })
@@ -2754,23 +3093,65 @@ function HostApp() {
     return !chats[paneId] && Boolean(paneChatHandoff(paneId, agentStatuses[paneId], chatHandoffEntries, chatHandoffs))
   }
   const failedResumeCount = Object.values(agentResumes).filter((resume) => resume.state === 'failed').length
-  const tmuxCreateApi = createTmuxHttpApi(token, daemonFetch)
+  const tmuxCreateApi = useMemo(() => createTmuxHttpApi(token, daemonFetch), [token, daemonFetch])
+  // The banner only shows for this Mac, so this goes to the local daemon.
+  const startReleaseUpdate = useCallback(() => {
+    setReleaseRequestError(undefined)
+    void fetch('/api/release/update', { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then(async (response) => {
+        if (response.ok) return
+        const body = await response.json().catch(() => null) as { error?: unknown } | null
+        setReleaseRequestError(typeof body?.error === 'string' ? body.error : `The update could not start (HTTP ${response.status}).`)
+      })
+      .catch(() => setReleaseRequestError('The update could not start: the daemon did not answer.'))
+  }, [token])
+  const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
+  useEffect(() => {
+    if (!connected) return
+    let cancelled = false
+    void tmuxCreateApi.models().then(
+      (catalogs) => { if (!cancelled) setModelCatalogs(catalogs) },
+      () => undefined,
+    )
+    return () => { cancelled = true }
+  }, [connected, tmuxCreateApi])
+  const chatModelsKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.models?.length ?? 0}`).join(',')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const providerModels = useMemo(() => availableProviderModels(modelCatalogs, Object.values(chats).map((chat) => chat.session)), [modelCatalogs, chatModelsKey])
+  const handoffChat = useCallback((paneId: string, target: ChatHandoffTarget) => handoffChatPane(token, paneId, target, daemonFetch), [token, daemonFetch])
+  const askBriefsApi = useMemo(() => createAskBriefsApi(token, daemonFetch), [token, daemonFetch])
+  const askBriefsSettings = useMemo(() => ({ api: askBriefsApi, loadModels: tmuxCreateApi.models }), [askBriefsApi, tmuxCreateApi])
+  const writeAskBrief = async (paneId: string, ask: SessionAsk) => {
+    setPaneActionError('')
+    try { await askBriefsApi.write({ paneId, key: ask.key }) }
+    catch (cause) { setPaneActionError(cause instanceof Error ? cause.message : 'Unable to write brief') }
+  }
   const sessionNamingApi = useMemo(() => createSessionNamingApi(token, daemonFetch), [token])
   const sessionNamingSettings = useMemo(() => ({ api: sessionNamingApi, loadModels: createTmuxHttpApi(token, daemonFetch).models }), [sessionNamingApi, token])
   const chatConversationsApi = useMemo(() => createChatConversationsApi(token, daemonFetch), [token])
-  const loadConversations = useCallback(async () => {
-    const conversations = await chatConversationsApi.list()
-    const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
-    try {
-      const preferences = await createSessionManagementApi(token, daemonFetch).ensureIdentities(names)
-      setSessionTreePreferences(preferences)
-    } catch {
-      // History stays usable if preference storage is temporarily unavailable;
-      // the picker can derive the same marks until the next successful load.
-    }
-    return conversations
+  const chatMessagesApi = useMemo(() => createChatMessagesApi(token, daemonFetch), [token])
+  // The last list shows at once in the ⌘P palette while a fresh one loads; callers share one request.
+  const [conversationList, setConversationList] = useState<ChatConversation[] | null>(null)
+  const conversationsLoading = useRef<Promise<ChatConversation[]> | null>(null)
+  const loadConversations = useCallback(() => {
+    conversationsLoading.current ??= chatConversationsApi.list().then((conversations) => {
+      setConversationList(conversations)
+      const names = [...new Set(conversations.flatMap((conversation) => conversation.session ? [conversation.session.name] : []).filter(isSessionName))].slice(0, 500)
+      // History doesn't wait on this: the picker derives the same marks until preferences arrive.
+      if (names.length) createSessionManagementApi(token, daemonFetch).ensureIdentities(names).then(setSessionTreePreferences, () => undefined)
+      return conversations
+    }).finally(() => { conversationsLoading.current = null })
+    return conversationsLoading.current
   }, [chatConversationsApi, token])
-  const paneManagementApi = createPaneManagementApi(token, daemonFetch)
+  useEffect(() => {
+    if (connected) void loadConversations().catch(() => undefined)
+  }, [connected, loadConversations])
+  // The ⌘P menu searches conversations too, so it refreshes the list as it opens.
+  const paneMenuOpen = panePalette?.screen === 'menu'
+  useEffect(() => {
+    if (paneMenuOpen) void loadConversations().catch(() => undefined)
+  }, [paneMenuOpen, loadConversations])
+  const paneManagementApi = useMemo(() => createPaneManagementApi(token, daemonFetch), [token])
   const paneScreenshotsApi = createPaneScreenshotsApi(token, daemonFetch)
   const sessionManagementApi = createSessionManagementApi(token, daemonFetch)
   const gitDiffApi = useMemo(() => createGitDiffApi(token, daemonFetch), [token])
@@ -2792,7 +3173,7 @@ function HostApp() {
    * prompt, a pointer to it saved where the new chat can read it).
    */
   const implementPlanInNewPane = async (paneId: string, plan: string, mode: ChatSessionPermissionMode): Promise<void> => {
-    const pane = paneMap.get(paneId)
+    const pane = paneMap.get(parseAsideKey(paneId)?.paneId ?? paneId)
     if (!pane) throw new Error('The chat pane is gone')
     const session = chats[paneId]?.session
     let prompt = planImplementationPrompt(plan)
@@ -2803,12 +3184,37 @@ function HostApp() {
       prompt = implementPlanFilePrompt(stashed.path)
       readableDir = stashed.dir
     }
+    const agent: SessionAgentLaunch = session?.provider === 'codex'
+      ? {
+          // Codex reads outside its workspace unasked, so a stashed plan needs no readable folder.
+          provider: 'codex-chat',
+          permissionMode: mode === 'bypassPermissions' || mode === 'auto' ? mode : 'default',
+          prompt,
+          ...(session.selectedModel ? { model: session.selectedModel } : {}),
+          ...(session.fast ? { fast: true as const } : {}),
+        }
+      : session?.provider === 'cursor'
+      ? {
+          provider: 'cursor-chat',
+          permissionMode: mode === 'bypassPermissions' || mode === 'auto' ? mode : 'default',
+          prompt,
+          ...(readableDir ? { readableDir } : {}),
+          ...(session.selectedModel ? { model: session.selectedModel } : {}),
+          ...(session.fast ? { fast: true as const } : {}),
+        }
+      : {
+          provider: 'claude-chat',
+          permissionMode: launchPermissionMode(mode),
+          prompt,
+          ...(session?.configDir ? { configDir: session.configDir } : {}),
+          ...(readableDir ? { readableDir } : {}),
+        }
     const created = await tmuxCreateApi.createPane({
-      targetId: paneId,
+      targetId: pane.id,
       direction: 'horizontal',
       placement: 'after',
       cwd: session?.cwd ?? pane.path,
-      agent: { provider: 'claude-chat', permissionMode: launchPermissionMode(mode), prompt, ...(session?.configDir ? { configDir: session.configDir } : {}), ...(readableDir ? { readableDir } : {}) },
+      agent,
     })
     setMaximizedPaneId(null)
     setPendingPaneFocus({ paneId: created.paneId })
@@ -2816,13 +3222,13 @@ function HostApp() {
   const chatStashApi = useMemo(() => createChatStashApi(token, daemonFetch), [token])
   const chatStash = useMemo<ChatStash>(() => ({ entries: chatStashEntries, ...chatStashApi }), [chatStashEntries, chatStashApi])
   // Rebuilt only when a reading changes, not on every streamed chat item.
-  const planUsageKey = Object.values(chats).map(({ session }) => `${session.provider}:${session.configDir ?? ''}:${session.planUsage?.updatedAt ?? ''}`).join(',')
+  const planUsageKey = Object.values(paneChats).map(({ session }) => `${session.provider}:${session.configDir ?? ''}:${session.codexHome ?? ''}:${session.planUsage?.updatedAt ?? ''}`).join(',')
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const planUsageByProfile = useMemo(() => newestPlanUsage(Object.values(chats).map((chat) => chat.session)), [planUsageKey])
+  const planUsageByProfile = useMemo(() => newestPlanUsage(Object.values(paneChats).map((chat) => chat.session)), [planUsageKey])
   // One stable service object per pane, so the composer's effects don't refire each render.
   const chatServiceCache = useRef(new Map<string, ChatInputServices>())
-  const latestChatDeps = useRef({ send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat })
-  latestChatDeps.current = { send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat }
+  const latestChatDeps = useRef({ send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat, tmuxCreateApi })
+  latestChatDeps.current = { send, token, prsApi, implementPlanInNewPane, sendChatAction, switchChat, tmuxCreateApi }
   const chatServicesFor = (paneId: string): ChatInputServices => {
     let services = chatServiceCache.current.get(paneId)
     if (!services) {
@@ -2840,9 +3246,11 @@ function HostApp() {
             finish({ entries: [], truncated: false, error: 'Not connected to Commando' })
           }
         }),
-        pullRequests: () => openPullRequestsForPane(latestChatDeps.current.prsApi, paneId),
+        pullRequests: () => openPullRequestsForPane(latestChatDeps.current.prsApi, parseAsideKey(paneId)?.paneId ?? paneId),
         uploadImage: (image) => uploadChatImage(latestChatDeps.current.token, image, daemonFetch),
         uploadVideo: (file, signal) => uploadChatVideo(latestChatDeps.current.token, file, signal, daemonFetch),
+        linearIssue: (url) => lookUpLinearIssue(latestChatDeps.current.token, url, daemonFetch),
+        claudeProfiles: () => latestChatDeps.current.tmuxCreateApi.claudeProfiles(),
       }
       chatServiceCache.current.set(paneId, services)
     }
@@ -2910,6 +3318,34 @@ function HostApp() {
     }
     return flow
   }
+  const chatAsidesFor = (paneId: string): ChatAsideServices => ({
+    chats,
+    selected: asideViews[paneId],
+    select: (id) => setAsideViews((current) => ({ ...current, [paneId]: id })),
+    request: (action: ChatAsideAction) => new Promise<ChatAsideResult>((resolve) => {
+      const id = requestId('chat-aside')
+      const finish = (result: ChatAsideResult) => {
+        window.clearTimeout(timer)
+        chatAsideReplies.current.delete(id)
+        if (result.ok && result.promotedPaneId) setPendingPaneFocus({ paneId: result.promotedPaneId, waitForCreation: true })
+        resolve(result)
+      }
+      const timer = window.setTimeout(() => finish({ ok: false, error: 'The aside operation timed out and may still be in progress' }), 125_000)
+      chatAsideReplies.current.set(id, finish)
+      if (!send({ type: 'chat_aside', paneId, requestId: id, action })) finish({ ok: false, error: 'Not connected to Commando' })
+    }),
+    bindings: (key) => ({
+      onSend: (text, images, options) => sendChat(key, text, images, options),
+      onInterrupt: (dropQueued) => interruptChat(key, dropQueued),
+      onAnswer: (requestId, answer) => answerChat(key, requestId, answer),
+      onConfigure: (settings) => configureChat(key, settings),
+      onRestart: () => restartChat(parseAsideKey(key)?.paneId ?? key),
+      services: chatServicesFor(key), flow: chatFlowFor(key),
+      sendError: chatSendErrors[key], actionError: chatActionErrors[key],
+      onDismissSendError: () => setChatSendErrors((current) => { const next = { ...current }; delete next[key]; return next }),
+      onDismissActionError: () => setChatActionErrors((current) => { const next = { ...current }; delete next[key]; return next }),
+    }),
+  })
   const simulatorTabKey = webPanes.flatMap((pane) => pane.content?.kind === 'simulator' ? [pane.content.udid] : []).join(',')
   useEffect(() => {
     if (!local || !simulatorTabKey || !connected) return
@@ -2920,6 +3356,20 @@ function HostApp() {
     return () => { cancelled = true }
   }, [simulatorTabKey, connected, token])
   const cloudTasksApi = useMemo(() => createCloudTasksApi(token, daemonFetch), [token])
+  const schedulesApi = useMemo(() => createSchedulesApi(token, daemonFetch), [token, daemonFetch])
+  const scheduleData = useSchedules(schedulesApi, schedulesVersion, connected)
+  const scheduledSessionIds = useMemo(() => {
+    const targets = new Set(scheduleData.runs.flatMap((run) => run.chat && !run.archivedAt ? [run.chat.targetId] : []))
+    return new Set((snapshot?.panes ?? []).filter((pane) => targets.has(pane.targetId)).map((pane) => pane.sessionId))
+  }, [scheduleData.runs, snapshot?.panes])
+  const schedulesNeedingYou = scheduleData.runs.filter((run) => run.status === 'needs_you').length
+  const schedulesUnread = scheduleData.runs.filter(isUnreadRun).length
+  useEffect(() => {
+    if (!createdSchedule) return
+    const timer = window.setTimeout(() => setCreatedSchedule(null), 15_000)
+    return () => window.clearTimeout(timer)
+  }, [createdSchedule])
+  const cursorCloudAgents = useMemo(() => new CursorCloudAgentsStore(createCursorCloudAgentsApi(token, daemonFetch)), [token])
   const webPanesApi = createWebPanesApi(token, daemonFetch)
 
   const renameSelectedSession = async () => {
@@ -2957,10 +3407,31 @@ function HostApp() {
     }
   }
 
-  const commanderGroups = useMemo(() => commanderInbox({
-    snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats, relays,
-    commanderPaneId: commanderState.paneId, repoFilter: commanderState.repoFilter,
-  }), [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats, relays, commanderState.paneId, commanderState.repoFilter])
+  const openAskBriefPage = (paneId: string, ask: SessionAsk) => {
+    if (!ask.brief?.pageId) return
+    void openWebPane(new URL(path(askBriefUrl(ask.brief.pageId)), window.location.origin).href, paneId)
+  }
+
+  // Remembers when each agent joined Needs you, so status updates don't reshuffle the group.
+  const needsYouOrder = useRef<NeedsYouOrder>(new Map())
+  const commanderGroups = useMemo(() => {
+    const kept = keepNeedsYouOrder(commanderInbox({
+      snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats: paneChats, relays,
+      commanderPaneId: commanderState.paneId, repoFilter: commanderState.repoFilter,
+    }), needsYouOrder.current)
+    needsYouOrder.current = kept.order
+    return kept.groups
+  }, [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId, commanderState.repoFilter])
+  const openedChats = useMemo(() => openedChatsByParent({
+    snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, chats: paneChats, relays, commanderPaneId: commanderState.paneId,
+  }), [snapshot, agentStatuses, paneBriefs, paneSeen, turnBriefs, paneChats, relays, commanderState.paneId])
+  // An opened chat whose pane is gone is left for good; one only disconnected keeps its place.
+  useEffect(() => {
+    if (!snapshot) return
+    const targets = new Set(snapshot.panes.map((pane) => pane.targetId))
+    setOpenedChatViews((current) => Object.values(current).some((targetId) => targetId && !targets.has(targetId))
+      ? Object.fromEntries(Object.entries(current).filter(([, targetId]) => targetId && targets.has(targetId))) : current)
+  }, [snapshot])
   const commanderRepos = useMemo(() => commanderRepoOptions(snapshot, commanderState.repoFilter, commanderState.sessionId),
     [snapshot, commanderState.repoFilter, commanderState.sessionId])
   const commanderRows = useMemo(() => GROUP_ORDER.flatMap((group) => commanderGroups[group].map((row) => ({ row, group }))), [commanderGroups])
@@ -2992,7 +3463,7 @@ function HostApp() {
       setPaneActionError('')
       if (sessionActionsRef.current) void action(sessionActionsRef.current)
     }
-    const warning = () => sessionProcessesWarning(session.name, sessionProcesses(panes, sessionId, new Set(Object.keys(chats))))
+    const warning = () => sessionProcessesWarning(session.name, sessionProcesses(panes, sessionId, new Set(Object.keys(paneChats))))
     const auxiliary = auxiliarySessionIds(snapshot?.sessions ?? [], panes, commanderState.sessionId).has(sessionId)
     return [
       { label: 'Open IDE', icon: Code2, onSelect: () => { void openSessionIde(sessionId) } },
@@ -3015,30 +3486,91 @@ function HostApp() {
         ? [{ label: 'Delete session and worktree', icon: FolderX, danger: true, onSelect: run((actions) => actions.deleteSession(sessionId, true, warning(), setPaneActionError)) }] : [],
     ]
   }
+  /** A chat outside its own pane (Commander's peek, a schedule run); undefined when the pane isn't a Commando chat. */
+  const detachedChat = (paneId: string, targetId: string, overrides?: Partial<Parameters<typeof ChatPane>[0]>): ReactNode => {
+    const chat = chats[paneId], pane = paneMap.get(paneId)
+    if (!chat) return undefined
+    // Not given registerFocusable: the agent's own pane keeps that.
+    return <ChatPane key={targetId} paneManagementApi={paneManagementApi} paneId={paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
+        onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[paneId] ?? []} tileEvents={chatTileEvents[paneId] ?? []} onOpenTile={revealWebPaneTab} asks={paneAsks(paneBriefs[paneId], pane)} connected={connected}
+        {...(turnRecords[targetId] ? { turnRecords: turnRecords[targetId] } : {})}
+        focused={false} onFocus={() => {}}
+        onSend={(text, images, options) => sendChat(paneId, text, images, options)}
+        onInterrupt={(dropQueued) => interruptChat(paneId, dropQueued)}
+        onAnswer={(chatRequestId, answer) => answerChat(paneId, chatRequestId, answer)}
+        onConfigure={(settings) => configureChat(paneId, settings)}
+        providerModels={providerModels}
+        onHandoff={(target) => handoffChat(paneId, target)}
+        onRestart={() => restartChat(paneId)}
+        onOpenPr={(repo, number, tab) => { void revealPrTab(paneId, repo, number, tab) }}
+        onDismissPrs={(prs) => closePrTabs(paneId, prs)}
+        onDismissAsk={(ask) => dismissAsk(paneId, ask)}
+        onBrief={(ask) => { void writeAskBrief(paneId, ask) }}
+        {...(local ? { onOpenBriefPage: (ask: SessionAsk) => openAskBriefPage(paneId, ask) } : {})}
+        asides={chatAsidesFor(paneId)} services={chatServicesFor(paneId)} flow={chatFlowFor(paneId)}
+        {...(chatSendErrors[paneId] ? { sendError: chatSendErrors[paneId] } : {})}
+        onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
+        {...(chatActionErrors[paneId] ? { actionError: chatActionErrors[paneId] } : {})}
+        onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[paneId]; return next })}
+        {...overrides} />
+  }
+  /** An agent's live chat, or a terminal agent's transcript with messages relayed to it. */
+  const agentView = (row: CommanderInboxRow, overrides?: Partial<Parameters<typeof ChatPane>[0]>): ReactNode => {
+    const status = agentStatuses[row.paneId]
+    return detachedChat(row.paneId, row.targetId, overrides)
+      ?? <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={paneMap.get(row.paneId)?.path ?? ''}
+          refreshKey={`${status?.status ?? ''}:${status?.settledAt ?? ''}`} disabled={!connected} aboveComposer={overrides?.aboveComposer}
+          onRelay={(relay) => dispatchCommander({ type: 'commander_relay', relay })} />
+  }
+  /** Jumps to a pane and brings one of its PRs forward there. */
+  const openPrInSession = (paneId: string, repo: string, number: number, tab: PrQuickLookTab) => {
+    if (!paneMap.has(paneId)) return
+    jumpToPane(paneId)
+    const key = prPanelKey(repo, number)
+    setOpenedPrTabs((current) => current[paneId]?.includes(key) ? current : { ...current, [paneId]: [...current[paneId] ?? [], key] })
+    void revealPrTab(paneId, repo, number, tab)
+  }
+  /** The chats this one opened, for its agents list. Commander lists every agent already. */
+  const openedChatsFor = (parent: TmuxPane): Parameters<typeof ChatPane>[0]['opened'] => {
+    const listed = openedChats.get(parent.targetId) ?? []
+    if (parent.id === commanderState.paneId) return undefined
+    const viewed = openedChatViews[parent.targetId]
+    const viewedPane = viewed && !listed.some(({ row }) => row.targetId === viewed)
+      ? snapshot?.panes.find((pane) => pane.targetId === viewed && pane.openedBy === parent.targetId) : undefined
+    const entries = viewedPane ? [...listed, disconnectedChat(viewedPane, sessionMap.get(viewedPane.sessionId)?.name ?? '')] : listed
+    if (!entries.length) return undefined
+    // One already on screen beside its opener is focused there: two composers for one chat would overwrite each other's draft.
+    const beside = (targetId: string | undefined) => entries.find(({ row }) => row.targetId === targetId && subscribedPaneIds.includes(row.paneId))
+    return {
+      chats: entries,
+      selected: beside(viewed) ? undefined : viewed,
+      select: (targetId) => {
+        const pane = beside(targetId)
+        if (pane) { jumpToPane(pane.row.paneId, pane.row.targetId, true); return }
+        setOpenedChatViews((current) => current[parent.targetId] === targetId ? current : { ...current, [parent.targetId]: targetId })
+      },
+      openSession: ({ row }: OpenedChat) => jumpToPane(row.paneId, row.targetId, true),
+      render: ({ row, disconnected }, { aboveComposer, focused, onBack }) => disconnected ? <>
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted-foreground">This chat's agent isn't connected right now. The chat comes back here when it is.</div>
+        {aboveComposer}
+      </> : agentView(row, {
+        aboveComposer, focused,
+        // Its tabs live in its own session's side panel, so anything that opens one goes there.
+        onOpenPr: (repo, number, tab) => openPrInSession(row.paneId, repo, number, tab),
+        onOpenTile: (webPaneId) => {
+          if (!webPanes.some((tile) => tile.id === webPaneId)) return false
+          jumpToPane(row.paneId)
+          return revealWebPaneTab(webPaneId)
+        },
+        onSelectPane: (paneId) => { if (paneId === parent.id) onBack(); else jumpToPane(paneId) },
+      }),
+    }
+  }
   const commanderPeekView = (): CommanderPeek | undefined => {
     if (!commanderPeekEntry) return undefined
     const { row, group } = commanderPeekEntry
-    const chat = chats[row.paneId], pane = paneMap.get(row.paneId), status = agentStatuses[row.paneId]
-    const view = chat
-      // Not given registerFocusable: the agent's own pane keeps that.
-      ? <ChatPane key={row.targetId} paneId={row.paneId} {...(pane ? { pane } : {})} snapshot={snapshot ?? undefined} statuses={agentStatuses}
-          onSelectPane={jumpToPane} prsApi={prsApi} chat={chat} externalRuns={externalRuns[row.paneId] ?? []} tileEvents={tileEvents[row.paneId] ?? []} onOpenTile={revealWebPaneTab} connected={connected}
-          focused={false} onFocus={() => {}}
-          onSend={(text, images, options) => sendChat(row.paneId, text, images, options)}
-          onInterrupt={(dropQueued) => interruptChat(row.paneId, dropQueued)}
-          onAnswer={(chatRequestId, answer) => answerChat(row.paneId, chatRequestId, answer)}
-          onConfigure={(settings) => configureChat(row.paneId, settings)}
-          onRestart={() => restartChat(row.paneId)}
-          onOpenPr={(repo, number, tab) => { void revealPrTab(row.paneId, repo, number, tab) }}
-          onDismissPrs={(prs) => closePrTabs(row.paneId, prs)}
-          services={chatServicesFor(row.paneId)} flow={chatFlowFor(row.paneId)}
-          {...(chatSendErrors[row.paneId] ? { sendError: chatSendErrors[row.paneId] } : {})}
-          onDismissSendError={() => setChatSendErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })}
-          {...(chatActionErrors[row.paneId] ? { actionError: chatActionErrors[row.paneId] } : {})}
-          onDismissActionError={() => setChatActionErrors((current) => { const next = { ...current }; delete next[row.paneId]; return next })} />
-      : <CommanderTranscriptView key={row.targetId} token={token} row={row} provider={status?.provider === 'codex' ? 'codex' : 'claude'} cwd={pane?.path ?? ''}
-          refreshKey={`${status?.status ?? ''}:${status?.settledAt ?? ''}`} disabled={!connected}
-          onRelay={(relay) => dispatchCommander({ type: 'commander_relay', relay })} />
+    const pane = paneMap.get(row.paneId)
+    const view = agentView(row)
     const sessionActions = pane ? commanderPeekSessionActions(pane.sessionId) : undefined
     return {
       row, group,
@@ -3058,6 +3590,41 @@ function HostApp() {
     }
   }
 
+  const openAsks = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
+    const asks = paneAsks(paneBriefs[pane.id], pane)
+    return asks.length ? [[pane.id, asks]] : []
+  })), [paneBriefs, snapshot?.panes])
+  // Today digest: built only while its page is open; elsewhere only the nav badge's counts.
+  const digestSince = digestWindowStart(digestMode, digestNow, digestLastLook)
+  const digestInput = useMemo(() => ({
+    records: turnRecords, briefs: paneBriefs, statuses: agentStatuses, panes: snapshot?.panes ?? NO_PANES, sessions: snapshot?.sessions ?? NO_SESSIONS,
+  }), [turnRecords, paneBriefs, agentStatuses, snapshot?.panes, snapshot?.sessions])
+  const digestBase = useMemo(() => onTodayPage ? buildTodayDigest({ ...digestInput, since: digestSince }) : null, [onTodayPage, digestInput, digestSince])
+  const navAttention = useMemo(() => onTodayPage ? null : todayAttention(digestInput), [onTodayPage, digestInput])
+  // PR lists only for the sessions whose turns opened or pushed to a PR in the window.
+  const digestPaneIds = useMemo(() => digestBase?.groups.flatMap((group) => group.sessions.filter((session) => session.prsWorked.length).map((session) => session.paneId)) ?? [], [digestBase])
+  const digestPrLists = usePanePrLists(digestPaneIds, prsApi, { enabled: onTodayPage })
+  const todayDigest = useMemo(() => {
+    if (!digestBase) return null
+    const targets = new Map(digestInput.panes.map((pane) => [pane.id, pane.targetId]))
+    return withMergedPrs(digestBase, (paneId, repo, number) => {
+      const list = digestPrLists[paneId]
+      if (!list || list.targetId !== targets.get(paneId)) return false
+      return [...list.pullRequests, ...list.impacted ?? []].some((pr) => pr.state === 'merged' && pr.number === number && pr.repo.toLowerCase() === repo.toLowerCase())
+    })
+  }, [digestBase, digestInput.panes, digestPrLists])
+  const todayCounts = todayDigest?.counts ?? navAttention ?? { needYou: 0, questions: 0 }
+  const digestAnswerBlocked = (paneId: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat) return 'Answer in its pane: only chat panes take answers from here'
+    return chatTakesAskAnswers(chat, connected) ? null : 'This chat can’t take an answer right now'
+  }
+  /** Answers an ask the way the chat's tray does: one message that closes it, queued (Codex: steered in) while the turn runs. */
+  const answerFromDigest = (paneId: string, ask: SessionAsk, answer: string): string | null => {
+    const chat = chats[paneId]
+    if (!chat || !chatTakesAskAnswers(chat, connected)) return null
+    return sendChat(paneId, askAnswersText([{ ask, answer }]), undefined, { ...answerDelivery(chat.session), answersAsk: ask.key })
+  }
   const paneSimulators = useMemo(() => Object.fromEntries((snapshot?.panes ?? []).flatMap((pane) => {
     const brief = paneBriefs[pane.id]
     return local && brief?.simulator && (!brief.targetId || brief.targetId === pane.targetId) ? [[pane.id, brief.simulator]] : []
@@ -3098,6 +3665,11 @@ function HostApp() {
       const tile = document.querySelector<HTMLElement>(`[data-web-pane-id="${tab.id}"]`)
       tile?.scrollIntoView?.({ block: 'nearest' })
       tile?.querySelector<HTMLCanvasElement>('canvas:not([hidden])')?.focus()
+      setPendingSimulatorTileId(null)
+      return
+    }
+    if (tilesDetached) {
+      revealWebPaneTab(tab.id)
       setPendingSimulatorTileId(null)
       return
     }
@@ -3163,14 +3735,18 @@ function HostApp() {
     for (const { tab, signature } of closing) void dismissPanePrTab(tab, signature, tab.key === activeKey ? next : undefined)
   }
 
-  const closeWebPane = async (webPaneId: string) => {
+  /**
+   * `selectNext` picks the next tab from the side panel's tab set, which only a shown workspace
+   * keeps current; the Tiles list turns it off and the daemon selects the neighbour itself.
+   */
+  const closeWebPane = async (webPaneId: string, onError: (message: string) => void = setPaneActionError, selectNext = true) => {
     setPaneActionError('')
     if (activeSimulatorTileId === webPaneId) setActiveSimulatorTileId(null)
     const closing = webPanes.find((pane) => pane.id === webPaneId)
     const combined = closing ? panelTabSets.current.get(closing.anchorPaneId) ?? [] : []
     const selected = closing ? panelActiveTabs[closing.anchorPaneId] ?? activePanelTab(panelTabs(webPanes, closing.anchorPaneId))?.id : undefined
     let selection: Promise<void> | undefined
-    if (selected === webPaneId) {
+    if (selectNext && selected === webPaneId) {
       const next = resolveActivePanelTab(combined.filter((tab) => tab.id !== webPaneId), selected, combined)
       if (next) selection = selectPanelTab(next)
     }
@@ -3188,7 +3764,7 @@ function HostApp() {
       await selection
       await webPanesApi.close(webPaneId, webPaneTitles[webPaneId])
     } catch (cause) {
-      setPaneActionError(cause instanceof Error ? cause.message : 'Unable to close web pane')
+      onError(cause instanceof Error ? cause.message : 'Unable to close web pane')
     } finally {
       closingPanelTabs.current.delete(webPaneId)
     }
@@ -3324,7 +3900,7 @@ function HostApp() {
   }
 
   /** A chat launch with the profile and permissions remembered for the path's repository, as in the new-session dialog. */
-  const rememberedChatLaunch = async (path: string): Promise<SessionAgentLaunch> => {
+  const rememberedChatLaunch = async (path: string, provider: 'claude-chat' | 'gpt-chat' = 'claude-chat'): Promise<SessionAgentLaunch> => {
     const [repoRoot, profiles] = await Promise.all([
       gitDiffApi.repo(path).then((info) => info.mainRoot, () => undefined),
       tmuxCreateApi.claudeProfiles().catch((error: unknown) => {
@@ -3332,12 +3908,12 @@ function HostApp() {
         return null
       }),
     ])
-    const preference = loadChatLaunch(repoRoot ?? path, 'claude-chat', activeHost)
+    const preference = loadChatLaunch(repoRoot ?? path, provider, activeHost)
     // Check the remembered profile against the current ones, as the dialog does, so a
     // stale or missing preference never falls back to the daemon's own login.
     const configDir = profiles ? chatProfileConfigDir(preference.configDir, profiles) : preference.configDir
     if (!profiles && !configDir) throw new Error("Couldn't load your Claude profiles, so this chat's login is unknown. Try again, or start it from New session.")
-    return { provider: 'claude-chat', permissionMode: preference.permissionMode, ...(configDir ? { configDir } : {}) }
+    return { provider, permissionMode: preference.permissionMode, ...(configDir ? { configDir } : {}) }
   }
 
   const launchInEmptyPane = async (paneId: string, choice: EmptyPaneChoice) => {
@@ -3347,7 +3923,7 @@ function HostApp() {
     setPaneActionError('')
     try {
       const agent = choice === 'shell' ? undefined
-        : choice === 'claude-chat' ? await rememberedChatLaunch(pane.path)
+        : choice === 'claude-chat' || choice === 'gpt-chat' ? await rememberedChatLaunch(pane.path, choice)
           : choice === 'codex-chat' || choice === 'muse-chat' || choice === 'cursor-chat' || choice === 'deepseek-chat' ? await rememberedProviderChatLaunch(pane.path, choice)
             : { provider: choice }
       await tmuxCreateApi.launchInEmptyPane({ paneId, ...(agent ? { agent } : {}) })
@@ -3409,8 +3985,45 @@ function HostApp() {
     }
   }
 
+  const tileListLabel = useCallback(
+    (tile: WebPane) => tabLabel(tile, webPaneTitles[tile.id], tile.content?.kind === 'simulator' ? simulatorNames[tile.content.udid] : undefined),
+    [webPaneTitles, simulatorNames],
+  )
+  /** Shows a tile from the Tiles list where it lives: split beside its pane, or selected in its side panel. */
+  const openTileFromList = (tileId: string) => {
+    const tile = webPanes.find((pane) => pane.id === tileId)
+    if (!tile) return
+    jumpToPane(tile.anchorPaneId)
+    if (tile.dock !== 'split') revealWebPaneTab(tileId)
+  }
+  const panesSwitcher = <div className="panes-switch" role="group" aria-label="List">
+    <button type="button" aria-pressed={panesMode === 'tiles'} onClick={() => setPanesMode('tiles')}>Tiles<small>{webPanes.length}</small></button>
+    <button type="button" aria-pressed={panesMode === 'panes'} onClick={() => setPanesMode('panes')}>Panes<small>{snapshot?.panes.length ?? 0}</small></button>
+  </div>
+  const paneListAuxiliaryIds = useMemo(
+    () => auxiliarySessionIds(snapshot?.sessions ?? [], snapshot?.panes ?? [], commanderState.sessionId),
+    [snapshot?.sessions, snapshot?.panes, commanderState.sessionId],
+  )
+  /** The Panes list's close: panes are killed, whole sessions paused or deleted through the session tree. */
+  const closePaneList = async (plan: PaneClosePlan, onError: (message: string) => void) => {
+    for (const paneId of plan.panes) {
+      try {
+        await paneManagementApi.deletePane(paneId)
+        if (maximizedPaneId === paneId) setMaximizedPaneId(null)
+      } catch (cause) {
+        onError(cause instanceof Error ? cause.message : 'Unable to close pane')
+      }
+    }
+    const actions = sessionActionsRef.current
+    if ((plan.pauseSessions.length || plan.deleteSessions.length) && !actions) onError('The session tree is not ready, so sessions were not closed.')
+    if (!actions) return
+    for (const sessionId of plan.pauseSessions) await actions.pauseSession(sessionId, null, onError)
+    for (const sessionId of plan.deleteSessions) await actions.deleteSession(sessionId, false, null, onError)
+  }
+
   // The workspace picker also resumes beside running terminals and into empty panes.
   useEffect(() => {
+    if (tilesWindow) return
     // Only in the workspace: elsewhere the last focused chat is hidden.
     const canToggle = (paneId: string | null | undefined): paneId is string => Boolean(connected && area === 'workspace' && !paletteOpen && paneId && paneMap.has(paneId))
     const toggle = (paneId: string) => {
@@ -3478,6 +4091,7 @@ function HostApp() {
   }
 
   useEffect(() => {
+    if (tilesWindow) return
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 't') return
       if (!connected || area !== 'workspace' || paletteOpen) return
@@ -3497,6 +4111,8 @@ function HostApp() {
   })
 
   useEffect(() => {
+    // ⌘W there closes the tiles window (docking them), never a pane.
+    if (tilesWindow) return
     const runPaneShortcut = (key: string) => {
       if (!connected || area !== 'workspace' || paletteOpen || paneMenu || renamingPaneId || screenshotLightbox) return
       if (!currentPrPane || currentPrPane.sessionId !== selectedSessionId) return
@@ -3525,34 +4141,54 @@ function HostApp() {
   })
 
   const conversationPane = palettePaneId ? paneMap.get(palettePaneId) : undefined
-  const conversationChat = palettePaneId ? chats[palettePaneId] : undefined
+  const conversationKey = palettePaneId && asideViews[palettePaneId] && asideViews[palettePaneId] !== 'new'
+    ? asideKey(palettePaneId, asideViews[palettePaneId]!) : palettePaneId
+  const conversationChat = conversationKey ? chats[conversationKey] : undefined
   const conversationSessionFilter = panePalette?.sessionFilter
   const backToPaneMenu = () => setPanePalette((current) => current && { paneId: current.paneId, screen: 'menu' })
-  const conversationPicker = conversationPane ? (
+  // A pane that closed since the list loaded can't be jumped to; the server re-checks on resume.
+  const cachedConversations = panePalette && conversationList
+    ? conversationList.map(({ openPaneId, ...conversation }) => openPaneId && paneMap.has(openPaneId) ? { ...conversation, openPaneId } : conversation)
+    : conversationList
+  const resumeConversation = async (conversation: ChatConversation, placement: ChatConversationPlacement) => {
+    if (!conversationPane) return
+    const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
+    setPanePalette(null)
+    openWorkspacePane(paneId, true)
+  }
+  const conversationTargets: ConversationTargets | undefined = conversationPane ? {
+    sessionIdentities: sessionTreePreferences.sessionIdentities,
+    sessionName: sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId,
+    ...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {}),
+    chats: paneChats,
+    paneLabel: (paneId) => {
+      const pane = paneMap.get(paneId)
+      return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
+    },
+    // A terminal pane back at its shell resumes the conversation in place, keeping its board and pull requests.
+    canReplace: Boolean(conversationChat || conversationPane.empty || isShellCommand(conversationPane.command)),
+    busy: conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting',
+    onPick: resumeConversation,
+    onJump: async (paneId, conversation, placement) => {
+      const asked = panePaletteRef.current
+      const confirmed = await confirmOpenPane(paneId, conversation, paneChats, conversationsLoading.current)
+      // Dismissed or moved on while the refresh ran (or another Enter acted first): the choice no longer stands.
+      if (panePaletteRef.current !== asked) return
+      panePaletteRef.current = null
+      if (!confirmed) return resumeConversation(conversation, placement)
+      setPanePalette(null)
+      jumpToPane(confirmed, undefined, true)
+    },
+  } : undefined
+  const conversationPicker = conversationPane && conversationTargets ? (
     <ConversationPicker
       key={`${conversationPane.id}:${conversationSessionFilter?.id ?? ''}`}
+      {...conversationTargets}
       pane={conversationPane}
-      sessionIdentities={sessionTreePreferences.sessionIdentities}
       {...(conversationSessionFilter ? { initialSessionFilter: conversationSessionFilter } : {})}
-      defaultPlacement={conversationSessionFilter ? 'session' : conversationChat || conversationPane.empty ? 'replace' : 'split'}
-      sessionName={sessionMap.get(conversationPane.sessionId)?.name ?? conversationPane.sessionId}
-      {...(conversationChat?.session.sessionId ? { current: chatConversationKey(conversationChat.session.provider, conversationChat.session.sessionId) } : {})}
-      chats={chats}
-      paneLabel={(paneId) => {
-        const pane = paneMap.get(paneId)
-        return (pane && sessionMap.get(pane.sessionId)?.name) ?? paneId
-      }}
-      busy={conversationChat?.session.status === 'running' || conversationChat?.session.status === 'waiting'}
+      {...(panePalette?.query ? { initialQuery: panePalette.query } : {})}
+      initial={cachedConversations}
       load={loadConversations}
-      onPick={async (conversation, placement) => {
-        const paneId = await chatConversationsApi.resume({ paneId: conversationPane.id, provider: conversation.provider, sessionId: conversation.sessionId, placement })
-        setPanePalette(null)
-        setPendingPaneFocus({ paneId, waitForCreation: true })
-      }}
-      onJump={(paneId) => {
-        setPanePalette(null)
-        jumpToPane(paneId, undefined, true)
-      }}
       onClose={() => setPanePalette(null)}
       onBack={backToPaneMenu}
     />
@@ -3563,7 +4199,8 @@ function HostApp() {
         <McpSettings
           key={`${conversationPane.id}:mcp`}
           agentLabel={providerLabel(conversationChat.session)}
-          load={chatMcpFor(conversationPane.id)}
+          provider={conversationChat.session.provider}
+          load={chatMcpFor(conversationKey ?? conversationPane.id)}
           onBack={backToPaneMenu}
           onClose={() => setPanePalette(null)}
         />
@@ -3576,6 +4213,11 @@ function HostApp() {
             hostConnected: conversationChat.hostConnected,
             takesMcp: hostTakesMcp(conversationChat.session),
           })}
+          {...(conversationTargets ? { conversations: {
+            ...conversationTargets,
+            list: cachedConversations,
+            onSearchAll: (query: string) => setPanePalette((current) => current && { paneId: current.paneId, screen: 'conversations', query }),
+          } } : {})}
           onOpen={(screen) => setPanePalette((current) => current && { paneId: current.paneId, screen })}
           onClose={() => setPanePalette(null)}
         />
@@ -3728,26 +4370,48 @@ function HostApp() {
       },
     })),
   ]
-  const normalizedQuery = paletteQuery.trim().toLowerCase()
-  const filteredCommands = commands.filter((command) =>
-    `${command.label} ${command.detail}`.toLowerCase().includes(normalizedQuery),
-  )
-  const safePaletteIndex = Math.min(paletteIndex, Math.max(filteredCommands.length - 1, 0))
+  const sentMessageSearch = useSentMessageSearch({
+    open: paletteOpen && (local || connected),
+    query: paletteQuery,
+    connected,
+    api: chatMessagesApi,
+    chats: paneChats,
+    lookupPane: (paneId) => {
+      const pane = paneMap.get(paneId)
+      const session = pane ? sessionMap.get(pane.sessionId) : undefined
+      return {
+        ...(session ? { sessionName: session.name, commandoSessionId: session.id } : {}),
+        ...(pane?.repo?.branch ? { branch: pane.repo.branch } : {}),
+        ...(pane?.title ? { paneTitle: pane.title } : {}),
+      }
+    },
+  })
 
-  const handlePaletteKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setPaletteIndex((current) => Math.min(current + 1, filteredCommands.length - 1))
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setPaletteIndex((current) => Math.max(current - 1, 0))
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      filteredCommands[safePaletteIndex]?.run()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      setPaletteOpen(false)
+  const handleSelectSentMessage = (message: SentMessageMatch) => {
+    setPaletteOpen(false)
+    const seq = ++chatMessageFocusSeq.current
+    if (message.openPaneId && paneMap.has(message.openPaneId)) {
+      setPendingChatMessageFocus({
+        paneId: message.openPaneId,
+        ...(message.itemId ? { itemId: message.itemId } : {}),
+        text: message.text,
+        seq,
+      })
+      jumpToPane(message.openPaneId, undefined, true)
+      return
     }
+    if (!message.sessionId) return
+    void chatConversationsApi
+      .resume({ provider: message.provider, sessionId: message.sessionId, placement: 'session' })
+      .then(
+        (paneId) => {
+          setPendingChatMessageFocus({ paneId, text: message.text, seq })
+          setPendingPaneFocus({ paneId, waitForCreation: true })
+        },
+        (error: unknown) => {
+          setPaneActionError(error instanceof Error ? error.message : 'Could not open that conversation')
+        },
+      )
   }
 
   const disconnect = async () => {
@@ -3806,6 +4470,30 @@ function HostApp() {
   const contextUsesXterm = Boolean(
     contextRendererControl?.manualXterm || contextRendererControl?.actual === 'xterm',
   )
+
+  // The session tree is memoised: stable props keep it from re-rendering for updates it does not show.
+  const treeDisplayedPaneIds = useStableIds(allVisiblePaneIds)
+  const treeOpenCommander = useStableCallback(openCommander)
+  const treeSelectSession = useStableCallback(selectSession)
+  const treeSelectPane = useStableCallback(jumpToPane)
+  const treeRefresh = useStableCallback(refresh)
+  const treeResumeChat = useStableCallback(resumeSessionChat)
+  const treeShowDevices = useStableCallback(() => { setArea('devices'); setLeftPanelOpen(false) })
+  const treeShowSimulator = useStableCallback((udid: string, paneId: string) => { void showSimulator(udid, paneId) })
+  const treeOpenIde = useStableCallback((sessionId: string) => { void openSessionIde(sessionId) })
+  const treeSessionCreated = useStableCallback((created: TmuxCreatedTarget) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() })
+  const treeCreation = useMemo(() => ({
+    disabled: !connected,
+    onCreateSession: tmuxCreateApi.createSession,
+    onStartSession: tmuxCreateApi.startSession,
+    onRetryCreation: tmuxCreateApi.retrySessionCreation,
+    onDismissCreation: tmuxCreateApi.dismissSessionCreation,
+    probeRepo: (directory: string) => gitDiffApi.repo(directory),
+    loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
+    loadModelCatalogs: tmuxCreateApi.models,
+    naming: sessionNamingApi,
+    onCreated: treeSessionCreated,
+  }), [connected, tmuxCreateApi, gitDiffApi, sessionNamingApi, treeSessionCreated])
 
   if (authPending && (!token || localAuthRejected)) {
     return (
@@ -3948,7 +4636,7 @@ function HostApp() {
   const renderBuiltinPanelTab = (tab: BuiltinPanelTab, visible: boolean, data: PanePanelData) => {
     const pane = paneMap.get(tab.anchorPaneId)
     if (!pane) return null
-    const onOpenInIde = local ? (file: string) => openFileInSessionIde(pane.sessionId, pane.id, file) : undefined
+    const onOpenInIde = local ? (file: string, position?: IdeFilePosition) => openFileInSessionIde(pane.sessionId, pane.id, file, position) : undefined
     if (tab.key === 'terminal') {
       const shell = snapshot?.shells?.find((candidate) => candidate.anchorPaneId === pane.id)?.pane
       return <PaneShellTab key={pane.targetId} shell={shell} visible={visible} connected={connected}
@@ -3981,9 +4669,9 @@ function HostApp() {
     const brief = supplied && (!supplied.targetId || supplied.targetId === pane.targetId) ? supplied : undefined
     const worklogBrief: SessionBrief = brief ? { ...brief, targetId: pane.targetId } : {
       paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: pane.sessionId,
-      state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Session', headlineSource: 'hook', updates: [], updatedAt: 0,
+      state: agentStatuses[pane.id]?.status ?? 'unknown', headline: 'Board', headlineSource: 'hook', updates: [], updatedAt: 0,
     }
-    return <PaneWorklog key={pane.targetId} brief={worklogBrief} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
+    return <BoardTile token={token} panePrs={data.prs} key={pane.targetId} brief={worklogBrief} turns={turnRecords[pane.targetId]} paneLabel={pane.title || pane.command || `Pane ${pane.index}`}
       fullWidth visible={visible} onAttentionChange={reportSessionAttention}
       empty={!brief || brief.updatedAt === 0} hookConnected={agentStatuses[pane.id]?.source === 'hook'}
       simsApi={local ? simsApi : undefined} onShowSimulator={(udid) => { void showSimulator(udid, pane.id) }} prsApi={prsApi} connected={connected}
@@ -3997,13 +4685,80 @@ function HostApp() {
       }}
       processesApi={trackedProcessesApi}
       {...local ? {
-        closedTabs: closedTabs[pane.targetId],
-        onReopenClosedTab: (id: string) => webPanesApi.reopenClosedTab(pane.targetId, id),
-        onForgetClosedTab: (id: string) => webPanesApi.forgetClosedTab(pane.targetId, id),
       } : {}} />
   }
 
+  if (tilesWindow) {
+    const pane = tilesPane
+    const panelWebPanes = pane ? webPanes.filter((webPane) => webPane.windowId === pane.windowId && webPane.dock !== 'split') : []
+    const windowPanes = pane ? (snapshot?.panes ?? []).filter((candidate) => candidate.windowId === pane.windowId) : []
+    const paneLabel = pane ? pane.title || pane.command || `Pane ${pane.index}` : ''
+    const sessionName = pane ? sessionMap.get(pane.sessionId)?.name : undefined
+    const dockButton = <button className="web-pane-button" type="button" aria-label="Dock tiles" title="Dock tiles back into the main window"
+      onClick={() => tilesBridge?.reattachTiles()}><PanelRightOpen /></button>
+    const pinButton = <button className={`web-pane-button tiles-window-pin${tilesPin ? ' is-pinned' : ''}`} type="button" aria-pressed={Boolean(tilesPin)}
+      aria-label={tilesPin ? 'Pinned to this chat' : 'Pin to this chat'}
+      title={tilesPin ? 'Pinned: click to follow the highlighted chat again' : 'Pin to this chat: stop following the highlighted chat'}
+      disabled={!tilesPin && !tilesFollow} onClick={() => setTilesPin(tilesPin ? null : tilesFollow)}><Pin /></button>
+    return (
+      <TileVisibilityContext.Provider value={tileVisibility}>
+      <ChatStashContext.Provider value={chatStash}>
+      <PlanUsageContext.Provider value={planUsageByProfile}>
+      <div className="tiles-window">
+        {pane ? (
+          <SidePanel key={pane.windowId} windowId={pane.windowId} mode="standalone" tabs={panelWebPanes} focusedPaneId={pane.id}
+            revealRequest={panelRevealRequest && (panelWebPanes.some((tab) => tab.id === panelRevealRequest.tabId) || windowPanes.some((candidate) => panelRevealRequest.tabId.startsWith(`panel:${candidate.id}:`))) ? panelRevealRequest : undefined}
+            paneLabel={sessionName ? `${sessionName} · ${paneLabel}` : paneLabel}
+            simulatorNames={simulatorNames}
+            titles={webPaneTitles}
+            onTabSets={rememberPanelTabs}
+            panes={windowPanes} gitApi={gitDiffApi} prsApi={prsApi} connected={connected}
+            activeTabs={panelActiveTabs} dismissedPrTabs={dismissedPrTabs} openedPrTabs={openedPrTabs}
+            onDismissPr={(tab, signature, next) => { void dismissPanePrTab(tab, signature, next) }}
+            onRestorePr={(tab) => { void restorePanePrTab(tab).then(() => revealBuiltinTab(tab.anchorPaneId, tab.key, false)).catch((error: unknown) => setPaneActionError(error instanceof Error ? error.message : 'Could not restore PR tab')) }}
+            sessionAttention={sessionAttention} sessionWarnings={sessionWarnings}
+            actions={<>{pinButton}{dockButton}</>}
+            renderBuiltin={renderBuiltinPanelTab}
+            onSelect={(tab) => { void selectPanelTab(tab) }}
+            onSeen={connected ? markPanelTabSeen : undefined}
+            onClose={(id) => { void closeWebPane(id) }}
+            onOpen={(url, anchor, engine) => { void openWebPane(url, anchor, engine) }}
+            renderTab={(tab, visible) => renderWebPane(tab, visible)}>
+            {null}
+          </SidePanel>
+        ) : (
+          <section className="workspace-empty tiles-window-empty">
+            {snapshot ? <PictureInPicture2 aria-hidden="true" /> : <LoaderCircle className="spin" aria-hidden="true" />}
+            <h2>{tilesPin ? 'The pinned chat has closed' : 'Tiles follow the highlighted chat'}</h2>
+            <p>{tilesPin ? 'Unpin to follow the chat highlighted in the main window.'
+              : !snapshot ? connection.detail
+              : tilesFollow ? 'Waiting for the highlighted chat to appear here.'
+              : 'Highlight a chat in the main window to show its tabs here.'}</p>
+            <div className="tiles-window-empty-actions">
+              {tilesPin ? <button type="button" onClick={() => setTilesPin(null)}>Unpin</button> : null}
+              <button type="button" onClick={() => tilesBridge?.reattachTiles()}>Dock tiles</button>
+            </div>
+          </section>
+        )}
+        {paneActionError ? <PaneActionErrorFeedback message={paneActionError} onDismiss={() => setPaneActionError('')} /> : null}
+        {local && screenshotLightbox ? (
+          <PaneScreenshotLightbox
+            request={screenshotLightbox}
+            screenshotsApi={paneScreenshotsApi}
+            paneManagementApi={paneManagementApi}
+            revealInFinder={revealInFinder}
+            onClose={() => setScreenshotLightbox(null)}
+          />
+        ) : null}
+      </div>
+      </PlanUsageContext.Provider>
+      </ChatStashContext.Provider>
+      </TileVisibilityContext.Provider>
+    )
+  }
+
   return (
+    <TileVisibilityContext.Provider value={tileVisibility}>
     <ChatStashContext.Provider value={chatStash}>
     <PlanUsageContext.Provider value={planUsageByProfile}>
     <div
@@ -4092,11 +4847,16 @@ function HostApp() {
         </div>
       </header>
 
-      {local && connection.phase === 'reconnecting' ? (
-        <div className="connection-banner" role="status">
-          <WifiOff aria-hidden="true" />
-          <span>{connection.detail}. Pane snapshots remain visible; input resumes after reconnect.</span>
-          <strong>Attempt {connection.attempt}</strong>
+      {local && (connection.phase === 'reconnecting' || releaseStatus) ? (
+        <div className="cockpit-banners">
+          {connection.phase === 'reconnecting' ? (
+            <div className="connection-banner" role="status">
+              <WifiOff aria-hidden="true" />
+              <span>{connection.detail}. Pane snapshots remain visible; input resumes after reconnect.</span>
+              <strong>Attempt {connection.attempt}</strong>
+            </div>
+          ) : null}
+          {releaseStatus ? <ReleaseUpdateBanner status={releaseStatus} onUpdate={startReleaseUpdate} requestError={releaseRequestError} /> : null}
         </div>
       ) : null}
 
@@ -4166,9 +4926,34 @@ function HostApp() {
               <span>Workspace</span>
               <span className="nav-count">{snapshot?.sessions.length ?? 0}</span>
             </button>
+            <button type="button" className={area === 'today' ? 'active' : ''} aria-current={area === 'today' ? 'page' : undefined} onClick={() => { setArea('today'); setLeftPanelOpen(false) }}
+              aria-label={['Today', todayCounts.needYou ? `${todayCounts.needYou} need you` : '', todayCounts.questions ? `${todayCounts.questions} open questions` : ''].filter(Boolean).join(', ')}>
+              <CalendarCheck aria-hidden="true" />
+              <span>Today</span>
+              {todayCounts.needYou || todayCounts.questions ? (
+                <span className="nav-attn" aria-hidden="true">
+                  {todayCounts.needYou ? <em className="is-needs" title={`${todayCounts.needYou} need you`}>{todayCounts.needYou}</em> : null}
+                  {todayCounts.questions ? <em className="is-ask" title={`${todayCounts.questions} open questions`}>◆{todayCounts.questions}</em> : null}
+                </span>
+              ) : null}
+            </button>
+            <button type="button" className={area === 'panes' ? 'active' : ''} aria-current={area === 'panes' ? 'page' : undefined} onClick={() => { setArea('panes'); setLeftPanelOpen(false) }}>
+              <Rows3 aria-hidden="true" />
+              <span>Panes &amp; tiles</span>
+              <span className="nav-count" title={`${webPanes.length} of ${MAX_WEB_PANES} tiles open`}>{webPanes.length}/{MAX_WEB_PANES}</span>
+            </button>
             <button type="button" className={area === 'cloud' ? 'active' : ''} aria-current={area === 'cloud' ? 'page' : undefined} onClick={() => { setArea('cloud'); setLeftPanelOpen(false) }}>
               <Cloud aria-hidden="true" />
               <span>Cloud tasks</span>
+            </button>
+            <button type="button" className={area === 'schedules' ? 'active' : ''} aria-current={area === 'schedules' ? 'page' : undefined} onClick={() => { setArea('schedules'); setLeftPanelOpen(false) }}
+              aria-label={['Schedules', schedulesNeedingYou ? `${schedulesNeedingYou} runs need you` : '', schedulesUnread ? `${schedulesUnread} unread` : ''].filter(Boolean).join(', ')}>
+              <CalendarClock aria-hidden="true" />
+              <span>Schedules</span>
+              {schedulesNeedingYou || schedulesUnread ? <span className="nav-attn" aria-hidden="true">
+                {schedulesNeedingYou ? <em className="is-needs">{schedulesNeedingYou}</em> : null}
+                {schedulesUnread ? <em className="is-unread" title={`${schedulesUnread} unread`}>{schedulesUnread}</em> : null}
+              </span> : scheduleData.schedules.length ? <span className="nav-count">{scheduleData.schedules.length}</span> : null}
             </button>
             <button type="button" className={area === 'linear' ? 'active' : ''} aria-current={area === 'linear' ? 'page' : undefined} onClick={() => { setArea('linear'); setLeftPanelOpen(false) }}>
               <CircleDotDashed aria-hidden="true" />
@@ -4205,7 +4990,7 @@ function HostApp() {
                 Resume all ({failedResumeCount})
               </button>
             ) : null}
-            <span>{snapshot?.panes.length ?? 0} panes</span>
+            <button type="button" className="tree-heading-panes" onClick={() => { setPanesMode('panes'); setArea('panes'); setLeftPanelOpen(false) }} title="List every pane">{snapshot?.panes.length ?? 0} panes</button>
           </div>
           <div className="session-tree" hidden={!local && connection.phase !== 'live'}>
             <SessionTree
@@ -4214,43 +4999,36 @@ function HostApp() {
               commanderNeedsYou={commanderGroups.needs_you.length}
               commanderUnreadFinished={commanderGroups.finished.some((row) => row.unread)}
               commanderOpening={commanderOpening}
-              onCreateCommander={openCommander}
+              onCreateCommander={treeOpenCommander}
               prsApi={prsApi}
               connected={connected}
-              sessions={snapshot?.sessions ?? []}
-              panes={snapshot?.panes ?? []}
-              displayedPaneIds={allVisiblePaneIds}
+              scheduledSessionIds={scheduledSessionIds}
+              sessions={snapshot?.sessions ?? NO_SESSIONS}
+              panes={snapshot?.panes ?? NO_PANES}
+              displayedPaneIds={treeDisplayedPaneIds}
               statuses={agentStatuses}
+              resumes={agentResumes}
+              asks={openAsks}
               agentChatRequests={agentChatRequests}
               marks={paneMarks}
               seen={paneSeen}
+              activity={paneActivity}
               simulators={paneSimulators}
               devices={paneDevices}
-              onShowDevices={local ? () => { setArea('devices'); setLeftPanelOpen(false) } : undefined}
+              onShowDevices={local ? treeShowDevices : undefined}
               selectedSessionId={selectedSessionId}
-              onSelectSession={selectSession}
-              onSelectPane={jumpToPane}
-              onShowSimulator={(udid, paneId) => { void showSimulator(udid, paneId) }}
-              onSessionsChanged={refresh}
+              onSelectSession={treeSelectSession}
+              onSelectPane={treeSelectPane}
+              onShowSimulator={treeShowSimulator}
+              onSessionsChanged={treeRefresh}
               onPreferencesChanged={setSessionTreePreferences}
               ides={sessionIdes}
               ideSessionId={area === 'ide' ? selectedSessionId : null}
-              onOpenIde={local ? (sessionId) => { void openSessionIde(sessionId) } : undefined}
-              onResumeChat={resumeSessionChat}
+              onOpenIde={local ? treeOpenIde : undefined}
+              onResumeChat={treeResumeChat}
               actionsRef={sessionActionsRef}
               creations={sessionCreations}
-              creation={{
-                disabled: !connected,
-                onCreateSession: tmuxCreateApi.createSession,
-                onStartSession: tmuxCreateApi.startSession,
-                onRetryCreation: tmuxCreateApi.retrySessionCreation,
-                onDismissCreation: tmuxCreateApi.dismissSessionCreation,
-                probeRepo: (directory) => gitDiffApi.repo(directory),
-                loadClaudeProfiles: tmuxCreateApi.claudeProfiles,
-                loadModelCatalogs: tmuxCreateApi.models,
-                naming: sessionNamingApi,
-                onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
-              }}
+              creation={treeCreation}
             />
           </div>
           <PortsSection
@@ -4301,6 +5079,7 @@ function HostApp() {
                       const status = agentStatuses[paneId]?.status
                       return status === 'needs_input' || status === 'failed'
                     })
+                    const resumeFailed = failedResumePane(group.paneIds.flatMap((paneId) => paneMap.get(paneId) ?? []), agentResumes) !== undefined
                     return (
                       <button
                         type="button"
@@ -4308,11 +5087,11 @@ function HostApp() {
                         aria-selected={active}
                         className={active ? 'active' : ''}
                         onClick={() => jumpToGroup(group.windowId)}
-                        title={`Show ${group.name}`}
+                        title={resumeFailed ? `Show ${group.name}: Commando couldn't resume its agent` : `Show ${group.name}`}
                         key={group.id}
                       >
                         {window ? `${window.index} ${group.name}` : group.name}
-                        {attention ? <span className="tab-attention" aria-label="Needs attention" /> : null}
+                        {attention || resumeFailed ? <span className="tab-attention" aria-label={resumeFailed ? 'Resume failed' : 'Needs attention'} /> : null}
                       </button>
                     )
                   })}
@@ -4320,6 +5099,10 @@ function HostApp() {
               ) : null}
             </div>
             <div className="workspace-actions">
+              {tilesDetached ? <div className="tiles-detached-controls" role="group" aria-label="Tiles window">
+                <button type="button" onClick={() => tilesBridge?.openTiles()} title="Bring the tiles window forward"><PictureInPicture2 aria-hidden="true" />Tiles window</button>
+                <button type="button" className="icon-button" onClick={() => tilesBridge?.reattachTiles()} aria-label="Dock tiles" title="Dock tiles back into this window"><PanelRightOpen aria-hidden="true" /></button>
+              </div> : null}
               <button type="button" className="open-session-ide" disabled={!local || !connected || !selectedSessionId} title={!local ? 'Only on this Mac for now' : undefined} onClick={() => { if (selectedSessionId) void openSessionIde(selectedSessionId) }}><Code2 />{sessionIdes.some((ide) => ide.sessionIds.includes(selectedSessionId ?? '')) ? 'IDE' : 'Open IDE'}</button>
               <label
                 className={`web-layout-toggle${webLayoutAuthoritative ? ' active' : ''}${webLayoutError ? ' has-error' : ''}`}
@@ -4432,7 +5215,9 @@ function HostApp() {
                   </header>
                   <SidePanel key={group.windowId} windowId={group.windowId} tabs={panelWebPanes}
                     focusedPaneId={panelPaneId}
-                    narrowMode={narrowPanel} drawerOpen={Boolean(openDrawers[group.windowId])}
+                    mode={tilesDetached ? 'detached' : 'docked'}
+                    onPopOut={tilesBridge ? () => tilesBridge.openTiles() : undefined}
+                    narrowMode={narrowPanel && !tilesDetached} drawerOpen={Boolean(openDrawers[group.windowId])}
                     onDrawerOpen={() => setOpenDrawers((current) => current[group.windowId] ? current : { ...current, [group.windowId]: true })}
                     onDrawerClose={() => setOpenDrawers((current) => ({ ...current, [group.windowId]: false }))}
                     maximizedTabId={builtinMaximized?.id ?? maximizedPanelTab?.id}
@@ -4481,7 +5266,7 @@ function HostApp() {
                           : undefined
                         const paneTabs = panelTabs(panelWebPanes, pane.id)
                         const hasNew = paneTabs.some((tab) => tab.unseen) || sessionAttention[pane.id] || sessionWarnings[pane.id]
-                        const panelTrigger = narrowPanel ? <button type="button" className={`pane-tab-count pane-tab-button${hasNew ? ' has-new' : ''}`}
+                        const panelTrigger = narrowPanel && !tilesDetached ? <button type="button" className={`pane-tab-count pane-tab-button${hasNew ? ' has-new' : ''}`}
                           data-panel-chip={pane.id} aria-label={`Open tabs for ${pane.title || pane.command || `Pane ${pane.index}`}`}
                           aria-expanded={Boolean(openDrawers[group.windowId]) && panelPaneId === pane.id}
                           onClick={(event) => {
@@ -4495,7 +5280,7 @@ function HostApp() {
                             } else setOpenDrawers((current) => ({ ...current, [group.windowId]: !(current[group.windowId] && panelPaneId === pane.id) }))
                           }}>
                           <PanelTop aria-hidden="true" />{paneTabs.length > 0 && <span>{paneTabs.length}</span>}
-                          {hasNew && <i className={`side-panel-new${sessionWarnings[pane.id] ? ' is-warning' : ''}`} aria-label={sessionWarnings[pane.id] ? 'Session resume failed' : 'New updates'} />}
+                          {hasNew && <i className={`side-panel-new${sessionWarnings[pane.id] ? ' is-warning' : ''}`} aria-label={sessionWarnings[pane.id] ? 'Board resume failed' : 'New updates'} />}
                         </button> : undefined
                         if (pane.empty) {
                           return [
@@ -4528,6 +5313,7 @@ function HostApp() {
                                 peek: commanderPeekView(),
                               } : {}),
                             }}
+                            openedChats={openedChatsFor(pane)}
                             onSelectPane={jumpToPane}
                             attributionVisible={attributionTargets.has(pane.targetId)}
                             agentChatRequests={Object.values(agentChatRequests).filter((request) => request.callerPaneId === pane.id && request.callerTargetId === pane.targetId)}
@@ -4551,11 +5337,13 @@ function HostApp() {
                             onRetryResume={() => retryAgentResume(pane.targetId)}
                             chat={chats[pane.id]}
                             externalRuns={externalRuns[pane.id]}
-                            {...(tileEvents[pane.id] ? { tileEvents: tileEvents[pane.id] } : {})}
+                            {...(chatTileEvents[pane.id] ? { tileEvents: chatTileEvents[pane.id] } : {})}
+                            {...(turnRecords[pane.targetId] ? { turnRecords: turnRecords[pane.targetId] } : {})}
                             onOpenTile={revealWebPaneTab}
                             chatView={chatViews[pane.id] ?? 'chat'}
                             onChatView={(view) => setChatViews((current) => ({ ...current, [pane.id]: view }))}
                             onChatSend={(text, images, options) => sendChat(pane.id, text, images, options)}
+                            chatAsides={chatAsidesFor(pane.id)}
                             chatServices={chatServicesFor(pane.id)}
                             chatFlow={chatFlowFor(pane.id)}
                             {...(chatSendErrors[pane.id] ? { chatSendError: chatSendErrors[pane.id] } : {})}
@@ -4573,9 +5361,24 @@ function HostApp() {
                             onChatInterrupt={(dropQueued) => interruptChat(pane.id, dropQueued)}
                             onChatAnswer={(chatRequestId, answer) => answerChat(pane.id, chatRequestId, answer)}
                             onChatConfigure={(settings) => configureChat(pane.id, settings)}
+                            chatProviderModels={providerModels}
+                            onChatHandoff={(target) => handoffChat(pane.id, target)}
                             onChatRestart={() => restartChat(pane.id)}
                             onChatOpenPr={(repo, number, tab) => { void revealPrTab(pane.id, repo, number, tab) }}
+                            cloudCheckout={{
+                              startSession: tmuxCreateApi.startSession,
+                              creations: sessionCreations,
+                              onCreated: (created) => { setArea('workspace'); setSelectedSessionId(created.sessionId); refresh() },
+                              dismissCreation: tmuxCreateApi.dismissSessionCreation,
+                            }}
                             onChatDismissPrs={(prs) => closePrTabs(pane.id, prs)}
+                            onChatDismissAsk={(ask) => dismissAsk(pane.id, ask)}
+                            onBrief={(ask) => { void writeAskBrief(pane.id, ask) }}
+                            {...(local ? { onOpenBriefPage: (ask: SessionAsk) => openAskBriefPage(pane.id, ask) } : {})}
+                            {...(pendingChatMessageFocus?.paneId === pane.id ? {
+                              chatFocusMessage: pendingChatMessageFocus,
+                              onChatFocusMessageHandled: (seq: number) => setPendingChatMessageFocus((current) => current?.seq === seq ? null : current),
+                            } : {})}
                             claudeCodeFromChat={runsChatInClaudeCode(pane.id)}
                             handoffProvider={paneChatHandoff(pane.id, agentStatuses[pane.id], chatHandoffEntries, chatHandoffs)?.provider}
                             chatUploading={chatUploads.has(pane.id)}
@@ -4727,17 +5530,104 @@ function HostApp() {
           ) : null}
           {local && area === 'devices' ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening devices...</p></section>}>
-              <DevicesView token={token} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: false }) }} />
+              <DevicesView token={token} onOpenPane={(paneId) => openWorkspacePane(paneId, false)} />
             </Suspense>
           ) : null}
           {area === 'settings' ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening settings...</p></section>}>
               <HostsSettings token={token} />
-              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} deviceFarm={deviceFarmApi} onOpenPane={(paneId) => { setArea('workspace'); setPendingPaneFocus({ paneId, waitForCreation: true }) }}
+              <SettingsView api={agentProfilesApi} naming={sessionNamingSettings} askBriefs={askBriefsSettings} deviceFarm={deviceFarmApi} onOpenPane={(paneId) => openWorkspacePane(paneId, true)}
                 commander={{ ...(commanderState.configDir ? { configDir: commanderState.configDir } : {}), open: Boolean(commanderState.sessionId), onSwitch: switchCommanderProfile }} />
             </Suspense>
           ) : null}
-          {area === 'cloud' ? <CloudTasksSection api={cloudTasksApi} selectedTaskId={selectedCloudTaskId} onSelectTask={setSelectedCloudTaskId} /> : null}
+          {area === 'panes' && panesMode === 'tiles' ? (
+            <TilesView
+              tiles={webPanes}
+              sessions={snapshot?.sessions ?? []}
+              panes={snapshot?.panes ?? []}
+              label={tileListLabel}
+              api={paneManagementApi}
+              connected={connected}
+              onOpen={openTileFromList}
+              onClose={async (tileIds, onError) => { for (const tileId of tileIds) await closeWebPane(tileId, onError, false) }}
+              switcher={panesSwitcher}
+            />
+          ) : null}
+          {area === 'panes' && panesMode === 'panes' ? (
+            <PanesView
+              sessions={snapshot?.sessions ?? []}
+              windows={snapshot?.windows ?? []}
+              panes={snapshot?.panes ?? []}
+              agentStatuses={agentStatuses}
+              activity={paneActivity}
+              auxiliarySessionIds={paneListAuxiliaryIds}
+              commanderSessionId={commanderState.sessionId}
+              api={paneManagementApi}
+              connected={connected}
+              onOpen={(paneId) => jumpToPane(paneId)}
+              onClose={closePaneList}
+              switcher={panesSwitcher}
+            />
+          ) : null}
+          {area === 'today' && todayDigest ? (
+            <TodayDigest
+              digest={todayDigest}
+              mode={digestMode}
+              onModeChange={setDigestMode}
+              now={digestNow}
+              briefs={paneBriefs}
+              statuses={agentStatuses}
+              prLists={digestPrLists}
+              local={local}
+              onBrief={(paneId, ask) => { void writeAskBrief(paneId, ask) }}
+              {...(local ? { onOpenBriefPage: (paneId: string, ask: SessionAsk) => {
+                // Today has no side panel: go to the session so its new tab is in view.
+                if (!paneMap.has(paneId)) return
+                jumpToPane(paneId)
+                openAskBriefPage(paneId, ask)
+              } } : {})}
+              answerBlocked={digestAnswerBlocked}
+              onAnswer={answerFromDigest}
+              sendErrors={chatSendErrors}
+              onOpenPane={(paneId) => jumpToPane(paneId, paneMap.get(paneId)?.targetId, true)}
+              onOpenPr={(paneId, repo, number) => openPrInSession(paneId, repo, number, 'Description')}
+              onOpenScreenshot={(paneId, folder, file, restoreFocus) => setScreenshotLightbox({ paneId, folder, file, restoreFocus })}
+            />
+          ) : null}
+          {area === 'schedules' ? (
+            <SchedulesSection
+              api={schedulesApi}
+              data={scheduleData}
+              runPane={(run) => run.chat ? snapshot?.panes.find((pane) => pane.targetId === run.chat?.targetId)?.id : undefined}
+              onOpenChat={(paneId) => openWorkspacePane(paneId, false)}
+              renderChat={(paneId, targetId) => detachedChat(paneId, targetId)}
+              loadClaudeProfiles={tmuxCreateApi.claudeProfiles}
+              loadModels={tmuxCreateApi.models}
+              selectedId={selectedScheduleId}
+              onSelect={setSelectedScheduleId}
+            />
+          ) : null}
+          {area === 'cloud' ? (
+            <CloudTasksSection
+              api={cloudTasksApi}
+              cursorAgents={cursorCloudAgents}
+              onFocusPane={(paneId) => openWorkspacePane(paneId, true)}
+              selectedTaskId={selectedCloudTaskId}
+              onSelectTask={setSelectedCloudTaskId}
+              onOpenDiscoveredChat={async (agent: DiscoveredExternalAgent) => {
+                // Cursor cloud agents open as cloud chats in a local checkout of their repo.
+                if (agent.provider === 'cursor' && agent.id.startsWith('bc-')) {
+                  const paneId = await cursorCloudAgents.open(agent.id)
+                  setArea('workspace')
+                  setPendingPaneFocus({ paneId, waitForCreation: true })
+                  return
+                }
+                if (isSafeExternalUrl(agent.url)) {
+                  window.open(agent.url, '_blank', 'noopener,noreferrer')
+                }
+              }}
+            />
+          ) : null}
           {notesMounted ? (
             <Suspense fallback={<section className="workspace-empty"><LoaderCircle className="spin" /><p>Opening Markdown vault...</p></section>}>
               <NotesSection
@@ -4750,6 +5640,11 @@ function HostApp() {
             </Suspense>
           ) : null}
         </main>
+
+        {createdSchedule ? <ScheduleCreatedToast created={createdSchedule} schedule={scheduleData.schedules.find((candidate) => candidate.id === createdSchedule.id)}
+          onOpen={() => { setSelectedScheduleId(createdSchedule.id); setArea('schedules'); setCreatedSchedule(null) }}
+          onPause={async () => { await schedulesApi.update(createdSchedule.id, { enabled: false }); await scheduleData.refresh(); setCreatedSchedule(null) }}
+          onDismiss={() => setCreatedSchedule(null)} /> : null}
 
         {area === 'workspace' ? <aside
           hidden={!local && connection.phase !== 'live'} className={`agent-hud${rightPanelOpen ? ' panel-open' : ''}`}
@@ -4959,69 +5854,21 @@ function HostApp() {
       ) : null}
 
       {paletteOpen && (local || connected) ? (
-        <div
-          className="palette-backdrop"
-          data-native-terminal-occluder=""
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setPaletteOpen(false)
-          }}
-        >
-          <section className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
-            <div className="palette-search">
-              <Search aria-hidden="true" />
-              <input
-                ref={paletteInputRef}
-                id="command-query"
-                name="command-query"
-                value={paletteQuery}
-                onChange={(event) => {
-                  setPaletteQuery(event.target.value)
-                  setPaletteIndex(0)
-                }}
-                onKeyDown={handlePaletteKeyDown}
-                placeholder="Jump to a pane, session, or action..."
-                aria-label="Search commands"
-                aria-controls="command-results"
-                aria-activedescendant={filteredCommands[safePaletteIndex]?.id}
-              />
-              <kbd>Esc</kbd>
-            </div>
-            <div className="palette-caption">
-              <span>{normalizedQuery ? 'Matching commands' : 'Local cockpit commands'}</span>
-              <span>{filteredCommands.length} results</span>
-            </div>
-            <div className="command-results" id="command-results" role="listbox">
-              {filteredCommands.map((command, index) => (
-                <button
-                  type="button"
-                  id={command.id}
-                  className={index === safePaletteIndex ? 'active' : ''}
-                  onMouseEnter={() => setPaletteIndex(index)}
-                  onClick={command.run}
-                  role="option"
-                  aria-selected={index === safePaletteIndex}
-                  key={command.id}
-                >
-                  <span className="command-icon"><PaletteGlyph kind={command.kind} /></span>
-                  <span><strong>{command.label}</strong><small>{command.detail}</small></span>
-                  <span className="command-kind">{command.kind}</span>
-                </button>
-              ))}
-              {filteredCommands.length === 0 ? (
-                <div className="palette-empty">No local command matches "{paletteQuery}".</div>
-              ) : null}
-            </div>
-            <footer className="palette-footer">
-              <span><kbd>Up/Down</kbd> Navigate</span>
-              <span><kbd>Enter</kbd> Run</span>
-              <span><kbd>Esc</kbd> Close</span>
-            </footer>
-          </section>
-        </div>
+        <CommandPalette
+          query={paletteQuery}
+          onQueryChange={setPaletteQuery}
+          commands={commands}
+          messages={sentMessageSearch.messages}
+          messagesActive={sentMessageSearch.active}
+          messagesLoading={sentMessageSearch.loading}
+          messagesIndexing={sentMessageSearch.indexing}
+          onSelectMessage={handleSelectSentMessage}
+          onClose={() => setPaletteOpen(false)}
+        />
       ) : null}
     </div>
     </PlanUsageContext.Provider>
     </ChatStashContext.Provider>
+    </TileVisibilityContext.Provider>
   )
 }

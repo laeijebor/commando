@@ -4,22 +4,27 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatSessionInfo } from '../shared/agent-chat.js'
+import type { ChatSessionInfo, ChatState } from '../shared/agent-chat.js'
 import type { ChatConversation } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
-import type { AgentResumeRecord } from './agent-resume.js'
-import { buildChatResumeCommand, buildChatReturnCommand } from './agent-resume-command.js'
+import type { AgentResumeRecord, AgentResumeService } from './agent-resume.js'
+import { buildChatResumeCommand, buildChatReturnCommand, isChatResumeCommand } from './agent-resume-command.js'
 import type { ConversationBriefRecord } from './session-briefs.js'
 import { AgentStatusRegistry } from './agent-status-registry.js'
 import { inferAgentProcessStatus } from './agent-status.js'
 import { ChatConversationsApi, deletedWorktreeLocation } from './chat-conversations-api.js'
+import { AsideStore } from './agent-host/asides.js'
+import { asideSessionIds, PersistedAsideSessions } from './chat-main-key.js'
 import { SessionPreferenceStore, type SessionGroupingMode } from './session-preferences.js'
 import { TmuxCreator, agentLaunchPaneCommand } from './tmux-create.js'
 
 const ID = '11111111-2222-3333-4444-555555555555'
 let folder: string
-beforeEach(async () => { folder = await mkdtemp(join(tmpdir(), 'commando-resume-')) })
-afterEach(async () => { await rm(folder, { recursive: true, force: true }) })
+beforeEach(async () => {
+  folder = await mkdtemp(join(tmpdir(), 'commando-resume-'))
+  vi.stubEnv('COMMANDO_ASIDES_DIR', join(folder, 'asides'))
+})
+afterEach(async () => { vi.unstubAllEnvs(); await rm(folder, { recursive: true, force: true }) })
 
 function request(method: string, path: string, value?: unknown): IncomingMessage {
   const stream = new PassThrough() as unknown as IncomingMessage & PassThrough
@@ -46,29 +51,33 @@ function openAgentSessions(registry: AgentStatusRegistry, panes: Pick<TmuxPane, 
   }).provider) ?? [])
 }
 
-function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void> } = {}) {
+function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: string; name: string; windowIds?: string[] }[]; panes?: (Pick<TmuxPane, 'id'> & Partial<Pick<TmuxPane, 'sessionId' | 'windowId' | 'index' | 'repo' | 'command' | 'targetId' | 'path'>>)[]; groups?: { id: string; name: string; sessionIds: string[] }[]; groupingMode?: SessionGroupingMode; sessionPreferences?: Pick<SessionPreferenceStore, 'loadReadOnly'>; conversation?: Partial<ChatConversation>; chats?: ChatSessionInfo[]; chatStates?: Pick<ChatState, 'paneId' | 'session' | 'asides'>[]; empty?: boolean; resumeRecord?: Partial<AgentResumeRecord>; agentSessions?: AgentStatus[] | (() => AgentStatus[]); serverId?: string; creator?: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>; listed?: Partial<ChatConversation>[]; restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>; claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined>; resumeInPane?: AgentResumeService['resumeInPane'] } = {}) {
+  const resumeInPane = vi.fn(options.resumeInPane ?? (() => {}))
   const conversation: ChatConversation = { provider: 'codex', sessionId: ID, cwd: folder, title: 'Old', updatedAt: 1, ...options.conversation }
-  const chats = options.chats ?? [chat()]
+  const chats = options.chats ?? options.chatStates?.map((state) => state.session) ?? [chat()]
   const creator = {
     respawnChatPane: vi.fn(async () => {}),
     createWindow: vi.fn(async () => ({ paneId: '%10' }) as never),
     createSession: vi.fn(async () => ({ created: { paneId: '%11' } }) as never),
     createPane: vi.fn(async () => ({ paneId: '%9' }) as never),
   }
+  const persistedAsides = new PersistedAsideSessions()
   const api = new ChatConversationsApi({
     index: { list: vi.fn(async () => [conversation, ...(options.listed ?? []).map((entry, index) => ({ ...conversation, sessionId: `listed-${index}`, ...entry }))]), find: vi.fn(async (provider, sessionId) => provider === conversation.provider && sessionId === conversation.sessionId ? conversation : undefined) },
-    resumes: { findConversation: (provider, sessionId) => options.resumeRecord ? { targetId: 'target', provider, sessionId, path: folder, command: 'env codex resume ' + ID, serverId: 'test', updatedAt: 1, ...options.resumeRecord } : undefined },
+    resumes: { findConversation: (provider, sessionId) => options.resumeRecord ? { targetId: 'target', provider, sessionId, path: folder, command: 'env codex resume ' + ID, serverId: 'test', updatedAt: 1, ...options.resumeRecord } : undefined, resumeInPane },
     briefs: { conversationRecords: () => options.records ?? [] },
     sessionPreferences: options.sessionPreferences ?? { loadReadOnly: async () => ({ version: 1, groups: options.groups ?? [], ungroupedSessionIds: [], groupingMode: options.groupingMode }) },
     serverId: () => options.serverId ?? null,
     snapshot: () => ({ sessions: options.sessions?.map((session) => ({ windowIds: ['@1'], ...session })) ?? [], panes: options.panes ?? [{ id: '%1', empty: options.empty }, { id: '%2' }] }) as unknown as CommandoSnapshot,
     chatSession: (paneId) => chats.find((session) => session.paneId === paneId),
     chatSessions: () => chats,
+    asideSessionIds: async () => asideSessionIds(options.chatStates ?? chats.map((session) => ({ paneId: session.paneId, session })), await persistedAsides.sessionIds()),
     agentSessions: () => typeof options.agentSessions === 'function' ? options.agentSessions() : options.agentSessions ?? [],
     creator: options.creator ?? creator,
     beforePaneCreated: vi.fn(async () => {}),
     refreshSnapshot: vi.fn(async () => {}),
     ...(options.restoreWorktree ? { restoreWorktree: options.restoreWorktree } : {}),
+    claudeConversationDir: options.claudeConversationDir ?? (async () => undefined),
   })
   const resume = async (input: Record<string, unknown>) => {
     const { fake, result } = response()
@@ -80,10 +89,139 @@ function setup(options: { records?: ConversationBriefRecord[]; sessions?: { id: 
     await api.handle(request('GET', '/api/chat-conversations'), fake, new URL('http://x/api/chat-conversations'))
     return result
   }
-  return { api, creator, resume, conversation, list }
+  return { api, creator, resume, conversation, list, resumeInPane }
 }
 
 describe('ChatConversationsApi', () => {
+  it('directs cloud conversations to Cloud without launching the Cursor CLI', async () => {
+    const f = setup({ conversation: { provider: 'cursor', sessionId: 'bc-12345678-abcd' } })
+    expect(await f.resume({ provider: 'cursor', sessionId: 'bc-12345678-abcd' })).toMatchObject({ status: 409, body: { error: 'Open Cursor cloud agents from the Cloud area' } })
+    expect(f.creator.respawnChatPane).not.toHaveBeenCalled()
+    expect(f.creator.createPane).not.toHaveBeenCalled()
+    expect(f.creator.createSession).not.toHaveBeenCalled()
+  })
+  it('promotes in the same cwd with Main settings through the shared split launcher', async () => {
+    const { api, creator } = setup()
+    const main = chat({ cwd: '/same-checkout', resumeCommand: 'env COMMANDO_PORT=4999 /repo/bin/commando-agent claude --config-dir /profile --permission-mode default --resume aaaaaaaa-0000', permissionMode: 'acceptEdits', selectedModel: 'opus', effort: 'high', fast: true, bypassAllowed: true })
+    expect(await api.promoteAside(main, ID)).toEqual({ paneId: '%9' })
+    expect(creator.createPane).toHaveBeenCalledWith({ targetId: '%1', direction: 'horizontal', placement: 'after', cwd: '/same-checkout' }, undefined, expect.stringContaining(`--resume ${ID}`))
+    const command = (vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2]
+    expect(command).toContain('--config-dir /profile')
+    expect(command).toContain('--permission-mode acceptEdits')
+    expect(command).toContain('--model opus --effort high --fast')
+    expect(command).toContain('COMMANDO_PORT=4999')
+    expect(command).not.toContain('read-only')
+    await expect(api.promoteAside(main, ID)).rejects.toThrow('already being opened')
+  })
+  it('reopens a promoted aside on the profile holding it after Main moved to another', async () => {
+    const { api, creator } = setup({ claudeConversationDir: async () => '/home/me/.claudew' })
+    const main = chat({ configDir: '/home/me/.claudep', resumeCommand: '/repo/bin/commando-agent claude --config-dir /home/me/.claudep --effort high --permission-mode default --resume aaaaaaaa-0000', effort: 'high' })
+    expect(await api.promoteAside(main, ID)).toEqual({ paneId: '%9' })
+    const command = String((vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toContain('--config-dir /home/me/.claudew')
+    expect(command).not.toContain('.claudep')
+    expect(command).toContain('--effort high')
+
+    const other = setup({ claudeConversationDir: async () => '/home/me/.claudep' })
+    await other.api.promoteAside(chat({ configDir: '/home/me/.claudew' }), ID)
+    expect(other.creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ resume: ID, configDir: '/home/me/.claudep' }) }))
+  })
+  it("keeps Main's resume command for an aside still in Main's default profile", async () => {
+    const { api, creator } = setup({ claudeConversationDir: async (_id, first) => first })
+    await api.promoteAside(chat({ resumeCommand: '/repo/bin/commando-agent claude --effort high --permission-mode default --resume aaaaaaaa-0000', effort: 'high' }), ID)
+    const command = String((vi.mocked(creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toContain(`--resume ${ID}`)
+    expect(command).not.toContain('--config-dir')
+  })
+  it("promotes a Codex chat's aside on the chat's CODEX_HOME, where its rollout is", async () => {
+    const { api, creator } = setup()
+    const codex = chat({ provider: 'codex', permissionMode: 'default', codexHome: '/home/me/.codex-work' })
+    await api.promoteAside(codex, ID)
+    expect(creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ provider: 'codex-chat', resume: ID, codexHome: '/home/me/.codex-work' }) }))
+
+    const other = setup()
+    await other.api.promoteAside({ ...codex, resumeCommand: '/repo/bin/commando-agent codex --permission-mode default' }, ID)
+    const command = String((vi.mocked(other.creator.createPane).mock.calls as unknown[][])[0]?.[2])
+    expect(command).toBe(`env CODEX_HOME=/home/me/.codex-work /repo/bin/commando-agent codex --permission-mode default --resume ${ID}`)
+    expect(isChatResumeCommand(command)).toBe(true)
+    // A home already in the command is replaced, and the rest of its environment kept.
+    const third = setup()
+    await third.api.promoteAside({ ...codex, resumeCommand: 'env COMMANDO_PORT=4999 CODEX_HOME=/home/me/.codex /repo/bin/commando-agent codex' }, ID)
+    expect(String((vi.mocked(third.creator.createPane).mock.calls as unknown[][])[0]?.[2]))
+      .toBe(`env CODEX_HOME=/home/me/.codex-work COMMANDO_PORT=4999 /repo/bin/commando-agent codex --permission-mode default --resume ${ID}`)
+    // A Claude main's aside never takes a CODEX_HOME.
+    const claude = setup()
+    await claude.api.promoteAside(chat({ codexHome: '/home/me/.codex-work' }), ID)
+    expect(claude.creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.not.objectContaining({ codexHome: expect.anything() }) }))
+  })
+  it('releases a failed promotion reservation so Open as chat can retry', async () => {
+    const { api, creator } = setup()
+    creator.createPane.mockRejectedValueOnce(new Error('Split failed'))
+    await expect(api.promoteAside(chat(), ID)).rejects.toThrow('Split failed')
+    expect(await api.promoteAside(chat(), ID)).toEqual({ paneId: '%9' })
+    expect(creator.createPane).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/x', agent: { provider: 'claude-chat', permissionMode: 'acceptEdits', resume: ID } }))
+  })
+  it('shows promoted conversations but hides discarded quick answers in the picker after restart', async () => {
+    const asides = new AsideStore()
+    await asides.save('main-session', [{ id: 'abcd1234', title: 'Quick', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main-session' }, ephemeral: true, status: 'discarded', sessionId: ID, createdAt: 1 }])
+    const { list } = setup()
+    expect((await list()).body).toEqual({ conversations: [] })
+    await asides.save('main-session', [{ id: 'abcd1234', title: 'Big', mode: 'read-only', method: 'fork', readOnlyEnforced: true, forkedFrom: { sessionId: 'main-session' }, status: 'promoted', sessionId: ID, createdAt: 1 }])
+    expect((await list()).body).toMatchObject({ conversations: [expect.objectContaining({ sessionId: ID })] })
+  })
+  it.each(['no live host', 'cleared Main'])('hides persisted open and closed asides with %s', async (scenario) => {
+    await new AsideStore().save(ID, [
+      { id: 'abcd1234', title: 'Open', mode: 'read-only', method: 'fork', readOnlyEnforced: true,
+        sessionId: 'saved-open', status: 'open', forkedFrom: { sessionId: ID }, createdAt: 1 },
+      { id: 'abcd5678', title: 'Closed', mode: 'read-only', method: 'fork', readOnlyEnforced: true,
+        sessionId: 'saved-closed', status: 'closed', forkedFrom: { sessionId: ID }, createdAt: 1, closedAt: 2 },
+    ])
+    const { list, resume, conversation } = setup({
+      chats: scenario === 'no live host' ? [] : [chat({ sessionId: undefined })],
+      listed: [{ sessionId: 'saved-open' }, { sessionId: 'saved-closed' }],
+    })
+    expect(await list()).toMatchObject({ status: 200, body: { conversations: [conversation] } })
+    expect(await resume({})).toMatchObject({ status: 200 })
+  })
+
+  it.each(['claude', 'codex', 'cursor', 'muse', 'deepseek'] as const)('hides a live %s aside without a saved record and refuses to resume it in any placement', async (provider) => {
+    const { list, resume, creator } = setup({
+      conversation: { provider },
+      chats: [chat(), chat({ paneId: '%2~abcd1234', provider, sessionId: ID })],
+    })
+    expect(await list()).toMatchObject({ status: 200, body: { conversations: [] } })
+    for (const input of [{ placement: 'replace' }, { placement: 'split' }, { placement: 'session' }, { placement: 'session', paneId: undefined }]) {
+      expect(await resume({ provider, ...input })).toMatchObject({
+        status: 409, body: { error: 'That conversation is already open in pane %2' },
+      })
+    }
+    expect(creator.respawnChatPane).not.toHaveBeenCalled()
+    expect(creator.createPane).not.toHaveBeenCalled()
+    expect(creator.createWindow).not.toHaveBeenCalled()
+    expect(creator.createSession).not.toHaveBeenCalled()
+  })
+
+  it('hides open and closed aside records while keeping ordinary conversations listed and resumable', async () => {
+    const { list, resume, conversation } = setup({
+      chatStates: [
+        { paneId: '%1', session: chat(), asides: [{
+          id: 'abcd1234', title: 'Open aside', mode: 'read-only', method: 'fork', readOnlyEnforced: true,
+          sessionId: 'open-aside', status: 'open', forkedFrom: { sessionId: ID }, createdAt: 1,
+        }] },
+        { paneId: '%2', session: chat({ paneId: '%2', provider: 'codex', sessionId: 'normal-open' }), asides: [{
+          id: 'abcd5678', title: 'Closed aside', mode: 'read-only', method: 'fork', readOnlyEnforced: true,
+          sessionId: 'closed-aside', status: 'closed', forkedFrom: { sessionId: ID }, createdAt: 1, closedAt: 2,
+        }] },
+      ],
+      listed: [{ sessionId: 'open-aside' }, { sessionId: 'closed-aside' }, { sessionId: 'normal-open' }],
+    })
+    expect(await list()).toMatchObject({ status: 200, body: { conversations: [
+      conversation, { ...conversation, sessionId: 'normal-open', openPaneId: '%2' },
+    ] } })
+    expect(await resume({ sessionId: 'normal-open' })).toMatchObject({ status: 409 })
+    expect(await resume({})).toMatchObject({ status: 200 })
+  })
+
   it.each([
     ['live TUI after a completed turn', '2.1.295', false, 409],
     ['pane back at zsh before registry reconciliation', 'zsh', false, 200],
@@ -603,6 +741,42 @@ describe('resume placement and launch selection', () => {
     expect(creator.respawnChatPane).toHaveBeenCalledWith('%1', folder, undefined, `env muse resume ${ID}`)
   })
 
+  describe('a terminal pane back at its shell', () => {
+    const shellPane = { id: '%1', targetId: 'target-1', command: 'zsh', path: '/elsewhere' }
+    const command = `env CLAUDE_CONFIG_DIR=/Users/me/.claudew claude --resume ${ID}`
+
+    it('takes a TUI conversation in place, in its own folder, so the pane keeps its board', async () => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200, body: { paneId: '%1' } })
+      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider: 'claude', sessionId: ID, path: folder, command }, '1:2')
+      expect(creator.respawnChatPane).not.toHaveBeenCalled()
+      expect(creator.createPane).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['cursor', `env agent --resume=${ID}`],
+      ['opencode', `env opencode -s ${ID}`],
+    ] as const)('takes a %s conversation without a saved command in place too', async (provider, typed) => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider } })
+      expect(await resume({ provider })).toMatchObject({ status: 200, body: { paneId: '%1' } })
+      expect(resumeInPane).toHaveBeenCalledWith('target-1', { provider, sessionId: ID, path: folder, command: typed }, '1:2')
+      expect(creator.createPane).not.toHaveBeenCalled()
+    })
+
+    it('reports why the pane cannot take it', async () => {
+      const { resume } = setup({ chats: [], panes: [shellPane], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command },
+        resumeInPane: () => { throw new Error('This pane is already resuming a conversation') } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 409, body: { error: 'This pane is already resuming a conversation' } })
+    })
+
+    it('still opens beside a pane that runs something', async () => {
+      const { resume, creator, resumeInPane } = setup({ chats: [], panes: [{ ...shellPane, command: 'vim' }], serverId: '1:2', conversation: { provider: 'claude' }, resumeRecord: { command } })
+      expect(await resume({ provider: 'claude' })).toMatchObject({ status: 200 })
+      expect(resumeInPane).not.toHaveBeenCalled()
+      expect(creator.createPane).toHaveBeenCalled()
+    })
+  })
+
   it('resumes a saved chat from outside a chat with default permissions', async () => {
     const { resume, creator } = setup({ chats: [], resumeRecord: { command: `commando-agent codex --resume ${ID}` } })
     expect(await resume({})).toMatchObject({ status: 200 })
@@ -652,4 +826,15 @@ it('reopens DeepSeek as a chat with inherited permissions, never as a Claude or 
   const { creator, resume } = setup({ conversation: { provider: 'deepseek', configDir: '/home/.commando/deepseek' }, chats: [] })
   expect(await resume({ provider: 'deepseek', placement: 'split' })).toMatchObject({ status: 200 })
   expect(creator.createPane).toHaveBeenCalledWith(expect.objectContaining({ agent: { provider: 'deepseek-chat', permissionMode: 'default', resume: ID } }))
+})
+
+it('reopens a GPT chat on the Claude profile its transcript is in', async () => {
+  const { creator, resume } = setup({ conversation: { provider: 'gpt', configDir: '/home/.claudew' }, chats: [] })
+  expect(await resume({ provider: 'gpt', placement: 'split' })).toMatchObject({ status: 200 })
+  expect(creator.createPane).toHaveBeenCalledWith(expect.objectContaining({ agent: { provider: 'gpt-chat', permissionMode: 'default', resume: ID, configDir: '/home/.claudew' } }))
+})
+
+it('never opens a GPT chat twice, even listed as a Claude one', async () => {
+  const { resume } = setup({ conversation: { provider: 'claude' }, chats: [chat(), chat({ paneId: '%2', provider: 'gpt', sessionId: ID })] })
+  expect(await resume({ provider: 'claude' })).toMatchObject({ status: 409, body: { error: 'That conversation is already open in pane %2' } })
 })

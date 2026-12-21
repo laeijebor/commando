@@ -12,6 +12,7 @@ import {
   sortStatusKinds,
   STATUS_PRIORITY,
 } from './selectors'
+import { asideReportText } from '@commando/agent-chat'
 import {
   BRIEFS,
   CHECKING_STATUS,
@@ -66,6 +67,14 @@ describe('attention', () => {
 describe('buildAgentRows', () => {
   const rows = buildAgentRows({ statuses: STATUSES, snapshot: SNAPSHOT, briefs: BRIEFS })
 
+  it('cleans report envelopes in task summary fallbacks and saved brief headlines', () => {
+    const text = asideReportText({ asideId: 'aside001', title: 'Layout', body: 'Ready for review\n- Check iPad' })
+    const status = { ...WORKING_STATUS, details: undefined, summary: text }
+    const inputs = { statuses: { [status.paneId]: status }, snapshot: SNAPSHOT }
+    expect(buildAgentRows(inputs)[0]?.headline).toBe('From aside “Layout”: Ready for review')
+    expect(buildAgentRows({ ...inputs, briefs: { [status.paneId]: { ...BRIEFS['%14']!, headline: text } } })[0]?.headline).toBe('From aside “Layout”: Ready for review')
+  })
+
   it('joins each status to its tmux session and window', () => {
     const row = rows.find((candidate) => candidate.paneId === '%14')
     expect(row?.sessionName).toBe('commando')
@@ -84,6 +93,16 @@ describe('buildAgentRows', () => {
     const row = rows.find((candidate) => candidate.paneId === '%40')
     expect(row?.headline).toBe('🟢 Visor shortcut works on non-notch Macs')
     expect(row?.activity).toBe('2 files changed')
+  })
+
+  it('puts an agent with open asks under Needs you, with the count on its row', () => {
+    const asks = [{ key: 'layout', question: 'Which layout?', options: ['A', 'B'], askedAt: 1 }, { key: 'name', question: 'What name?', options: [], askedAt: 2, multiple: true }]
+    const [row] = buildAgentRows({ statuses: { '%40': DONE_STATUS }, snapshot: SNAPSHOT, briefs: { '%40': { ...BRIEFS['%40']!, asks } } })
+    expect(row).toMatchObject({ asks: 2, group: 'needs_you', activity: 'Waiting on you · 2 questions', pendingQuestionCount: 0 })
+    expect(agentGroupFor(DONE_STATUS, 0)).toBe('done')
+    // A brief left behind by an earlier pane with the same id carries none for this one.
+    const [stale] = buildAgentRows({ statuses: { '%40': DONE_STATUS }, snapshot: SNAPSHOT, briefs: { '%40': { ...BRIEFS['%40']!, targetId: '%gone', asks } } })
+    expect(stale).toMatchObject({ asks: 0, group: 'done' })
   })
 
   it('counts a pending request exactly when one can be answered', () => {

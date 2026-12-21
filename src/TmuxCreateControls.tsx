@@ -1,8 +1,11 @@
+import { CURSOR_CLOUD_ENVIRONMENTS_ROUTE, type CursorCloudEnvironmentsResponse } from '../shared/cursor-cloud-agents'
 import { useHost } from './HostContext'
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChevronRight, GitBranch, Paperclip } from 'lucide-react'
 import {
   chatPermissionModes,
+  CURSOR_CLOUD_PERMISSION_MODES,
+  chatUsesClaudeProfile,
   isChatLaunchProvider,
   chatProfileConfigDir,
   defaultWorktreePath,
@@ -40,7 +43,7 @@ import {
   type AgentOption,
   type StartWith,
 } from './newSessionAgents'
-import { AgentPicker, NewSessionFastToggle, NewSessionModelPicker, NewSessionPermissionPicker } from './NewSessionPickers'
+import { AgentPicker, NewSessionEnvironmentPicker, NewSessionFastToggle, NewSessionModelPicker, NewSessionPermissionPicker } from './NewSessionPickers'
 import { isAttachableFile, useOpeningAttachments, type AttachmentUploads } from './useOpeningAttachments'
 import type { SessionNamingApi } from './sessionNamingApi'
 import { cachedClaudeProfiles, rememberClaudeProfiles } from './claudeProfileCache'
@@ -93,9 +96,14 @@ export type TmuxCreateControlsProps = {
 
 type RepoProbe = { directory: string; info: GitRepoInfo } | null
 
-const START_WITH_VALUES: readonly StartWith[] = ['none', 'shell', 'claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat', 'claude', 'codex', 'opencode', 'cursor']
+const START_WITH_VALUES: readonly StartWith[] = ['none', 'shell', 'claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat', 'gpt-chat', 'claude', 'codex', 'opencode', 'cursor']
 /** Before anything is remembered, a new session is a quick Claude chat. */
 const DEFAULT_START_WITH: StartWith = 'claude-chat'
+
+/** GPT chats remember their own profile; Claude chat and Claude terminal share one. */
+function rememberedProfile(repoKey: string | undefined, startWith: StartWith, host: string): string | undefined {
+  return (startWith === 'gpt-chat' ? loadChatLaunch(repoKey, 'gpt-chat', host).configDir : undefined) ?? loadChatLaunch(repoKey, 'claude-chat', host).configDir
+}
 const LAST_START_WITH = '*'
 
 function knownRepoProbe(request: SessionCreateRequest | null): RepoProbe {
@@ -278,8 +286,8 @@ export function TmuxCreateControls({
   ))
   const [openingPrompt, setOpeningPrompt] = useState('')
   const [claudeProfiles, setClaudeProfiles] = useState<ClaudeProfile[] | null>(() => cachedClaudeProfiles(host))
-  /** The Claude login, shared by Claude chat and Claude terminal. */
-  const [claudeProfile, setClaudeProfile] = useState<string | undefined>(() => loadChatLaunch(undefined, 'claude-chat', host).configDir)
+  /** The Claude profile, for every agent that runs on one. */
+  const [claudeProfile, setClaudeProfile] = useState<string | undefined>(() => rememberedProfile(undefined, agentProvider, host))
   const [chatLaunch, setChatLaunch] = useState<ChatLaunchPreference>(() => loadChatLaunch(undefined, 'claude-chat', host))
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   const [modelPick, setModelPick] = useState<{ key: string; value: string } | null>(null)
@@ -327,7 +335,8 @@ export function TmuxCreateControls({
   const repo = repoProbe && repoProbe.directory === workingDirectory && repoProbe.info.isRepo && repoProbe.info.mainRoot
     ? repoProbe.info
     : null
-  const unavailable = disabled || pending || namingWith !== null || (probing && !repo)
+  const repoKey = repo?.mainRoot ?? (workingDirectory.trim() || undefined)
+  const unavailable = disabled || pending || namingWith !== null || (probing && (!repo || (agentProvider === 'cursor-chat' && chatLaunch.cursorRuntime === 'cloud')))
   const notRepo = Boolean(probeRepo && workingDirectory && repoProbe && repoProbe.directory === workingDirectory && !repoProbe.info.isRepo)
   const promptAccepted = takesPrompt(agentProvider)
   const imagesAccepted = takesImages(agentProvider)
@@ -336,7 +345,40 @@ export function TmuxCreateControls({
   const autoName = !sessionName.trim() && promptGiven
   const effectiveBranch = branchEdited ? branch : sanitizeBranchName(sessionName)
   const previewWorktreePath = worktreePath ?? (repo?.mainRoot ? defaultWorktreePath(repo.mainRoot, effectiveBranch || '<branch>', repo.worktreesParent) : '')
-  const worktreeRequested = Boolean(repo && worktreeEnabled)
+  const cursorCloud = agentProvider === 'cursor-chat' && chatLaunch.cursorRuntime === 'cloud' && Boolean(repo?.github)
+  const [cloudEnvironments, setCloudEnvironments] = useState<CursorCloudEnvironmentsResponse | null>(null)
+  const [environmentRefresh, setEnvironmentRefresh] = useState(0)
+  const [environmentPick, setEnvironmentPick] = useState<{ repoKey: string | undefined; name: string | undefined } | null>(null)
+  useEffect(() => {
+    if (!cursorCloud) { setCloudEnvironments(null); setEnvironmentRefresh(0); return }
+    let cancelled = false
+    setCloudEnvironments(null)
+    void daemonFetch(`${CURSOR_CLOUD_ENVIRONMENTS_ROUTE}${environmentRefresh ? '?refresh=1' : ''}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Environment request failed')
+        const value = await response.json() as CursorCloudEnvironmentsResponse
+        if (!Array.isArray(value.environments)) throw new Error('Invalid environment response')
+        if (!cancelled) setCloudEnvironments(value)
+      }).catch(() => {
+        if (!cancelled) setCloudEnvironments({ login: 'ok', environments: [], error: 'Unable to load environments.' })
+      })
+    return () => { cancelled = true }
+  }, [cursorCloud, daemonFetch, token, environmentRefresh])
+  const environmentsResolved = cloudEnvironments?.login === 'ok' && !cloudEnvironments.error
+  const explicitEnvironment = environmentPick?.repoKey === repoKey ? environmentPick : null
+  const requestedEnvironment = explicitEnvironment ? explicitEnvironment.name : chatLaunch.cursorEnvironment
+  const cursorEnvironment = environmentsResolved
+    ? cloudEnvironments.environments.find((environment) => environment.name === requestedEnvironment
+      && (explicitEnvironment || environment.repoUrls.some((url) => url.toLowerCase() === repo?.github?.repoUrl.toLowerCase())))?.name
+    : requestedEnvironment
+  const cursorEnvironmentPending = Boolean(cursorCloud && cursorEnvironment && !environmentsResolved)
+  const rememberedCursorEnvironment = cursorCloud ? cursorEnvironment : chatLaunch.cursorEnvironment
+  const environmentMessage = !cloudEnvironments ? 'Loading environments…'
+    : cloudEnvironments.login === 'required' ? 'Log in to Cursor from a Cursor chat to see environments.'
+    : cloudEnvironments.error ?? (!cloudEnvironments.environments.length ? 'No named environments.' : undefined)
+  const cloudPermissionMode = chatLaunch.permissionMode === 'plan' ? 'plan' : 'bypassPermissions'
+  const permissionMode = cursorCloud ? cloudPermissionMode : chatLaunch.permissionMode
+  const worktreeRequested = Boolean(repo && worktreeEnabled && !cursorCloud)
   const prepareRequested = prepareEnabled && Boolean(prepareCommand.trim())
   const workspaceOpen = workspaceChoice ?? (notRepo || probeTimedOut)
 
@@ -357,16 +399,17 @@ export function TmuxCreateControls({
   }, [repo?.mainRoot, sessionCreateRequest?.id, openVersion, token])
 
   // The starting agent is remembered per repository; each chat provider keeps its own settings.
-  const repoKey = repo?.mainRoot ?? (workingDirectory.trim() || undefined)
   const preferenceProvider = isChatLaunchProvider(agentProvider) ? agentProvider : 'claude-chat'
   useEffect(() => {
-    setAgentProvider(loadStartWith(repoKey))
-    setClaudeProfile(loadChatLaunch(repoKey, 'claude-chat', host).configDir)
+    const startWith = loadStartWith(repoKey)
+    setAgentProvider(startWith)
+    setClaudeProfile(rememberedProfile(repoKey, startWith, host))
     // A model picked for one repository is not a choice for the next.
     setModelPick(null)
   }, [repoKey])
   useEffect(() => {
     setChatLaunch(loadChatLaunch(repoKey, preferenceProvider, host))
+    setEnvironmentPick(null)
   }, [repoKey, preferenceProvider])
 
   // Profiles name the Claude rows of the Agent menu. The last list shows straight away and
@@ -444,7 +487,7 @@ export function TmuxCreateControls({
   const modelChoicesShown = !listKnown && wantedModel && !models.some((model) => model.value === wantedModel)
     ? [...models, { value: wantedModel, displayName: wantedModel }]
     : models
-  const permissionModes = isChatLaunchProvider(agentProvider) ? chatPermissionModes(agentProvider) : []
+  const permissionModes = cursorCloud ? CURSOR_CLOUD_PERMISSION_MODES : isChatLaunchProvider(agentProvider) ? chatPermissionModes(agentProvider) : []
   // Who will name the session: the naming model while it works here, else the chat's own (Claude or Codex).
   const chatModelLabel = chatProvider === 'claude' || chatProvider === 'codex'
     ? (selectedModel === 'default' ? (chatProvider === 'claude' ? 'Claude' : 'Codex') : models.find((model) => model.value === selectedModel)?.displayName ?? selectedModel)
@@ -604,7 +647,7 @@ export function TmuxCreateControls({
       return
     }
     // ⌘↵ submits without the button, so its disabled state is checked here too.
-    if (partialCreationRef.current || attachments.uploading || unavailable || chatProfilesLoading) return
+    if (partialCreationRef.current || attachments.uploading || unavailable || chatProfilesLoading || cursorEnvironmentPending) return
     const formElement = event.currentTarget
     setError('')
     setStatus('')
@@ -640,16 +683,18 @@ export function TmuxCreateControls({
         const model = chatProvider && selectedModel !== 'default' ? selectedModel : undefined
         request.agent = {
           provider: agentProvider,
+          ...(cursorCloud && repo?.github ? { cursorCloud: { repoUrl: repo.github.repoUrl, ref: repo.github.ref, ...(cursorEnvironment ? { environment: cursorEnvironment } : {}) } } : {}),
           ...(promptAccepted && openingPrompt.trim() ? { prompt: openingPrompt } : {}),
           ...(imagesAccepted && attachments.refs.length ? { images: attachments.refs } : {}),
           ...(model ? { model } : {}),
           ...(fast ? { fast: true as const } : {}),
-          ...(isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat' ? chatLaunchPermission(agentProvider, chatLaunch.permissionMode) : {}),
+          ...(isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat' ? chatLaunchPermission(agentProvider, permissionMode) : {}),
           ...(agentProvider === 'claude-chat' ? { permissionMode: chatLaunch.permissionMode } : {}),
           ...(usesClaudeProfile(agentProvider) && claudeConfigDir ? { configDir: claudeConfigDir } : {}),
         }
-        if (isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat') saveChatLaunch(repoKey, { permissionMode: chatLaunch.permissionMode }, agentProvider, host)
-        if (usesClaudeProfile(agentProvider)) {
+        if (isChatLaunchProvider(agentProvider) && !chatUsesClaudeProfile(agentProvider)) saveChatLaunch(repoKey, { permissionMode, ...(agentProvider === 'cursor-chat' ? { cursorRuntime: cursorCloud ? 'cloud' as const : 'local' as const, ...(rememberedCursorEnvironment ? { cursorEnvironment: rememberedCursorEnvironment } : {}) } : {}) }, agentProvider, host)
+        if (agentProvider === 'gpt-chat') saveChatLaunch(repoKey, { ...(claudeConfigDir ? { configDir: claudeConfigDir } : {}), permissionMode }, agentProvider, host)
+        else if (usesClaudeProfile(agentProvider)) {
           // Keep a remembered profile even when the list could not be loaded this time.
           const remembered = agentProvider === 'claude-chat' ? chatLaunch : loadChatLaunch(repoKey, 'claude-chat', host)
           saveChatLaunch(repoKey, { ...(claudeConfigDir ? { configDir: claudeConfigDir } : {}), permissionMode: remembered.permissionMode }, 'claude-chat', host)
@@ -780,6 +825,24 @@ export function TmuxCreateControls({
           {attachments.error} <button type="button" className="tmux-create__link" onClick={attachments.dismissError}>Dismiss</button>
         </p>
       ) : null}
+      {agentProvider === 'cursor-chat' ? (
+        <div className="tmux-create__runtime">
+          <div role="group" aria-label="Run on" className="tmux-create__runtime-options">
+            <button type="button" aria-pressed={!cursorCloud} disabled={unavailable} onClick={() => setChatLaunch((current) => ({ ...current, cursorRuntime: 'local' }))}>This Mac</button>
+            <span title={!repo?.github ? 'Cursor cloud needs a GitHub remote and a starting branch.' : undefined}>
+              <button type="button" aria-pressed={cursorCloud} disabled={unavailable || !repo?.github} onClick={() => setChatLaunch((current) => ({ ...current, cursorRuntime: 'cloud' }))}>Cursor cloud</button>
+            </span>
+          </div>
+          {cursorCloud && repo?.github ? (
+            <>
+              {cursorEnvironment ? <p className="tmux-create__cloud-repo">Repos and starting branches come from {cursorEnvironment}.</p> : <>
+                <p className="tmux-create__cloud-repo">{repo.github.repoUrl.replace('https://github.com/', '')} · from {repo.github.ref}</p>
+                {!repo.github.pushed || repo.github.ahead > 0 || repo.github.behind > 0 ? <p className="tmux-create__message is-warning">Cursor's cloud starts from {repo.github.remote}/{repo.github.ref}; local commits that aren't pushed won't be there.</p> : null}
+              </>}
+            </>
+          ) : null}
+        </div>
+      ) : null}
       <div className="tmux-create__prompt-bar">
         {imagesAccepted ? (
           <>
@@ -810,13 +873,26 @@ export function TmuxCreateControls({
             onPick={(value) => { if (catalogKey) setModelPick({ key: catalogKey, value }) }}
           />
         ) : null}
+        {cursorCloud && repo?.github ? <NewSessionEnvironmentPicker
+          environments={cloudEnvironments?.environments ?? []}
+          selected={cursorEnvironment}
+          pending={cursorEnvironmentPending}
+          onRefresh={cloudEnvironments && (cloudEnvironments.error || cloudEnvironments.login === 'required') ? () => setEnvironmentRefresh((version) => version + 1) : undefined}
+          repoUrl={repo.github.repoUrl}
+          message={environmentMessage}
+          disabled={unavailable}
+          onPick={(cursorEnvironment) => {
+            setEnvironmentPick({ repoKey, name: cursorEnvironment })
+            setChatLaunch((current) => ({ ...current, cursorEnvironment }))
+          }}
+        /> : null}
         {fastAvailable ? (
           <NewSessionFastToggle on={fast} disabled={unavailable} onToggle={() => setFastPick(!fast)} />
         ) : null}
         {permissionModes.length ? (
           <NewSessionPermissionPicker
             modes={permissionModes}
-            selected={chatLaunch.permissionMode}
+            selected={permissionMode}
             disabled={unavailable}
             onPick={(permissionMode) => setChatLaunch((current) => ({ ...current, permissionMode }))}
           />
@@ -825,7 +901,7 @@ export function TmuxCreateControls({
     </div>
   )
 
-  const worktreeBlock = repo ? (
+  const worktreeBlock = repo && !cursorCloud ? (
     <div className="tmux-create__worktree">
       <label className="tmux-create__toggle">
         <input
@@ -1050,7 +1126,7 @@ export function TmuxCreateControls({
   const panel = (
     <div className="tmux-create__panel">
       <form ref={formRef} onSubmit={submit} onPaste={onPaste} onKeyDown={onKeyDown} aria-busy={pending}>
-        <p className="tmux-create__message">Runs on {hostName}</p>
+        <p className="tmux-create__message">{cursorCloud ? 'Runs in Cursor cloud' : `Runs on ${hostName}`}</p>
         {destination}
         <label>
           Session name <span>{promptGiven ? 'optional' : promptAccepted ? 'required without a prompt' : ''}</span>
@@ -1087,7 +1163,7 @@ export function TmuxCreateControls({
             Open created session {partialCreation.response.created.paneId}
           </button>
         ) : null}
-        <button ref={submitRef} className="tmux-create__submit" type="submit" disabled={(unavailable && !namingWith) || Boolean(partialCreation) || chatProfilesLoading || attachments.uploading}>
+        <button ref={submitRef} className="tmux-create__submit" type="submit" disabled={(unavailable && !namingWith) || Boolean(partialCreation) || chatProfilesLoading || attachments.uploading || cursorEnvironmentPending}>
           {submitLabel}
           {namingWith ? <kbd aria-hidden="true">⌘↵ to skip</kbd> : pending || attachments.uploading ? null : <kbd aria-hidden="true">⌘↵</kbd>}
         </button>
@@ -1110,7 +1186,7 @@ export function TmuxCreateControls({
           setOpenVersion((value) => value + 1)
           const startWith = loadStartWith(repoKey)
           setAgentProvider(startWith)
-          setClaudeProfile(loadChatLaunch(repoKey, 'claude-chat', host).configDir)
+          setClaudeProfile(rememberedProfile(repoKey, startWith, host))
           setChatLaunch(loadChatLaunch(repoKey, isChatLaunchProvider(startWith) ? startWith : 'claude-chat', host))
           return
         }

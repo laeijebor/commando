@@ -5,6 +5,8 @@ import WebKit
 enum DesktopWindowRole: Equatable, Sendable {
     case workspace
     case webPane(id: String)
+    /// The pane tiles panel, popped out of the workspace into its own window.
+    case tiles
 
     var webPaneId: String? {
         guard case let .webPane(id) = self else { return nil }
@@ -12,15 +14,24 @@ enum DesktopWindowRole: Equatable, Sendable {
     }
 
     func applicationURL(baseURL: URL) -> URL {
-        guard case let .webPane(id) = self,
-              var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        else {
+        let windowItems: [URLQueryItem]
+        switch self {
+        case .workspace:
+            return baseURL
+        case let .webPane(id):
+            windowItems = [
+                URLQueryItem(name: "commandoWindow", value: "web-pane"),
+                URLQueryItem(name: "webPaneId", value: id),
+            ]
+        case .tiles:
+            windowItems = [URLQueryItem(name: "commandoWindow", value: "tiles")]
+        }
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return baseURL
         }
         var items = components.queryItems ?? []
         items.removeAll { $0.name == "commandoWindow" || $0.name == "webPaneId" }
-        items.append(URLQueryItem(name: "commandoWindow", value: "web-pane"))
-        items.append(URLQueryItem(name: "webPaneId", value: id))
+        items.append(contentsOf: windowItems)
         components.queryItems = items
         return components.url ?? baseURL
     }
@@ -44,6 +55,9 @@ protocol DesktopWindowCommandHandling: AnyObject {
     func openWebPaneWindow(webPaneId: String)
     func focusWebPaneWindow(webPaneId: String)
     func reattachWebPaneWindow(webPaneId: String)
+    func openTilesWindow()
+    func showTilesWindow()
+    func reattachTilesWindow()
     func zoomIn()
     func zoomOut()
     func actualSize()
@@ -98,6 +112,12 @@ final class NativeWindowBridge {
         case "web-pane.reattach":
             guard let webPaneId = validWebPaneId(payload) else { return }
             commandHandler?.reattachWebPaneWindow(webPaneId: webPaneId)
+        case "tiles.open":
+            commandHandler?.openTilesWindow()
+        case "tiles.show":
+            commandHandler?.showTilesWindow()
+        case "tiles.reattach":
+            commandHandler?.reattachTilesWindow()
         default:
             return
         }

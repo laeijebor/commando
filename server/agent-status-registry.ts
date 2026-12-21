@@ -1,7 +1,7 @@
 import { cursorProducerIdentity, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { isCursorInvocation, normalizeCursorHook } from './cursor-hooks.js'
 import { inferAgentProvider } from './agent-status.js'
-import { stripAttachmentNotesFromSummary, type ChatProvider } from '../shared/agent-chat.js'
+import { chatMessageSummary, stripAttachmentNotesFromSummary, type ChatProvider } from '../shared/agent-chat.js'
 import type {
   AgentActivity,
   AgentActivityKind,
@@ -48,6 +48,7 @@ export type ChatHostReport = {
   status: AgentStatusKind
   sessionId?: string
   title?: string
+  intent?: string
 }
 
 type ChatHostState = ChatHostReport & {
@@ -119,6 +120,7 @@ const PROVIDER_NAMES: Record<Exclude<AgentProvider, 'unknown'>, string> = {
   cursor: 'Cursor',
   muse: 'Muse',
   deepseek: 'DeepSeek',
+  gpt: 'GPT',
 }
 
 function providerName(provider: AgentProvider): string {
@@ -179,6 +181,28 @@ function codexIntent(value: unknown): string | null {
     if (text) return text
   }
   return null
+}
+
+// Codex's TUI names a new task by running a hidden side thread, and that thread
+// fires `notify` like a real turn. It carries no rollout and its reply is the
+// title JSON, so treating it as the pane's turn would replace the pane's thread
+// and recap. Its prompt is the reliable sign; a title-only reply from another
+// thread than the pane's covers a reworded prompt in a later Codex release.
+function isCodexTitleTurn(
+  payload: Record<string, unknown>,
+  threadId: string,
+  paneThreadId: string | undefined,
+): boolean {
+  const prompt = codexIntent(payload['input-messages'] ?? payload.input_messages)
+  if (prompt?.startsWith('Generate a concise, single-line task title')) return true
+  const reply = payload['last-assistant-message'] ?? payload.last_assistant_message
+  if (!paneThreadId || paneThreadId === threadId || typeof reply !== 'string') return false
+  try {
+    const parsed: unknown = JSON.parse(reply)
+    return isRecord(parsed) && Object.keys(parsed).length === 1 && typeof parsed.title === 'string'
+  } catch {
+    return false
+  }
 }
 
 function openCodeSessionId(properties: Record<string, unknown>): string | null {
@@ -709,6 +733,11 @@ function explicitRecap(lines: string[]): Pick<AgentRecap, 'outcome' | 'summary'>
   return summary && outcome ? { outcome, summary } : null
 }
 
+/** The outcome a reply declares on its last line (🟢 done, 🟡 follow-up, 🔴 blocked), as a hook's recap reads it. */
+export function declaredOutcome(message: string): Pick<AgentRecap, 'outcome' | 'summary'> | null {
+  return explicitRecap(messageLines(message))
+}
+
 function recapFallback(
   provider: Exclude<AgentProvider, 'unknown'>,
   outcome: AgentRecap['outcome'],
@@ -795,6 +824,8 @@ function withChatHost(record: RegistryRecord, chat: ChatHostState): RegistryReco
   const pendingRequests = new Map([...record.pendingRequests].filter(([key]) => !key.startsWith(CHAT_REQUEST_KEY)))
   for (const [key, pending] of chat.requests) pendingRequests.set(key, pending)
   const details = cloneDetails(record.status.details ?? emptyDetails())
+  if (chat.intent) details.intent = boundedText(chatMessageSummary(chat.intent), MAX_INTENT_LENGTH) ?? undefined
+  else if (details.intent) details.intent = chatMessageSummary(details.intent)
   syncAttention(details, pendingRequests)
   const sessionId = chat.sessionId || record.status.agentSessionId || ''
   const name = chat.title ?? record.status.agentSessionName ?? null
@@ -810,8 +841,19 @@ function withChatHost(record: RegistryRecord, chat: ChatHostState): RegistryReco
 
 export const PANE_EVICTION_GRACE_MS = 30_000
 
+/** States a turn is still in: moving from one to `done` ends that turn now. */
+export const TURN_STATES: ReadonlySet<AgentStatusKind> = new Set(['working', 'needs_input', 'failed', 'stale'])
+
 export class AgentStatusRegistry {
   private readonly records = new Map<string, RegistryRecord>()
+
+  /**
+   * `lastActivity` is when a pane's agent last did real work, kept across daemon
+   * restarts (undefined when a turn may have ended unseen). A `done` first seen
+   * without a turn behind it (after a restart, or an agent re-reporting on
+   * reconnect) settles at that time instead of now.
+   */
+  constructor(private readonly options: { lastActivity?: (paneId: string) => number | undefined } = {}) {}
   // Private model context: never part of AgentDetails or client snapshots.
   private readonly finalMessages = new Map<string, string>()
 
@@ -985,6 +1027,7 @@ export class AgentStatusRegistry {
       previous?.status === report.status &&
       previous.sessionId === report.sessionId &&
       previous.title === report.title &&
+      previous.intent === report.intent &&
       // A hook (SessionEnd, say) can drop the record; the next report brings it back.
       this.records.has(paneId)
     ) return null
@@ -1129,13 +1172,13 @@ export class AgentStatusRegistry {
     })
   }
 
-  /** Claude Code hooks, and Muse's, which use the same events and payloads. */
+  /** Claude Code hooks, a GPT chat's included, and Muse's, which use the same events and payloads. */
   applyClaudeHook(
     paneId: string,
     payload: unknown,
     updatedAt = Date.now(),
     processCommand: string | null = null,
-    provider: 'claude' | 'muse' = 'claude',
+    provider: 'claude' | 'gpt' | 'muse' = 'claude',
   ): AgentStatusChange {
     if (!isRecord(payload)) return null
     if (isCursorInvocation(payload) || inferAgentProvider(processCommand ?? '', '', '').provider === 'cursor') return null
@@ -1198,7 +1241,7 @@ export class AgentStatusRegistry {
     if (!status) return null
     // A chat pane's prompt carries a note per attached image naming its saved
     // copy; the summary is what the person typed (the hook may have cut a note short).
-    const intent = boundedText(typeof payload.intent === 'string' ? stripAttachmentNotesFromSummary(payload.intent) : payload.intent, MAX_INTENT_LENGTH)
+    const intent = boundedText(typeof payload.intent === 'string' ? stripAttachmentNotesFromSummary(chatMessageSummary(payload.intent)) : payload.intent, MAX_INTENT_LENGTH)
     const promptId = boundedText(payload.prompt_id, 200)
     const nextTurnId = eventName === 'UserPromptSubmit'
       ? JSON.stringify([promptId, intent])
@@ -1696,6 +1739,9 @@ export class AgentStatusRegistry {
       'turn_id',
       'turnId',
     ]) ?? `codex:${paneId}`
+    const previous = this.records.get(paneId)?.status
+    const paneThreadId = previous?.provider === 'codex' ? previous.agentSessionId ?? undefined : undefined
+    if (isCodexTitleTurn(event.payload, agentSessionId, paneThreadId)) return null
     if (!this.acceptHookProcess(paneId, 'codex', processCommand, true)) return null
 
     // Every callback closes a turn, so the completed turn always starts from a
@@ -1795,7 +1841,7 @@ export class AgentStatusRegistry {
       record.providerSessionId !== sessionId
     ) return null
     if (
-      (provider === 'claude' || provider === 'cursor' || provider === 'muse') &&
+      (provider === 'claude' || provider === 'gpt' || provider === 'cursor' || provider === 'muse') &&
       hasRetainableRecap(record)
     ) {
       const previousCommand = record.processCommand
@@ -1894,9 +1940,12 @@ export class AgentStatusRegistry {
     const recap = status.details?.recap
     const endsTurn = recap !== undefined && recap.completedAt !== previous?.details?.recap?.completedAt
     if (kind === 'done') {
-      status.settledAt = previous?.status === 'done' && previous.settledAt !== undefined && !endsTurn
-        ? previous.settledAt
-        : status.updatedAt
+      const continues = previous?.status === 'done' && previous.settledAt !== undefined && !endsTurn
+      const turnEnded = endsTurn || (previous !== undefined && TURN_STATES.has(previous.status))
+      const lastActivity = turnEnded ? undefined : this.options.lastActivity?.(paneId)
+      status.settledAt = continues ? previous.settledAt
+        : lastActivity !== undefined ? Math.min(lastActivity, status.updatedAt)
+          : status.updatedAt
     }
     // The recap carries the declaration even while a chat host still says
     // working; the dot only reads it once the pane is done.

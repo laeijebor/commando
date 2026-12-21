@@ -71,6 +71,8 @@ export type TileReviewHighlightPresentation = {
 }
 
 export type TileReviewLayerProps = {
+  /** Canvas has its own Questions button. Show the strip when there is something to send. */
+  deferEmptyQueue?: boolean
   webPaneId: string
   pageUrl?: string
   reviewMode: boolean
@@ -563,6 +565,7 @@ function selectorBatch(notes: readonly WebPanePendingNote[]): TileSelectorResolv
 }
 
 export function TileReviewLayer({
+  deferEmptyQueue = false,
   webPaneId,
   pageUrl,
   reviewMode,
@@ -632,7 +635,7 @@ export function TileReviewLayer({
   const unansweredFilterRef = useRef<HTMLButtonElement | null>(null)
   const previousUnansweredCountRef = useRef(0)
 
-  const hasReviewSummary = questions.length > 0 || queued.length > 0 || dropped > 0
+  const hasReviewSummary = ((!deferEmptyQueue || drawerOpen) && questions.length > 0) || queued.length > 0 || dropped > 0
   useEffect(() => {
     const container = containerRef.current
     const strip = stripRef.current

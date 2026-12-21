@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseChatConversations } from '../shared/chat-conversations.js'
+import { markGptSession } from './agent-host/gpt/sessions.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 
 const CLAUDE_ID = '11111111-2222-3333-4444-555555555555'
@@ -351,6 +352,16 @@ describe('ChatConversationIndex', () => {
     // Past the limit, so the picker never offered it.
     expect(await conversations.find('claude', CLAUDE_ID)).toBeUndefined()
   })
+
+  it('shares one scan between overlapping lists and scans afresh after it', async () => {
+    await claudeTranscript(CLAUDE_ID, [user('Only')], 1_000_000)
+    const { index: conversations, resolveRepos } = index()
+    const [first, second] = await Promise.all([conversations.list(), conversations.list()])
+    expect(second).toBe(first)
+    expect(resolveRepos).toHaveBeenCalledTimes(1)
+    await conversations.list()
+    expect(resolveRepos).toHaveBeenCalledTimes(2)
+  })
 })
 
 type CursorRow = {
@@ -527,4 +538,23 @@ it('indexes DeepSeek transcripts separately from Claude even for the same sessio
     { provider: 'deepseek', title: 'DeepSeek conversation' }, { provider: 'claude', title: 'Claude conversation' },
   ])
   expect(await conversations.find('deepseek', CLAUDE_ID)).toMatchObject({ configDir: profile })
+})
+
+it('tells a GPT chat from a Claude one in the same profile by the model that answered last', async () => {
+  const reply = (model: string) => ({ type: 'assistant', message: { role: 'assistant', model, content: [] } })
+  await claudeTranscript(CLAUDE_ID, [user('GPT conversation'), reply('gpt-6.3-astra'), reply('<synthetic>')], 2000)
+  const { index: conversations } = index()
+  expect((await conversations.list()).map(({ provider, title }) => ({ provider, title }))).toEqual([{ provider: 'gpt', title: 'GPT conversation' }])
+  expect(await conversations.find('claude', CLAUDE_ID)).toBeUndefined()
+})
+
+it('knows a GPT chat before any model has answered, and trusts an answer over the note', async () => {
+  const unanswered = '22222222-2222-3333-4444-555555555555'
+  await claudeTranscript(unanswered, [user('Not signed in yet')], 2000)
+  await claudeTranscript(CLAUDE_ID, [user('Now on Claude'), { type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-5', content: [] } }], 1000)
+  await markGptSession(unanswered, home)
+  await markGptSession(CLAUDE_ID, home)
+  expect((await index().index.list()).map(({ provider, title }) => ({ provider, title }))).toEqual([
+    { provider: 'gpt', title: 'Not signed in yet' }, { provider: 'claude', title: 'Now on Claude' },
+  ])
 })

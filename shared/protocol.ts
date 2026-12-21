@@ -1,13 +1,17 @@
+import type { AskBriefState } from './ask-briefs.js'
 import type { SessionCreation } from './tmux-create.js'
 import type { CommanderRelay, CommanderState, TurnBrief } from './commander.js'
+import type { TurnRecord } from './turn-recap.js'
 import type { DiffFilters } from './diff-filters.js'
+import type { Schedule } from './schedules.js'
 import type { AgentChatRequest } from './agent-chats.js'
-import type { ExternalAgentRun, ChatAnswer, ChatCommand, ChatFileSearchResult, ChatHandoffInfo, ChatImageRef, ChatItem, ChatQueueAction, ChatSendOptions, ChatSessionInfo, ChatSettingsChange, ChatState, ChatSubagentTranscript, ChatSwitchAction, ChatTaskAction } from './agent-chat.js'
+import type { ExternalAgentRun, ChatAsideAction, ChatAsideRecord, ChatAsideResult, ChatAnswer, ChatCommand, ChatFileSearchResult, ChatHandoffInfo, ChatImageRef, ChatItem, ChatQueueAction, ChatSendOptions, ChatSessionInfo, ChatSettingsChange, ChatState, ChatSubagentTranscript, ChatSwitchAction, ChatTaskAction } from './agent-chat.js'
 import type { ChatStashEntry } from './chat-stash.js'
 import type { ChatMcpRequest, ChatMcpResult } from './chat-mcp.js'
 import type { ChatCardEvent } from './chat-tile-events.js'
+import type { ReportBackTaskSnapshot } from './report-back.js'
 
-export type AgentProvider = 'claude' | 'codex' | 'opencode' | 'cursor' | 'muse' | 'deepseek' | 'unknown'
+export type AgentProvider = 'claude' | 'codex' | 'opencode' | 'cursor' | 'muse' | 'deepseek' | 'gpt' | 'unknown'
 
 export type AgentStatusKind =
   | 'working'
@@ -128,16 +132,21 @@ export type AgentStatus = {
   details?: AgentDetails
 }
 
-export type AgentResumeState = 'queued' | 'resuming' | 'resumed' | 'failed'
+/** `ended`: the pane's agent exited while tmux kept running; its conversation waits for Resume. */
+export type AgentResumeState = 'queued' | 'resuming' | 'resumed' | 'failed' | 'ended'
 
-/** Commando bringing a pane's agent conversation back after tmux restored the pane. */
+/** Commando bringing a pane's agent conversation back: after tmux restored the pane, or on Resume. */
 export type AgentResume = {
   targetId: string
   paneId: string
   provider: Exclude<AgentProvider, 'unknown'>
   command: string
+  /** The conversation being resumed. */
+  sessionId?: string
   state: AgentResumeState
   error?: string
+  /** Why a queued resume is still waiting, such as input on the pane's prompt line. */
+  note?: string
   updatedAt: number
 }
 
@@ -203,6 +212,46 @@ export type SimulatorClaim = {
   idle: boolean
 }
 
+/**
+ * A question the agent is waiting on the user to answer. It stays open until the user answers
+ * it or the agent resolves it; the agent raises it again with the same key to update it.
+ */
+export type SessionAsk = {
+  brief?: AskBriefState
+  needsContext?: boolean
+  key: string
+  question: string
+  /** What the question refers to, so it reads on its own away from the conversation. */
+  context?: string
+  /** The longer reasoning, shown on request. */
+  why?: string
+  options: string[]
+  /** Index into `options` of the one the agent recommends. */
+  recommend?: number
+  link?: string
+  askedAt: number
+  /** Several options may be picked; the answer lists them in option order, joined with `, `. */
+  multiple?: boolean
+  /**
+   * Set on a `ui:`-keyed ask the daemon derives from an unanswered commando-ui block in the
+   * agent's latest reply; never stored, it closes once answered or the agent replies again.
+   */
+  block?: { itemId: string; component: 'choice' | 'approve' }
+}
+
+/**
+ * An ask the user dismissed without answering. It stays on the brief so the agent can be told on
+ * its next turn (`reportedAt` once it was), and so raising the same key with the same question
+ * doesn't pin it again.
+ */
+export type DismissedAsk = {
+  key: string
+  question: string
+  dismissedAt: number
+  /** When the agent was told; absent until then. */
+  reportedAt?: number
+}
+
 /** The agent conversation a worklog belongs to. */
 export type AgentSessionRef = { provider: AgentProvider; id: string }
 
@@ -218,6 +267,7 @@ export type EarlierAgentSession = {
   tasks?: AgentTask[]
   screenshots?: PaneScreenshotFolder[]
   references?: SessionReference[]
+  asks?: SessionAsk[]
   updates: SessionBriefUpdate[]
   next?: string
   endedAt: number
@@ -240,6 +290,10 @@ export type SessionBrief = {
   tasks?: AgentTask[]
   screenshots?: PaneScreenshotFolder[]
   references?: SessionReference[]
+  /** Open questions for the user, oldest first. */
+  asks?: SessionAsk[]
+  /** Asks of this conversation the user dismissed without answering, oldest first. */
+  dismissedAsks?: DismissedAsk[]
   /** Derived from the current lease; never persisted as a reference. */
   simulator?: SimulatorClaim
   /** Derived from the device lock queue; never persisted. */
@@ -520,7 +574,10 @@ export type ClosedWebPane = {
  */
 export type WebPane = {
   /** Built-in content bypasses browser engines and URL navigation. */
-  content?: { kind: 'simulator'; udid: string } | { kind: 'canvas'; artifactId: string; manifest: string } | { kind: 'guide'; artifactId: string; file: string }
+  content?: { kind: 'simulator'; udid: string } | { kind: 'canvas'; artifactId: string; manifest: string; readOnly?: true } | { kind: 'guide'; artifactId: string; file: string; readOnly?: true }
+  /** URL snapshots use the same protection as built-in content. */
+  readOnly?: true
+  snapshotSavedAt?: number
   id: string
   url: string
   /** Daemon page title, available even when a Chromium tile is hidden. */
@@ -751,10 +808,41 @@ export type LayoutSpec =
   | { kind: 'pane'; paneId: string; cols: number; rows: number }
   | { kind: 'split'; direction: 'row' | 'column'; children: LayoutSpec[] }
 
+/** A commit on `main` that the running release does not have yet. */
+export type ReleaseCommit = { hash: string; subject: string }
+
+/**
+ * Release mode only (`scripts/desktop-release.sh`): how the running build
+ * compares with local `main`, and the state of an update started from the UI.
+ */
+export type ReleaseStatus = {
+  /** The commit the daemon's web UI (`dist/`) was built from. */
+  builtCommit: string
+  /** Set when local `main` has commits the build lacks. */
+  available: {
+    mainCommit: string
+    /** All commits since the build; `commits` holds only the newest few. */
+    count: number
+    commits: ReleaseCommit[]
+    /** The update rebuilds the desktop app, so its window closes and reopens. */
+    rebuildsApp: boolean
+    /** The update changes npm dependencies, so it installs them first. */
+    changesDependencies: boolean
+  } | null
+  /** An update started from the UI; a successful one restarts the daemon. */
+  update:
+    | { state: 'running'; startedAt: number; stage?: string }
+    | { state: 'failed'; finishedAt: number; logTail: string; logPath: string }
+    | null
+}
+
 export type ServerMessage =
+  | { type: 'board:changed'; targetId: string; rev: number }
   | { type: 'snapshot'; snapshot: CommandoSnapshot }
   | { type: 'session_ides'; ides: SessionIde[] }
   | { type: 'capabilities'; capabilities: { revealInFinder: boolean } }
+  /** Release mode only: sent on connect and whenever it changes. */
+  | { type: 'release_status'; status: ReleaseStatus }
   | {
       type: 'pane_reset'
       paneId: string
@@ -787,6 +875,8 @@ export type ServerMessage =
   | { type: 'pane_mark_removed'; targetId: string }
   /** When the user last viewed each pane, by daemon clock. A snapshot replaces; an update merges. */
   | { type: 'pane_seen'; seen: Record<string, number>; snapshot?: true }
+  /** When each pane's agent last did real work (daemon clock); see server/pane-activity.ts. */
+  | { type: 'pane_activity'; activity: Record<string, number>; snapshot?: true }
   | {
       type: 'workspace'
       sessionId: string
@@ -846,6 +936,10 @@ export type ServerMessage =
   | { type: 'turn_brief'; brief: TurnBrief }
   /** Commander: every current turn brief, sent on connect. */
   | { type: 'turn_brief_snapshot'; briefs: TurnBrief[] }
+  /** Turn recap: one finished turn added to its pane's history, or its outcome revised. */
+  | { type: 'turn_record'; record: TurnRecord }
+  /** Turn recap: the turn histories of the live panes, sent on connect. */
+  | { type: 'turn_record_snapshot'; records: TurnRecord[] }
   /** Commander: one relay created or changed status. */
   | { type: 'commander_relay'; relay: CommanderRelay }
   /** Commander: recent relays (newest first, bounded), sent on connect. */
@@ -854,8 +948,14 @@ export type ServerMessage =
   | { type: 'commander_state'; state: CommanderState }
   /** Diff view: hide-tests / hide-generated switches and per-repo generated patterns; sent on connect and on change. */
   | { type: 'diff_filters'; filters: DiffFilters }
+  /** Schedules or their runs changed; clients refetch `/api/schedules`. `created` names a schedule an agent just made. */
+  | { type: 'schedules_changed'; created?: Pick<Schedule, 'id' | 'name' | 'createdBy'> }
   /** Answers one client's `chat_mcp`. */
+  | ({ type: 'chat_aside_result'; paneId: string; requestId: string } & ChatAsideResult)
+  | { type: 'chat_asides'; paneId: string; asides: ChatAsideRecord[]; error?: string }
   | ({ type: 'chat_mcp_result'; paneId: string; requestId: string } & ChatMcpResult)
+  /** Report-back MCP: a remote task's status, updates, pending question, or replies changed. */
+  | { type: 'report_back_updated'; task: ReportBackTaskSnapshot }
   | { type: 'error'; code: string; message: string; requestId?: string }
 
 export const MAX_PASTE_BYTES = 256 * 1024
@@ -902,6 +1002,8 @@ export type ClientMessage =
   | { type: 'subscribe'; paneIds: string[]; statusPaneIds?: string[] }
   /** The user is looking at these panes now. */
   | { type: 'mark_panes_seen'; paneIds: string[] }
+  /** The tiles this client is showing now, for the Tiles list's last-viewed times. */
+  | { type: 'tiles_on_screen'; tileIds: string[] }
   | { type: 'input'; paneId: string; data: string; requestId: string }
   | {
       type: 'input_bytes'
@@ -950,6 +1052,7 @@ export type ClientMessage =
   | { type: 'chat_external_stop'; paneId: string; runId: string; requestId: string }
   | { type: 'chat_task'; paneId: string; action: ChatTaskAction; agentId: string; toolUseId: string; requestId: string }
   | { type: 'chat_subagent_transcript'; paneId: string; agentId: string; requestId: string }
+  | { type: 'chat_aside'; paneId: string; requestId: string; action: ChatAsideAction }
   | { type: 'chat_mcp'; paneId: string; request: ChatMcpRequest; requestId: string }
   /** Files and folders for an `@` mention, searched in the chat's folder by its host. */
   | { type: 'chat_file_search'; paneId: string; query: string; requestId: string }
@@ -970,3 +1073,8 @@ export type ClientMessage =
   | { type: 'chat_carry_taken'; paneId: string; carryId: string; images?: number; requestId: string }
   /** The whole history of one chat, for a client whose copy is bounded; answered with its `chat_state`. */
   | { type: 'chat_history'; paneId: string; requestId: string }
+  /** Closes an open ask without answering it; the agent hears about it on its next turn. */
+  | { type: 'dismiss_ask'; paneId: string; key: string; requestId: string }
+
+/** Saved Board copies and History rounds share read-only presentation. */
+export const isReadOnlyWebPane = (pane: WebPane | undefined): boolean => !!pane && (pane.readOnly === true || (pane.content?.kind !== 'simulator' && pane.content?.readOnly === true))

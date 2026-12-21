@@ -1,0 +1,30 @@
+/* Wrap-up slide layout. Loaded after slides.css; uses only theme tokens. */
+.slide.wrap { padding: 52px 64px 64px; }
+.wrap .kicker { margin-bottom: 12px; }
+.wrap h2 { font-size: 36px; line-height: 1.12; max-width: 1100px; }
+
+.lanes { flex: 1; min-height: 0; margin-top: 24px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.lane { --tone: var(--muted); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--tone);
+  border-radius: var(--radius); padding: 14px 18px; }
+.lane[data-kind="done"] { --tone: var(--good); }
+.lane[data-kind="open"] { --tone: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.lane[data-kind="deferred"] { --tone: var(--warn); }
+.lane[data-kind="rejected"] { --tone: var(--bad); }
+.lane header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.lane header .ic { font: 800 20px/1 var(--font-body); color: var(--tone); }
+.lane header h3 { font-size: 21px; flex: 1; }
+.lane header .count { font: 700 18px/1 var(--font-mono); color: var(--tone); }
+.lane ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; align-content: start; }
+.lane li { font-size: 18px; line-height: 1.3; color: var(--ink); }
+.lane li .ev, .lane li .why { display: block; font-size: 18px; color: var(--muted); }
+.lane li .ev { font-family: var(--font-mono); font-size: 18px; letter-spacing: -0.02em; }
+.lane li.more { color: var(--muted); font-style: italic; }
+.lane .empty { color: var(--muted); font-size: 18px; }
+
+.strip { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.strip > div { background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 18px;
+  font-size: 18px; line-height: 1.3; color: var(--ink-soft); }
+.strip b { display: block; font: 700 18px/1 var(--font-body); letter-spacing: .1em; text-transform: uppercase; margin-bottom: 6px; }
+.strip .waiting b { color: var(--warn); }
+.strip .next b { color: var(--accent-2); }

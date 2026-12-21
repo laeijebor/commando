@@ -86,7 +86,8 @@ describe('the pane Info sheet', () => {
 
   it('renders the worklog headline, recap, next action and plan progress', async () => {
     await renderSheet()
-    expect(screen.getByText('Add an owner-auth answer channel for the companion')).toBeTruthy()
+    // The headline leads the worklog card and is the waiting turn's line in the Recap.
+    expect(screen.getAllByText('Add an owner-auth answer channel for the companion')).toHaveLength(2)
     expect(screen.getByText('buildCompanionSnapshot')).toBeTruthy()
     expect(screen.getByText('Wire answer_agent_request on /ws')).toBeTruthy()
     // Four of the seven tasks that count are done; the cancelled one is shown
@@ -95,14 +96,19 @@ describe('the pane Info sheet', () => {
     expect(screen.getByText('Rewrite the tile proxy')).toBeTruthy()
   })
 
-  it('lists the activity newest first', async () => {
+  it('shows the Recap in place of the activity list: the agent\'s posts newest first, lifecycle rows under Show events', async () => {
     await renderSheet()
-    const timeline = screen.getAllByText(/vitest · 41 passed|Keep the hook token|rejects non-loopback/u)
-    expect(timeline.map((node) => node.props.children)).toEqual([
-      'vitest · 41 passed',
+    expect(screen.queryByText('ACTIVITY')).toBeNull()
+    expect(screen.getByText('RECAP')).toBeTruthy()
+    expect(screen.getByTestId('recap-turn-waiting')).toBeTruthy()
+    const posts = screen.getAllByText(/Keep the hook token|rejects non-loopback/u)
+    expect(posts.map((node) => node.props.children)).toEqual([
       'Keep the hook token separate from owner sessions',
       '/companion/ws rejects non-loopback peers',
     ])
+    expect(screen.queryByText('vitest · 41 passed')).toBeNull()
+    fireEvent.press(screen.getByRole('switch', { name: 'Show events' }))
+    expect(screen.getByText('vitest · 41 passed')).toBeTruthy()
   })
 
   it('reads the diff, the pull request and the ports from the daemon', async () => {

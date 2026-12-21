@@ -1,3 +1,4 @@
+import { AskBriefer } from './ask-briefer.js'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -17,13 +18,18 @@ let directory: string
 let changes: SessionBrief[]
 let completed: string[]
 let store: SessionBriefStore
+let askBriefer: AskBriefer
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'commando-session-brief-api-'))
   store = new SessionBriefStore(join(directory, 'briefs.json'))
   changes = []
   completed = []
+  askBriefer = new AskBriefer({ path: join(directory, 'ask-settings.json'), storePath: join(directory, 'ask-store.json'),
+    getBrief: (id) => store.get(id), items: () => [], cwd: () => directory, run: vi.fn(async () => { throw new Error('Unexpected model call') }) })
+  await askBriefer.update({ mode: 'off' })
   const api = new SessionBriefApi({
+    attachBrief: (paneId, ask, brief) => askBriefer.attach(paneId, ask, brief),
     token,
     store,
     screenshots: new PaneScreenshotRegistry({ statePath: join(directory, 'screenshots.json'), now: () => 123 }),
@@ -157,5 +163,63 @@ describe('SessionBriefApi', () => {
 
     await expect(post({ screenshots: { dir: 'relative/shots' } })).resolves.toMatchObject({ status: 400 })
     await expect(post({ screenshots: { dir: join(directory, 'missing') } })).resolves.toMatchObject({ status: 400 })
+  })
+
+  it('tells the agent about a dismissed ask once, lists asks, and says when a dismissed question stays dismissed', async () => {
+    const push = { key: 'push', question: 'Push now?', options: ['Yes', 'No'] }
+    await post({ ask: push })
+    await post({ ask: { key: 'later', question: 'Rebase later?', options: [] } })
+    await store.dismissAsk('%1', 'push', undefined, 100)
+    const notice = 'The user dismissed your question "Push now?" (key push) without answering; don\'t ask it again unless it becomes necessary.'
+    const first = await (await post({ headline: 'Working' })).json()
+    expect(first.notices).toEqual([notice])
+    expect(await (await post({ headline: 'Still working' })).json()).not.toHaveProperty('notices')
+
+    const raisedAgain = await (await post({ ask: push })).json()
+    expect(raisedAgain.brief.asks.map((ask: { key: string }) => ask.key)).toEqual(['later'])
+    expect(raisedAgain.notices).toEqual(['Not pinned: the user already dismissed "Push now?" (key push). Reword the question to ask again.'])
+
+    const asks = await fetch(`${baseUrl}/api/session-brief/asks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Commando-Pane': '%1' },
+      body: '{}',
+    })
+    expect(await asks.json()).toEqual({
+      ok: true,
+      asks: [{ key: 'later', question: 'Rebase later?' }],
+      dismissed: [{ key: 'push', question: 'Push now?', dismissedAt: 100 }],
+      notices: [],
+    })
+  })
+
+  it('reports a new dismissal through the asks endpoint and requires the hook token there too', async () => {
+    await post({ ask: { key: 'push', question: 'Push now?', options: [] } })
+    await store.dismissAsk('%1', 'push', undefined, 100)
+    const read = (bearer: string) => fetch(`${baseUrl}/api/session-brief/asks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json', 'X-Commando-Pane': '%1' },
+      body: '{}',
+    })
+    expect((await read('wrong-token-that-is-long-enough-to-check')).status).toBe(401)
+    expect((await (await read(token)).json()).notices).toHaveLength(1)
+    expect((await (await read(token)).json()).notices).toEqual([])
+  })
+})
+
+
+describe('agent-attached ask briefs', () => {
+  const content = { lede: 'Continue?', why: 'It blocks saving.', options: [{ option: 'Yes', effect: 'Save it' }], checks: [], gaps: [], timeline: [], sources: [], author: { kind: 'model', provider: 'claude', model: 'spoofed' }, questionHash: 'spoofed', createdAt: 9 }
+  it('stores validated attachments as agent-authored with a server-computed hash', async () => {
+    const result = await post({ ask: { key: 'decision', question: 'Continue?', options: ['Yes'], brief: content } })
+    expect(result.status).toBe(200)
+    const decorated = await askBriefer.decorate(store.get('%1')!)
+    expect(decorated.asks?.[0]?.brief).toMatchObject({ state: 'ready', brief: { author: { kind: 'agent' } } })
+    if (decorated.asks?.[0]?.brief?.state === 'ready') expect(decorated.asks[0].brief.brief.questionHash).not.toBe('spoofed')
+  })
+  it.each([{ lede: 'Incomplete' }, { ...content, options: [] }, { ...content, lede: 'bad\u0000' }])('rejects invalid attachments before raising the ask %#', async (brief) => {
+    const result = await post({ ask: { key: 'decision', question: 'Continue?', options: ['Yes'], brief } })
+    expect(result.status).toBe(400)
+    expect(await result.json()).toMatchObject({ error: expect.stringContaining('ask.brief is invalid') })
+    expect(store.get('%1')?.asks).toBeUndefined()
   })
 })

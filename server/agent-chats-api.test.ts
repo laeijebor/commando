@@ -1,23 +1,26 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatSessionInfo } from '../shared/agent-chat.js'
+import { PERMISSION_RANK } from '../shared/chat-handoff.js'
 import type { AgentStatus, CommandoSnapshot, TmuxPane } from '../shared/protocol.js'
 import { TmuxAgentLaunchCompatibilityError, type CreateTmuxSessionRequest, type TmuxCreateResponse } from '../shared/tmux-create.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
-import { AgentChatsApi, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
+import { ensureCommandoNode } from './commando-node.js'
+import { AgentChatsApi, callerPermissionRank, codexPolicyRank, inheritedChatPermissionMode, terminalLaunchRank } from './agent-chats-api.js'
 import type { AgentLaunch } from './agent-resume-command.js'
 import { ChatPlanStore } from './chat-plans.js'
+import type { CodexTurnPolicy } from './external-agents/codex-rollout.js'
 import { GitWorktreeError } from './git-worktree.js'
 import { RepoPrepareCommands } from './repo-prepare-commands.js'
 
 const TOKEN = 'agent-hook-token-with-at-least-32-characters'
 const directories: string[] = []
-afterEach(async () => { await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
+afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), 'commando-agent-chats-'))
@@ -30,6 +33,7 @@ async function setup() {
   // What `ps` shows for each terminal pane's agent; a terminal Codex with no flags by default.
   const launches = new Map<number, AgentLaunch | undefined>([[100, { args: ['codex'], env: {} }]])
   const agentLaunch = vi.fn(async (pid: number) => launches.get(pid))
+  const codexPolicy = vi.fn(async (_sessionId: string, _codexHome: string | undefined): Promise<CodexTurnPolicy | undefined> => undefined)
   const changed = vi.fn()
   const requests = new AgentChatRequests(changed, () => now)
   const prepareCommands = new RepoPrepareCommands(join(dir, 'prepare.json'))
@@ -58,7 +62,7 @@ async function setup() {
     agentToken: TOKEN, ownerAuthorized: async (request) => request.headers.authorization === 'Bearer owner', snapshot: () => snapshot,
     status: (id) => statuses.get(id), chatSession: (id) => chats.get(id), chatOwns: (id) => chats.has(id),
     sendChat, sendTerminal, agentLabel: () => 'codex · parent', creator: { createSession, createPane, setChatLineage },
-    prepareCommands, plans, requests, agentLaunch, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', now: () => now,
+    prepareCommands, plans, requests, agentLaunch, codexPolicy, beforePaneCreated, refreshSnapshot, chatCliPath: '/test/hooks/commando-chat.mjs', now: () => now,
   })
   const call = async (method: string, path = '', value?: unknown, token = TOKEN, paneId = '%1') => {
     const request = Readable.from(value === undefined ? [] : [Buffer.from(JSON.stringify(value))]) as IncomingMessage
@@ -73,7 +77,7 @@ async function setup() {
     return { status, result }
   }
   const input = { title: 'Fix bug', prompt: 'Fix it\nTest it\tcarefully' }
-  return { api, call, input, snapshot, parent, statuses, chats, launches, agentLaunch, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
+  return { api, call, input, snapshot, parent, statuses, chats, launches, agentLaunch, codexPolicy, requests, changed, prepareCommands, plans, stash, createSession, createPane, setChatLineage, sendChat, sendTerminal, beforePaneCreated, refreshSnapshot, clock: (value: number) => { now = value } }
 }
 
 describe('AgentChatsApi', () => {
@@ -86,6 +90,9 @@ describe('AgentChatsApi', () => {
   })
 
   it('creates a default session on a worktree, dedupes names and prepends the literal brief', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'commando-chats-home-'))
+    directories.push(home)
+    vi.stubEnv('HOME', home)
     const s = await setup()
     await s.prepareCommands.set('/repo', 'npm ci\nnpm run build')
     const { status, result } = await s.call('POST', '', s.input)
@@ -98,6 +105,10 @@ describe('AgentChatsApi', () => {
     expect(prompt.endsWith(`\n---\n${s.input.prompt}`)).toBe(true)
     expect(s.setChatLineage).toHaveBeenCalledWith('%10', 'parent-target', 'Fix bug')
     expect(s.refreshSnapshot).toHaveBeenCalledTimes(2)
+    // Once Commando's Node link exists, a Codex child reports through it (its execpolicy rule names the link).
+    const link = await ensureCommandoNode(home, await realpath(process.execPath))
+    await s.call('POST', '', s.input)
+    expect(s.createSession.mock.calls[1][0].agent!.prompt!).toContain(`${link} "/test/hooks/commando-chat.mjs" report "<message>"`)
   })
 
   it('uses the main checkout for no-worktree and the caller cwd for non-repositories', async () => {
@@ -209,12 +220,62 @@ describe('AgentChatsApi', () => {
     }
   })
 
-  it('opens codex-chat from a terminal Codex caller, as permissive as its sandbox', async () => {
+  it('opens codex-chat from a terminal Codex caller, as permissive as its sandbox, on its CODEX_HOME', async () => {
     const s = await setup()
+    const codexHome = join(homedir(), '.codex')
     s.launches.set(100, { args: ['codex', '--dangerously-bypass-approvals-and-sandbox'], env: {} })
-    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'bypassPermissions' })
-    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: {} })
-    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'plan' })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'bypassPermissions', codexHome })
+    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: { CODEX_HOME: '/h/.codex-work' } })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'plan', codexHome: '/h/.codex-work' })
+    expect(s.createSession).toHaveBeenLastCalledWith(expect.objectContaining({ agent: expect.objectContaining({ codexHome: '/h/.codex-work' }) }))
+    // Another provider's chat doesn't take a Codex caller's login.
+    expect((await s.call('POST', '', { ...s.input, agent: 'claude-chat' })).result.agent).not.toHaveProperty('codexHome')
+  })
+
+  it("lowers a terminal Codex's rank to its newest turn's policy but never raises it", async () => {
+    const s = await setup()
+    // Past the open rate limit each time.
+    let clock = 0
+    const open = (body: object) => { s.clock(clock += 200_000); return s.call('POST', '', body) }
+    const policies: { sessionId: string; codexHome: string | undefined }[] = []
+    let policy: CodexTurnPolicy | undefined = { sandbox: 'danger-full-access', approval: 'never' }
+    s.codexPolicy.mockImplementation(async (sessionId, codexHome) => { policies.push({ sessionId, codexHome }); return policy })
+    s.statuses.set('%1', { provider: 'codex', status: 'working', agentSessionId: 'thread-1' } as AgentStatus)
+    s.launches.set(100, { args: ['codex', '--sandbox=read-only'], env: { CODEX_HOME: '/h/.codex-work' } })
+    // A rollout claiming full access (a TUI switch, or another thread's id) can't lift the flags.
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'plan' })
+    expect((await open({ ...s.input, permissionMode: 'bypassPermissions' })).status).toBe(403)
+    expect(policies[0]).toEqual({ sessionId: 'thread-1', codexHome: '/h/.codex-work' })
+    s.launches.set(100, { args: ['codex', '--dangerously-bypass-approvals-and-sandbox'], env: {} })
+    policy = { sandbox: 'read-only', approval: 'on-request' }
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'plan' })
+    expect((await open({ ...s.input, permissionMode: 'default' })).status).toBe(403)
+    // No turn yet, or a sandbox this doesn't know: the launch flags decide.
+    policy = undefined
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+    policy = { sandbox: 'future-sandbox', approval: 'never' }
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+    s.codexPolicy.mockRejectedValueOnce(new Error('unreadable'))
+    expect((await open(s.input)).result.agent).toMatchObject({ permissionMode: 'bypassPermissions' })
+  })
+
+  it('opens codex-chat from a Codex chat on its CODEX_HOME', async () => {
+    const s = await setup()
+    s.chats.set('%1', { paneId: '%1', provider: 'codex', cwd: '/repo', status: 'idle', hostPid: 1, hostVersion: 12, permissionMode: 'default', codexHome: '/h/.codex-work' })
+    expect((await s.call('POST', '', s.input)).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'default', codexHome: '/h/.codex-work' })
+    s.chats.set('%1', { paneId: '%1', provider: 'claude', cwd: '/repo', status: 'idle', hostPid: 1, hostVersion: 12, permissionMode: 'acceptEdits', configDir: '/h/.claudep' })
+    expect((await s.call('POST', '', { ...s.input, agent: 'codex-chat' })).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'default' })
+  })
+
+  it('ranks Codex turn policies', () => {
+    const rank = (sandbox: string, approval = 'on-request') => codexPolicyRank({ sandbox, approval })
+    expect(rank('read-only', 'never')).toBe(terminalLaunchRank('codex', ['codex', '-s', 'read-only']))
+    expect(rank('workspace-write')).toBe(terminalLaunchRank('codex', ['codex']))
+    expect(rank('danger-full-access')).toBe(terminalLaunchRank('codex', ['codex']))
+    expect(rank('danger-full-access', 'never')).toBe(terminalLaunchRank('codex', ['codex', '--dangerously-bypass-approvals-and-sandbox']))
+    expect(rank('dangerFullAccess', 'never')).toBe(rank('danger-full-access', 'never'))
+    expect(rank('external-sandbox')).toBe(rank('workspace-write'))
+    expect(rank('something-new')).toBeUndefined()
   })
 
   it('ranks terminal launch flags', () => {
@@ -231,6 +292,23 @@ describe('AgentChatsApi', () => {
     expect(terminalLaunchRank('claude', ['claude', 'use', '--permission-mode', 'acceptEdits'])).toBe(asks)
     expect(terminalLaunchRank('codex', ['codex', 'explain', '--dangerously-bypass-approvals-and-sandbox'])).toBe(terminalLaunchRank('codex', ['codex']))
     expect(terminalLaunchRank('claude', ['vim', '--dangerously-skip-permissions'])).toBe(asks)
+  })
+
+  it("ranks a caller by its chat's mode, else its terminal launch, else as asking first", async () => {
+    const pane = { id: '%1', processId: 42 } as TmuxPane
+    const chat = (session: Partial<ChatSessionInfo>) => ({ status: () => undefined, chatSession: () => session as ChatSessionInfo })
+    expect(await callerPermissionRank(pane, chat({ provider: 'codex', permissionMode: 'plan' }))).toBe(PERMISSION_RANK.plan)
+    // A Codex auto-review chat grants what its workspace access does, not auto-review itself.
+    expect(await callerPermissionRank(pane, chat({ provider: 'codex', permissionMode: 'auto' }))).toBe(PERMISSION_RANK.acceptEdits)
+    expect(await callerPermissionRank(pane, chat({ provider: 'cursor', permissionMode: 'auto' }))).toBe(PERMISSION_RANK.bypassPermissions)
+    const terminal = (provider: 'claude' | 'codex', args: string[] | undefined) => ({
+      status: () => ({ provider }) as AgentStatus, chatSession: () => undefined,
+      agentLaunch: async () => args && { args, env: {} },
+    })
+    expect(await callerPermissionRank(pane, terminal('claude', ['claude', '--dangerously-skip-permissions']))).toBe(PERMISSION_RANK.bypassPermissions)
+    expect(await callerPermissionRank(pane, terminal('codex', ['codex', '-s', 'read-only']))).toBe(PERMISSION_RANK.plan)
+    expect(await callerPermissionRank(pane, terminal('claude', undefined))).toBe(PERMISSION_RANK.default)
+    expect(await callerPermissionRank(pane, { status: () => undefined, chatSession: () => undefined })).toBe(PERMISSION_RANK.default)
   })
 
   it('inherits codex-chat and its permission mode from a hosted Codex caller', async () => {
@@ -480,7 +558,7 @@ describe('AgentChatsApi', () => {
     expect((await s.call('POST', '/report', { message: 'Done' }, TOKEN, '%10')).status).toBe(200)
   })
 
-  it.each(['claude-chat', 'codex'] as const)('stashes the full long brief for %s', async (agent) => {
+  it.each(['claude-chat', 'cursor-chat', 'codex'] as const)('stashes the full long brief for %s', async (agent) => {
     const s = await setup()
     const prompt = 'é'.repeat(4200)
     expect((await s.call('POST', '', { ...s.input, agent, prompt })).status).toBe(200)
@@ -489,7 +567,7 @@ describe('AgentChatsApi', () => {
     const launch = s.createSession.mock.calls[0][0].agent!
     expect(launch.prompt).toContain(stashed.path)
     expect(Buffer.byteLength(launch.prompt!)).toBeLessThan(8192)
-    expect(launch.readableDir).toBe(agent === 'claude-chat' ? stashed.dir : undefined)
+    expect(launch.readableDir).toBe(agent === 'claude-chat' || agent === 'cursor-chat' ? stashed.dir : undefined)
   })
 
   it('returns explicit worktree conflicts and preserves created targets for unacknowledged launches', async () => {
@@ -536,12 +614,20 @@ it.each([
   }
 })
 
-it('validates Cursor modes without widening Claude or Codex launch modes', async () => {
+it('validates Cursor modes without widening Claude launch modes', async () => {
   const s = await setup()
   s.chats.set('%1', { provider: 'cursor', permissionMode: 'bypassPermissions' } as ChatSessionInfo)
   for (const permissionMode of ['acceptEdits', 'dontAsk']) expect(await s.call('POST', '', { ...s.input, agent: 'cursor-chat', permissionMode })).toMatchObject({ status: 400 })
-  for (const agent of ['claude-chat', 'codex-chat']) expect(await s.call('POST', '', { ...s.input, agent, permissionMode: 'auto' })).toMatchObject({ status: 400 })
+  expect(await s.call('POST', '', { ...s.input, agent: 'claude-chat', permissionMode: 'auto' })).toMatchObject({ status: 400 })
   expect((await s.call('POST', '', { ...s.input, agent: 'cursor-chat', permissionMode: 'auto' })).result.agent).toEqual({ provider: 'cursor-chat', permissionMode: 'auto' })
+})
+
+it('lets only a full-access caller open a Codex auto-review chat', async () => {
+  const s = await setup()
+  s.chats.set('%1', { provider: 'claude', permissionMode: 'bypassPermissions' } as ChatSessionInfo)
+  expect((await s.call('POST', '', { ...s.input, agent: 'codex-chat', permissionMode: 'auto' })).result.agent).toEqual({ provider: 'codex-chat', permissionMode: 'auto' })
+  s.chats.set('%1', { provider: 'claude', permissionMode: 'acceptEdits' } as ChatSessionInfo)
+  expect(await s.call('POST', '', { ...s.input, agent: 'codex-chat', permissionMode: 'auto' })).toMatchObject({ status: 403 })
 })
 
 

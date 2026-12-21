@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { useEffect, useState } from 'react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useDaemon } from './useDaemon'
+import { TRANSITION_STARVED_MS, useDaemon } from './useDaemon'
 import { subscribeCanvasSpotlights, publishCanvasSpotlights, subscribeCanvasChanges, subscribeCanvasThreads, subscribeCanvasPending, subscribeCanvasRefresh } from './webPanesApi'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -40,4 +41,111 @@ it('routes canvas changes from the existing daemon socket to mounted subscribers
   act(() => sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify(change) })))
   expect(changed).toHaveBeenCalledOnce()
   hook.unmount()
+})
+
+it('keeps applying daemon messages while another component renders without end', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  // React warns about the loop below in development; it is the point of the test.
+  const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const starved = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.useFakeTimers({ toFake: ['Date'] })
+  let spin: (on: boolean) => void = () => {}
+  // Sets state on every commit, like an effect whose dependency changes each render.
+  function Spinner() {
+    const [on, setOn] = useState(false)
+    const [, setCount] = useState(0)
+    spin = setOn
+    useEffect(() => { if (on) setCount((count) => count + 1) })
+    return null
+  }
+  function Harness() {
+    const [seen, setSeen] = useState<string[]>([])
+    useDaemon('owner', false, (message) => { if (message.type === 'error') setSeen((current) => [...current, message.code]) })
+    return <><Spinner /><p data-testid="seen">{seen.join(',')}</p></>
+  }
+  const view = render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  const deliver = (code: string) => sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'error', code, message: code }) }))
+  const reactAct = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const actEnvironment = reactAct.IS_REACT_ACT_ENVIRONMENT
+  reactAct.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    spin(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    deliver('first')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    // Held back while the loop runs.
+    expect(view.getByTestId('seen').textContent).toBe('')
+    vi.setSystemTime(Date.now() + TRANSITION_STARVED_MS)
+    deliver('second')
+    await waitFor(() => expect(view.getByTestId('seen').textContent).toBe('second'))
+    expect(starved).toHaveBeenCalledOnce()
+    spin(false)
+    // Once the loop stops, the held-back message lands in its place.
+    await waitFor(() => expect(view.getByTestId('seen').textContent).toBe('first,second'))
+  } finally {
+    spin(false)
+    reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment
+    vi.useRealTimers()
+    warn.mockRestore()
+    starved.mockRestore()
+  }
+  view.unmount()
+})
+
+it('passes terminal output through without rendering the app', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  const received: string[] = []
+  let renders = 0
+  function Harness() {
+    renders++
+    useDaemon('owner', false, (message) => { received.push(message.type) })
+    return null
+  }
+  render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  await waitFor(() => expect(received).toContain('snapshot'))
+  await act(async () => {})
+  const before = renders
+  received.length = 0
+  await act(async () => {
+    for (const type of ['pane_data', 'pane_reset'] as const) {
+      sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, paneId: '%1', data: '', revision: 1, cols: 80, rows: 24 }) }))
+    }
+  })
+  expect(received).toEqual(['pane_data', 'pane_reset'])
+  expect(renders).toBe(before)
+})
+
+it('drops message types the caller does not handle before they render it', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  const received: string[] = []
+  let renders = 0
+  function Harness() {
+    renders++
+    useDaemon('owner', false, (message) => { received.push(message.type) }, new Set(['error']))
+    return null
+  }
+  render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  // The snapshot fetched on connect is delivered outside the socket.
+  await waitFor(() => expect(received).toContain('snapshot'))
+  await act(async () => {})
+  const before = renders
+  received.length = 0
+  await act(async () => {
+    sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'pane_activity', paneId: '%1' }) }))
+  })
+  expect(received).toEqual([])
+  expect(renders).toBe(before)
+  await act(async () => {
+    sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'error', code: 'x', message: 'x' }) }))
+  })
+  expect(received).toEqual(['error'])
 })

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PLAN_IMPLEMENTATION_PREFIX, type ChatItem, type ChatSessionInfo, type ChatState } from '../../shared/agent-chat'
 import { ChatPane, type ChatFlowServices } from './ChatPane'
 import { readDraft } from './draftStore'
+import type { SessionAsk } from '../../shared/protocol'
 
 afterEach(() => {
   cleanup()
@@ -31,10 +32,10 @@ function flowServices(overrides: Partial<ChatFlowServices> = {}): ChatFlowServic
   }
 }
 
-function renderPane(items: ChatItem[], sessionOverrides: Partial<ChatSessionInfo> = {}, flow: ChatFlowServices | null = flowServices()) {
+function renderPane(items: ChatItem[], sessionOverrides: Partial<ChatSessionInfo> = {}, flow: ChatFlowServices | null = flowServices(), asks?: SessionAsk[]) {
   const handlers = { onSend: vi.fn(), onInterrupt: vi.fn(), onAnswer: vi.fn(), onFocus: vi.fn(), onConfigure: vi.fn() }
   const state: ChatState = { paneId: '%5', session: session(sessionOverrides), items, hostConnected: true }
-  const view = render(<ChatPane chat={state} connected focused={false} {...handlers} {...(flow ? { flow } : {})} />)
+  const view = render(<ChatPane chat={state} connected focused={false} {...handlers} {...(flow ? { flow } : {})} {...(asks ? { asks } : {})} />)
   const rerender = (nextItems: ChatItem[], nextSession: Partial<ChatSessionInfo> = sessionOverrides) => {
     view.rerender(<ChatPane chat={{ ...state, items: nextItems, session: session(nextSession) }} connected focused={false} {...handlers} {...(flow ? { flow } : {})} />)
   }
@@ -78,6 +79,7 @@ describe('plan follow-up', () => {
     ['codex', 'default', 'Workspace access'],
     ['codex', 'acceptEdits', 'Workspace access'],
     ['codex', 'bypassPermissions', 'Full access'],
+    ['codex', 'auto', 'Auto-review'],
     ['claude', 'default', 'Ask before edits'],
     ['claude', 'acceptEdits', 'Accept edits'],
   ] as const)('labels %s plan implementation in %s mode as %s', (provider, prePlanPermissionMode, label) => {
@@ -108,6 +110,22 @@ describe('plan follow-up', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Implement in a new chat pane' }))
     expect(flow.implementInNewPane).toHaveBeenCalledWith(PLAN, 'default')
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't start a new chat pane: tmux refused")
+  })
+
+  it('offers implementing in a new chat pane for Cursor plans', async () => {
+    const flow = flowServices()
+    renderPane(planItems, { provider: 'cursor', prePlanPermissionMode: 'auto' }, flow)
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to implement' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Implement in a new chat pane' }))
+    expect(flow.implementInNewPane).toHaveBeenCalledWith(PLAN, 'auto')
+  })
+
+  it('offers implementing in a new chat pane for Codex plans, in the pre-plan mode', async () => {
+    const flow = flowServices()
+    renderPane(planItems, { provider: 'codex', prePlanPermissionMode: 'auto' }, flow)
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to implement' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Implement in a new chat pane' }))
+    expect(flow.implementInNewPane).toHaveBeenCalledWith(PLAN, 'auto')
   })
 
   it('offers nothing once the plan has been answered or while Claude works', () => {
@@ -259,12 +277,57 @@ describe('subagents', () => {
     expect(onSend).toHaveBeenLastCalledWith('The fruit is MANGO.', [], { relayTo: { agentId: 'at1', label: 'job t1' } })
   })
 
+  it('answers an ask through main Claude even while a subagent relay is set', () => {
+    const items = live.map((item) => (item.id === 't1' ? { ...item, background: true } as ChatItem : item))
+    const ask: SessionAsk = { key: 'push', question: 'Push the nits?', options: ['Push'], askedAt: 1 }
+    const { onSend } = renderPane(items, { status: 'running' }, flowServices(), [ask])
+    fireEvent.click(screen.getByRole('button', { name: 'Open subagent job t1' }))
+    fireEvent.click(within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' }))
+    expect(screen.getByTestId('relay-chip')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    const reply = screen.getByRole('textbox', { name: 'Reply to “Push the nits?”' })
+    fireEvent.change(reply, { target: { value: 'not yet' } })
+    fireEvent.keyDown(reply, { key: 'Enter' })
+    expect(onSend).toHaveBeenLastCalledWith('Re: Push the nits? → not yet', undefined, { delivery: 'queue', answersAsk: 'push' })
+  })
+
   it("won't relay to a foreground subagent that holds main Claude", () => {
     renderPane(live)
     fireEvent.click(screen.getByRole('button', { name: 'Open subagent job t1' }))
     const message = within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' })
     expect(message).toBeDisabled()
     expect(message).toHaveAttribute('title', expect.stringContaining('Background this subagent'))
+  })
+
+  it('omits the subagent Message button for Cursor while keeping it for Claude', () => {
+    renderPane(live, { provider: 'cursor' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open subagent job t2' }))
+    expect(within(screen.getByTestId('subagent-header')).queryByRole('button', { name: 'Message' })).not.toBeInTheDocument()
+    cleanup()
+    renderPane(live, { provider: 'claude' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open subagent job t2' }))
+    expect(within(screen.getByTestId('subagent-header')).getByRole('button', { name: 'Message' })).toBeEnabled()
+  })
+
+  it('lists a Codex background shell with Stop and its output, but no Message', () => {
+    const shell: ChatItem[] = [
+      { ...base, id: 'u1', kind: 'user_message', text: 'Start the dev server' },
+      { ...base, id: 'sh1', kind: 'subagent', toolUseId: 'exec-1', description: 'npm run dev', subagentType: 'shell', agentId: '4242', background: true, shell: true, state: 'running', status: 'running', summary: 'ready on :5173' },
+      { ...base, id: 'sh1:output', parentToolUseId: 'sh1', kind: 'command', toolUseId: 'exec-1', command: 'npm run dev', output: 'ready on :5173\n', status: 'running' },
+    ]
+    const { flow } = renderPane(shell, { provider: 'codex', status: 'idle' })
+    const switcher = screen.getByTestId('agent-switcher')
+    expect(switcher).toHaveTextContent(/npm run dev\s*shell.*background · [^·]+ · ready on :5173/)
+    expect(within(switcher).queryByRole('button', { name: 'Background npm run dev' })).not.toBeInTheDocument()
+    const stop = within(switcher).getByRole('button', { name: 'Stop npm run dev' })
+    expect(stop).toHaveAttribute('title', 'Stop this shell')
+    fireEvent.click(stop)
+    expect(flow!.task).toHaveBeenCalledWith('stop', '4242', 'exec-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Open subagent npm run dev' }))
+    const header = screen.getByTestId('subagent-header')
+    expect(header).toHaveTextContent('npm run dev')
+    expect(within(header).queryByRole('button', { name: 'Message' })).not.toBeInTheDocument()
+    expect(flow!.subagentTranscript).not.toHaveBeenCalled()
   })
 
   it('labels relayed and steered messages in the timeline', () => {

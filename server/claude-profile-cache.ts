@@ -92,9 +92,9 @@ export class ClaudeProfileCache {
         ? (value as { profiles: unknown[] }).profiles
         : undefined
       return entries?.flatMap((entry) => {
-        const { name, configDir, lastUsedAt } = (entry ?? {}) as Partial<Record<keyof ClaudeProfile, unknown>>
+        const { name, configDir, lastUsedAt, defaultModel } = (entry ?? {}) as Partial<Record<keyof ClaudeProfile, unknown>>
         if (typeof name !== 'string' || typeof configDir !== 'string' || !validClaudeConfigDir(configDir, this.home)) return []
-        return [{ name, configDir, ...(typeof lastUsedAt === 'number' ? { lastUsedAt } : {}) }]
+        return [{ name, configDir, ...(typeof lastUsedAt === 'number' ? { lastUsedAt } : {}), ...(typeof defaultModel === 'string' && defaultModel ? { defaultModel } : {}) }]
       })
     } catch {
       // Missing or unreadable: the first read scans instead.

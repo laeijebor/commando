@@ -69,7 +69,7 @@ export async function handleTmuxCreateApi(
 ): Promise<boolean> {
   if (!url.pathname.startsWith(`${ROOT}/`)) return false
   if (url.pathname === `${ROOT}/claude-profiles` && request.method === 'GET') {
-    json(response, 200, { profiles: (await claudeProfiles()).map(({ name, configDir, lastUsedAt, label, isDefault }) => ({ name, configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }), ...(label ? { label } : {}), ...(isDefault ? { isDefault } : {}) })) })
+    json(response, 200, { profiles: (await claudeProfiles()).map(({ name, configDir, lastUsedAt, label, isDefault, defaultModel }) => ({ name, configDir, ...(lastUsedAt === undefined ? {} : { lastUsedAt }), ...(label ? { label } : {}), ...(isDefault ? { isDefault } : {}), ...(defaultModel ? { defaultModel } : {}) })) })
     return true
   }
   if (url.pathname === `${ROOT}/models` && request.method === 'GET') {

@@ -9,6 +9,8 @@ import type {
   WebPaneFeedbackInfo,
 } from '@commando/protocol'
 import { parseSessionCreation, type SessionCreation } from '@commando/tmux-create'
+import { turnRecordsByTarget, upsertTurnRecord, type TurnRecordsByTarget } from '@commando/turn-recap-items'
+import type { TurnRecord } from '@commando/turn-recap'
 
 export type ConnectionPhase =
   | 'idle'
@@ -25,6 +27,8 @@ export type HostDaemonState = {
   snapshot: CommandoSnapshot | null
   agentStatuses: Record<string, AgentStatus>
   briefs: Record<string, SessionBrief>
+  /** Each pane target's finished turns, newest first (the Recap and the chat's turn cards). */
+  turnRecords: TurnRecordsByTarget
   marks: Record<string, PaneMark>
   dismissedPrTabs?: Record<string, Record<string, string>>
   webPanes: WebPane[]
@@ -43,6 +47,7 @@ export const EMPTY_HOST_STATE: HostDaemonState = {
   snapshot: null,
   agentStatuses: {},
   briefs: {},
+  turnRecords: {},
   marks: {},
   webPanes: [],
   feedback: {},
@@ -54,6 +59,12 @@ export const EMPTY_HOST_STATE: HostDaemonState = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Enough of a record to file and sort it; the rest renders tolerantly. A newer daemon may add fields. */
+function isTurnRecord(value: unknown): value is TurnRecord {
+  return isRecord(value) && typeof value.targetId === 'string' && typeof value.turnKey === 'string'
+    && typeof value.outcome === 'string' && typeof value.endedAt === 'number'
 }
 
 /**
@@ -117,6 +128,13 @@ export function applyServerMessage(
       return stamped({
         briefs: Object.fromEntries(message.briefs.map((brief) => [brief.paneId, brief])),
       })
+
+    case 'turn_record':
+      if (!isTurnRecord(message.record)) return state
+      return stamped({ turnRecords: upsertTurnRecord(state.turnRecords, message.record) })
+
+    case 'turn_record_snapshot':
+      return stamped({ turnRecords: turnRecordsByTarget(Array.isArray(message.records) ? message.records.filter(isTurnRecord) : []) })
 
     case 'pane_mark':
       return stamped({ marks: { ...state.marks, [message.mark.targetId]: message.mark } })

@@ -1,6 +1,8 @@
+import { isCursorEnvironmentName } from '../shared/cursor-cloud-agents.js'
 import { basename, dirname, join } from 'node:path'
 import { isChatProvider, type ChatProvider } from '../shared/agent-chat.js'
 import type { AgentProvider } from '../shared/protocol.js'
+export { isShellCommand } from '../shared/shell-command.js'
 
 export type ResumableProvider = Exclude<AgentProvider, 'unknown'>
 
@@ -39,8 +41,9 @@ type ProviderSpec = {
 const MUSE_BINARY = /^muse-bin-\d[\w.-]*$/
 
 const PROVIDERS: Record<ResumableProvider, ProviderSpec> = {
-  // DeepSeek has a chat host, never a standalone TUI to discover or resume.
+  // DeepSeek and GPT have a chat host, never a standalone TUI to discover or resume.
   deepseek: { executables: [], env: [], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
+  gpt: { executables: [], env: ['CLAUDE_CONFIG_DIR'], flags: { bare: [], single: [], dropped: [] }, resume: () => [] },
   claude: {
     executables: ['claude'],
     env: ['CLAUDE_CONFIG_DIR'],
@@ -149,7 +152,6 @@ function museLauncher(executable: readonly string[]): string {
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
 const SAFE_WORD = /^[\w@%+=:,./~-]+$/
 const SCRIPT_RUNTIMES = new Set(['node', 'bun', 'deno'])
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'login'])
 
 export function isResumableProvider(provider: AgentProvider): provider is ResumableProvider {
   return provider !== 'unknown'
@@ -157,11 +159,6 @@ export function isResumableProvider(provider: AgentProvider): provider is Resuma
 
 export function isValidAgentSessionId(sessionId: string): boolean {
   return SESSION_ID.test(sessionId)
-}
-
-/** tmux reports a login shell as `-zsh`; a version string is a running agent (Claude sets its title). */
-export function isShellCommand(command: string): boolean {
-  return SHELLS.has(basename(command.trim().replace(/^-/, '')))
 }
 
 export function shellQuote(word: string): string {
@@ -302,6 +299,7 @@ const CHAT_BYPASS_FLAGS = new Set(['--dangerously-skip-permissions', '--allow-da
 
 /** A running chat's model, effort, speed and modes, which its resume carries instead of the launch flags. */
 export type ChatResumeSettings = {
+  cursorEnvironment?: string
   model?: string
   effort?: string
   fast?: boolean
@@ -309,6 +307,15 @@ export type ChatResumeSettings = {
   /** In plan mode, the mode Implement returns to. */
   prePlanPermissionMode?: string
   bypassAllowed?: boolean
+  /** Claude only: the profile to resume on, in place of the command's own. */
+  configDir?: string
+  /** Codex only: the CODEX_HOME to resume on, in place of any the command sets. */
+  codexHome?: string
+}
+
+/** Cursor and Codex chats may always switch to full access, so the flag that allows it would only be noise. */
+function providerSettings(provider: ChatProvider, settings: ChatResumeSettings): ChatResumeSettings {
+  return provider === 'cursor' || provider === 'codex' ? { ...settings, bypassAllowed: false } : settings
 }
 
 function withChatSettings(flags: readonly string[], settings: ChatResumeSettings): string[] {
@@ -316,6 +323,10 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index]!
     const name = flag.includes('=') ? flag.slice(0, flag.indexOf('=')) : flag
+    if (settings.configDir && name === '--config-dir') {
+      if (!flag.includes('=')) index += 1
+      continue
+    }
     if (CHAT_BYPASS_FLAGS.has(name) || CHAT_SETTING_SWITCHES.has(name)) continue
     if (CHAT_SETTING_FLAGS.has(name)) {
       if (!flag.includes('=')) index += 1
@@ -325,6 +336,7 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   }
   return [
     ...kept,
+    ...(settings.configDir ? ['--config-dir', settings.configDir] : []),
     ...(settings.model ? ['--model', settings.model] : []),
     ...(settings.effort ? ['--effort', settings.effort] : []),
     ...(settings.fast ? ['--fast'] : []),
@@ -334,12 +346,17 @@ function withChatSettings(flags: readonly string[], settings: ChatResumeSettings
   ]
 }
 
+/** Whether a process's `ps` arguments are a Commando chat host's. */
+export function isChatHostArgs(args: string): boolean {
+  return args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+}
+
 /**
  * A Commando chat host in the pane: the pane's own process, or a child of the
  * launcher or shell. Its `claude` child must not be mistaken for a TUI.
  */
 export function findChatHost(rows: readonly ProcessRow[], panePid: number): ProcessRow | null {
-  const isHost = (row: ProcessRow) => row.args.split(/\s+/).some((word) => word.endsWith(CHAT_HOST_ENTRY))
+  const isHost = (row: ProcessRow) => isChatHostArgs(row.args)
   return rows.find((row) => row.pid === panePid && isHost(row))
     ?? rows.find((row) => row.ppid === panePid && isHost(row))
     ?? null
@@ -364,11 +381,36 @@ export function buildChatResumeCommand(
   if (entry < 0 || !isChatProvider(provider)) return null
   // Commando puts --prompt last; everything after it is prompt text, never flags.
   const rest = launch.args.slice(entry + 2)
+  // Process inspection loses argument boundaries. The host's metadata retains the
+  // exact environment name. Keep it opaque while parsing flags and prompt text.
+  let environment: string | undefined
+  if (provider === 'cursor' && isCursorEnvironmentName(settings?.cursorEnvironment)) {
+    const name = settings.cursorEnvironment
+    const at = rest.indexOf('--cloud-env')
+    const words = name.split(/\s+/u)
+    const count = rest[at + 1] === name ? 1 : words.length
+    const promptAt = rest.indexOf('--prompt')
+    if (at >= 0 && (promptAt < 0 || at < promptAt) && (rest[at + 1] === name || rest.slice(at + 1, at + 1 + count).join(' ') === words.join(' '))) {
+      environment = name
+      rest.splice(at + 1, count, 'commando-cursor-environment')
+    }
+  }
+  if (provider === 'cursor' && !environment) {
+    const at = rest.indexOf('--cloud-env')
+    const promptAt = rest.indexOf('--prompt')
+    if (at >= 0 && (promptAt < 0 || at < promptAt)) {
+      // Process argv cannot identify the end of a free-text environment name.
+      // The launcher puts this flag last, before the prompt: omit that uncertain
+      // tail rather than save a truncated name or treat its words as flags.
+      rest.splice(at)
+    }
+  }
   const promptAt = rest.indexOf('--prompt')
-  const chatFlags = provider === 'cursor' ? { bare: ['--fast'], single: ['--model', '--effort', '--permission-mode', '--pre-plan-permission-mode'], dropped: ['--resume'] } : CHAT_FLAGS
+  const chatFlags = provider === 'cursor' ? { bare: ['--fast'], single: ['--model', '--effort', '--permission-mode', '--pre-plan-permission-mode', '--runtime', '--cloud-repo', '--cloud-ref', '--cloud-env'], dropped: ['--resume'] } : CHAT_FLAGS
   const launched = carriedFlags(chatFlags, promptAt < 0 ? rest : rest.slice(0, promptAt))
-  const flags = settings ? withChatSettings(launched, provider === 'cursor' ? { ...settings, bypassAllowed: false } : settings) : launched
-  if (provider === 'claude' && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
+    const flags = settings ? withChatSettings(launched, providerSettings(provider, settings)) : launched
+  if (environment) flags[flags.indexOf('--cloud-env') + 1] = environment
+  if ((provider === 'claude' || provider === 'gpt') && !flags.includes('--config-dir') && launch.env.CLAUDE_CONFIG_DIR) flags.unshift('--config-dir', launch.env.CLAUDE_CONFIG_DIR)
   // A shell restored by tmux may not know which daemon to report to.
   const env = Object.entries(daemonEnv)
     .filter(([name]) => provider !== 'cursor' || ['COMMANDO_PORT', 'COMMANDO_TOKEN', 'COMMANDO_AGENT_HOOK_TOKEN_PATH', 'COMMANDO_TMUX_SOCKET_NAME', 'COMMANDO_TMUX_SOCKET_PATH', 'COMMANDO_CHAT_IMAGES_DIR', 'COMMANDO_CHAT_PLANS_DIR'].includes(name))
@@ -435,6 +477,30 @@ export function isChatResumeCommand(command: string): boolean {
     while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index] ?? '')) index += 1
   }
   return basename(words[index] ?? '') === 'commando-agent'
-    // Cursor chats are told apart by their `agent-…` session id, not their saved command.
-    && isChatProvider(words[index + 1]) && words[index + 1] !== 'cursor'
+    // Local Cursor chats are told apart by their agent id; cloud ids use the bc- prefix.
+    && isChatProvider(words[index + 1]) && (words[index + 1] !== 'cursor' || words.slice(index + 2).some((word, offset, flags) => word === '--runtime=cloud' || word === '--runtime' && flags[offset + 1] === 'cloud'))
+}
+
+/** Retarget a server-owned host command while preserving its launcher/profile/environment. */
+export function retargetChatResumeCommand(command: string, provider: ChatProvider, sessionId: string, settings: ChatResumeSettings): string | null {
+  if (!isValidAgentSessionId(sessionId)) return null
+  const words = shellQuotedWords(command)
+  if (!words) return null
+  const host = words.findIndex((word) => basename(word) === 'commando-agent')
+  if (host < 0 || words[host + 1] !== provider) return null
+  const rest = words.slice(host + 2)
+  const flags = carriedFlags(CHAT_FLAGS, rest)
+  return [...withCodexHome(words.slice(0, host), settings.codexHome), ...words.slice(host, host + 2),
+    ...withChatSettings(flags, providerSettings(provider, settings)), '--resume', sessionId].map(shellQuote).join(' ')
+}
+
+/**
+ * The words before the host, starting it on `codexHome` (the host reports its CODEX_HOME as the
+ * chat's). Written as `env NAME=value …` like the restore commands, so it still reads as a chat.
+ */
+function withCodexHome(prefix: readonly string[], codexHome: string | undefined): readonly string[] {
+  if (!codexHome) return prefix
+  const kept = prefix.filter((word) => !word.startsWith('CODEX_HOME='))
+  if (kept[0] === 'env') return ['env', `CODEX_HOME=${codexHome}`, ...kept.slice(1)]
+  return ['env', `CODEX_HOME=${codexHome}`, ...kept]
 }

@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '../shared/protocol.js'
-import { parseTurnBrief, TurnBriefs } from './turn-briefs.js'
+import type { ChatItem } from '../shared/agent-chat.js'
+import { parseTurnBrief, TurnBriefs, type TurnWindow } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 const dirs: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); vi.useRealTimers(); await Promise.all(dirs.splice(0).map((d) => rm(d, { force: true, recursive: true }))) })
 async function setup(port = 4400, spawn = vi.fn(async () => '{"brief":"Finished the fix","kind":"done"}')) {
@@ -173,4 +175,156 @@ it.each(['spawn ENOENT', 'Model generation failed (exit 2)', 'Brief timed out', 
   await s.store.tick(); await s.drain()
   expect(spawn).toHaveBeenCalledTimes(6)
   expect(s.store.get('target')?.source).toBe('model')
+})
+
+describe('turn records', () => {
+  const records = (store: TurnBriefs, target = 'target') => store.recordsFor([target])
+  it('keeps a bounded, persisted history per target with the first sentence as fallback and each turn\'s own window', async () => {
+    const s = await setup()
+    const details = vi.fn(async (_turn: unknown, _window: TurnWindow) => ({ checks: [{ label: 'tests', status: 'passed' as const }], tools: 2 }))
+    Object.assign(s.options, { details })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working'))
+    store.observe(s.turn(1, 'working'))
+    const first = s.turn(2)
+    first.status.details!.recap!.summary = 'Merged all five PRs. Then promoted next to main and restarted.'
+    store.observe(first)
+    await store.saved()
+    expect(records(store)).toEqual([expect.objectContaining({
+      targetId: 'target', paneId: '%1', turnKey: '2', outcome: 'Merged all five PRs.', outcomeSource: 'fallback', kind: 'done',
+      prompt: 'Fix it', startedAt: 0, endedAt: 2, tools: 2, checks: [{ label: 'tests', status: 'passed' }],
+    })])
+    // The first turn has no predecessor, so its window opens when it started working.
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), { since: 0, until: 2, previousTurnId: undefined, items: undefined })
+    for (let time = 3; time <= 60; time++) { store.observe(s.turn(time - 0.5, 'working')); store.observe(s.turn(time)) }
+    await store.saved()
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), { since: 59, until: 60, previousTurnId: undefined, items: undefined })
+    expect(records(store)).toHaveLength(50)
+    expect(records(store)[0]).toMatchObject({ turnKey: '60', startedAt: 59.5, tools: 2 })
+    expect(records(store)[0]).not.toHaveProperty('turnId')
+    expect(records(store).at(-1)?.turnKey).toBe('11')
+    const restarted = new TurnBriefs(s.options); await restarted.load()
+    expect(records(restarted)).toEqual(records(store))
+    expect(restarted.recordsFor(['other'])).toEqual([])
+  })
+  it('reads a chat turn\'s timeline when it ends, so a slow earlier record cannot pull in later turns', async () => {
+    const s = await setup()
+    const uuid = (n: number) => `turn-00000000-0000-4000-8000-00000000000${n}`
+    const items: ChatItem[] = []
+    const add = (id: string, turnId: string, at: number, fields: Record<string, unknown>) =>
+      items.push({ id, turnId, status: 'completed', createdAt: at, updatedAt: at, ...fields } as ChatItem)
+    // The first record's details are held up (a slow PR lookup); later ones resolve at once.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const details = vi.fn(async (turn: { status: AgentStatus }, window: TurnWindow) => {
+      if (details.mock.calls.length === 1) await held
+      return gatherTurnDetails({ status: turn.status, ...window })
+    })
+    Object.assign(s.options, { details, chatItems: () => items })
+    const store = new TurnBriefs(s.options); await store.load()
+    const chat = (status: string, at: number, settledAt?: number) => ({ targetId: 'target', title: 'Chat', chat: true, finalMessage: `Reply at ${at}`,
+      status: { paneId: '%1', status, source: 'hook', provider: 'claude', updatedAt: at, ...(settledAt !== undefined ? { settledAt } : {}) } as AgentStatus })
+    store.observe(chat('done', 0, 0))
+    store.observe(chat('working', 10)); add('u1', uuid(1), 11, { kind: 'user_message', text: 'First ask' })
+    add('f1', uuid(1), 12, { kind: 'file_change', toolUseId: 'a', toolName: 'Edit', path: 'one.ts', additions: 1, deletions: 0 })
+    store.observe(chat('done', 20, 20))
+    store.observe(chat('working', 30)); add('u2', uuid(2), 31, { kind: 'user_message', text: 'Second ask' })
+    add('f2', uuid(2), 32, { kind: 'file_change', toolUseId: 'b', toolName: 'Edit', path: 'two.ts', additions: 2, deletions: 0 })
+    store.observe(chat('done', 40, 40))
+    // A third turn is running by the time the first record's details come back.
+    store.observe(chat('working', 50)); add('u3', uuid(3), 51, { kind: 'user_message', text: 'Third ask' })
+    add('f3', uuid(3), 52, { kind: 'file_change', toolUseId: 'c', toolName: 'Edit', path: 'three.ts', additions: 3, deletions: 0 })
+    release()
+    await store.saved()
+    expect(details.mock.calls[1]![1]).toMatchObject({ since: 20, until: 40, previousTurnId: uuid(1) })
+    expect(details.mock.calls[1]![1].items!.map((item) => item.id)).toEqual(['u1', 'f1', 'u2', 'f2'])
+    expect(records(store).map(({ turnKey, turnId, prompt, files }) => ({ turnKey, turnId, prompt, paths: files?.paths?.map((file) => file.path) }))).toEqual([
+      { turnKey: '40', turnId: uuid(2), prompt: 'Second ask', paths: ['two.ts'] },
+      { turnKey: '20', turnId: uuid(1), prompt: 'First ask', paths: ['one.ts'] },
+    ])
+  })
+  it('records no turn id for a provider whose ids change when the host replays (Cursor)', async () => {
+    const s = await setup()
+    const items = [{ id: 'u1', turnId: 'turn-1', status: 'completed', createdAt: 11, updatedAt: 11, kind: 'user_message', text: 'Ask' }] as ChatItem[]
+    const details = vi.fn(async (_turn: unknown, _window: TurnWindow) => ({}))
+    Object.assign(s.options, { details, chatItems: () => items })
+    const store = new TurnBriefs(s.options); await store.load()
+    const chat = (status: string, at: number, settledAt?: number) => ({ targetId: 'target', title: 'Chat', chat: true, finalMessage: 'Done.',
+      status: { paneId: '%1', status, source: 'hook', provider: 'cursor', updatedAt: at, ...(settledAt !== undefined ? { settledAt } : {}) } as AgentStatus })
+    store.observe(chat('done', 0, 0)); store.observe(chat('working', 10)); store.observe(chat('done', 20, 20))
+    store.observe(chat('working', 30)); store.observe(chat('done', 40, 40))
+    await store.saved()
+    expect(records(store).map((record) => record.turnId)).toEqual([undefined, undefined])
+    expect(details.mock.calls.map(([, window]) => window.previousTurnId)).toEqual([undefined, undefined])
+  })
+  it('replaces a fallback outcome with the model\'s, even for a turn a newer one already followed', async () => {
+    let release!: (s: string) => void
+    const spawn = vi.fn().mockImplementationOnce(() => new Promise<string>((r) => { release = r })).mockResolvedValue('{"brief":"Second, summarised","kind":"done"}')
+    const s = await setup(4310, spawn)
+    const recordChanged = vi.fn(); Object.assign(s.options, { recordChanged })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1)); await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
+    store.observe(s.turn(1.5, 'working')); store.observe(s.turn(2))
+    release('{"brief":"First, summarised","kind":"needs_you"}'); await s.drain(store)
+    expect(records(store).map((record) => [record.turnKey, record.outcome, record.outcomeSource, record.kind])).toEqual([
+      ['2', 'Second, summarised', 'model', 'done'], ['1', 'First, summarised', 'model', 'needs_you'],
+    ])
+    expect(recordChanged).toHaveBeenCalledWith(expect.objectContaining({ turnKey: '1', outcomeSource: 'model' }))
+  })
+  it('still records a turn when gathering its details fails, and skips Commander and restored panes', async () => {
+    const s = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.assign(s.options, { details: () => { throw new Error('boom') } })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1))
+    store.observe(s.turn(0, 'working', 'commander')); store.observe(s.turn(1, 'done', 'commander'))
+    store.observe(s.turn(1.5, 'working')); store.observe({ ...s.turn(2), restored: true })
+    await store.saved()
+    expect(records(store)).toEqual([expect.objectContaining({ turnKey: '1', outcome: 'Agent recap', prompt: 'Fix it' })])
+    expect(records(store, 'commander')).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('targetId=target'), expect.any(Error))
+  })
+  it('starts without a records file and drops records that fail validation', async () => {
+    const s = await setup()
+    const good = { targetId: 'target', paneId: '%1', turnKey: '5', outcome: 'Done', outcomeSource: 'model', kind: 'done', endedAt: 5, agentSession: { provider: 'claude', id: 'session-aaaa' } }
+    await writeFile(s.options.statePath, JSON.stringify({ briefs: [], launches: [] }))
+    const legacy = new TurnBriefs(s.options); await legacy.load()
+    expect(records(legacy)).toEqual([])
+    await writeFile(s.options.statePath.replace(/\.json$/, '.records.json'), JSON.stringify({ records: {
+      target: [good, { ...good, turnKey: '6', outcome: 'x'.repeat(161) }, { ...good, turnKey: '7', targetId: 'elsewhere' }],
+    } }))
+    const loaded = new TurnBriefs(s.options); await loaded.load()
+    expect(records(loaded)).toEqual([good])
+  })
+  it('keeps records in their own file and coalesces a turn end and its model summary into one write', async () => {
+    const s = await setup(4310)
+    Object.assign(s.options, { recordsWriteDelayMs: 60_000 })
+    const store = new TurnBriefs(s.options); await store.load()
+    const recordsPath = s.options.statePath.replace(/\.json$/, '.records.json')
+    const turn = s.turn(1)
+    turn.status.agentSessionId = 'session-1234'
+    store.observe(s.turn(0, 'working')); store.observe(turn)
+    await vi.waitFor(() => expect(records(store)[0]?.outcomeSource).toBe('model'))
+    await vi.waitFor(() => expect((store as unknown as { running: boolean }).running).toBe(false))
+    // Both the fallback and the model outcome are still waiting for the one write.
+    await expect(readFile(recordsPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    await store.saved()
+    const saved = JSON.parse(await readFile(recordsPath, 'utf8'))
+    expect(saved.records.target).toEqual([expect.objectContaining({ outcome: 'Finished the fix', agentSession: { provider: 'claude', id: 'session-1234' } })])
+    expect(JSON.parse(await readFile(s.options.statePath, 'utf8'))).not.toHaveProperty('records')
+    const restarted = new TurnBriefs(s.options); await restarted.load()
+    expect(records(restarted)).toEqual(records(store))
+  })
+  it('keeps recording, and saved() resolving, after a listener throws', async () => {
+    const s = await setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.assign(s.options, { recordChanged: () => { throw new Error('listener') } })
+    const store = new TurnBriefs(s.options); await store.load()
+    store.observe(s.turn(0, 'working')); store.observe(s.turn(1))
+    await expect(store.saved()).resolves.toBeUndefined()
+    store.observe(s.turn(1.5, 'working')); store.observe(s.turn(2))
+    await expect(store.saved()).resolves.toBeUndefined()
+    expect(records(store).map((record) => record.turnKey)).toEqual(['2', '1'])
+    expect(warn).toHaveBeenCalledWith('[commando] Could not publish turn record', expect.any(Error))
+  })
 })

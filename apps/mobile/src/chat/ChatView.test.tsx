@@ -1,7 +1,7 @@
-import { ActionSheetIOS, StyleSheet } from 'react-native'
+import { ActionSheetIOS, Linking, StyleSheet } from 'react-native'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 
-import type { ChatState } from '@commando/agent-chat'
+import type { ChatModelOption, ChatState } from '@commando/agent-chat'
 
 import type { Host } from '../hosts/types'
 import { ThemeProvider } from '../theme'
@@ -122,6 +122,24 @@ describe('the phone chat view', () => {
     expect(screen.getByText('Allow once')).toBeTruthy()
   })
 
+  it('opens a link request, then allows it', async () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const url = 'https://deploy.example/login'
+    const { client } = renderChat(chatState({
+      session: session({ status: 'waiting' }),
+      items: [item('request', { requestId: 'req-6', requestKind: 'approval', toolName: 'deploy', title: 'Open a deploy link?', detail: `Sign in to deploy\n${url}`, url, noAlwaysAllow: true, status: 'running' })],
+    }))
+    await settle()
+    expect(screen.getByText('Sign in to deploy')).toBeTruthy()
+    expect(screen.getByText(url)).toBeTruthy()
+    expect(screen.queryByText('Allow once')).toBeNull()
+    expect(screen.queryByText('Always')).toBeNull()
+    fireEvent.press(screen.getByText('Open link'))
+    expect(openURL).toHaveBeenCalledWith(url)
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-6', answer: { kind: 'approval', decision: 'allow' } })
+    openURL.mockRestore()
+  })
+
   it('answers a question inline', async () => {
     const { client } = renderChat(chatState({
       session: session({ status: 'waiting' }),
@@ -139,6 +157,42 @@ describe('the phone chat view', () => {
     fireEvent.press(screen.getByText('Side by side'))
     fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
     expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-2', answer: { kind: 'question', answers: { 'Which layout?': 'Side by side' } } })
+  })
+
+  it('masks a secret question and sends it exactly as typed', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-4', requestKind: 'question', toolName: 'request_user_input', title: '', status: 'running',
+        questions: [{ question: 'API key?', options: [], multiSelect: false, secret: true }],
+      })],
+    }))
+    await settle()
+    const input = screen.getByLabelText('Type an answer to: API key?')
+    expect(input.props.secureTextEntry).toBe(true)
+    expect(input.props.autoCorrect).toBe(false)
+    fireEvent.changeText(input, ' sk-1 ')
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-4', answer: { kind: 'question', answers: { 'API key?': ' sk-1 ' } } })
+  })
+
+  it('offers no typed answer for an option-only question, and lets an optional one stay blank', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'waiting' }),
+      items: [item('request', {
+        requestId: 'req-5', requestKind: 'question', toolName: 'deploy', title: 'deploy is asking', status: 'running',
+        questions: [
+          { question: 'Environment?', options: [{ label: 'Staging' }, { label: 'Production' }], multiSelect: false, optionsOnly: true },
+          { question: 'Regions', options: [{ label: 'EU' }, { label: 'US' }], multiSelect: true, optionsOnly: true, optional: true },
+        ],
+      })],
+    }))
+    await settle()
+    expect(screen.queryByPlaceholderText('Or type an answer')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
+    fireEvent.press(screen.getByText('Staging'))
+    fireEvent.press(screen.getByRole('button', { name: 'Answer' }))
+    expect(client.last('chat_answer')).toMatchObject({ chatRequestId: 'req-5', answer: { kind: 'question', answers: { 'Environment?': 'Staging', Regions: '' } } })
   })
 
   it('opens the / menu and puts the picked command in the draft', async () => {
@@ -191,6 +245,124 @@ describe('the phone chat view', () => {
     expect(sheet.mock.calls[0]![0].options).toEqual(['✓ Ask before edits', 'Accept edits', 'Plan mode', 'Cancel'])
     expect(client.last('chat_configure')).toMatchObject({ settings: { permissionMode: 'plan' } })
     sheet.mockRestore()
+  })
+
+  it('shows Cursor settings pills including fast mode toggle and Cursor permission options', async () => {
+    const sheet = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation((options, callback) => {
+      callback(options.options.findIndex((option) => option === 'Auto-review'))
+    })
+    const cursorModels: ChatModelOption[] = [
+      { value: 'claude-4.5-sonnet', displayName: 'Sonnet 4.5', resolvedModel: 'claude-4.5-sonnet', efforts: ['low', 'medium', 'high'], supportsFast: true },
+      { value: 'gpt-5', displayName: 'GPT-5', resolvedModel: 'gpt-5' },
+    ]
+    const { client, rerender } = renderChat(chatState({
+      session: session({
+        provider: 'cursor',
+        permissionMode: 'default',
+        models: [...cursorModels],
+        model: 'claude-4.5-sonnet',
+        selectedModel: 'claude-4.5-sonnet',
+        effort: 'medium',
+      }),
+    }))
+    await settle()
+
+    expect(screen.getByLabelText('Model: Sonnet 4.5')).toBeTruthy()
+    expect(screen.getByLabelText('Effort: Medium')).toBeTruthy()
+    const fastOff = screen.getByLabelText('Fast mode: Fast off')
+    expect(fastOff.props.accessibilityState).toMatchObject({ checked: false })
+    fireEvent.press(fastOff)
+    expect(client.last('chat_configure')).toMatchObject({ settings: { fast: true } })
+
+    rerender(chatState({
+      session: session({
+        provider: 'cursor',
+        permissionMode: 'default',
+        models: [...cursorModels],
+        model: 'claude-4.5-sonnet',
+        selectedModel: 'claude-4.5-sonnet',
+        effort: 'medium',
+        fast: true,
+      }),
+    }))
+    const fastOn = screen.getByLabelText('Fast mode: ⚡ Fast')
+    expect(fastOn.props.accessibilityState).toMatchObject({ checked: true })
+    fireEvent.press(fastOn)
+    expect(client.last('chat_configure')).toMatchObject({ settings: { fast: false } })
+
+    await act(async () => { fireEvent.press(screen.getByLabelText('Permissions: Sandboxed')) })
+    expect(sheet.mock.calls[0]![0].options).toEqual(['Full access', '✓ Sandboxed', 'Auto-review', 'Plan', 'Cancel'])
+    expect(client.last('chat_configure')).toMatchObject({ settings: { permissionMode: 'auto' } })
+    sheet.mockRestore()
+
+    // Models without supportsFast hide the fast toggle.
+    rerender(chatState({
+      session: session({
+        provider: 'cursor',
+        permissionMode: 'default',
+        models: [...cursorModels],
+        model: 'gpt-5',
+        selectedModel: 'gpt-5',
+      }),
+    }))
+    expect(screen.queryByLabelText(/^Fast mode:/)).toBeNull()
+  })
+
+  it('shows the Cursor login banner when login is required and sends /login', async () => {
+    const { client, rerender } = renderChat(chatState({
+      session: session({ provider: 'cursor', login: { state: 'required' } }),
+    }))
+    await settle()
+    expect(screen.getByTestId('cursor-login-banner')).toBeTruthy()
+    expect(screen.getByText('Cursor needs you to log in.')).toBeTruthy()
+    fireEvent.press(screen.getByRole('button', { name: 'Log in to Cursor' }))
+    expect(client.last('chat_send')).toMatchObject({ paneId: '%7', text: '/login' })
+
+    // Custom reason and disconnected state disable the button.
+    rerender(chatState({
+      hostConnected: false,
+      session: session({ provider: 'cursor', login: { state: 'required', reason: 'Session expired' } }),
+    }))
+    expect(screen.getByText('Session expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Log in to Cursor' })).toBeDisabled()
+  })
+
+  it('shows pending Cursor login actions, opens safe https URLs, and cancels login', async () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const { client, rerender } = renderChat(chatState({
+      session: session({
+        provider: 'cursor',
+        login: { state: 'pending', url: 'https://cursor.com/login?code=abc' },
+      }),
+    }))
+    await settle()
+    expect(screen.getByText('Finish logging in to Cursor in your browser.')).toBeTruthy()
+    fireEvent.press(screen.getByRole('button', { name: 'Open login page' }))
+    expect(openURL).toHaveBeenCalledWith('https://cursor.com/login?code=abc')
+
+    fireEvent.press(screen.getByRole('button', { name: 'Cancel' }))
+    expect(client.last('chat_send')).toMatchObject({ paneId: '%7', text: '/login cancel' })
+
+    // Unsafe non-https URLs must not offer the open button.
+    rerender(chatState({
+      session: session({
+        provider: 'cursor',
+        login: { state: 'pending', url: 'http://cursor.com/login' },
+      }),
+    }))
+    expect(screen.queryByRole('button', { name: 'Open login page' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+
+    rerender(chatState({
+      hostConnected: false,
+      session: session({
+        provider: 'cursor',
+        login: { state: 'pending', url: 'javascript:alert(1)' },
+      }),
+    }))
+    expect(screen.queryByRole('button', { name: 'Open login page' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    openURL.mockRestore()
   })
 })
 
@@ -277,5 +449,68 @@ describe('a reconnect under a draft', () => {
     await settle()
     fireEvent.press(screen.getByLabelText('Load 120 earlier items'))
     expect(client.last('chat_history')).toMatchObject({ type: 'chat_history', paneId: '%7' })
+  })
+})
+
+describe('generative UI in the phone chat', () => {
+  const choice = '```commando-ui\n{"component":"choice","prompt":"Archive storage","options":["SQLite","JSON files"]}\n```'
+
+  it('sends a commando-ui answer as a chat message, queued while the agent works', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ status: 'running' }),
+      items: [item('assistant_message', { id: 'a1', text: choice })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('JSON files')))
+    expect(client.last('chat_send')).toMatchObject({ type: 'chat_send', paneId: '%7', text: 'Archive storage: JSON files', delivery: 'queue' })
+    expect(screen.getByText('Sent · JSON files')).toBeTruthy()
+  })
+
+  it('steers a commando-ui answer into a running Codex turn', async () => {
+    const { client } = renderChat(chatState({
+      session: session({ provider: 'codex', status: 'running' }),
+      items: [item('assistant_message', { id: 'a1', text: choice })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('JSON files')))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Archive storage: JSON files', delivery: 'steer' })
+  })
+
+  it('sends straight away when the agent is idle, and takes no answers while the host is away', async () => {
+    const { client, rerender } = renderChat(chatState({ items: [item('assistant_message', { id: 'a1', text: choice })] }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByText('SQLite')))
+    expect(client.last('chat_send')).toMatchObject({ text: 'Archive storage: SQLite' })
+    expect(client.last('chat_send')).not.toHaveProperty('delivery')
+    rerender(chatState({ hostConnected: false, items: [item('assistant_message', { id: 'a2', text: choice })] }))
+    await settle()
+    expect(screen.getByRole('button', { name: 'JSON files' })).toBeDisabled()
+  })
+
+  it('opens a reply’s file as a tile on the Mac through the pane’s resource route, and says so under the reply', async () => {
+    const sheet = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation((_options, callback) => callback(0))
+    const fetcher = jest.fn(async (_url: unknown, _init: unknown) => new Response(JSON.stringify({ ok: true, performed: 'tile', webPaneId: 'w1' }), { status: 200 }))
+    globalThis.fetch = fetcher as unknown as typeof fetch
+    renderChat(chatState({
+      items: [item('assistant_message', { id: 'a1', text: 'Mock-up: `docs/mock.html`', resources: [{ ref: 'docs/mock.html', path: '/Users/me/dev/commando/docs/mock.html', kind: 'file' }] })],
+    }))
+    await settle()
+    await act(async () => fireEvent.press(screen.getByTestId('chat-resource-chip')))
+    await settle()
+    expect(sheet.mock.calls[0]![0].options).toEqual(['Open as tile on Mac', 'Copy path', 'Cancel'])
+    expect(fetcher).toHaveBeenCalledWith('http://studio:4310/api/pane-management/panes/%257/resource', expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/Users/me/dev/commando/docs/mock.html', action: 'tile' }) }))
+    expect(screen.getByTestId('chat-reply-notice')).toHaveTextContent('Opened as a tile on your Mac')
+    sheet.mockRestore()
+  })
+
+  it('shows the state of a PR the pane is linked to', async () => {
+    const fetcher = jest.fn(async (url: unknown) => String(url).includes('/api/prs/pane')
+      ? new Response(JSON.stringify({ list: { targetId: '%7', totalCount: 1, truncated: false, fetchedAt: 1, pullRequests: [{ repo: 'leo/commando', number: 142, title: 'Owner auth', url: 'https://github.com/leo/commando/pull/142', state: 'open', isDraft: true, createdAt: '', updatedAt: '' }] } }), { status: 200 })
+      : new Response('{}', { status: 200 }))
+    globalThis.fetch = fetcher as unknown as typeof fetch
+    renderChat(chatState({ items: [item('assistant_message', { id: 'a1', text: 'Opened https://github.com/leo/commando/pull/142' })] }))
+    await settle()
+    await settle()
+    expect(screen.getByTestId('chat-rich-link').props.accessibilityLabel).toBe('leo/commando#142, Owner auth, Draft')
   })
 })

@@ -176,6 +176,16 @@ export async function handlePrsApi(
       return true
     }
 
+    if (path.length === 1 && path[0] === 'token-scopes') {
+      if (request.method !== 'GET') {
+        response.setHeader('Allow', 'GET')
+        json(response, 405, { error: 'Method not allowed' })
+        return true
+      }
+      json(response, 200, { missingScopes: await service.missingMergeScopes() })
+      return true
+    }
+
     if (path.length === 1 && path[0] === 'merge') {
       if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST')
@@ -183,9 +193,7 @@ export async function handlePrsApi(
         return true
       }
       const body = await readBody(request)
-      json(response, 200, body.baseRefName === undefined
-        ? await service.mergePullRequest(body.repo, body.number, body.headRefOid)
-        : await service.mergePullRequest(body.repo, body.number, body.headRefOid, body.baseRefName))
+      json(response, 200, await service.mergePullRequest(body.repo, body.number, body.headRefOid, body.baseRefName, body.stack))
       return true
     }
 
@@ -234,6 +242,16 @@ export async function handlePrsApi(
       json(response, 200, path[0] === 'details'
         ? { details: await service.pullRequestDetails(repo, number, { refresh: url.searchParams.get('refresh') === '1' }) }
         : { diff: await service.pullRequestDiff(repo, number) })
+      return true
+    }
+
+    if (path.length === 1 && path[0] === 'summary') {
+      if (request.method !== 'GET') {
+        response.setHeader('Allow', 'GET')
+        json(response, 405, { error: 'Method not allowed' })
+        return true
+      }
+      json(response, 200, { summary: await service.pullRequestSummary(url.searchParams.get('repo'), url.searchParams.get('number')) })
       return true
     }
 

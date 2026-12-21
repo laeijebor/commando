@@ -39,6 +39,7 @@ private final class DesktopWebHostSpy: DesktopWebHosting {
     func sendPaneShortcut(_ key: String) { paneShortcuts.append(key) }
     func setWindowCommandHandler(_ handler: (any DesktopWindowCommandHandling)?) {}
     func setDetachedWebPaneIds(_ webPaneIds: [String]) { detachedWebPaneIds.append(webPaneIds) }
+    func setTilesDetached(_ detached: Bool) {}
     func cleanUp() { cleanUpCount += 1 }
 }
 
@@ -48,7 +49,11 @@ private final class DesktopWindowControllerSpy: DesktopWindowControlling {
     let role: DesktopWindowRole
     let restoredFrame: NSRect?
     private(set) var showCount = 0
+    private(set) var revealCount = 0
     private(set) var closeCount = 0
+    private(set) var tilesDetached: [Bool] = []
+    private(set) var enterFullScreenCount = 0
+    var isFullScreen = false
     private(set) var reloadCount = 0
     private(set) var appliedZoomPercents: [Int] = []
     private(set) var reapplyCount = 0
@@ -70,7 +75,10 @@ private final class DesktopWindowControllerSpy: DesktopWindowControlling {
     }
 
     func show() { showCount += 1 }
+    func reveal() { revealCount += 1 }
     func close() { closeCount += 1 }
+    func enterFullScreen() { enterFullScreenCount += 1 }
+    func setTilesDetached(_ detached: Bool) { tilesDetached.append(detached) }
     func reload() { reloadCount += 1 }
     func applyZoomPercent(_ percent: Int) { appliedZoomPercents.append(percent) }
     func reapplyTerminalFrames() { reapplyCount += 1 }
@@ -101,6 +109,15 @@ private final class WindowRestorationStoreSpy: WindowRestorationStoring {
 
     func saveFrames(_ frames: [NSRect]) {
         savedFrames.append(frames)
+    }
+
+    var tilesToLoad: TilesWindowRestoration?
+    private(set) var savedTiles: [TilesWindowRestoration] = []
+
+    func loadTilesWindow(visibleFrames: [NSRect]) -> TilesWindowRestoration? { tilesToLoad }
+    func saveTilesWindow(_ state: TilesWindowRestoration) {
+        savedTiles.append(state)
+        tilesToLoad = state
     }
 }
 
@@ -291,6 +308,94 @@ final class DesktopApplicationTests: XCTestCase {
         XCTAssertEqual(workspace.detachedWebPaneIds.last, [])
         XCTAssertEqual(delegate.registry.count, 1)
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
+    func testTilesWindowIsASingletonThatHidesTheWorkspacePanelUntilItCloses() {
+        var tiles: [DesktopWindowControllerSpy] = []
+        let store = WindowRestorationStoreSpy()
+        let savedFrame = NSRect(x: 1_600, y: 40, width: 900, height: 700)
+        store.tilesToLoad = TilesWindowRestoration(frame: savedFrame, open: false, fullScreen: false)
+        let delegate = DesktopAppDelegate(
+            sessionFactory: { DesktopWindowControllerSpy(restoredFrame: $0) },
+            tilesSessionFactory: { frame in
+                let controller = DesktopWindowControllerSpy(restoredFrame: frame, role: .tiles)
+                tiles.append(controller)
+                return controller
+            },
+            restorationStore: store,
+            keyWindowProvider: { nil },
+            visibleFramesProvider: { [] }
+        )
+        let workspace = delegate.openWindow() as! DesktopWindowControllerSpy
+
+        delegate.showTilesWindow()
+        delegate.openTilesWindow()
+        delegate.openTilesWindow()
+        delegate.showTilesWindow()
+
+        XCTAssertEqual(tiles.count, 1)
+        XCTAssertEqual(tiles[0].restoredFrame, savedFrame)
+        XCTAssertEqual(tiles[0].showCount, 2)
+        XCTAssertEqual(tiles[0].revealCount, 1)
+        XCTAssertEqual(workspace.tilesDetached.last, true)
+        XCTAssertEqual(tiles[0].tilesDetached.last, true)
+        XCTAssertTrue(tiles[0].windowCommandHandler === delegate)
+        XCTAssertEqual(store.savedTiles.last?.open, true)
+
+        delegate.reattachTilesWindow()
+        XCTAssertEqual(tiles[0].closeCount, 1)
+        delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: tiles[0].window))
+
+        XCTAssertEqual(workspace.tilesDetached.last, false)
+        XCTAssertEqual(store.savedTiles.last?.open, false)
+        XCTAssertEqual(delegate.registry.count, 1)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    }
+
+    func testTilesWindowStaysOpenAcrossLaunchesAndReturnsToFullscreen() {
+        var tiles: [DesktopWindowControllerSpy] = []
+        let store = WindowRestorationStoreSpy()
+        let windowedFrame = NSRect(x: 1_600, y: 40, width: 900, height: 700)
+        let delegate = DesktopAppDelegate(
+            sessionFactory: { DesktopWindowControllerSpy(restoredFrame: $0) },
+            tilesSessionFactory: { frame in
+                let controller = DesktopWindowControllerSpy(restoredFrame: frame ?? windowedFrame, role: .tiles)
+                tiles.append(controller)
+                return controller
+            },
+            restorationStore: store,
+            keyWindowProvider: { nil },
+            visibleFramesProvider: { [] }
+        )
+        _ = delegate.openWindow()
+        delegate.openTilesWindow()
+        let windowFrame = tiles[0].window.frame
+        tiles[0].isFullScreen = true
+        delegate.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: tiles[0].window))
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+        XCTAssertEqual(store.savedTiles.last, TilesWindowRestoration(frame: windowFrame, open: true, fullScreen: true))
+
+        let relaunched = DesktopAppDelegate(
+            sessionFactory: { DesktopWindowControllerSpy(restoredFrame: $0) },
+            tilesSessionFactory: { frame in
+                let controller = DesktopWindowControllerSpy(restoredFrame: frame, role: .tiles)
+                tiles.append(controller)
+                return controller
+            },
+            restorationStore: store,
+            keyWindowProvider: { nil },
+            visibleFramesProvider: { [] }
+        )
+        relaunched.restoreWindows()
+
+        XCTAssertEqual(tiles.count, 2)
+        XCTAssertEqual(tiles[1].restoredFrame, windowFrame)
+        XCTAssertEqual(tiles[1].enterFullScreenCount, 1)
+        // The workspace keeps focus; the tiles window only comes forward.
+        XCTAssertEqual(tiles[1].showCount, 0)
+        XCTAssertEqual(tiles[1].revealCount, 1)
+        relaunched.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     }
 
     func testRejectsMalformedDetachedWebPaneIds() {
@@ -761,6 +866,24 @@ final class DesktopApplicationTests: XCTestCase {
         XCTAssertEqual(shortcuts, ["-", "=", "0"])
         window.zoomShortcutWasPressed = nil
         window.orderOut(nil)
+    }
+
+    func testCommandWClosesTheTilesWindowInsteadOfAPane() throws {
+        let host = DesktopWebHostSpy()
+        let tiles = DesktopWindowSession(role: .tiles, webHost: host)
+        defer { tiles.cleanUp() }
+        let window = try XCTUnwrap(tiles.window as? DesktopWindow)
+        let closePane = NSMenuItem(title: "Close Pane", action: #selector(DesktopWindow.closePane(_:)), keyEquivalent: "w")
+        let newPane = NSMenuItem(title: "New Pane", action: #selector(DesktopWindow.newPane(_:)), keyEquivalent: "t")
+        XCTAssertTrue(window.validateMenuItem(closePane))
+        XCTAssertFalse(window.validateMenuItem(newPane))
+
+        tiles.show()
+        XCTAssertTrue(window.isVisible)
+        window.closePane(nil)
+
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(host.paneShortcuts.isEmpty)
     }
 
     func testWindowRoutesPaneShortcutsToItsOwnHostWithoutTerminalInput() throws {

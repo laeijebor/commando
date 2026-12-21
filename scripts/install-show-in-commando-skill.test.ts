@@ -64,7 +64,9 @@ async function expectDistributed(source: string, destination: string) {
   }
 }
 
-describe('Commando skill distribution (isolated HOME and profiles)', () => {
+// Each install may take up to its 10 s child timeout and some tests run two, so
+// the default 5 s test timeout flakes when the whole suite loads the machine.
+describe('Commando skill distribution (isolated HOME and profiles)', { timeout: 30_000 }, () => {
   it('distributes every complete skill, including Redline playbooks and hidden resources, to Cursor and existing roots', async () => {
     const f = await fixture()
     await writeFile(join(f.checkout, 'skills/redline/.resource'), 'hidden supporting resource')
@@ -95,6 +97,22 @@ describe('Commando skill distribution (isolated HOME and profiles)', () => {
     for (const root of f.roots) {
       expect(await readdir(root)).toEqual(['canvas'])
       await expectDistributed(join(f.checkout, 'skills/canvas'), join(root, 'canvas'))
+    }
+  })
+
+  it('distributes the commando-ui skill, with frontmatter that names it', async () => {
+    const f = await fixture()
+    const canonical = await readFile(join(f.checkout, 'skills/commando-ui/SKILL.md'), 'utf8')
+    expect(canonical).toMatch(/^---\nname: commando-ui\ndescription: .+\n---\n/)
+    for (const component of ['choice', 'approve', 'checklist', 'table', 'stats']) expect(canonical).toContain(`"component": "${component}"`)
+    for (const convention of ['![caption](', 'mermaid', 'pr-diagram', 'commando-ui', '.canvas', 'linear.app', 'slides card']) expect(canonical).toContain(convention)
+    const result = await run(f, ['commando-ui'])
+    expect(result.code, result.stderr).toBe(0)
+    // Claude profiles, Cursor, opencode and Codex all get it.
+    expect(f.roots.map((root) => root.slice(f.home.length + 1))).toEqual(expect.arrayContaining(['.cursor/skills', '.config/opencode/skills', '.codex/skills', '.claude/skills']))
+    for (const root of f.roots) {
+      expect(await readdir(root)).toEqual(['commando-ui'])
+      await expectDistributed(join(f.checkout, 'skills/commando-ui'), join(root, 'commando-ui'))
     }
   })
 

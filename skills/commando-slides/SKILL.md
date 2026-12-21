@@ -10,6 +10,13 @@ format, themes, writing guidance and `slides check` workflow. This skill adds
 Commando delivery and review; it does not replace the portable authoring skill.
 A deck is a folder with deck.html, slides.css, deck.js, themes/ and local assets.
 
+## Where decks live
+
+Build decks in `~/.commando/decks/<short-name>`, not `/tmp`. macOS empties
+`/tmp` when the Mac restarts. If you open a deck from a temporary folder anyway,
+Commando keeps a backup that its tab shows after a restart; keep editing the
+deck where it is.
+
 ## Open once
 
 From the owning tmux pane:
@@ -19,6 +26,11 @@ From the owning tmux pane:
 # Custom HTML filename (including an A4 one-pager):
 {{COMMANDO_REPO}}/scripts/commando-slides /absolute/deck-folder onepager.html
 ```
+
+After opening, group the artifact for the work with one command (use its key
+from `commando-board list`):
+`node "$HOME/.commando/hooks/commando-board.mjs" place "<slides-key>" --group show`.
+Use a work-specific group name; never set Board pixel positions.
 
 The script prints the webPaneId. Retain it for feedback and spotlight.
 Scripts live in the Commando repo checkout, not the deck folder.

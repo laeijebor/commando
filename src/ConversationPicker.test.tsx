@@ -8,6 +8,7 @@ import type { ChatConversation } from '../shared/chat-conversations'
 import type { TmuxPane } from '../shared/protocol'
 import { deriveSessionIdentity } from '../shared/session-identity'
 import { ConversationPicker, openConversationPanes } from './ConversationPicker'
+import { confirmOpenPane } from './ConversationRows'
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 afterEach(cleanup)
@@ -75,7 +76,7 @@ describe('ConversationPicker', () => {
     })
     expect(await screen.findByRole('option')).toHaveTextContent('Open in Review')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
     expect(onPick).not.toHaveBeenCalled()
   })
 
@@ -88,9 +89,9 @@ describe('ConversationPicker', () => {
       pane: { ...pane, command: 'vim' },
     })
     expect(await screen.findByRole('option')).not.toHaveTextContent('Open in Review')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('Switch this pane')
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Open beside')
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(onPick).toHaveBeenCalledWith(past, 'replace'))
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith(past, 'session'))
     expect(onJump).not.toHaveBeenCalled()
   })
 
@@ -177,14 +178,14 @@ describe('ConversationPicker', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(input).toHaveAttribute('aria-activedescendant', 'conversation-claude-aaaaaaaa-0004')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
   })
 
-  it('switches this pane with Enter, opens beside with ⌘Enter, and jumps to an open one', async () => {
+  it('jumps to an open conversation with Enter and opens beside with ⌘Enter', async () => {
     const { input, onPick, onJump } = renderPicker()
     await screen.findAllByRole('group')
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onJump).toHaveBeenCalledWith('%7')
+    expect(onJump).toHaveBeenCalledWith('%7', expect.anything(), expect.anything())
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
     await waitFor(() => expect(onPick).toHaveBeenCalledWith(conversations[2], 'split'))
@@ -234,10 +235,21 @@ describe('ConversationPicker', () => {
     }
   })
 
-  it('says when the switch would stop a running turn', async () => {
-    renderPicker({ busy: true, chats: {} })
+  it('says when switching this pane would stop a running turn', async () => {
+    renderPicker({ busy: true, canReplace: true, chats: {} })
     await screen.findAllByRole('group')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Switch (stops this turn)')
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('⌥Enter Switch this pane (stops this turn)')
+  })
+
+  it('shows the last list at once, refreshes it, and starts on a carried-over search', async () => {
+    let resolve!: (value: ChatConversation[]) => void
+    const { input } = renderPicker({ initial: conversations.slice(0, 2), initialQuery: 'work', load: () => new Promise((done) => { resolve = done }) })
+    expect(input).toHaveValue('work')
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(screen.getByLabelText('Refreshing conversations')).toBeInTheDocument()
+    await act(async () => { resolve(conversations) })
+    expect(screen.getAllByRole('option')).toHaveLength(4)
+    expect(screen.queryByLabelText('Refreshing conversations')).not.toBeInTheDocument()
   })
 })
 
@@ -279,29 +291,30 @@ describe('openConversationPanes', () => {
 })
 
 describe('resume entry points', () => {
-  it.each([
-    ['replace', false, 'Switch this pane'],
-    ['replace', true, 'Switch (stops this turn)'],
-    ['split', false, 'Open beside'],
-    ['session', false, 'In its session'],
-  ] as const)('shows Enter placement %s and resumes accordingly', async (defaultPlacement, busy, label) => {
-    const { input, onPick } = renderPicker({ defaultPlacement, busy, chats: {} })
+  it('opens in its session with Enter, never switching this pane', async () => {
+    const { input, onPick } = renderPicker({ canReplace: true, chats: {} })
     await screen.findAllByRole('option')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent(`Enter ${label}`)
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Open in its session')
     await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
-    expect(onPick).toHaveBeenCalledWith(conversations[3], defaultPlacement)
-  })
-
-  it('resumes in its session with option-Enter and only shows the hint for a session row', async () => {
-    const { input, onPick } = renderPicker({ chats: {} })
-    await screen.findAllByRole('option')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('⌥Enter In its session')
-    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', altKey: true }) })
     expect(onPick).toHaveBeenCalledWith(conversations[3], 'session')
   })
 
-  it('omits the option-Enter hint for a conversation outside Commando', async () => {
-    const { input } = renderPicker()
+  it('switches this pane only with option-Enter, and only where it can', async () => {
+    const replaceable = renderPicker({ canReplace: true, chats: {} })
+    await screen.findAllByRole('option')
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('⌥Enter Switch this pane')
+    await act(async () => { fireEvent.keyDown(replaceable.input, { key: 'Enter', altKey: true }) })
+    expect(replaceable.onPick).toHaveBeenCalledWith(conversations[3], 'replace')
+    cleanup()
+    const terminal = renderPicker({ chats: {} })
+    await screen.findAllByRole('option')
+    expect(screen.getByRole('contentinfo')).not.toHaveTextContent('⌥Enter')
+    await act(async () => { fireEvent.keyDown(terminal.input, { key: 'Enter', altKey: true }) })
+    expect(terminal.onPick).toHaveBeenCalledWith(conversations[3], 'session')
+  })
+
+  it('opens a conversation outside Commando beside this pane', async () => {
+    const { input, onPick } = renderPicker()
     await screen.findAllByRole('option')
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     // "work" also matches the other row's worktree path.
@@ -309,11 +322,13 @@ describe('resume entry points', () => {
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Elsewhere work')
     expect(input).toHaveAttribute('aria-activedescendant', 'conversation-claude-aaaaaaaa-0001')
-    expect(screen.getByRole('contentinfo')).not.toHaveTextContent('⌥Enter')
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Open beside')
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(onPick).toHaveBeenCalledWith(conversations[0], 'session')
   })
 
   it('starts filtered to a session and lets the user dismiss its chip', async () => {
-    const { input, onPick, onJump } = renderPicker({ initialSessionFilter: { id: '$2', name: 'vivi' }, defaultPlacement: 'session' })
+    const { input, onPick, onJump } = renderPicker({ initialSessionFilter: { id: '$2', name: 'vivi' } })
     expect(await screen.findAllByRole('option')).toHaveLength(1)
     expect(screen.getByRole('option')).toHaveTextContent('Main checkout work')
     const chip = screen.getByRole('button', { name: 'Clear session filter: vivi' })
@@ -326,7 +341,7 @@ describe('resume entry points', () => {
     // Both rows match via their paths; choose the closed conversation explicitly.
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Feature work')
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter In its session')
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('Enter Open in its session')
     await act(async () => { fireEvent.keyDown(input, { key: 'Enter', metaKey: true }) })
     expect(onPick).toHaveBeenCalledWith(conversations[2], 'split')
     expect(onJump).not.toHaveBeenCalled()
@@ -340,7 +355,7 @@ describe('resume entry points', () => {
       session: { id: '$2', name: 'previous-server' }, paneOpen: false,
     })
     const { input, onPick } = renderPicker({
-      initialSessionFilter: { id: '$2', name: 'renamed' }, defaultPlacement: 'session',
+      initialSessionFilter: { id: '$2', name: 'renamed' },
       load: async () => [closed, previousServer], chats: {},
     })
     expect(await screen.findAllByRole('option')).toHaveLength(1)
@@ -401,4 +416,26 @@ it('associates live Cursor chats with their pane in the picker', () => {
   const chat = { session: { provider: 'cursor', sessionId: 'agent-11111111-2222-3333-4444-555555555555' } } as ChatState
   expect(openConversationPanes({ '%8': chat }, [], () => 'Cursor pane').get('cursor:agent-11111111-2222-3333-4444-555555555555'))
     .toEqual({ paneId: '%8', label: 'Cursor pane' })
+})
+
+describe('confirmOpenPane', () => {
+  const listed = conversation('aaaaaaaa-0020', 'Listed open', pane.path, 1, { openPaneId: '%5' })
+  const hosting = (sessionId: string) => ({ '%5': { session: { provider: 'claude', sessionId } } }) as unknown as Record<string, ChatState>
+
+  it('trusts a chat host reporting the conversation, without waiting on a refresh', async () => {
+    expect(await confirmOpenPane('%5', listed, hosting('aaaaaaaa-0020'), new Promise(() => {}))).toBe('%5')
+  })
+
+  it('trusts the list when no refresh is under way or the refresh fails', async () => {
+    expect(await confirmOpenPane('%5', listed, {}, null)).toBe('%5')
+    expect(await confirmOpenPane('%5', listed, {}, Promise.reject(new Error('offline')))).toBe('%5')
+  })
+
+  it('follows the fresh list when the cached pane has moved on', async () => {
+    const moved = { ...listed, openPaneId: '%9' }
+    const { openPaneId: _closed, ...closed } = listed
+    // The chat in %5 now runs another conversation.
+    expect(await confirmOpenPane('%5', listed, hosting('aaaaaaaa-0099'), Promise.resolve([moved]))).toBe('%9')
+    expect(await confirmOpenPane('%5', listed, {}, Promise.resolve([closed]))).toBeNull()
+  })
 })

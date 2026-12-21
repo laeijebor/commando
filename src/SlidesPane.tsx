@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type IframeHTMLAttributes } from 'react'
+import { SnapshotCopyBanner } from './SnapshotCopyBanner'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type IframeHTMLAttributes } from 'react'
 import { ChevronLeft, ChevronRight, Download, Grid2X2, MessageCircle, NotebookText, Palette, Play, Presentation } from 'lucide-react'
 import { encodeCanvasPath, type CanvasFrame, type CanvasManifestResult } from '../shared/canvas-manifest'
 import type { CanvasSnapshot } from '../shared/canvas-snapshot'
@@ -47,18 +48,18 @@ function StageFrame({ url, frameRef, ...props }: { url: string; frameRef: (node:
   return <iframe {...props} src={first} data-src={url} ref={(element) => { node.current = element; frameRef(element) }} />
 }
 
-export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, onTitle, onClose, webPaneId, token = '' }: {
-  webPaneId?: string; token?: string; artifactId: string; manifest: string; artifactUrl?: string; onTitle?: (title: string) => void; onClose?: () => void
+export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, onTitle, onClose, webPaneId, token = '', readOnly: savedCopy = false, snapshotSavedAt }: {
+  readOnly?: boolean; snapshotSavedAt?: number; webPaneId?: string; token?: string; artifactId: string; manifest: string; artifactUrl?: string; onTitle?: (title: string) => void; onClose?: () => void
 }) {
   const [result, setResult] = useState(EMPTY), [snapshot, setSnapshot] = useState<CanvasSnapshot | null>(null)
   const [loaded, setLoaded] = useState(false), [revisions, setRevisions] = useState<Record<string, number>>({})
   const [choice, setChoice] = useState(''), [grid, setGrid] = useState(false), [notes, setNotes] = useState(false), [commentMode, setCommentMode] = useState(false)
   const [menu, setMenu] = useState<'theme' | 'export' | null>(null), [themes, setThemes] = useState<string[] | null>(null), [brand, setBrand] = useState('')
   const [saved, setSaved] = useState<{ path: string; name: string } | null>(null)
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [presenting, setPresenting] = useState(false)
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [themesError, setThemesError] = useState(''), [presenting, setPresenting] = useState(false)
   const [spotlight, setSpotlight] = useState<CanvasSpotlightRequest | null>(null), [selected, setSelected] = useState<CanvasLabelRef | null>(null)
   const pane = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), screen = useRef<HTMLDivElement>(null)
-  const hitSequence = useRef(0), readOnly = !!snapshot
+  const hitSequence = useRef(0), readOnly = savedCopy || !!snapshot
   const themeKey = `commando:slides-theme:${artifactId}:${manifestPath}`
   const [themeChoice, setThemeChoice] = useState(() => { try { return localStorage.getItem(themeKey) ?? '' } catch { return '' } })
   const theme = (themes === null || themes.includes(themeChoice) ? themeChoice : '') || result.deck?.theme || 'ink'
@@ -74,7 +75,7 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
   const { frames, annotations } = result.manifest
   const index = Math.max(0, frames.findIndex((frame) => frame.id === choice)), frame = frames[index]
   const current = useMemo(() => frame ? [frame] : [], [frame])
-  const comments = useCanvasComments(webPaneId, token, frames, result.manifest.sections, webPaneId ? questionsPage : undefined)
+  const comments = useCanvasComments(readOnly ? undefined : webPaneId, token, frames, result.manifest.sections, webPaneId ? questionsPage : undefined)
   const layout = useCanvasLayout(artifactId, manifestPath, token, setResult, { baseUrl, readOnly, frames, onTitle, setLoaded, setRevisions, onReset: () => { setSelected(null); setSpotlight(null) } })
   const themeParams = useMemo(() => ({ theme }), [theme])
   const { reports, register, hitTest, forwardPending, syncInteraction } = useCanvasFrameBridge(current, baseUrl, revisions, readOnly ? undefined : comments.relay, undefined, themeParams)
@@ -82,17 +83,20 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
   useEffect(() => {
     const abort = new AbortController()
     void canvasRequest(`${apiUrl}/deck-themes?${new URLSearchParams({ deck: manifestPath })}`, token, { signal: abort.signal }, 'Could not load themes')
-      .then((response) => response.json()).then((data: { themes: string[] }) => { if (!abort.signal.aborted) setThemes(data.themes) }).catch((reason: Error) => { if (!abort.signal.aborted) setError(reason.message) })
+      .then((response) => response.json()).then((data: { themes: string[] }) => { if (!abort.signal.aborted) { setThemes(data.themes); setThemesError('') } }).catch((reason: Error) => { if (!abort.signal.aborted) setThemesError(reason.message) })
     return () => abort.abort()
   }, [apiUrl, manifestPath, token, result.deck?.theme, revisions])
   const go = (next: number) => { ++hitSequence.current; comments.close(); setChoice(frames[Math.max(0, Math.min(frames.length - 1, next))]?.id ?? ''); setSelected(null); setSpotlight(null) }
   const pick = (id: string) => { go(frames.findIndex((f) => f.id === id)); setGrid(false) }
   const [viewport, setViewport] = useState({ w: 0, h: 0 })
   const [stageNode, setStageNode] = useState<HTMLDivElement | null>(null)
+  // Stable, so React does not detach and reattach it (null, then the node) on every render:
+  // that re-ran the measuring effect below and looped until React gave up (error #185).
+  const stageRef = useCallback((node: HTMLDivElement | null) => { stage.current = node; setStageNode(node) }, [])
   useLayoutEffect(() => {
     const node = stageNode
     if (!node) return
-    const measure = () => setViewport({ w: node.clientWidth, h: node.clientHeight })
+    const measure = () => setViewport((current) => current.w === node.clientWidth && current.h === node.clientHeight ? current : { w: node.clientWidth, h: node.clientHeight })
     measure(); const observer = new ResizeObserver(measure); observer.observe(node)
     return () => observer.disconnect()
   }, [stageNode, presenting])
@@ -173,11 +177,12 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
       <button type="button" aria-label="Theme" aria-expanded={menu === 'theme'} onClick={() => { setError(''); setMenu(menu === 'theme' ? null : 'theme') }}><Palette size={14} /><span>{theme}</span></button>
       <button type="button" aria-label="Notes" aria-pressed={notes} onClick={() => setNotes(!notes)}><NotebookText size={14} /><span>Notes</span></button>
       <button type="button" aria-label="Comment tool" aria-pressed={commentMode} disabled={readOnly || !webPaneId || comments.busy} onClick={() => { ++hitSequence.current; setCommentMode(!commentMode) }}><MessageCircle size={14} /></button>
-      <CanvasHistory apiUrl={`${apiUrl}/canvas/snapshots`} token={token} selected={snapshot} disabled={comments.busy} onSelect={selectSnapshot} />
+      {!savedCopy && <CanvasHistory apiUrl={`${apiUrl}/canvas/snapshots`} token={token} selected={snapshot} disabled={savedCopy || comments.busy} onSelect={selectSnapshot} />}
       <button type="button" aria-label="Present" disabled={!frame} onClick={() => { setGrid(false); setMenu(null); comments.close(); setCommentMode(false); const overlay = () => { setPresenting(true); pane.current?.focus() }; if (!pane.current?.requestFullscreen) { overlay(); return } void pane.current.requestFullscreen().then(() => pane.current?.focus()).catch(overlay) }}><Play size={14} /><span>Present</span></button>
       <button type="button" aria-label="Export" disabled={readOnly} aria-expanded={menu === 'export'} onClick={() => { setError(''); setMenu(menu === 'export' ? null : 'export') }}><Download size={14} /><span>Export</span></button>
       {onClose && <button type="button" aria-label="Close slides tab" onClick={onClose}>×</button>}
     </div>
+    {savedCopy && <SnapshotCopyBanner webPaneId={webPaneId} savedAt={snapshotSavedAt} token={token} />}
     {snapshot && <div className="canvas-snapshot-banner">Viewing snapshot from {canvasSnapshotTime(snapshot.createdAt)} — <button type="button" onClick={() => selectSnapshot(null)}>Back to live</button>{snapshot.partial && ' · Partial snapshot'}</div>}
     {loaded && result.errors.length > 0 && <div className="canvas-errors" role="alert">{result.errors.join(' · ')}</div>}
     {loaded && !!result.warnings?.length && <details className="slides-warnings"><summary>Deck warnings ({result.warnings.length})</summary>{result.warnings.map((warning, i) => <div key={i}>{warning}</div>)}</details>}
@@ -190,11 +195,13 @@ export function SlidesPane({ artifactId, manifest: manifestPath, artifactUrl, on
       {error && <span role="alert">{error}</span>}
     </div>}
     {error && !menu && <div className="canvas-errors" role="alert">{error}</div>}
+    {/* A gone folder fails the deck and its themes with the same reason; show it once. */}
+    {themesError && !menu && !result.errors.includes(themesError) && <div className="canvas-errors" role="alert">{themesError}</div>}
     {saved && !menu && <div className="slides-saved" role="status"><span>Saved to Downloads · <b>{saved.name}</b></span>
       <button type="button" onClick={() => void canvasRequest(`${apiUrl}/deck-reveal`, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: saved.path }) }, 'Could not show the file').catch((reason: Error) => setError(reason.message))}>Show in Finder</button>
       <button type="button" aria-label="Dismiss" onClick={() => setSaved(null)}>×</button></div>}
     <div className="slides-body">{grid && thumbnails}
-      <div className={`slides-stage${commentMode ? ' is-commenting' : ''}`} ref={(node) => { stage.current = node; setStageNode(node) }}>
+      <div className={`slides-stage${commentMode ? ' is-commenting' : ''}`} ref={stageRef}>
         {frame && <div className="slides-screen" ref={screen} style={{ width: frame.w * scale, height: frame.h * scale }} onClick={(event) => { pane.current?.focus(); void dropComment(event) }}>
           <StageFrame frameRef={(node) => register(frame.id, node)} title={frame.title} sandbox="allow-scripts" url={canvasFrameUrl(baseUrl, frame, revisions[frame.id], { theme })} onLoad={syncInteraction}
             style={{ width: frame.w, height: frame.h, transform: `scale(${scale})` }} />

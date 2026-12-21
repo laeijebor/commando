@@ -43,6 +43,19 @@ function setup() {
 }
 
 describe('session identity HTTP API', () => {
+  it('saves a sidebar tree larger than the general request limit, so regrouping persists', async () => {
+    const { api, preferences } = setup()
+    // Hundreds of closed sessions hold their places by name; the tree outgrows 64 KB long before the session cap.
+    const placeholders = Array.from({ length: 800 }, (_, index) => `name:closed session ${index} ${'x'.repeat(80)}`)
+    const tree = { version: 1, groups: [{ id: 'tournaments', name: 'Tournaments', sessionIds: ['$1'] }], ungroupedSessionIds: placeholders }
+    expect(JSON.stringify({ preferences: tree }).length).toBeGreaterThan(64 * 1024)
+
+    const saved = await request(api, '/preferences', 'PUT', { preferences: tree })
+
+    expect(saved.status).toBe(200)
+    expect((await preferences.load([{ id: '$1', name: 'Chat' }])).groups[0].sessionIds).toEqual(['$1'])
+  })
+
   it('assigns live and historical names through the preferences channel', async () => {
     const { api } = setup()
     const live = await request(api, '/preferences', 'GET')

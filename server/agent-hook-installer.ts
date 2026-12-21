@@ -6,6 +6,19 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { AGENT_HOOK_TOKEN_PATH_ENV, AgentHookTokenStore } from './agent-hook-token.js'
 import { generatedDeviceCli } from './device-lock-cli.js'
 import { pullRequestImpactsFor } from './pr-impact-hook.js'
+import { CRON_CLI_FILENAME } from './commander-tools.js'
+import {
+  BOARD_CLI_FILENAME,
+  CHAT_CLI_FILENAME,
+  CHAT_IMAGE_INSTRUCTIONS,
+  DEVICE_CLI_FILENAME,
+  PR_MARKER_CLI_FILENAME,
+  SESSION_BRIEF_CLI_FILENAME,
+  SIM_CLI_FILENAME,
+  agentIntegrationInstructions,
+  resumeInstruction,
+} from './agent-instructions.js'
+export { CHAT_IMAGE_INSTRUCTIONS } from './agent-instructions.js'
 
 export const CLAUDE_HOOK_EVENTS = [
   'SessionStart',
@@ -62,12 +75,7 @@ const CLAUDE_BRIDGE_FILENAME = 'commando-claude-agent-status.mjs'
 const MUSE_BRIDGE_FILENAME = 'commando-muse-agent-status.mjs'
 const OPENCODE_PLUGIN_FILENAME = 'commando-agent-status.js'
 const CODEX_BRIDGE_FILENAME = 'commando-codex-notify.mjs'
-const SESSION_BRIEF_CLI_FILENAME = 'commando-session-update.mjs'
-const SIM_CLI_FILENAME = 'commando-sim.mjs'
-const DEVICE_CLI_FILENAME = 'commando-device.mjs'
-const CHAT_CLI_FILENAME = 'commando-chat.mjs'
 const AGENTS_CLI_FILENAME = 'commando-agents.mjs'
-const PR_MARKER_CLI_FILENAME = 'commando-pr-marker.mjs'
 
 type JsonObject = Record<string, unknown>
 
@@ -87,7 +95,9 @@ export type AgentHookInstallerOptions = {
   deviceCliPath?: string
   agentsCliPath?: string
   chatCliPath?: string
+  cronCliPath?: string
   sessionBriefCliPath?: string
+  boardCliPath?: string
   tokenPath?: string
 }
 
@@ -118,7 +128,9 @@ export type AgentHookInstallResult = {
   deviceCliPath: string
   agentsCliPath: string
   chatCliPath: string
+  cronCliPath: string
   sessionBriefCliPath: string
+  boardCliPath: string
   tokenPath: string
 }
 
@@ -171,24 +183,6 @@ async function writeAtomically(path: string, content: string, mode: number): Pro
   }
 }
 
-function agentIntegrationInstructions(prMarkerCliPath: string, sessionBriefCliPath: string, simCliPath: string, chatCliPath: string, deviceCliPath: string): string {
-  return [
-    'Commando pane integration (this agent runs inside a tmux pane):',
-    `When the user asks you to create a pull request, first run node ${JSON.stringify(prMarkerCliPath)} in this pane. Append its exact HTML comment to the PR body before creating the PR, including when using gh pr create or a GitHub MCP tool.`,
-    'Preserve existing Commando markers when editing PR bodies. Never invent a target UUID or claim a PR created in another pane. If marker lookup fails, report that linkage is unavailable instead of silently omitting it.',
-    `Keep your task list current. Publish meaningful handoffs and screenshot folders with node ${JSON.stringify(sessionBriefCliPath)} (use --headline, --update, or --screenshots /absolute/path). Pin feature flags when adding or editing flagged behavior with --feature-flag NAME; useful routes with --url URL; issue/ticket links with --issue URL; deployment previews with --deployment URL; build or release identifiers with --build ID or --release ID. Pin the command that resumes this conversation with --session \"COMMAND\" using the resume command given below (it replaces the previous one). Link URL/issue/deployment entries using --url-label LABEL, or link a build/release ID using --link URL. Remove stale entries with --remove-<kind> VALUE.`,
-    'After the first substantive exchange, set a 3–6 word title naming the conversation topic with --title, and change it only if the topic genuinely changes.',
-    'When everything the user asked for in this conversation is finished (work committed, and PRs opened or merged where requested) so the conversation may be ready to close, make the last line of your final message start with 🟢 followed by a short summary. Commando shows the session as finished. Do not use 🟢 while anything is left to do or verify.',
-    `Lease iOS simulators through node ${JSON.stringify(simCliPath)} lease --task "your task" --metro <port> --backend <port> so they are slim and labelled with the session and task, with declared ports. If the user asks to use an already-running simulator, use node ${JSON.stringify(simCliPath)} adopt <udid> instead; it does not reboot or slim the device, and release leaves it running. Otherwise always lease. Run node ${JSON.stringify(simCliPath)} update when purpose, ports, or branch change. Release them with node ${JSON.stringify(simCliPath)} release when done. Commando shows a leased simulator in this pane's tabs, so keep it headless: never open Simulator.app, and pass headless: true if you call Argent boot-device. expo run:ios always opens Simulator.app; install builds with xcrun simctl install instead.`,
-    `Before using a physical phone, the Android emulator, or running a heavy Mac build or export that a device lock covers, take its lock with node ${JSON.stringify(deviceCliPath)} lock <device|any-android|any-ios> --task "what you are doing" [--as YOUR-NAME] [--estimate 15m] (list shows the locks). If you are queued, do other work or end your turn: Commando messages this pane when it is your turn, and you then run claim within 5 minutes. Never touch a device you do not hold. Follow its release steps, then run release when done. In scripts use lock --wait --pid $$ and release on exit.`,
-    `When the user asks you to open or start another chat or agent (for example to fix something you found), run node ${JSON.stringify(chatCliPath)} open --title "<short title>" --prompt-file <brief.md> [--location pane] — default location is a new session on its own worktree; use --location pane only when the user asks for it beside you. Write a self-contained brief (goal, context, files, repo rules). Never open chats the user did not ask for. Use list to check chats you opened.`,
-    'These instructions do not authorize creating or editing a PR unless requested by the user.',
-  ].join('\n')
-}
-
-/** Told to agents in a Commando chat, which renders Markdown images and links; a terminal pane would not. */
-export const CHAT_IMAGE_INSTRUCTIONS = 'This is a Commando chat, which shows Markdown images inline. When you make or capture an image the user should see (a screenshot, a render, a chart, a PR Lens diagram), show it in your reply as a Markdown image with its file path, for example ![Slide preview](/absolute/path/slide.png). PNG, JPEG, GIF, WebP and SVG are shown; a path in plain text or backticks is not. Keep listing paths of other files as text. Links are clickable: write a URL the user should open bare or as a Markdown link, for example [Preview](http://127.0.0.1:4330/page), not in backticks.'
-
 /** Muse runs Claude Code-style hooks, so it shares the Claude bridge with a few differences. */
 type ClaudeBridgeProvider = 'claude' | 'muse'
 
@@ -216,6 +210,7 @@ async function inheritedPaneEnv() {
   let pid = process.ppid
   for (let depth = 0; depth < 4 && pid > 1; depth += 1) {
     const words = await environment(pid)
+    if (words.some((word) => /^COMMANDO_ASIDE=.+/.test(word))) return { aside: true }
     const pane = words.find((word) => /^TMUX_PANE=%\\d+$/.test(word))
     if (pane) {
       const port = words.find((word) => /^COMMANDO_PORT=\\d{1,5}$/.test(word))
@@ -235,6 +230,7 @@ async function inheritedPaneEnv() {
 const __name = (target, name) => Object.defineProperty(target, 'name', { value: name, configurable: true })
 ${isCursorInvocation.toString()}
 ${pullRequestImpactsFor.toString()}
+${resumeInstruction.toString()}
 
 function asObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {}
@@ -562,15 +558,33 @@ function resumeContext(sessionId, inheritedChat) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9-]{8,80}$/.test(sessionId)) return ''
   const chat = process.env.COMMANDO_CHAT_RESUME ?? inheritedChat
   if (typeof chat === 'string' && chat.length > 0 && chat.length < 2000 && !/[\\x00-\\x1f]/.test(chat)) {
-    return '\\nResume command for this conversation: ' + chat + ' --resume ' + sessionId + ' (pin it once with the --session flag)'
+    return '\\n' + resumeInstruction(chat + ' --resume ' + sessionId)
   }
   // Like OpenCode's 'opencode --yolo -s', the pinned command reopens Muse without prompts or sandbox.
-  if (PROVIDER === 'muse') return '\\nResume command for this conversation: muse --yolo resume ' + sessionId + ' (pin it once with the --session flag)'
+  if (PROVIDER === 'muse') return '\\n' + resumeInstruction('muse --yolo resume ' + sessionId)
   const profile = /^\\.(claude[wp])$/.exec((process.env.CLAUDE_CONFIG_DIR ?? '').split('/').filter(Boolean).pop() ?? '')?.[1] ?? 'claude'
-  return '\\nResume command for this conversation: ' + profile + ' --resume ' + sessionId + ' (pin it once with the --session flag)'
+  return '\\n' + resumeInstruction(profile + ' --resume ' + sessionId)
+}
+
+// Asks the user dismissed without answering since the agent last heard; the daemon tells each once.
+async function dismissedAskNotices(port, token, pane) {
+  try {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/session-brief/asks', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': pane },
+      body: '{}',
+      signal: AbortSignal.timeout(1000),
+    })
+    if (!response.ok) return ''
+    const notices = asObject(await response.json()).notices
+    return Array.isArray(notices) ? notices.filter((notice) => typeof notice === 'string').map((notice) => '\\n' + notice).join('') : ''
+  } catch {
+    return ''
+  }
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   try {
     let raw = ''
     for await (const chunk of process.stdin) {
@@ -591,6 +605,7 @@ async function main() {
       return
     }
     const inherited = PROVIDER === 'muse' && !process.env.TMUX_PANE ? await inheritedPaneEnv() : {}
+    if (inherited.aside) return
     const pane = process.env.TMUX_PANE ?? inherited.pane
     if (!pane || !/^%\\d+$/.test(pane)) return
     const token = (await readFile(${JSON.stringify(tokenPath)}, 'utf8')).trim()
@@ -600,9 +615,10 @@ async function main() {
     const event = input.hook_event_name
     if (event === 'UserPromptSubmit' && isTaskNotification(input.prompt)) return
     if (event === 'SessionStart' || event === 'UserPromptSubmit') {
+      const dismissed = event === 'UserPromptSubmit' ? await dismissedAskNotices(port, token, pane) : ''
       process.stdout.write(JSON.stringify({ hookSpecificOutput: {
         hookEventName: event,
-        additionalContext: ${JSON.stringify(instructions)} + chatContext(inherited.chatResume) + (event === 'SessionStart' ? resumeContext(input.session_id, inherited.chatResume) : ''),
+        additionalContext: ${JSON.stringify(instructions)} + chatContext(inherited.chatResume) + (event === 'SessionStart' ? resumeContext(input.session_id, inherited.chatResume) : '') + dismissed,
       } }) + '\\n')
     }
     const toolState = event === 'PreToolUse'
@@ -753,6 +769,7 @@ function forwardPreviousNotifier(argument) {
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   const argument = process.argv[2]
   forwardPreviousNotifier(argument)
   try {
@@ -812,7 +829,20 @@ const tokenPath = ${JSON.stringify(tokenPath)}
 const args = process.argv.slice(2)
 
 function usage() {
-  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--stdin]')
+  console.error('Usage: commando-session-update [--title text] [--headline text] [--update kind text] [--state complete] [--screenshots dir [--board-group id]] [--feature-flag NAME|--url URL|--issue URL|--deployment URL|--build ID|--release ID|--session COMMAND|--remove-<kind> VALUE] [--url-label LABEL|--link URL] [--ask QUESTION --key KEY [--context text] [--why text] [--option text]... [--multiple] [--recommend N] [--link URL] [--brief-file path]] [--resolve-ask KEY] [--stdin] | --asks')
+  console.error('Add --brief-file <json> with a one-page brief when the question depends on a long thread.')
+}
+
+// Lists the pane's open asks and the ones the user dismissed without answering.
+function asksText(result) {
+  const line = (ask) => '  ' + ask.key + ': ' + ask.question
+  const open = Array.isArray(result.asks) ? result.asks : []
+  const dismissed = Array.isArray(result.dismissed) ? result.dismissed : []
+  return [
+    open.length ? 'Waiting on the user:' : 'No open asks.',
+    ...open.map(line),
+    ...(dismissed.length ? ['Dismissed by the user without an answer (do not ask again unless it becomes necessary):', ...dismissed.map(line)] : []),
+  ].join('\\n')
 }
 
 async function stdinJson() {
@@ -837,6 +867,7 @@ function valueAfter(index, flag) {
 async function bodyFromArgs() {
   if (args.includes('--stdin')) return stdinJson()
   const body = {}
+  let boardGroup
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index]
     if (flag === '--title') body.title = valueAfter(index++, flag)
@@ -845,6 +876,7 @@ async function bodyFromArgs() {
     else if (flag === '--next') body.next = valueAfter(index++, flag)
     else if (flag === '--clear-next') body.next = null
     else if (flag === '--state') body.state = valueAfter(index++, flag)
+    else if (flag === '--board-group') boardGroup = valueAfter(index++, flag)
     else if (flag === '--screenshots') body.screenshots = { dir: resolve(valueAfter(index++, flag)) }
     else if (['--feature-flag', '--url', '--issue', '--deployment', '--build', '--release', '--session',
       '--remove-feature-flag', '--remove-url', '--remove-issue', '--remove-deployment', '--remove-build', '--remove-release', '--remove-session'].includes(flag)) {
@@ -858,8 +890,10 @@ async function bodyFromArgs() {
     } else if (flag === '--url-label') {
       if (!['url', 'issue', 'deployment'].includes(body.reference?.kind) || body.reference.action !== 'upsert') throw new Error('--url-label requires --url, --issue or --deployment first')
       body.reference.label = valueAfter(index++, flag)
+    } else if (flag === '--link' && body.ask && !['build', 'release'].includes(body.reference?.kind)) {
+      body.ask.link = valueAfter(index++, flag)
     } else if (flag === '--link') {
-      if (!['build', 'release'].includes(body.reference?.kind) || body.reference.action !== 'upsert') throw new Error('--link requires --build or --release first')
+      if (!['build', 'release'].includes(body.reference?.kind) || body.reference.action !== 'upsert') throw new Error('--link requires --build, --release or --ask first')
       body.reference.url = valueAfter(index++, flag)
     } else if (flag === '--update') {
       const kind = valueAfter(index, flag)
@@ -870,20 +904,59 @@ async function bodyFromArgs() {
     } else if (flag === '--detail') {
       if (!body.update) throw new Error('--detail requires --update')
       body.update.detail = valueAfter(index++, flag)
+    } else if (flag === '--ask') {
+      body.ask = { ...body.ask, question: valueAfter(index++, flag), options: body.ask?.options ?? [] }
+    } else if (['--key', '--context', '--why', '--option', '--recommend'].includes(flag)) {
+      if (!body.ask) throw new Error(flag + ' requires --ask first')
+      const value = valueAfter(index++, flag)
+      if (flag === '--option') body.ask.options.push(value)
+      else if (flag === '--recommend') body.ask.recommend = Number(value)
+      else body.ask[flag.slice(2)] = value
+    } else if (flag === '--brief-file') {
+      if (!body.ask) throw new Error('--brief-file requires --ask in the same call first')
+      try {
+        body.ask.brief = JSON.parse(await readFile(resolve(valueAfter(index++, flag)), 'utf8'))
+        if (!body.ask.brief || typeof body.ask.brief !== 'object' || Array.isArray(body.ask.brief)) throw new Error('expected a JSON object')
+      } catch (error) { throw new Error('Invalid --brief-file: ' + error.message) }
+    } else if (flag === '--multiple') {
+      if (!body.ask) throw new Error('--multiple requires --ask first')
+      body.ask.multiple = true
+    } else if (flag === '--resolve-ask') {
+      body.resolveAsk = valueAfter(index++, flag)
     } else {
       throw new Error('Unknown argument: ' + flag)
     }
+  }
+  if (boardGroup !== undefined) {
+    if (!body.screenshots) throw new Error('--board-group requires --screenshots')
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(boardGroup) || ['__proto__', 'constructor', 'prototype'].includes(boardGroup)) throw new Error('Invalid --board-group')
+    body.screenshots.boardGroup = boardGroup
   }
   return body
 }
 
 try {
+  if (args.includes('--help')) { usage(); process.exit(0) }
+  if (process.env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = process.env.TMUX_PANE
   if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('COMMANDO_PORT is invalid')
-  const body = await bodyFromArgs()
-  if (Object.keys(body).length === 0) {
+  const asks = args[0] === '--asks'
+  if (asks && args.length > 1) throw new Error('--asks takes no other arguments')
+  const body = asks ? {} : await bodyFromArgs()
+  if (asks) {
+    const token = (await readFile(tokenPath, 'utf8')).trim()
+    const response = await fetch('http://127.0.0.1:' + port + '/api/session-brief/asks', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': paneId },
+      body: '{}',
+      signal: AbortSignal.timeout(3_000),
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.error ?? ('Commando returned ' + response.status))
+    console.log(asksText(result))
+  } else if (Object.keys(body).length === 0) {
     usage()
     process.exitCode = 2
   } else {
@@ -900,6 +973,20 @@ try {
     })
     const result = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(result.error ?? ('Commando returned ' + response.status))
+    // Dismissed asks the agent hasn't heard about, and an ask that stayed dismissed. The daemon
+    // counts these as told, so print them before anything below can fail.
+    for (const notice of Array.isArray(result.notices) ? result.notices : []) console.error(notice)
+    if (body.screenshots?.boardGroup) {
+      const grouped = await fetch('http://127.0.0.1:' + port + '/api/boards/by-pane/' + encodeURIComponent(paneId) + '/folders', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Commando-Pane': paneId },
+        body: JSON.stringify({ dir: body.screenshots.dir, group: body.screenshots.boardGroup }),
+        signal: AbortSignal.timeout(3_000),
+      })
+      const capture = await grouped.json()
+      if (!grouped.ok || (capture.captured === 0 && capture.errors?.length)) throw new Error('Screenshots published; Board grouping failed: ' + (capture.error ?? capture.errors?.join('; ') ?? grouped.status))
+      console.log(JSON.stringify({ captured: capture.captured, errors: capture.errors }))
+    }
     console.log(JSON.stringify(result.brief))
   }
 } catch (error) {
@@ -952,6 +1039,7 @@ export async function runAgentsCli(args, request, { out = (value) => console.log
   return 0
 }
 export async function agentsRequest(env = process.env, fetchRequest = fetch, read = readFile) {
+  if (env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = env.TMUX_PANE
   if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number(env.COMMANDO_PORT ?? '4310')
@@ -1029,6 +1117,7 @@ export async function runChatCli(args, request, { out = (value) => console.log(J
 }
 
 export async function chatRequest(env = process.env, fetchRequest = fetch, read = readFile) {
+  if (env.COMMANDO_ASIDE) throw new Error('Asides have no pane integration')
   const paneId = env.TMUX_PANE
   if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
   const port = Number(env.COMMANDO_PORT ?? '4310')
@@ -1391,6 +1480,7 @@ export async function runSimCommand(args, { request, run, exists, onPath }) {
 }
 
 async function main() {
+  if (process.env.COMMANDO_ASIDE) return
   try {
     const paneId = process.env.TMUX_PANE
     if (!/^%\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
@@ -1440,8 +1530,10 @@ import { readFile } from 'node:fs/promises'
 const tokenPath = ${JSON.stringify(tokenPath)}
 
 try {
-  const paneId = process.env.TMUX_PANE
-  if (!/^%\\d+$/.test(paneId ?? '')) throw new Error('TMUX_PANE must identify the current pane')
+  // An aside's PRs belong to the chat it hangs off, so it asks for that pane's marker.
+  const aside = Boolean(process.env.COMMANDO_ASIDE)
+  const paneId = aside ? process.env.COMMANDO_ASIDE_PANE : process.env.TMUX_PANE
+  if (!/^%\\d+$/.test(paneId ?? '')) throw new Error(aside ? 'This aside does not know its main pane; reopen it to link PRs' : 'TMUX_PANE must identify the current pane')
   const port = Number.parseInt(process.env.COMMANDO_PORT ?? '4310', 10)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('COMMANDO_PORT is invalid')
   const token = (await readFile(tokenPath, 'utf8')).trim()
@@ -1468,6 +1560,7 @@ try {
 function generatedOpenCodePlugin(tokenPath: string, instructions: string): string {
   return `import { readFile } from 'node:fs/promises'
 
+${resumeInstruction.toString()}
 const trackedEvents = new Set(${JSON.stringify(OPENCODE_HOOK_EVENTS)})
 let activeSessionId = null
 let activeSessionIdle = true
@@ -1826,6 +1919,7 @@ async function report(directory, event, onStarted) {
     onStarted?.()
   }
   try {
+    if (process.env.COMMANDO_ASIDE) return
     const pane = process.env.TMUX_PANE
     if (!pane || !/^%\\d+$/.test(pane)) return
     const token = (await readFile(${JSON.stringify(tokenPath)}, 'utf8')).trim()
@@ -1898,10 +1992,11 @@ function enqueueInteraction(directory, event, client) {
 
 export const CommandoAgentStatusPlugin = async ({ directory, client }) => ({
   'experimental.chat.system.transform': async (input, output) => {
+    if (process.env.COMMANDO_ASIDE) return
     if (!/^%\\d+$/.test(process.env.TMUX_PANE ?? '')) return
     const sessionId = typeof input?.sessionID === 'string' && /^ses_[A-Za-z0-9]{8,80}$/.test(input.sessionID) ? input.sessionID : ''
     const instructions = ${JSON.stringify(instructions)}
-      + (sessionId ? '\\nResume command for this conversation: opencode --yolo -s ' + sessionId + ' (pin it once with the --session flag)' : '')
+      + (sessionId ? '\\n' + resumeInstruction('opencode --yolo -s ' + sessionId) : '')
     if (!output.system.includes(instructions)) output.system.push(instructions)
   },
   event: ({ event }) => {
@@ -2523,6 +2618,8 @@ export class AgentHookInstaller {
         options.simCliPath ?? resolve(resolvedHome, '.commando', 'hooks', SIM_CLI_FILENAME),
       ),
       deviceCliPath: resolve(options.deviceCliPath ?? resolve(resolvedHome, '.commando', 'hooks', DEVICE_CLI_FILENAME)),
+      boardCliPath: resolve(options.boardCliPath ?? resolve(resolvedHome, '.commando', 'hooks', BOARD_CLI_FILENAME)),
+      cronCliPath: resolve(options.cronCliPath ?? resolve(resolvedHome, '.commando', 'hooks', CRON_CLI_FILENAME)),
       sessionBriefCliPath: resolve(
         options.sessionBriefCliPath
           ?? resolve(resolvedHome, '.commando', 'hooks', SESSION_BRIEF_CLI_FILENAME),
@@ -2633,7 +2730,7 @@ export class AgentHookInstaller {
     }, [this.paths.cursorBridgePath, this.paths.cursorHooksPath])
     const staleBridgePaths = [...new Set([...staleClaude, ...staleCodex, ...staleCursor, ...staleMuse])].sort()
     if (staleBridgePaths.length === 0) return { repaired: false, staleBridgePaths, ...(warnings.length ? { warnings } : {}) }
-    for (const path of [this.paths.tokenPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
+    for (const path of [this.paths.tokenPath, this.paths.boardCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.deviceCliPath, this.paths.chatCliPath, this.paths.cronCliPath, this.paths.agentsCliPath, this.paths.prMarkerCliPath]) await assertBoundedPath(this.home, path)
     await this.installGeneratedScripts({ claude: staleClaude.length > 0, openCode: false, muse: staleMuse.length > 0 })
     if (staleCursor.length > 0) await this.installCursorHooks(true)
     if (staleCodex.length > 0) await this.installCodexNotify()
@@ -2661,8 +2758,8 @@ export class AgentHookInstaller {
 
   private async installCursorHooks(repair = false): Promise<void> {
     const { settings, mode } = await readClaudeSettings(this.paths.cursorHooksPath)
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath)
-    await writeAtomically(this.paths.cursorBridgePath, generatedCursorBridge(this.paths.tokenPath, instructions), 0o600)
+    const instructions = agentIntegrationInstructions(this.paths)
+    await writeAtomically(this.paths.cursorBridgePath, generatedCursorBridge(this.paths.tokenPath, instructions, CHAT_IMAGE_INSTRUCTIONS), 0o600)
     await writeAtomically(this.paths.cursorHooksPath, `${JSON.stringify(mergeCursorHooks(settings, this.paths.cursorBridgePath, repair), null, 2)}\n`, mode)
     // Explicit install upgrades the healthy managed Claude bridge as well. Repair
     // of unrelated provider paths never enables native Cursor hooks.
@@ -2671,7 +2768,7 @@ export class AgentHookInstaller {
   private async installGeneratedScripts(
     providers = { claude: true, openCode: true, muse: true },
   ): Promise<void> {
-    const instructions = agentIntegrationInstructions(this.paths.prMarkerCliPath, this.paths.sessionBriefCliPath, this.paths.simCliPath, this.paths.chatCliPath, this.paths.deviceCliPath)
+    const instructions = agentIntegrationInstructions(this.paths)
     await new AgentHookTokenStore({ path: this.paths.tokenPath }).loadOrCreate()
     if (providers.claude) {
       await mkdir(dirname(this.paths.claudeBridgePath), { recursive: true, mode: 0o700 })
@@ -2699,7 +2796,13 @@ export class AgentHookInstaller {
       generatedSessionBriefCli(this.paths.tokenPath),
       0o700,
     )
+    const boardCli = (await readFile(new URL('../scripts/commando-board', import.meta.url), 'utf8'))
+      .replace('`${homedir()}/.commando/agent-hook-token`', JSON.stringify(this.paths.tokenPath))
+    await writeAtomically(this.paths.boardCliPath, boardCli, 0o700)
     await writeAtomically(this.paths.chatCliPath, generatedChatCli(this.paths.tokenPath), 0o700)
+    const cronCli = (await readFile(new URL('../scripts/commando-cron.mjs', import.meta.url), 'utf8'))
+      .replace('`${homedir()}/.commando/agent-hook-token`', JSON.stringify(this.paths.tokenPath))
+    await writeAtomically(this.paths.cronCliPath, cronCli, 0o700)
     await writeAtomically(this.paths.agentsCliPath, generatedAgentsCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.simCliPath, generatedSimCli(this.paths.tokenPath), 0o700)
     await writeAtomically(this.paths.deviceCliPath, generatedDeviceCli(this.paths.tokenPath), 0o700)

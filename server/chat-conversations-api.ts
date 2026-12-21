@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isChatProvider, type ChatSessionInfo } from '../shared/agent-chat.js'
+import { isChatProvider, isCodexHomePath, parseAsideKey, type ChatSessionInfo } from '../shared/agent-chat.js'
 import {
   CHAT_CONVERSATION_ROUTES,
   chatConversationKey,
@@ -14,12 +14,13 @@ import {
 } from '../shared/chat-conversations.js'
 import type { AgentStatus, CommandoSnapshot } from '../shared/protocol.js'
 import { repositoryContainers } from '../shared/session-repositories.js'
-import { chatLaunchProvider, chatPermissionModes, type SessionAgentLaunch } from '../shared/tmux-create.js'
+import { chatLaunchProvider, chatPermissionModes, chatUsesClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { inheritedChatPermissionMode } from './agent-chats-api.js'
 import type { ChatConversationIndex } from './chat-conversations.js'
-import { buildResumeCommand, isChatResumeCommand } from './agent-resume-command.js'
+import { buildResumeCommand, isChatResumeCommand, isShellCommand, retargetChatResumeCommand } from './agent-resume-command.js'
 import type { AgentResumeService } from './agent-resume.js'
-import type { TmuxCreator } from './tmux-create.js'
+import { listClaudeProfiles, type TmuxCreator } from './tmux-create.js'
+import { claudeConfigDirOf, findClaudeConversationDir } from './agent-host/claude-profile-move.js'
 import type { SessionBriefStore } from './session-briefs.js'
 import type { SessionPreferenceStore } from './session-preferences.js'
 
@@ -36,14 +37,18 @@ type Dependencies = {
   serverId?: () => string | null
   /** The chat a pane runs, if it is a chat pane. */
   chatSession: (paneId: string) => ChatSessionInfo | undefined
-  /** Chats on any pane, to keep two hosts off one conversation. */
+  /** All chats, including asides, to keep two hosts off one conversation. */
   chatSessions: () => ChatSessionInfo[]
+  /** Saved and live aside session ids, hidden only from the picker. */
+  asideSessionIds: () => ReadonlySet<string> | Promise<ReadonlySet<string>>
   /** Open hook conversations matching their pane's current process; excludes retained completions. */
   agentSessions: () => AgentStatus[]
   creator: Pick<TmuxCreator, 'createPane' | 'respawnChatPane' | 'createWindow' | 'createSession'>
-  resumes: Pick<AgentResumeService, 'findConversation'>
+  resumes: Pick<AgentResumeService, 'findConversation' | 'resumeInPane'>
   beforePaneCreated: (paneId: string) => Promise<void>
   refreshSnapshot: () => Promise<unknown>
+  /** The Claude profile folder holding a conversation, `first` checked first; undefined when none does. */
+  claudeConversationDir?: (sessionId: string, first: string) => Promise<string | undefined>
   /** Checks an existing branch out again as a worktree at `path`, from whichever candidate main checkout it came from; rejects if it can't. */
   restoreWorktree?: (worktree: { candidates: string[]; branch: string; path: string }) => Promise<void>
 }
@@ -115,6 +120,12 @@ export class ChatConversationsApi {
 
   constructor(private readonly dependencies: Dependencies) {}
 
+  private async claudeConversationDir(sessionId: string, first: string): Promise<string | undefined> {
+    if (this.dependencies.claudeConversationDir) return this.dependencies.claudeConversationDir(sessionId, first)
+    // On disk, not the index: its cache can still name the folder a switch moved the transcript out of.
+    return findClaudeConversationDir(sessionId, first, (await listClaudeProfiles()).map((profile) => profile.configDir))
+  }
+
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (url.pathname !== CHAT_CONVERSATION_ROUTES.list && url.pathname !== CHAT_CONVERSATION_ROUTES.resume) return false
     try {
@@ -139,7 +150,7 @@ export class ChatConversationsApi {
     for (const session of this.dependencies.chatSessions()) {
       if (!session.sessionId) continue
       const key = chatConversationKey(session.provider, session.sessionId)
-      if (!open.has(key)) open.set(key, session.paneId)
+      if (!open.has(key)) open.set(key, parseAsideKey(session.paneId)?.paneId ?? session.paneId)
     }
     for (const status of this.dependencies.agentSessions()) {
       if (status.source !== 'hook' || status.provider === 'unknown' || !status.agentSessionId || !snapshot.panes.some((pane) => pane.id === status.paneId && !pane.dead)) continue
@@ -151,16 +162,18 @@ export class ChatConversationsApi {
 
   private async list(): Promise<ChatConversation[]> {
     const snapshot = this.dependencies.snapshot()
-    const [conversations, preferences] = await Promise.all([
+    const [conversations, preferences, asideIds] = await Promise.all([
       this.dependencies.index.list(),
       this.dependencies.sessionPreferences.loadReadOnly(snapshot.sessions, this.dependencies.serverId?.()),
+      this.dependencies.asideSessionIds(),
     ])
-    const records = new Map(this.dependencies.briefs.conversationRecords().map((record) => [`${record.provider}:${record.id}`, record]))
+    const records = new Map(this.dependencies.briefs.conversationRecords()
+      .flatMap((record) => isChatConversationProvider(record.provider) ? [[chatConversationKey(record.provider, record.id), record] as const] : []))
     const sessions = new Map(snapshot.sessions.map((session) => [session.id, session]))
     const groups = preferences.groupingMode === 'manual'
       ? preferences.groups : repositoryContainers(preferences, snapshot.sessions, snapshot.panes)
     const open = this.openConversationPanes(snapshot)
-    return conversations.map((conversation) => {
+    return conversations.filter((conversation) => !asideIds.has(conversation.sessionId)).map((conversation) => {
       const openPaneId = open.get(chatConversationKey(conversation.provider, conversation.sessionId))
       const brief = records.get(chatConversationKey(conversation.provider, conversation.sessionId))
       const session = brief ? sessions.get(brief.sessionId) : undefined
@@ -185,12 +198,52 @@ export class ChatConversationsApi {
     })
   }
 
+  /** Aside ownership has already been released by the host. Never infer cwd from a picker/index. */
+  async promoteAside(main: ChatSessionInfo, sessionId: string): Promise<{ paneId: string }> {
+    const key = chatConversationKey(main.provider, sessionId)
+    if (this.reserved.has(key)) throw new HttpError(409, 'That conversation is already being opened')
+    const open = this.openConversationPanes(this.dependencies.snapshot()).get(key)
+    if (open) return { paneId: open }
+    this.reserved.add(key)
+    let launched = false
+    try {
+      const provider = chatLaunchProvider(main.provider)
+      const permissionMode = inheritedChatPermissionMode(main, provider)
+      // A promoted aside stays in its profile when Main moves to another, so resume it from wherever its transcript is.
+      const mainDir = main.provider === 'claude' ? claudeConfigDirOf(main.configDir) : undefined
+      const found = mainDir ? await this.claudeConversationDir(sessionId, mainDir).catch(() => undefined) : undefined
+      const elsewhere = found && found !== mainDir ? found : undefined
+      const configDir = elsewhere ?? main.configDir
+      // A Codex thread's rollout lives under its chat's CODEX_HOME, so it resumes there.
+      const codexHome = provider === 'codex-chat' && isCodexHomePath(main.codexHome) ? main.codexHome : undefined
+      const agent: SessionAgentLaunch = {
+        provider, permissionMode, resume: sessionId,
+        ...(configDir ? { configDir } : {}),
+        ...(codexHome ? { codexHome } : {}),
+        ...(main.selectedModel ? { model: main.selectedModel } : {}),
+        ...(main.fast ? { fast: true } : {}),
+        ...(provider === 'muse-chat' && permissionMode === 'bypassPermissions' ? { fullAccess: true } : {}),
+      }
+      const command = main.resumeCommand ? retargetChatResumeCommand(main.resumeCommand, main.provider, sessionId, {
+        permissionMode, model: main.selectedModel, effort: main.effort, fast: main.fast,
+        bypassAllowed: main.bypassAllowed, prePlanPermissionMode: main.prePlanPermissionMode,
+        ...(elsewhere ? { configDir: elsewhere } : {}),
+        ...(codexHome ? { codexHome } : {}),
+      }) ?? undefined : undefined
+      return await this.launch(main.paneId, main.cwd, command ? undefined : agent, command, 'split', undefined, () => { launched = true })
+    } finally {
+      if (launched) setTimeout(() => this.reserved.delete(key), REGISTER_GRACE_MS).unref()
+      else this.reserved.delete(key)
+    }
+  }
+
   private async resume(input: Record<string, unknown>): Promise<{ paneId: string }> {
     const { provider, sessionId, placement } = input
     if (input.paneId !== undefined && (typeof input.paneId !== 'string' || !/^%\d+$/.test(input.paneId))) throw new HttpError(400, 'paneId must be a tmux pane id')
     if (input.paneId === undefined && placement !== 'session') throw new HttpError(400, 'paneId is required outside session placement')
     if (!isChatConversationProvider(provider)) throw new HttpError(400, 'Unsupported conversation provider')
     if (!isChatConversationSessionId(sessionId)) throw new HttpError(400, 'Invalid conversation id')
+    if (provider === 'cursor' && sessionId.startsWith('bc-')) throw new HttpError(409, 'Open Cursor cloud agents from the Cloud area')
     if (placement !== 'replace' && placement !== 'split' && placement !== 'session') throw new HttpError(400, 'placement must be replace, split or session')
     const snapshot = this.dependencies.snapshot()
     const paneId = input.paneId as string | undefined
@@ -200,7 +253,7 @@ export class ChatConversationsApi {
     const openPaneId = this.openConversationPanes(snapshot).get(chatConversationKey(provider, sessionId))
     if (openPaneId) throw new HttpError(409, openPaneId === paneId ? 'This chat is already on that conversation' : `That conversation is already open in pane ${openPaneId}`)
     // Claimed before anything awaits, so two panes can't both resume one conversation.
-    const key = `${provider}:${sessionId}`
+    const key = chatConversationKey(provider, sessionId)
     if (this.reserved.has(key)) throw new HttpError(409, 'That conversation is already being opened')
     if (paneId && this.busy.has(paneId)) throw new HttpError(409, 'This pane is already switching')
     this.reserved.add(key)
@@ -214,7 +267,7 @@ export class ChatConversationsApi {
       const record = this.dependencies.resumes.findConversation(provider, sessionId)
       // Cursor SDK chats (`agent-…`) have their own store: they resume as a Cursor chat, never in the CLI.
       const cursorChat = provider === 'cursor' && sessionId.startsWith('agent-')
-      const isTui = provider !== 'deepseek' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
+      const isTui = provider !== 'deepseek' && provider !== 'gpt' && !cursorChat && (provider === 'cursor' || provider === 'opencode'
         || (record ? !isChatResumeCommand(record.command) : !chat))
       let agent: SessionAgentLaunch | undefined
       let command: string | undefined
@@ -235,12 +288,29 @@ export class ChatConversationsApi {
           provider: agentProvider,
           permissionMode,
           resume: sessionId,
-          ...(conversation.configDir && agentProvider === 'claude-chat' ? { configDir: conversation.configDir } : {}),
+          ...(conversation.configDir && chatUsesClaudeProfile(agentProvider) ? { configDir: conversation.configDir } : {}),
         }
       }
       // Session ownership is daemon metadata, never supplied by the requester.
-      const brief = this.dependencies.briefs.conversationRecords().find((entry) => entry.provider === provider && entry.id === sessionId)
+      const brief = this.dependencies.briefs.conversationRecords().find((entry) => isChatConversationProvider(entry.provider) && chatConversationKey(entry.provider, entry.id) === key)
       const session = brief ? { id: brief.sessionId, name: brief.sessionName } : conversation.session
+      // A terminal pane back at its shell takes the conversation in place, typed like a restored
+      // pane's resume (from the conversation's folder), so the pane keeps its worklog, board and pull requests.
+      // A TUI launched from its arguments (Cursor, OpenCode without a record) is typed the same way.
+      // A chat conversation still opens beside the pane: taking it over would end the shell.
+      const serverId = this.dependencies.serverId?.()
+      // `env` runs the binary itself, so a shell alias or function named like it cannot take over.
+      const typed = command ?? (isTui && (provider === 'cursor' || provider === 'opencode')
+        ? buildResumeCommand(provider, sessionId, { args: [provider === 'cursor' ? 'agent' : 'opencode'], env: {} }) ?? undefined : undefined)
+      if (placement === 'replace' && pane && !chat && !pane.empty && isShellCommand(pane.command) && typed && serverId) {
+        try {
+          this.dependencies.resumes.resumeInPane(pane.targetId, { provider, sessionId, path: conversation.cwd, command: typed }, serverId)
+        } catch (error) {
+          throw new HttpError(409, error instanceof Error ? error.message : String(error))
+        }
+        launched = true
+        return { paneId: pane.id }
+      }
       const effectivePlacement = placement === 'replace' && !chat && !pane?.empty ? 'split' : placement
       const fallback = paneId ?? snapshot.panes.find((entry) => entry.active)?.id ?? snapshot.panes[0]?.id
       return await this.launch(fallback, conversation.cwd, agent, command, effectivePlacement, session, () => { launched = true })

@@ -1,3 +1,5 @@
+import { chatMessageSummary, parseAsideKey } from '@commando/agent-chat'
+import { paneAsks } from '@commando/pane-asks'
 import { providerPresentation } from '../ui/providerPresentation'
 
 import type {
@@ -83,6 +85,8 @@ export type AgentRow = {
   activity?: string
   progress?: { completed: number; total: number }
   pendingQuestionCount: number
+  /** Questions the agent raised that are waiting on you ("Waiting on you" in its chat). */
+  asks: number
   updatedAt: number
   group: AgentGroupId
 }
@@ -93,8 +97,9 @@ export type AgentGroup = {
   rows: AgentRow[]
 }
 
-export function agentGroupFor(status: AgentStatus): AgentGroupId {
-  if (agentNeedsAttention(status)) return 'needs_you'
+/** Open asks put an agent under Needs you, as they outrank everything routine in the web sidebar. */
+export function agentGroupFor(status: AgentStatus, asks = 0): AgentGroupId {
+  if (agentNeedsAttention(status) || asks > 0) return 'needs_you'
   if (status.status === 'working') return 'working'
   if (status.status === 'done') return 'done'
   return 'idle'
@@ -116,8 +121,9 @@ function briefHeadline(status: AgentStatus, brief: SessionBrief | undefined): st
   return status.summary
 }
 
-function activityLine(status: AgentStatus): string | undefined {
+function activityLine(status: AgentStatus, asks: number): string | undefined {
   const request = status.details?.requests?.[0]
+  if (!request && asks) return `Waiting on you · ${asks} ${asks === 1 ? 'question' : 'questions'}`
   if (request) {
     const options = request.questions?.[0]?.options.length ?? 0
     if (request.kind === 'question') {
@@ -147,11 +153,12 @@ export function buildAgentRows({ statuses, snapshot, briefs = {} }: AgentRowInpu
   const sessions = new Map((snapshot?.sessions ?? []).map((session) => [session.id, session]))
   const windows = new Map((snapshot?.windows ?? []).map((window) => [window.id, window]))
 
-  return Object.values(statuses).map((status) => {
+  return Object.values(statuses).filter((status) => !parseAsideKey(status.paneId)).map((status) => {
     const pane = panes.get(status.paneId)
     const session = pane ? sessions.get(pane.sessionId) : undefined
     const window = pane ? windows.get(pane.windowId) : undefined
     const brief = briefs[status.paneId]
+    const asks = paneAsks(brief, pane).length
     const progress = status.details?.progress
     return {
       paneId: status.paneId,
@@ -161,12 +168,13 @@ export function buildAgentRows({ statuses, snapshot, briefs = {} }: AgentRowInpu
       sessionId: pane?.sessionId,
       sessionName: session?.name ?? brief?.sessionName ?? status.agentSessionName ?? status.paneId,
       windowName: window?.name,
-      headline: briefHeadline(status, brief),
-      activity: activityLine(status),
+      headline: chatMessageSummary(briefHeadline(status, brief)),
+      activity: activityLine(status, asks),
       progress: progress ? { completed: progress.completed, total: progress.total } : undefined,
       pendingQuestionCount: status.details?.requests?.length ?? 0,
+      asks,
       updatedAt: status.updatedAt,
-      group: agentGroupFor(status),
+      group: agentGroupFor(status, asks),
     }
   })
 }

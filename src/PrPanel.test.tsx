@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { PrPanel } from './PrPanel'
 import { useRepoPrs } from './prStore'
@@ -23,6 +23,10 @@ function fixture() {
     gitApi: {
       summary: vi.fn().mockResolvedValue({ isRepo: true, root: '/repo', branch: 'feature', target: 'a', files: [] }),
       fileDiff: vi.fn().mockResolvedValue({ file: 'src/app.ts', diff: 'LOCAL PR DIFF' }),
+      fileContents: vi.fn().mockResolvedValue({ file: "", old: null, new: null }),
+      blame: vi.fn().mockResolvedValue({ file: "", rev: "worktree", commits: {}, lines: [] }),
+      navigate: vi.fn().mockResolvedValue({ kind: "definition", source: "text", rev: "worktree", locations: [], truncated: false }),
+      fileAt: vi.fn().mockResolvedValue({ file: "", rev: "worktree", contents: null, unavailable: "missing" }),
       search: vi.fn().mockResolvedValue({ query: 'DIFF', matches: [], files: [], totalMatches: 0, matchingFiles: 0, truncated: false }),
       branches: vi.fn().mockResolvedValue({ isRepo: true, branches: [] }),
       repo: vi.fn().mockResolvedValue({ isRepo: true }),
@@ -36,7 +40,9 @@ function fixture() {
     merge: vi.fn().mockResolvedValue({ merged: true }),
   }
 }
-afterEach(() => { cleanup(); vi.useRealTimers() })
+// These tests drive the daemon-rendered diff; the rich engine is covered in GitDiffView.test.tsx.
+beforeEach(() => { window.localStorage.setItem('commando-diff-engine', 'difftastic') })
+afterEach(() => { cleanup(); vi.useRealTimers(); window.localStorage.removeItem('commando-diff-engine') })
 
 it('keeps the panel container and independent Conflicts file and patch layouts', async () => {
   const api = fixture()
@@ -221,4 +227,12 @@ it('keeps sub-tabs and accessibility targets independent across mounted PRs', as
   expect(within(panels[1]).getByRole('tab', { name: 'Description' })).toHaveAttribute('aria-selected', 'true')
   const ids = [...view.container.querySelectorAll('[id]')].map((node) => node.id)
   expect(new Set(ids).size).toBe(ids.length)
+})
+
+it('merges a stacked PR with the stack it showed', async () => {
+  const api = fixture()
+  const stack = { number: 7, position: 2, size: 2, baseRefName: 'main' }
+  render(<PrPanel panePath="/repo" gitApi={api.gitApi} paneId="%12" source={{ ...source, stack }} api={api as unknown as PrsApiClient} visible />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Merge PR & stack below' }))
+  await waitFor(() => expect(api.merge).toHaveBeenCalledWith('acme/widgets', 12, 'b', 'main', stack))
 })

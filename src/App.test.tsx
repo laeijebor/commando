@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
+import { ASIDE_REPORT_PROMPT, asideReportText } from '../shared/agent-chat'
+
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { useEffect, useRef, useState } from 'react'
+import { startTransition, useEffect, useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandoSnapshot, LayoutSpec, ServerMessage, SessionBrief, TmuxPane } from '../shared/protocol'
 import { App, AuthGate, PANE_JUMP_HIGHLIGHT_MS, PR_PANE_LOOKUP_TIMEOUT_MS, PaneActionErrorFeedback, TerminalPaneCard } from './App'
@@ -72,7 +74,10 @@ vi.mock('./TerminalPaneRenderer', () => ({
       setFailed(false)
     }, [nativeRetryKey])
 
-    useEffect(() => onRendererChange(renderer), [onRendererChange, renderer])
+    // Like the real renderer, report a change of renderer only: App passes a new callback every render.
+    const rendererChange = useRef(onRendererChange)
+    rendererChange.current = onRendererChange
+    useEffect(() => rendererChange.current(renderer), [renderer])
 
     return (
       <div
@@ -149,6 +154,8 @@ beforeEach(() => {
     const url = String(input)
     const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
     if (url === '/api/hosts') return json({ hosts: [] })
+    const board = url.match(/^\/api\/boards\/([^/?]+)$/)
+    if (board) return json({ targetId: decodeURIComponent(board[1]), rev: 0, items: [], groups: [], placements: {}, links: [] })
     if (url.includes('/api/prs/prefs')) {
       return json({ prefs: { version: 1, pinnedRepos: [], recentRepos: ['acme/widgets'], lastRepo: 'acme/widgets', lastFilter: 'open', lastScope: 'mine' } })
     }
@@ -504,8 +511,10 @@ describe('pane close and create shortcuts', () => {
 
 function selectSession(paneId: string) {
   fireEvent.pointerDown(document.querySelector(`[data-pane-id="${paneId}"] .pane-head`)!)
-  const rail = screen.queryByRole('button', { name: 'Open Session' })
-  fireEvent.click(rail ?? screen.getByRole('tab', { name: 'Session' }))
+  const rail = screen.queryByRole('button', { name: 'Open Board' })
+  fireEvent.click(rail ?? screen.getByRole('tab', { name: 'Board' }))
+  const details = screen.getByRole('button', { name: 'Details' })
+  if (details.getAttribute('aria-expanded') !== 'true') fireEvent.click(details)
 }
 
 it.each(['normal', 'terminal', 'other built-in', 'other web tab'] as const)('opens the focused pane Changes tab from the footer chip while %s is maximized', async (maximized) => {
@@ -542,6 +551,23 @@ it.each(['normal', 'terminal', 'other built-in', 'other web tab'] as const)('ope
 })
 
 describe('session update briefs', () => {
+  it('routes board:changed to the visible pane board without adding it to global pane state', async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!
+    const boardUrl = `/api/boards/${pane.targetId}`
+    let rev = 1
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input) === boardUrl
+      ? new Response(JSON.stringify({ targetId: pane.targetId, rev, items: [], groups: [], placements: {}, links: [] }), { status: 200 })
+      : original(input, init))
+    await renderAppWithSnapshot()
+    selectSession(pane.id)
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(boardUrl, expect.objectContaining({ method: 'GET' })))
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === boardUrl).length
+    const before = reads()
+    rev = 2
+    act(() => daemonMessage?.({ type: 'board:changed', targetId: pane.targetId, rev }))
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
   it('keeps worklogs and personal notes available before any hook brief arrives', async () => {
     await renderAppWithSnapshot()
     selectSession(pane.id)
@@ -553,6 +579,25 @@ describe('session update briefs', () => {
       state: 'done', headline: 'An old owner', headlineSource: 'agent', updates: [], updatedAt: 1,
     } }))
     expect(screen.getByLabelText('Worklog for api')).not.toHaveTextContent('An old owner')
+  })
+
+  it('drops a made-up brief once its last block ask closes, so the pane looks as it did without one', async () => {
+    await renderAppWithSnapshot()
+    selectSession(pane.id)
+    const looks = () => [...document.querySelectorAll('[title]')].map((node) => node.getAttribute('title')).join('|')
+    const before = looks()
+    const worklog = screen.getByLabelText('Worklog for api').textContent
+    const placeholder = {
+      paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: 'work',
+      state: 'unknown' as const, headline: 'Pane worklog', headlineSource: 'hook' as const, updates: [], updatedAt: 0,
+    }
+    act(() => daemonMessage?.({ type: 'session_brief', brief: { ...placeholder, asks: [
+      { key: 'ui:storage', question: 'Archive storage', options: ['SQLite', 'JSONL'], askedAt: 1, block: { itemId: 'a1', component: 'choice' } },
+    ] } }))
+    await waitFor(() => expect(looks()).not.toBe(before))
+    act(() => daemonMessage?.({ type: 'session_brief', brief: placeholder }))
+    await waitFor(() => expect(looks()).toBe(before))
+    expect(screen.getByLabelText('Worklog for api').textContent).toBe(worklog)
   })
 
   it.each(['same pane', 'other pane', 'other session'] as const)('reveals an existing simulator in a collapsed panel on the %s before focusing it', async (location) => {
@@ -1000,7 +1045,7 @@ describe('HUD tabs', () => {
       expect(await screen.findByRole('tab', { name: '#12 open' })).toHaveAttribute('aria-selected', 'true')
       fireEvent.click(within(strip).getByRole('button', { name: 'Dismiss PR #12' }))
       await waitFor(() => expect(screen.queryByRole('tab', { name: '#12 open' })).not.toBeInTheDocument())
-      expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
       expect(fetch).toHaveBeenCalledWith('/api/web-panes/pr-tabs/dismiss', expect.objectContaining({ body: JSON.stringify({ anchorPaneId: adjacentPane.id, key: 'pr:acme:widgets:12', signature: `open|false|${pr.updatedAt}`, nextKey: 'session' }) }))
     })
 
@@ -1139,7 +1184,7 @@ describe('HUD tabs', () => {
       expect(await screen.findByRole('tab', { name: '#12 open' })).toHaveAttribute('aria-selected', 'true')
       fireEvent.click(screen.getByRole('button', { name: 'Close PR #12 tab' }))
       await waitFor(() => expect(screen.queryByRole('tab', { name: '#12 open' })).not.toBeInTheDocument())
-      expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
       expect(fetch).toHaveBeenCalledWith('/api/web-panes/pr-tabs/dismiss', expect.objectContaining({ body: JSON.stringify({ anchorPaneId: adjacentPane.id, key: 'pr:acme:widgets:12', signature: `open|false|${pr.updatedAt}`, nextKey: 'session' }) }))
       if (action === 'menu') {
         fireEvent.click(screen.getByRole('button', { name: 'Add web tab' }))
@@ -1157,7 +1202,7 @@ describe('HUD tabs', () => {
       expect(calls.slice(restoredAt + 1).some(([url]) => /web-panes\/pr.*\/active-tab/.test(String(url)))).toBe(false)
     })
 
-    it.each(['Session', 'web'] as const)('selects the %s neighbour immediately when dismissing a maximized PR, with one POST', async (neighbour) => {
+    it.each(['Board', 'web'] as const)('selects the %s neighbour immediately when dismissing a maximized PR, with one POST', async (neighbour) => {
       const pr = stubPr()
       await renderAppWithSnapshot()
       const web = { ...openWebPane, anchorPaneId: adjacentPane.id, dock: 'panel' as const, activeTab: false, unseen: false }
@@ -1173,7 +1218,7 @@ describe('HUD tabs', () => {
       vi.mocked(fetch).mockImplementation((input, init) => String(input) === '/api/web-panes/pr-tabs/dismiss'
         ? new Promise((resolve) => { finish = resolve }) : fetchPr(input, init))
       fireEvent.click(screen.getByRole('button', { name: 'Close PR #12 tab' }))
-      const nextLabel = neighbour === 'web' ? '127.0.0.1:41300/plan' : 'Session'
+      const nextLabel = neighbour === 'web' ? '127.0.0.1:41300/plan' : 'Board'
       expect(screen.getByRole('tab', { name: nextLabel })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('button', { name: 'Restore panel tab' })).toBeInTheDocument()
       expect(fetch).toHaveBeenCalledWith('/api/web-panes/pr-tabs/dismiss', expect.objectContaining({ body: JSON.stringify({
@@ -1237,7 +1282,7 @@ describe('HUD tabs', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Back to PR summary' })).not.toBeInTheDocument()
       expect(within(panel).queryByRole('button', { name: 'Jump to pane' })).not.toBeInTheDocument()
-      expect(within(panel).getByText('Structural diff')).toBeVisible()
+      expect(within(panel).getByText('Diff', { selector: '.git-diff-heading > span' })).toBeVisible()
       await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/git/summary?paneId=%2513&target=${pr.baseRefOid}&head=${pr.headRefOid}&baseFallbackRepo=acme%2Fwidgets&baseFallbackBranch=main`, expect.any(Object)))
       expect(fetch).toHaveBeenCalledWith('/api/web-panes/pr%3Aacme%3Awidgets%3A12/active-tab', expect.objectContaining({ body: JSON.stringify({ anchorPaneId: adjacentPane.id }) }))
       // Return to the HUD and quick look explicitly selects Description on the mounted view.
@@ -1259,7 +1304,7 @@ describe('HUD tabs', () => {
       const panel = document.querySelector('[id="panel-tab-panel:%21:pr:acme:widgets:12"]') as HTMLElement
       await waitFor(() => expect(within(panel).getByRole('tab', { name: new RegExp(subTab) })).toHaveAttribute('aria-selected', 'true'))
       if (subTab === 'Diff') {
-        expect(within(panel).getByText('Structural diff')).toBeVisible()
+        expect(within(panel).getByText('Diff', { selector: '.git-diff-heading > span' })).toBeVisible()
         await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => {
           const url = new URL(String(input), 'http://localhost')
           return url.pathname === '/api/git/summary' && url.searchParams.get('paneId') === remotePane.id
@@ -1390,7 +1435,7 @@ describe('panel focus and attention', () => {
     expect(screen.getByTestId(`renderer-${paneA.id}`)).toBe(terminal)
     fireEvent.click(screen.getByRole('button', { name: 'Close 127.0.0.1:41300/plan' }))
     expect(screen.getByTestId(`renderer-${paneA.id}`)).toBe(terminal)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('complementary', { name: 'Pane tabs' })).toBeInTheDocument()
     expect(screen.getByRole('separator', { name: 'Resize side panel' })).toBeInTheDocument()
   })
@@ -1736,7 +1781,7 @@ describe('web pane tiles', () => {
     const tab = screen.getByRole('tab', { name: /Shared side panel/ })
     expect(tab).toHaveAttribute('aria-selected', 'false')
     expect(within(tab).getByLabelText('New tab')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     expect(document.querySelector(`[id="panel-tab-${hidden.id}"]`)).toHaveAttribute('hidden')
   })
 
@@ -1815,7 +1860,8 @@ describe('web pane tiles', () => {
     await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({
       type: 'apply_window_layout', windowId: pane.windowId,
     })))
-    for (const [message] of appMocks.send.mock.calls) {
+    // Panel tiles stay out of layout messages; only the on-screen report names them.
+    for (const [message] of appMocks.send.mock.calls.filter(([message]) => (message as { type?: string }).type !== 'tiles_on_screen')) {
       expect(JSON.stringify(message)).not.toContain(browser.id)
       expect(JSON.stringify(message)).not.toContain(devtools.id)
       expect(JSON.stringify(message)).not.toContain(hidden.id)
@@ -2309,6 +2355,10 @@ const paneProps = {
   gitApi: {
     summary: vi.fn().mockResolvedValue({ isRepo: false }),
     fileDiff: vi.fn().mockResolvedValue({ file: '', diff: '' }),
+    fileContents: vi.fn().mockResolvedValue({ file: "", old: null, new: null }),
+    blame: vi.fn().mockResolvedValue({ file: "", rev: "worktree", commits: {}, lines: [] }),
+    navigate: vi.fn().mockResolvedValue({ kind: "definition", source: "text", rev: "worktree", locations: [], truncated: false }),
+    fileAt: vi.fn().mockResolvedValue({ file: "", rev: "worktree", contents: null, unavailable: "missing" }),
     search: vi.fn().mockResolvedValue({ query: '', matches: [], files: [], totalMatches: 0, matchingFiles: 0, truncated: false }),
     repo: vi.fn().mockResolvedValue({ isRepo: false }),
     branches: vi.fn().mockResolvedValue({ isRepo: false }),
@@ -2662,7 +2712,7 @@ describe('side panel dock changes and reopens', () => {
     act(() => daemonMessage?.({ type: 'web_panes', webPanes: [split], activeTabs: { [pane.id]: 'session' } }))
     const tile = document.querySelector(`[data-web-pane-id="${tab.id}"]`)
     expect(tile?.closest('.window-terminal-grid')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     expect(layout).not.toHaveClass('is-collapsed')
     expect(layout.style.getPropertyValue('--side-panel-width')).toBe('62%')
     expect(screen.getByTestId(`renderer-${pane.id}`)).toBe(terminal)
@@ -2711,7 +2761,7 @@ describe('side panel dock changes and reopens', () => {
       paneId: pane.id, targetId: pane.targetId, sessionId: pane.sessionId, sessionName: 'work',
       state: 'unknown', headline: 'Pane worklog', headlineSource: 'hook', updates: [], updatedAt: 0, simulator,
     } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Open Session' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Board' }))
     if (state === 'collapsed') fireEvent.click(screen.getByRole('button', { name: 'Collapse side panel' }))
     else fireEvent.click(screen.getByRole('button', { name: 'Maximize panel tab' }))
     vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 200 }))
@@ -2758,7 +2808,7 @@ describe('narrow pane tabs', () => {
     fireEvent.click(chip())
     expect(drawer()).toHaveClass('is-drawer-open')
     expect(chip()).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Add web tab' }))
     expect(screen.getByRole('textbox', { name: 'Tab URL' })).toBeVisible()
     fireEvent.click(chip())
@@ -2777,7 +2827,7 @@ describe('narrow pane tabs', () => {
       fireEvent.click(chip(adjacentPane))
       expect(drawer()).toHaveClass('is-drawer-open')
       expect(document.querySelector('.side-panel-owner')).toHaveTextContent(adjacentPane.id)
-      expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
       fireEvent.click(chip(adjacentPane))
       expect(drawer()).not.toHaveClass('is-drawer-open')
     } finally { bounds.mockRestore() }
@@ -2809,7 +2859,7 @@ describe('narrow pane tabs', () => {
     expect(document.querySelector(`[data-pane-id="${pane.id}"]`)).not.toHaveClass('is-maximized')
     expect(drawer()).toHaveClass('is-drawer-open')
     expect(document.querySelector('.side-panel')).not.toHaveAttribute('hidden')
-    expect(screen.getByRole('tab', { name: 'Session' })).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'Board' })).toBeVisible()
     fireEvent.click(closeButton())
     expect(drawer()).not.toHaveClass('is-drawer-open')
   })
@@ -2892,7 +2942,7 @@ describe('narrow pane tabs', () => {
     fireEvent.click(chip(adjacentPane))
     expect(drawer()).toHaveClass('is-drawer-open')
     expect(document.querySelector('.side-panel-owner')).toHaveTextContent(adjacentPane.id)
-    expect(screen.getByRole('tab', { name: 'Session' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(chip(adjacentPane))
     expect(drawer()).not.toHaveClass('is-drawer-open')
     fireEvent.click(chip())
@@ -2940,7 +2990,7 @@ describe('narrow pane tabs', () => {
       targetId: pane.targetId, paneId: pane.id, provider: 'claude', command: 'claude --resume test',
       state: 'failed', error: 'Resume failed', updatedAt: Date.now(),
     } }))
-    await waitFor(() => expect(within(chip()).getByLabelText('Session resume failed')).toHaveClass('is-warning'))
+    await waitFor(() => expect(within(chip()).getByLabelText('Board resume failed')).toHaveClass('is-warning'))
     expect(chip()).toHaveClass('has-new')
     expect(drawer()).not.toHaveClass('is-drawer-open')
   })
@@ -2976,7 +3026,7 @@ describe('narrow pane tabs', () => {
       expect(drawer()).toHaveClass('is-drawer-open')
       expect(await screen.findByRole('tab', { name: /Changes/ })).toHaveAttribute('aria-selected', 'true')
       expect(document.querySelector('.side-panel-owner')).toHaveTextContent(adjacentPane.id)
-      fireEvent.click(screen.getByRole('tab', { name: 'Session' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Board' }))
       const changes = within(document.querySelector(`[data-pane-id="${adjacentPane.id}"]`)!).getByRole('button', { name: /Git changes/ })
       fireEvent.pointerDown(changes)
       fireEvent.click(changes)
@@ -3176,6 +3226,101 @@ describe('Commander integration', () => {
     } finally {
       appMocks.unfocusablePanes.clear()
     }
+  })
+
+  it('shows a chat this one opened in its place, marks it seen, and sends what you type straight to it', async () => {
+    await renderAppWithSnapshot()
+    const now = Date.now()
+    const snapshot = snapshotAcrossSessions()
+    snapshot.panes = snapshot.panes.map((entry) => entry.id === remotePane.id ? { ...entry, openedBy: pane.targetId } : entry)
+    const chat = (id: string, text: string) => ({ type: 'chat_state' as const, chat: { paneId: id, hostConnected: true,
+      items: [{ id: `${id}-a`, turnId: 't', status: 'completed' as const, createdAt: now, updatedAt: now, kind: 'assistant_message' as const, text }],
+      session: { paneId: id, provider: 'codex' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 1 } } })
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot })
+      daemonMessage?.(chat(pane.id, 'Four investigations running'))
+      daemonMessage?.(chat(remotePane.id, 'Timers measured'))
+      daemonMessage?.({ type: 'agent_status', status: { paneId: remotePane.id, provider: 'codex', status: 'done', source: 'hook', confidence: 'high', reason: '', summary: '', updatedAt: now, settledAt: now } })
+    })
+    const card = () => document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`)!
+    const seen = () => appMocks.send.mock.calls.some(([message]) => (message as { type?: string }).type === 'mark_panes_seen' && (message as { paneIds: string[] }).paneIds.includes(remotePane.id))
+    const list = await within(card()).findByTestId('agent-switcher')
+    expect(seen()).toBe(false)
+    fireEvent.click(within(list).getByRole('button', { name: /^Agents/ }))
+    fireEvent.click(within(list).getByRole('option', { name: /review-agent/ }))
+    expect(await within(card()).findByText('Timers measured')).toBeInTheDocument()
+    expect((appMocks.sessionTree.mock.lastCall![0] as { selectedSessionId: string }).selectedSessionId).toBe(pane.sessionId)
+    await waitFor(() => expect(seen()).toBe(true))
+    const composer = within(card()).getByRole('textbox', { name: /^Message/ })
+    fireEvent.change(composer, { target: { value: 'Try the Moto too' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_send', paneId: remotePane.id, text: 'Try the Moto too' })))
+    fireEvent.click(within(card()).getByRole('button', { name: 'Open in session' }))
+    await waitFor(() => expect((appMocks.sessionTree.mock.lastCall![0] as { selectedSessionId: string }).selectedSessionId).toBe(remotePane.sessionId))
+  })
+
+  it('holds the place of an opened chat that disconnects, and leaves it for good once its pane closes', async () => {
+    const opener = { ...snapshotAcrossSessions() }
+    opener.panes = [pane, { ...remotePane, openedBy: pane.targetId }]
+    await renderAppWithSnapshot()
+    const chat = (id: string, text: string) => ({ paneId: id, hostConnected: true,
+      items: [{ id: `${id}-a`, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1, kind: 'assistant_message' as const, text }],
+      session: { paneId: id, provider: 'codex' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 1 } })
+    const main = chat(pane.id, 'Main here'), child = chat(remotePane.id, 'Elsewhere')
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot: opener })
+      daemonMessage?.({ type: 'chat_snapshot', chats: [main, child] })
+    })
+    const card = () => within(document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`)!)
+    fireEvent.click(await card().findByRole('button', { name: /^Agents/ }))
+    fireEvent.click(card().getByRole('option', { name: /review-agent/ }))
+    expect(await card().findByText('Elsewhere')).toBeInTheDocument()
+
+    // Chat hosts reconnect one by one after a daemon restart.
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main] }))
+    expect(card().getByText(/isn't connected right now/)).toBeInTheDocument()
+    expect(card().queryByText('Main here')).toBeNull()
+    expect(card().queryByRole('textbox', { name: /^Message/ })).toBeNull()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main, child] }))
+    expect(card().getByText('Elsewhere')).toBeInTheDocument()
+
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: { ...opener, panes: [pane] } }))
+    expect(card().getByText('Main here')).toBeInTheDocument()
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: opener }))
+    expect(card().getByText('Main here')).toBeInTheDocument()
+  })
+
+  it('jumps to an opened chat already beside its opener, and a jump to the opener shows its own chat', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    await renderAppWithSnapshot()
+    const across = snapshotAcrossSessions(), beside = snapshotWith([pane, { ...adjacentPane, openedBy: pane.targetId }])
+    const snapshot: CommandoSnapshot = {
+      ...across,
+      windows: [...beside.windows, ...across.windows.filter((window) => window.id === remotePane.windowId)],
+      panes: [...beside.panes, { ...remotePane, openedBy: pane.targetId }],
+    }
+    const chat = (id: string, text: string) => ({ type: 'chat_state' as const, chat: { paneId: id, hostConnected: true,
+      items: [{ id: `${id}-a`, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1, kind: 'assistant_message' as const, text }],
+      session: { paneId: id, provider: 'codex' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 1 } } })
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot })
+      daemonMessage?.(chat(pane.id, 'Main here'))
+      daemonMessage?.(chat(adjacentPane.id, 'Beside it'))
+      daemonMessage?.(chat(remotePane.id, 'Elsewhere'))
+    })
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-pane-id="${id}"]`)!
+    fireEvent.click(await within(card(pane.id)).findByRole('button', { name: /^Agents/ }))
+    fireEvent.click(within(card(pane.id)).getByRole('option', { name: /worker/ }))
+    await waitFor(() => expect(card(adjacentPane.id)).toHaveClass('is-focused'))
+    // Shown once, in its own pane.
+    expect(screen.getAllByText('Beside it')).toHaveLength(1)
+    expect(within(card(pane.id)).getByText('Main here')).toBeInTheDocument()
+
+    fireEvent.click(within(card(pane.id)).getByRole('option', { name: /review-agent/ }))
+    expect(await within(card(pane.id)).findByText('Elsewhere')).toBeInTheDocument()
+    act(() => (appMocks.sessionTree.mock.lastCall![0] as { onSelectPane: (id: string) => void }).onSelectPane(pane.id))
+    expect(await within(card(pane.id)).findByText('Main here')).toBeInTheDocument()
+    expect(within(card(pane.id)).queryByText('Elsewhere')).toBeNull()
   })
 
   it('reads another agent in the reading pane and sends what you type straight to it', async () => {
@@ -3402,5 +3547,358 @@ describe('remote host workspace', () => {
     await screen.findByRole('option', { name: /Hub · offline/ })
     expect(document.querySelector('.host-connection-banner')).toBeNull()
     expect(document.getElementById('workspace-main')).not.toHaveAttribute('data-host-connection')
+  })
+})
+
+describe('chat asides', () => {
+  const record = { id: 'abcdefgh', title: 'Investigate flaky test', mode: 'read-only' as const, method: 'fork' as const, readOnlyEnforced: true, forkedFrom: { sessionId: 'main-session' }, createdAt: Date.now(), status: 'open' as const }
+  const asidePaneId = `${pane.id}~${record.id}`
+  const mainChat = () => ({ paneId: pane.id, hostConnected: true, items: [], session: { paneId: pane.id, sessionId: 'main-session', provider: 'claude' as const, cwd: '/work', status: 'idle' as const, hostPid: 1, hostVersion: 10 } })
+  const asideChat = () => ({ ...mainChat(), paneId: asidePaneId, session: { ...mainChat().session, paneId: asidePaneId, sessionId: 'aside-session', aside: { ...record, parentPaneId: pane.id } } })
+  const input = () => within(document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`)!).getByRole('textbox', { name: /^Message/ })
+
+  it('focuses the promoted chat even when its pane snapshot arrives after the result', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [{ ...mainChat(), asides: [record] }, asideChat()] }))
+    fireEvent.click(screen.getByRole('tab', { name: /Investigate flaky test/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open as chat' }))
+    const sent = appMocks.send.mock.calls.map(([message]) => message).find((message) => message.type === 'chat_aside' && message.action.action === 'promote')
+    expect(sent.action).toEqual({ action: 'promote', asideId: record.id })
+    await act(async () => daemonMessage?.({ type: 'chat_aside_result', paneId: pane.id, requestId: sent.requestId, ok: true, asideId: record.id, promotedPaneId: '%99' }))
+    const promoted = { ...adjacentPane, id: '%99', targetId: 'promoted-chat', index: 2, active: false }
+    const snapshot = snapshotWith([pane, adjacentPane, promoted])
+    snapshot.windows[0]!.layout = 'dbde,242x24,0,0{80x24,0,0,12,80x24,81,0,13,80x24,162,0,99}'
+    act(() => {
+      daemonMessage?.({ type: 'snapshot', snapshot })
+      daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [{ ...record, status: 'promoted' }] })
+      daemonMessage?.({ type: 'chat_state', chat: { ...mainChat(), paneId: promoted.id, session: { ...mainChat().session, paneId: promoted.id, sessionId: 'aside-session' } } })
+    })
+    await waitFor(() => expect(document.querySelector('[data-pane-id="%99"] .pane-footer-focus')).toHaveTextContent('Focused / keys go here'))
+    expect(screen.getByRole('tab', { name: /Main/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it.each(['idle', 'running'] as const)('drafts in the aside and sends a queued report to %s Main', async (status) => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    const main = { ...mainChat(), asides: [record], session: { ...mainChat().session, status } }
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main, asideChat()] }))
+    fireEvent.click(screen.getByRole('tab', { name: /Investigate flaky test/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Report to Main' }))
+    const drafting = appMocks.send.mock.calls.map(([message]) => message).find((message) => message.type === 'chat_send' && message.paneId === asidePaneId)
+    expect(drafting.text).toBe(ASIDE_REPORT_PROMPT)
+    const base = { turnId: 'report-turn', createdAt: 1, updatedAt: 1, status: 'completed' as const }
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [main, { ...asideChat(), items: [
+      { ...base, id: 'report-prompt', kind: 'user_message', text: drafting.text },
+      { ...base, id: 'report-reply', kind: 'assistant_message', text: 'Fix polling in src/file.ts' },
+    ] }] }))
+    expect(screen.getByRole('textbox', { name: 'Report text' })).toHaveValue('Fix polling in src/file.ts')
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Main' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_send', paneId: pane.id,
+      delivery: 'queue', text: '**From aside “Investigate flaky test”**\n<!-- commando-aside:abcdefgh -->\n\nFix polling in src/file.ts\n<!-- /commando-aside -->' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_aside', paneId: pane.id, action: { action: 'close', asideId: record.id } }))
+  })
+
+  it('cleans report envelopes in the pane header’s latest-task line', async () => {
+    await renderAppWithSnapshot()
+    const headline = `${asideReportText({ asideId: record.id, title: 'Why flaky?', body: 'Found a race\n- More detail' })}\n\nUse the finding`
+    act(() => daemonMessage?.({ type: 'session_brief', brief: {
+      paneId: pane.id, sessionId: pane.sessionId, sessionName: 'Test', targetId: pane.targetId,
+      state: 'working', headline, headlineSource: 'hook', updates: [], updatedAt: 1,
+    } }))
+    const header = document.querySelector(`[data-pane-id="${pane.id}"] .pane-heading small`)
+    expect(header).toHaveTextContent('From aside “Why flaky?”: Found a race Use the finding')
+    expect(header).toHaveAttribute('title', 'From aside “Why flaky?”: Found a race\n\nUse the finding')
+    expect(header).not.toHaveTextContent('commando-aside')
+  })
+
+  it('routes Restart to update from an aside to its parent pane', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [{ ...mainChat(), asides: [record] }, { ...asideChat(), updateAvailable: true }] }))
+    fireEvent.click(screen.getByRole('tab', { name: /Investigate flaky test/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_restart', paneId: pane.id }))
+    expect(appMocks.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_restart', paneId: asidePaneId }))
+  })
+
+  it('applies and clears saved-aside read errors from daemon messages', async () => {
+    await renderAppWithSnapshot()
+    act(() => {
+      daemonMessage?.({ type: 'chat_state', chat: mainChat() })
+      daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [], error: 'EIO' })
+    })
+    expect(screen.getByText("Saved asides couldn't be read: EIO")).toBeInTheDocument()
+    act(() => daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [] }))
+    expect(screen.queryByText("Saved asides couldn't be read: EIO")).toBeNull()
+  })
+
+  it('says a timed-out aside action may still be in progress', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_state', chat: mainChat() }))
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(input(), { target: { value: '/aside Question' } })
+      fireEvent.keyDown(input(), { key: 'Enter' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(125_000) })
+      expect(screen.getByText('The aside operation timed out and may still be in progress')).toBeInTheDocument()
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['slash', 'shortcut'] as const)('sends chat_aside from %s and resolves success into a separate chat', async (entry) => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_state', chat: mainChat() }))
+    expect(screen.queryByRole('tablist', { name: 'Chat threads' })).toBeNull()
+    fireEvent.change(input(), { target: { value: entry === 'slash' ? '/aside Investigate flaky test' : 'Investigate flaky test' } })
+    fireEvent.keyDown(input(), { key: 'Enter', ...(entry === 'shortcut' ? { ctrlKey: true, metaKey: true, shiftKey: true } : {}) })
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_aside', paneId: pane.id, action: { action: 'open', text: record.title, mode: 'inherit' } }))
+    const sent = appMocks.send.mock.calls.map(([message]) => message).find((message) => message.type === 'chat_aside')
+    act(() => {
+      daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [record] })
+      daemonMessage?.({ type: 'chat_state', chat: asideChat() })
+      daemonMessage?.({ type: 'chat_aside_result', paneId: pane.id, requestId: sent.requestId, ok: true, asideId: record.id })
+    })
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Investigate flaky test/ })).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.change(input(), { target: { value: 'Aside follow-up' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_send', paneId: asidePaneId, text: 'Aside follow-up' }))
+    // Nothing in the pane tree or the terminal pane DOM uses the aside's identity.
+    expect(document.querySelector(`[data-pane-id="${asidePaneId}"]`)).toBeNull()
+    expect(screen.getByText('Read-only')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Allow edits' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_aside', paneId: pane.id, action: { action: 'mode', asideId: record.id, mode: 'inherit' } }))
+  })
+
+  it('handles aside records in a snapshot and lifecycle refusal without losing the draft', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [{ ...mainChat(), asides: [record] }, asideChat()] }))
+    expect(screen.getByRole('tab', { name: /Investigate flaky test/ })).toBeInTheDocument()
+    fireEvent.change(input(), { target: { value: '/aside another question' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    const sent = appMocks.send.mock.calls.map(([message]) => message).find((message) => message.type === 'chat_aside')
+    act(() => daemonMessage?.({ type: 'chat_aside_result', paneId: pane.id, requestId: sent.requestId, ok: false, error: 'At most 5 open asides' }))
+    expect(await screen.findByText('At most 5 open asides')).toBeInTheDocument()
+    expect(input()).toHaveValue('/aside another question')
+  })
+
+  it('addresses queue, interrupt, approvals and file searches to the selected thread', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [{ ...mainChat(), asides: [record] }, { ...asideChat(), session: { ...asideChat().session, status: 'running' } }] }))
+    fireEvent.click(screen.getByRole('tab', { name: /Investigate flaky test/ }))
+    fireEvent.change(input(), { target: { value: 'Queued follow-up' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_send', paneId: asidePaneId, delivery: 'queue' }))
+    fireEvent.click(within(screen.getByTestId('chat-pane')).getByRole('button', { name: 'Stop' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_interrupt', paneId: asidePaneId }))
+    act(() => daemonMessage?.({ type: 'chat_items', paneId: asidePaneId, items: [{ id: 'approval', requestId: 'r1', kind: 'request', requestKind: 'approval', toolName: 'Bash', title: 'Allow Bash?', turnId: 't', status: 'running', createdAt: 1, updatedAt: 1 }] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_answer', paneId: asidePaneId, chatRequestId: 'r1' }))
+    fireEvent.change(input(), { target: { value: '@foo', selectionStart: 4 } })
+    await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_file_search', paneId: asidePaneId, query: 'foo' })))
+    act(() => daemonMessage?.({ type: 'chat_asides', paneId: pane.id, asides: [{ ...record, status: 'closed' }] }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Main/ })).toHaveAttribute('aria-selected', 'true'))
+    act(() => daemonMessage?.({ type: 'chat_removed', paneId: asidePaneId }))
+    expect(screen.getByText('Closed (1)')).toBeInTheDocument()
+  })
+  it('configures a full-access aside and loads its MCP servers through the pane palette', async () => {
+    appMocks.send.mockReturnValue(true)
+    await renderAppWithSnapshot()
+    const fullAccess = { ...record, mode: 'inherit' as const }
+    act(() => daemonMessage?.({ type: 'chat_snapshot', chats: [{ ...mainChat(), asides: [fullAccess] }, { ...asideChat(), session: { ...asideChat().session, aside: { ...fullAccess, parentPaneId: pane.id }, permissionMode: 'default' } }] }))
+    fireEvent.click(screen.getByRole('tab', { name: /Investigate flaky test/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask before edits' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Plan mode/ }))
+    expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_configure', paneId: asidePaneId, settings: { permissionMode: 'plan' } }))
+    fireEvent.keyDown(input(), { key: 'p', metaKey: true })
+    const menu = await screen.findByRole('dialog', { name: 'Pane palette' })
+    fireEvent.click(within(menu).getByRole('option', { name: /MCP servers/ }))
+    await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_mcp', paneId: asidePaneId, request: { action: 'status' } })))
+  })
+
+})
+
+// A daemon update useDaemon applies directly (transitions starved) lands behind one still waiting as a
+// transition, so every App render rebuilds the chats. Effects that set state on every commit then kept
+// App rendering without end; with a chat streaming beside a tile that ended in React error #185.
+it('settles when a direct daemon update lands behind a waiting transition with a tile open', async () => {
+  await renderAppWithSnapshot()
+  const session = { paneId: pane.id, provider: 'claude' as const, cwd: '/work', status: 'running' as const, hostPid: 1, hostVersion: 1 }
+  act(() => daemonMessage?.({ type: 'chat_state', chat: { paneId: pane.id, hostConnected: true, items: [], session } }))
+  act(() => daemonMessage?.({ type: 'web_panes', webPanes: [{ ...openWebPane, dock: 'panel', activeTab: true, unseen: false }] }))
+  const reply = (id: string, text: string) => ({ type: 'chat_items' as const, paneId: pane.id, items: [{ id, kind: 'assistant_message' as const, text, turnId: 't', status: 'completed' as const, createdAt: 1, updatedAt: 1 }] })
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const reactAct = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const actEnvironment = reactAct.IS_REACT_ACT_ENVIRONMENT
+  reactAct.IS_REACT_ACT_ENVIRONMENT = false
+  try {
+    startTransition(() => daemonMessage?.(reply('first', 'First reply')))
+    daemonMessage?.(reply('second', 'Second reply'))
+    await waitFor(() => expect(screen.getByText('First reply')).toBeInTheDocument())
+    expect(screen.getByText('Second reply')).toBeInTheDocument()
+    expect(error.mock.calls.filter(([message]) => String(message).includes('Maximum update depth'))).toEqual([])
+  } finally {
+    reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment
+    error.mockRestore()
+  }
+})
+
+describe('popped-out tiles window', () => {
+  const nativeMessages: Array<{ type: string }> = []
+  let channel: BroadcastChannel
+  const received: unknown[] = []
+
+  beforeEach(async () => {
+    nativeMessages.length = 0
+    received.length = 0
+    const { resetNativeWindowBridge } = await import('./nativeWindowBridge')
+    resetNativeWindowBridge()
+    ;(window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { commandoNativeWindow: { postMessage: (message: { type: string }) => nativeMessages.push(message) } },
+    }
+    channel = new BroadcastChannel('commando:tiles-window')
+    channel.onmessage = (event) => received.push(event.data)
+  })
+
+  afterEach(async () => {
+    channel.close()
+    delete (window as unknown as { webkit?: unknown }).webkit
+    delete window.__commandoTilesDetached
+    localStorage.removeItem('commando.active-host')
+    window.history.replaceState({}, '', '/')
+    const { resetNativeWindowBridge } = await import('./nativeWindowBridge')
+    resetNativeWindowBridge()
+  })
+
+  it('offers no pop out when the native app cannot open a tiles window', async () => {
+    await renderAppWithSnapshot()
+    expect(screen.queryByRole('button', { name: 'Pop out tiles' })).not.toBeInTheDocument()
+  })
+
+  it('pops out from the panel, then leaves the workspace only its panes and sends reveals to the tiles window', async () => {
+    await renderAppWithSnapshot()
+    act(() => { window.dispatchEvent(new CustomEvent('commando:desktop-tiles-detached', { detail: false })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Pop out tiles' }))
+    expect(nativeMessages.map((message) => message.type)).toContain('tiles.open')
+
+    act(() => {
+      window.__commandoTilesDetached = true
+      window.dispatchEvent(new CustomEvent('commando:desktop-tiles-detached', { detail: true }))
+    })
+    expect(document.querySelector('.side-panel')).toHaveAttribute('hidden')
+    expect(screen.getByRole('group', { name: 'Tiles window' })).toBeInTheDocument()
+    // The highlighted chat is announced as soon as the tiles are out.
+    await waitFor(() => expect(received).toContainEqual(expect.objectContaining({ type: 'follow', follow: expect.objectContaining({ paneId: pane.id, targetId: pane.targetId, sessionId: '$3' }) })))
+
+    const chip = await within(document.querySelector(`[data-pane-id="${adjacentPane.id}"]`) as HTMLElement).findByRole('button', { name: /Git changes/ })
+    fireEvent.click(chip)
+    await waitFor(() => expect(received).toContainEqual(expect.objectContaining({
+      type: 'reveal',
+      follow: expect.objectContaining({ paneId: adjacentPane.id, targetId: adjacentPane.targetId }),
+      reveal: { kind: 'builtin', paneId: adjacentPane.id, key: 'changes' },
+    })))
+    expect(nativeMessages.map((message) => message.type)).toContain('tiles.show')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
+    expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
+  })
+
+  it('shows only the followed chat tabs, without pane streams or pane shortcuts, and holds a pin', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    await waitFor(() => expect(received).toContainEqual({ type: 'hello' }))
+    expect(await screen.findByText('Tiles follow the highlighted chat')).toBeInTheDocument()
+
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    expect(document.querySelector('.window-panel-layout')).toHaveClass('is-standalone')
+    expect(screen.queryByTestId(`renderer-${pane.id}`)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Collapse side panel' })).not.toBeInTheDocument()
+    await waitFor(() => expect(appMocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'subscribe', statusPaneIds: expect.arrayContaining([pane.id, adjacentPane.id]) })))
+    for (const [message] of appMocks.send.mock.calls) {
+      if (message.type === 'subscribe') expect(message.paneIds).toEqual([])
+      expect(message.type).not.toBe('mark_panes_seen')
+      // No HUD answers requests here, so hooks must not wait on this window.
+      expect(message.type).not.toBe('watch_interactions')
+    }
+
+    // ⌘W belongs to the window (docking the tiles), never to a pane.
+    fireEvent.keyDown(window, { key: 'w', metaKey: true })
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/kill'), expect.anything())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    expect(screen.getByRole('button', { name: 'Pinned to this chat' })).toHaveAttribute('aria-pressed', 'true')
+    // Highlighting another chat leaves a pinned window where it is.
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
+
+    // Opening a tab for another chat in the main window unpins, to show it.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 3 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'changes' } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api'))
+    expect(screen.getByRole('button', { name: 'Pin to this chat' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Unpinning goes back to the highlighted chat.
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 4 } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · api')
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned to this chat' }))
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dock tiles' }))
+    expect(nativeMessages.at(-1)?.type).toBe('tiles.reattach')
+  })
+
+  it('selects a tab newly opened beside the chat it is pinned to', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 200 }))
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to this chat' }))
+    // The workspace now highlights another chat, so only this window selects the new tab.
+    channel.postMessage({ type: 'follow', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 } })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker')
+
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [] }))
+    const opened = { ...openWebPane, anchorPaneId: adjacentPane.id, windowId: adjacentPane.windowId, dock: 'panel' as const }
+    act(() => daemonMessage?.({ type: 'web_panes', webPanes: [opened] }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/web-panes/${opened.id}/active-tab`, expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('brings forward a tab for a chat on another host once it has switched to that host', async () => {
+    window.history.replaceState({}, '', '/?commandoWindow=tiles')
+    window.sessionStorage.setItem('commando.session-token', 'test-token')
+    render(<App />)
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    await waitFor(() => expect(received).toContainEqual({ type: 'hello' }))
+
+    channel.postMessage({ type: 'reveal', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 1 }, reveal: { kind: 'builtin', paneId: adjacentPane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await waitFor(() => expect(screen.getByRole('tab', { selected: true })).toHaveTextContent(/Terminal/))
+
+    // A tab still waiting for its host is dropped once another chat is highlighted, so it cannot pull the window back.
+    channel.postMessage({ type: 'reveal', follow: { host: 'local', sessionId: '$3', paneId: pane.id, targetId: pane.targetId, activeAt: 2 }, reveal: { kind: 'builtin', paneId: pane.id, key: 'terminal' } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('local'))
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(localStorage.getItem('commando.active-host')).toBe('hub'))
+    act(() => daemonMessage?.({ type: 'snapshot', snapshot: snapshotWith([pane, adjacentPane]) }))
+    // The remounted window says hello; the workspace answers with the chat it highlights.
+    channel.postMessage({ type: 'follow', follow: { host: 'hub', sessionId: '$3', paneId: adjacentPane.id, targetId: adjacentPane.targetId, activeAt: 3 } })
+    await waitFor(() => expect(document.querySelector('.side-panel-owner')).toHaveTextContent('work · worker'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(localStorage.getItem('commando.active-host')).toBe('hub')
   })
 })

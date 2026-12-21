@@ -1,9 +1,18 @@
-import { parseCanvasSource } from '../shared/deck.js'
-import { AgentChatsApi } from './agent-chats-api.js'
+import { AskBriefer } from './ask-briefer.js'
+import { ensureCommandoNode, hookNodeCommand } from './commando-node.js'
+import { handleAskBriefPage, handleAskBriefsApi } from './ask-briefs-api.js'
+import { createPageResponseHandler, invalidateRestoredWebPane, isReadOnlyArtifactPane, isReadOnlyArtifactUrl } from './web-pane-access.js'
+import { isReadOnlyWebPane } from '../shared/protocol.js'
+import { AgentChatsApi, callerPermissionRank } from './agent-chats-api.js'
 import { HostRegistry } from './hosts.js'
 import { HostsApi } from './hosts-api.js'
 import { HostsHealthMonitor } from './hosts-health.js'
 import { HostsProxy } from './hosts-proxy.js'
+import type { ReportBackTaskSnapshot } from '../shared/report-back.js'
+import { ReportBackApi } from './report-back-api.js'
+import { funnelStatus } from './report-back-funnel.js'
+import { configuredReportBackPort, ReportBackMcpServer } from './report-back-mcp.js'
+import { defaultReportBackStatePath, ReportBackStore } from './report-back-store.js'
 import { ConversationTitles } from './conversation-titles.js'
 import { AgentChatRequests } from './agent-chat-requests.js'
 import { RepoPrepareCommands, defaultRepoPrepareCommandsPath, handleRepoPrepareCommands } from './repo-prepare-commands.js'
@@ -18,25 +27,30 @@ import { CanvasSnapshotsStore, defaultCanvasSnapshotsPath } from './canvas-snaps
 import { CanvasSpotlightStore } from './canvas-spotlight.js'
 import { CanvasThreadsStore, defaultCanvasThreadsPath } from './canvas-threads.js'
 import { CanvasWatch } from './canvas-watch.js'
+import { FolderBackups } from './durable-decks.js'
 import { Commander } from './commander.js'
 import { DiffFiltersStore } from './diff-filters.js'
+import { releaseUpdatesFromEnv } from './release-updates.js'
+import { COMMANDO_ROOT } from './commando-root.js'
 import { createCommanderStatusObserver } from './commander-observer.js'
 import { CommanderApi } from './commander-api.js'
 import { CommanderRelays } from './commander-relays.js'
 import { CommanderStalls } from './commander-stalls.js'
 import { TurnBriefs } from './turn-briefs.js'
+import { gatherTurnDetails } from './turn-recap-details.js'
 import { defaultGuideStatePath, GuideStateStore, Guides } from './guides.js'
 import { cursorAssociationIsCurrent, cursorForegroundIsCurrent, cursorProducerIdentity, verifyCursorHookAssociation, type CursorHookAssociation } from './cursor-hook-ownership.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { createReadStream, readFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
-import { findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { codexTurnPolicy, findResumeRollout, type ResumeRolloutLookup } from './external-agents/codex-rollout.js'
+import { tailJsonLines } from './commander-transcript.js'
 import { homedir } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -57,6 +71,7 @@ import type {
 } from '../shared/protocol.js'
 import { isRedlineArtifactUrl, redlineArtifactId, tileEventMarker, tileFileName, tileSource } from '../shared/chat-tile-events.js'
 import { layoutSpecPaneIds } from '../shared/window-layout.js'
+import { BLOCK_ASK_KEY } from '../shared/session-asks.js'
 import { inferAgentProcessStatus, inferAgentStatus } from './agent-status.js'
 import {
   MAX_CLIENT_MESSAGE_BYTES,
@@ -69,7 +84,7 @@ import { TmuxClient } from './tmux.js'
 import { normalizeCaptureLineEndings } from './tmux-control.js'
 import { buildPaneSeed } from './terminal-seed.js'
 import { WorkspaceStore } from './workspaces.js'
-import { buildWebPanesMessage, WebPaneService } from './web-panes.js'
+import { buildWebPanesMessage, WebPaneError, WebPaneService } from './web-panes.js'
 import { WebPanesApi } from './web-panes-api.js'
 import { WebPaneFeedbackStore } from './web-pane-feedback.js'
 import { WebPaneAgentRequests } from './web-pane-agent-requests.js'
@@ -85,11 +100,18 @@ import { LinearService } from './linear.js'
 import { handleLinearApi } from './linear-api.js'
 import { PrService, githubDisabledReason } from './prs.js'
 import { PrAutofixStore, PrAutofixWatcher } from './pr-autofix.js'
+import { ScheduleStore } from './schedule-store.js'
+import { ScheduleService, scheduleRunBranch, scheduleSessionName } from './schedules.js'
+import { callerScheduleAgent, SchedulesApi } from './schedules-api.js'
 import { handlePrsApi } from './prs-api.js'
-import { defaultPanePrRecordsPath } from './pane-pr-records.js'
+import { PanePrRecords, defaultPanePrRecordsPath, type PanePrRef } from './pane-pr-records.js'
+import type { PrImpactReport } from './pane-pr-impacts.js'
 import { CloudTaskStore } from './cloud-task-store.js'
 import { CloudTaskService } from './cloud-task-service.js'
+import { CloudDiscoveryService } from './cloud-discovery.js'
 import { handleCloudTasksApi } from './cloud-tasks-api.js'
+import { CursorCloudEnvironmentsApi } from './cursor-cloud-environments.js'
+import { CursorCloudAgentsApi } from './cursor-cloud-agents.js'
 import { createCloudConnections } from './cloud-connections.js'
 import { handleNotesApi } from './notes-api.js'
 import { ChatPlanStore, handleChatPlans } from './chat-plans.js'
@@ -103,7 +125,8 @@ import { SessionArchives } from './session-archives.js'
 import { releaseClosedSimLease, runSimTool } from './sim-lease-release.js'
 import { POOL_REAP_INTERVAL_MS, SimPoolReaper, leasedUdidsInSiblingFiles, simPoolReaperEnabled } from './sim-pool-reaper.js'
 import { AgentResumeService, readPaneAgentLaunch, readProcessTable } from './agent-resume.js'
-import { isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
+import { codexHomeOf, launchCodexHome } from './codex-home.js'
+import { findChatHost, isShellCommand, parseProcessTable, type ChatResumeSettings } from './agent-resume-command.js'
 import { ChatHandoffStore, type ChatHandoff } from './chat-handoffs.js'
 import { chatReturnCommand as buildHandoffReturnCommand, returnToChat } from './chat-return.js'
 import { SessionIdeService } from './session-ides.js'
@@ -118,12 +141,17 @@ import { prepareDirectoriesWorktreeDeletion, prepareSessionWorktreeDeletion, typ
 import { sessionRepo } from '../shared/session-repositories.js'
 import { PaneRepoResolver } from './pane-repos.js'
 import { GitDiffApi } from './git-api.js'
+import { CodeNavService } from './code-nav.js'
+import { TypeScriptNavProvider } from './code-nav-tsserver.js'
 import { GitDiffInspector, defaultGitProcessExecutor } from './git-diff.js'
 import { handleTmuxCreateApi } from './tmux-create-api.js'
 import { SessionCreations } from './session-creations.js'
-import { defaultClaudeProfile } from '../shared/tmux-create.js'
+import { chatLaunchPermission, chatUsesClaudeProfile, defaultClaudeProfile, type SessionAgentLaunch } from '../shared/tmux-create.js'
 import { ChatConversationIndex } from './chat-conversations.js'
 import { ChatConversationsApi } from './chat-conversations-api.js'
+import { ChatHandoffApi, MAX_PANE_PROMPT_BYTES } from './chat-handoff-api.js'
+import { ChatMessageIndex } from './chat-message-index.js'
+import { ChatMessagesApi } from './chat-messages-api.js'
 import { SessionPreferenceStore } from './session-preferences.js'
 import { TmuxResizeLeaseBusyError } from './tmux-resize-lease.js'
 import {
@@ -134,7 +162,7 @@ import {
   disabledAuthBootstrap,
 } from './auth.js'
 import { createNetworkAccess, isLocalClient, isLoopbackAddress } from './network-access.js'
-import { openUrlInBrowser } from './open-folder.js'
+import { openUrlInBrowser, revealInFinder } from './open-folder.js'
 import { BusyProcessWatch, DeviceLockApi } from './device-lock-api.js'
 import { DeviceLockRegistry, defaultDeviceLockStatePath, deviceLockClaimsByPane } from './device-locks.js'
 import { DeviceDiscovery, DeviceWallApi, deviceLockAlerts } from './device-wall.js'
@@ -149,12 +177,23 @@ import { repairAgentStatusHooks } from './agent-hook-installer.js'
 import { AgentHostHub, hostRunsInPane } from './agent-host-hub.js'
 import { agentHostBuild } from './agent-host/build.js'
 import { ChatImageStore, handleChatImage, handleChatImageUpload, handleChatVideoUpload } from './chat-images.js'
+import { ChatReplyResources } from './chat-reply-resources.js'
 import { ChatReplyImages } from './chat-reply-images.js'
+import { ChatReplyDiagrams } from './chat-reply-diagrams.js'
+import { ChatReplyEmbeds } from './chat-reply-embeds.js'
 import { ChatStashStore, defaultChatStashPath, handleChatStashApi } from './chat-stash.js'
-import { AGENT_HOST_WS_PATH, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
+import { asideSessionIds, isMainChatKey, PersistedAsideSessions } from './chat-main-key.js'
+import { AGENT_HOST_WS_PATH, hostTakesProfileSwitch, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
 import { loadOrCreateAgentHookToken } from './agent-hook-token.js'
 import { AgentStatusHookApi } from './agent-status-api.js'
 import { SessionBriefApi } from './session-brief-api.js'
+import { BoardChangeNotifications, BoardTileTitles } from './boards-publish.js'
+import { BoardStore, defaultBoardsPath, defaultBoardSnapshotsPath } from './boards.js'
+import { BoardThumbCache, BoardThumbWorker, BoardPreviewQueue, defaultBoardThumbsPath } from './board-thumbs.js'
+import { sweepStaleBoardCaptureProfiles } from './board-capture-profiles.js'
+import { BoardLinkPreviews, defaultBoardLinkPreviewsPath } from './board-link-previews.js'
+import { BoardLinkHarvest } from './board-link-harvest.js'
+import { BoardsApi } from './boards-api.js'
 import { PaneTargetApi } from './pane-target-api.js'
 import { SessionBriefStore } from './session-briefs.js'
 import {
@@ -165,6 +204,10 @@ import {
 } from './pane-screenshots.js'
 import { PaneMarkStore } from './pane-marks.js'
 import { PaneSeen } from './pane-seen.js'
+import { PaneViews } from './pane-views.js'
+import { TileViews } from './tile-views.js'
+import { PaneActivity } from './pane-activity.js'
+import { tmuxSocketStateSuffix } from './tmux-socket-scope.js'
 import { AgentInteractionBroker } from './agent-interaction-broker.js'
 import { brokerChatInteractions } from './chat-interactions.js'
 import { AgentRequestApi } from './agent-request-api.js'
@@ -172,6 +215,7 @@ import { answerAgentRequest, IdempotencyKeyMemory } from './agent-request-answer
 import { CompanionHub } from './companion.js'
 import { captureRenderedCompanionOutput } from './companion-output.js'
 import { ProviderUsageService } from './provider-usage.js'
+import { ClaudePlanUsage } from './claude-plan-usage.js'
 import { handleUsageApi } from './usage-api.js'
 import { ExpoPushSender } from './expo-push.js'
 import { PushApi } from './push-api.js'
@@ -208,7 +252,9 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
   // Web pane tiles embed localhost dev servers and confirmed https sites.
   "frame-src 'self' http://localhost:* http://127.0.0.1:* https:",
-  "img-src 'self' data:",
+  // Attachments preview from object URLs (blob:) until, and after, they upload.
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
   "object-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
@@ -219,6 +265,8 @@ type ClientState = {
   socket: WebSocket
   subscribedPaneIds: Set<string>
   statusPaneIds: Set<string>
+  /** Tiles the client reports showing now. */
+  tilesOnScreen: Set<string>
   paneStreams: Map<string, PaneStreamState>
   lastStatus: Map<string, string>
   inputLimiter: TokenBucketRateLimiter
@@ -544,6 +592,8 @@ async function main(): Promise<void> {
   // Leased simulators show in Commando's tabs; agents' Argent boots them without opening Simulator.app.
   process.env.ARGENT_SIMULATOR_NO_WINDOW ??= '1'
   const port = configuredPort()
+  const captureCleanup = await sweepStaleBoardCaptureProfiles()
+  for (const error of captureCleanup.errors) console.warn('[commando] Board browser cleanup:', error)
   const networkAccess = createNetworkAccess(port)
   void pairingAddresses(port, networkAccess.listeners) // Warm optional DNS discovery without blocking startup.
   const token = authToken()
@@ -627,10 +677,14 @@ async function main(): Promise<void> {
     pendingJournal,
     releaseAttachment,
     new SentAnswerStore(),
+    (id, url) => !readOnlyPane(webPanes.get(id)) && !isReadOnlyArtifactUrl(url, (artifactId) => redlineArtifacts.isReadOnly(artifactId)),
   )
+  const readOnlyPane = (pane: WebPane | undefined) => isReadOnlyArtifactPane(pane, (id) => redlineArtifacts.isReadOnly(id))
   const chromiumEngine = new ChromiumEngine({
+    boardCapture: { daemonOrigins: [...networkAccess.trustedOrigins, authBaseURL], daemonPorts: [port] },
     classify: (url) => webPanes.classify(url),
     onExternalNavigation: (webPaneId, navigatedUrl) => {
+      if (readOnlyPane(webPanes.get(webPaneId))) return
       const pane = webPanes.repend(webPaneId, navigatedUrl)
       if (pane?.status === 'pending') publishWebPanes()
     },
@@ -641,25 +695,23 @@ async function main(): Promise<void> {
     },
     // Page answers land in the daemon's pending store first — a tile with no
     // connected viewer (hidden tab, other session focused) must not drop them.
-    onPageResponse: (webPaneId, response, pageUrl) => {
-      const pane = webPanes.get(webPaneId)
-      if (!pane) return
-      webTileRelay.broadcastPending(
-        webPaneId,
-        webPanePending.addResponse(webPaneId, pageUrl, response),
-      )
-    },
+    onPageResponse: createPageResponseHandler({
+      pane: (id) => webPanes.get(id), readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id), pending: webPanePending,
+      publish: (id, pending) => webTileRelay.broadcastPending(id, pending),
+    }),
     onPageNavigated: (webPaneId, pageUrl) => {
-      if (!webPanes.get(webPaneId)) return
+      const pane = webPanes.get(webPaneId)
+      if (!pane || readOnlyPane(pane) || isReadOnlyArtifactUrl(pageUrl, (id) => redlineArtifacts.isReadOnly(id))) return
       webTileRelay.broadcastPending(webPaneId, webPanePending.setPage(webPaneId, pageUrl))
     },
     onPageQuestions: (webPaneId, snapshot, pageUrl) => {
-      if (webPanes.get(webPaneId)) webTileRelay.broadcastQuestions(webPaneId, pageUrl, snapshot)
+      if (webPanes.get(webPaneId) && !readOnlyPane(webPanes.get(webPaneId))) webTileRelay.broadcastQuestions(webPaneId, pageUrl, snapshot)
     },
   })
   const webTileRelay = new WebTileRelay({
     engine: chromiumEngine,
     service: webPanes,
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id),
     pendingNotes: (webPaneId) => webPanePending.snapshot(webPaneId),
   })
   const agentChatRequests = new AgentChatRequests(() => broadcast(webPanesMessage()))
@@ -671,10 +723,30 @@ async function main(): Promise<void> {
     reloads: webPaneAgentRequests.reloads(),
   })
   // Declared before publishWebPanes, which keeps tabs' artifact registrations alive.
-  const redlineArtifacts = new RedlineArtifactRegistry({ statePath: defaultRedlineArtifactStatePath(port) })
-  /** Keeps artifact registrations alive while a live, parked or closed tab points at them. */
+  const boardOptions = {
+    origin: `http://127.0.0.1:${port}`,
+    root: defaultBoardsPath(port), snapshotRoot: defaultBoardSnapshotsPath(port), webPanes,
+    artifacts: undefined as RedlineArtifactRegistry | undefined,
+    onChange: undefined as ((targetId: string, rev: number) => void) | undefined,
+    onError: (error: unknown) => console.warn('[commando] Board capture/persistence failed', error),
+    onRead: undefined as ((targetId: string) => void) | undefined,
+  }
+  const boards = new BoardStore(boardOptions)
+  const boardThumbCache = new BoardThumbCache({ root: defaultBoardThumbsPath(port), origin: `http://127.0.0.1:${port}`, capture: (url, w, h) => chromiumEngine.screenshot(url, w, h), capturePage: (url, w, h, destination) => chromiumEngine.screenshotPage(url, w, h, destination) })
+  const boardPreviewQueue = new BoardPreviewQueue(boardOptions.onError)
+  const boardLinkPreviews = new BoardLinkPreviews({ store: boards, thumbs: boardThumbCache, statePath: defaultBoardLinkPreviewsPath(port) })
+  const boardThumbWorker = new BoardThumbWorker(boards, boardThumbCache, boardPreviewQueue, boardLinkPreviews)
+  const boardLinkHarvest = new BoardLinkHarvest(boards, port)
+  boardOptions.onRead = (targetId) => boardThumbWorker.enqueue(targetId)
+
+  const redlineArtifacts = new RedlineArtifactRegistry({ readOnlyRoot: defaultBoardSnapshotsPath(port), statePath: defaultRedlineArtifactStatePath(port), retainedIds: [...boards.artifactIds(), ...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? [])] })
+  boardOptions.artifacts = redlineArtifacts
+  /** The registrations inline reply embeds show; set once the embed resolver exists (below). */
+  let embedArtifactIds = (): readonly string[] => []
+  /** Keeps artifact registrations alive while a live, parked or closed tab, a board or a chat reply points at them. */
   const retainTabArtifacts = (): void => {
-    redlineArtifacts.retain(webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []))
+    boards.prune()
+    redlineArtifacts.retain([...webPanes.retainedUrls().flatMap((url) => redlineArtifactId(url) ?? []), ...boards.artifactIds(), ...embedArtifactIds()])
   }
   /**
    * Single funnel for web-pane changes: closes engine targets and tile
@@ -682,16 +754,26 @@ async function main(): Promise<void> {
    * broadcasts the new list.
    */
   let publishedClosedTabOwners = ''
+  const tileViews = new TileViews(join(homedir(), '.commando', `tile-views${tmuxSocketStateSuffix()}.json`))
+  /** Called when a client reports its tiles or goes, and when tiles change, so a closed tile goes off screen. */
+  const refreshTileViews = (): void => {
+    const live = new Set(webPanes.list().map((pane) => pane.id))
+    tileViews.update(new Set([...clients].flatMap((client) => [...client.tilesOnScreen]).filter((id) => live.has(id))))
+  }
   const publishWebPanes = (): void => {
+    captureOpenBoardTabs()
     const streamable = new Set(
       webPanes
         .list()
-        .filter((pane) => pane.engine === 'chromium' && pane.status === 'open')
+        .filter((pane) => pane.engine === 'chromium' && pane.status === 'open' && !readOnlyPane(pane))
         .map((pane) => pane.id),
     )
     chromiumEngine.syncTiles(streamable)
     webTileRelay.dropStale(streamable)
     const liveIds = new Set(webPanes.list().map((pane) => pane.id))
+    refreshTileViews()
+    // Parked tiles come back with the same id, so they keep their times.
+    tileViews.retain(new Set([...liveIds, ...webPanes.retainedIds()]))
     webPaneFeedback.retain(liveIds)
     webPanePending.retain(liveIds)
     canvasThreads.retain(new Set([...liveIds, ...webPanes.retainedIds()]))
@@ -708,7 +790,19 @@ async function main(): Promise<void> {
   const linear = new LinearService()
   const githubOffReason = githubDisabledReason(process.env, port, DEFAULT_PORT)
   if (githubOffReason) console.log(`[commando] ${githubOffReason}`)
-  const prs = new PrService({ githubDisabledReason: githubOffReason, panePrRecordsPath: defaultPanePrRecordsPath(port) })
+  const boardPrRecords = new PanePrRecords(defaultPanePrRecordsPath(port))
+  const seededBoardTargets = new Set<string>()
+  // Observe existing reads without adding a GitHub poll or changing PR service behavior.
+  const prs = new class extends PrService {
+    override async listPanePullRequests(...args: Parameters<PrService['listPanePullRequests']>) {
+      const list = await super.listPanePullRequests(...args)
+      const pane = snapshot.panes.find((p) => p.targetId === list.targetId)
+      try {
+        for (const pr of [...list.pullRequests, ...list.impacted ?? []]) boards.capturePr(list.targetId, pr, pane && sessionBriefs.get(pane.id)?.agentSession)
+      } catch (error) { boardOptions.onError(error) }
+      return list
+    }
+  }({ githubDisabledReason: githubOffReason, panePrRecordsPath: defaultPanePrRecordsPath(port) })
   let cloudTaskStore: CloudTaskStore | undefined
   let cloudTasks: CloudTaskService | undefined
   try {
@@ -728,7 +822,9 @@ async function main(): Promise<void> {
   const clients = new Set<ClientState>()
   const paneTextTails = new Map<string, PaneTextTail>()
   const companionOutputTails = new Map<string, string>()
-  const agentStatuses = new AgentStatusRegistry()
+  // Pane ids belong to the tmux server, which outlives daemon restarts.
+  const paneActivity = new PaneActivity(join(homedir(), '.commando', `pane-activity${tmuxSocketStateSuffix()}.json`))
+  const agentStatuses = new AgentStatusRegistry({ lastActivity: (paneId) => paneActivity.settledAt(paneId) })
   const isWebPaneAgentRunning = (paneId: string): boolean => {
     const pane = paneForId(paneId)
     if (!pane || pane.dead) return false
@@ -750,7 +846,8 @@ async function main(): Promise<void> {
     if (brief?.agentSessionEnded || brief?.targetId !== pane.targetId || brief.sessionId !== pane.sessionId) return undefined
     return brief.agentSession
   }
-  const paneSeen = new PaneSeen()
+  const paneSeen = new PaneSeen(join(homedir(), '.commando', `pane-seen${tmuxSocketStateSuffix()}.json`))
+  const paneViews = new PaneViews(join(homedir(), '.commando', `pane-views${tmuxSocketStateSuffix()}.json`))
   const lastPaneInputAt = new Map<string, number>()
   // The hub is created further down; resumes read a chat's current settings from it.
   let chatResumeSettings = (_paneId: string): ChatResumeSettings | undefined => undefined
@@ -771,11 +868,20 @@ async function main(): Promise<void> {
     },
     chatEnv,
     currentPane: (targetId) => snapshot.panes.find((pane) => pane.targetId === targetId),
-    sendCommand: async (pane, command) => {
+    sendCommand: async (pane, command, options) => {
+      if (options?.clearLine) {
+        // Ctrl-C discards the line at any bash, zsh (emacs or vi keymap) or fish prompt, where
+        // Ctrl-U can leave text after the cursor or vi mode can splice the command into it. It
+        // would interrupt a program, so the pane is read fresh, not from the last snapshot.
+        if (!isShellCommand(await tmux.paneCurrentCommand(pane.id))) throw new Error('the pane is running something now')
+        await tmux.sendBytes(pane.sessionId, pane.id, new Uint8Array([0x03]))
+      }
       await tmux.sendText(pane.sessionId, pane.id, command)
       await tmux.sendKey(pane.sessionId, pane.id, 'Enter')
     },
     readPromptLine: (pane) => tmux.promptLine(pane.id),
+    readPaneTail: (pane) => tmux.paneTail(pane.id),
+    terminalAttached: (pane) => tmux.terminalAttached(pane.id),
     lastInputAt: (paneId) => lastPaneInputAt.get(paneId),
     pathExists: (path) => stat(path).then((value) => value.isDirectory(), () => false),
     onChange: (change) => {
@@ -790,6 +896,7 @@ async function main(): Promise<void> {
   await agentResume.load()
   let companion: CompanionHub | null = null
   let pushNotifier: PushNotifier | null = null
+  let schedules: ScheduleService | null = null
   let companionClientCount = 0
   let companionPublishTimer: NodeJS.Timeout | undefined
   const companionOutputRefreshTimers = new Map<string, NodeJS.Timeout>()
@@ -846,6 +953,36 @@ async function main(): Promise<void> {
     for (const client of clients) send(client, message)
   }
 
+  const boardChanges = new BoardChangeNotifications((targetId, rev) => broadcast({ type: 'board:changed', targetId, rev }))
+  boardOptions.onChange = (targetId, rev) => {
+    try { retainTabArtifacts() } catch (error) { boardOptions.onError(error) }
+    boardChanges.enqueue(targetId, rev)
+    boardThumbWorker.enqueue(targetId)
+  }
+
+  const reportBackPort = configuredReportBackPort(process.env, port, DEFAULT_PORT)
+  const reportBackStatePath = port === DEFAULT_PORT
+    ? defaultReportBackStatePath()
+    : (process.env.COMMANDO_REPORT_BACK_STATE_PATH ?? join(homedir(), '.commando', `report-back-state-${port}.json`))
+  const reportBackStore = new ReportBackStore({ statePath: reportBackStatePath })
+  const broadcastReportBack = (task: ReportBackTaskSnapshot): void => {
+    broadcast({ type: 'report_back_updated', task })
+  }
+  const reportBackMcp = reportBackPort !== null
+    ? new ReportBackMcpServer({
+        store: reportBackStore,
+        port: reportBackPort,
+        onTaskUpdated: broadcastReportBack,
+      })
+    : null
+  const reportBackApi = new ReportBackApi({
+    store: reportBackStore,
+    ownerAuthorized: requestIsOwnerAuthorized,
+    listenerStatus: () => reportBackMcp?.listenerStatus() ?? { enabled: false },
+    funnelStatus: () => funnelStatus(),
+    onTaskUpdated: broadcastReportBack,
+  })
+
   const simLeaseStatePath = defaultSimLeaseStatePath(port)
   const simLeaseRegistry = new SimLeaseRegistry({ statePath: simLeaseStatePath, pool: new SimPoolRegistry({ statePath: defaultSimPoolStatePath() }) })
   const simPoolReaper = simPoolReaperEnabled(process.env, port, DEFAULT_PORT) ? new SimPoolReaper({
@@ -873,18 +1010,29 @@ async function main(): Promise<void> {
 
   // Set once the device lock queue exists (it needs Commander relays, created later).
   let deviceClaims: (() => Map<string, { sessionName: string; claims: DeviceLockClaim[] }>) | undefined
+  // Set once the agent host hub exists: the commando-ui questions its chats wait on.
+  let chatBlockAsks: Pick<AgentHostHub, 'blockAsks' | 'blockAskPanes'> | undefined
   const clientBriefDependencies = () => ({
     panes: snapshot.panes,
     leases: () => simLeaseRegistry.list(leasePaneExists),
     resolveRepos: (paths: string[]) => paneRepos.resolve(paths),
     devices: () => deviceClaims?.() ?? new Map(),
+    blockAsks: (paneId: string) => chatBlockAsks?.blockAsks(paneId) ?? [],
+    blockAskPanes: () => (chatBlockAsks?.blockAskPanes() ?? []).flatMap((paneId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.id === paneId)
+      const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      return session ? [{ paneId, sessionName: session.name }] : []
+    }),
   })
-  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => (
+  let askBriefer: AskBriefer | undefined
+  let startAskBriefsWhenReady: (() => void) | undefined
+  const decorateAskBriefs = (brief: SessionBrief): SessionBrief => askBriefer ? askBriefer.decorate(brief) : brief
+  const clientSessionBrief = async (brief: SessionBrief): Promise<SessionBrief> => decorateAskBriefs((
     await assembleClientSessionBriefs([brief], clientBriefDependencies(), false)
-  )[0]
-  const clientSessionBriefs = (): Promise<SessionBrief[]> => (
-    assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
-  )
+  )[0])
+  const clientSessionBriefs = async (): Promise<SessionBrief[]> => Promise.all((
+    await assembleClientSessionBriefs(sessionBriefs.values(), clientBriefDependencies())
+  ).map(decorateAskBriefs))
 
   const reconcileWebPaneAgentSession = (paneId: string): boolean => {
     const pane = snapshot.panes.find((candidate) => candidate.id === paneId)
@@ -894,6 +1042,7 @@ async function main(): Promise<void> {
   }
 
   const publishSessionBrief = (brief: SessionBrief): Promise<void> => {
+    try { boards.captureBrief(brief) } catch (error) { boardOptions.onError(error) }
     if (reconcileWebPaneAgentSession(brief.paneId)) publishWebPanes()
     const pane = snapshot.panes.find((candidate) => candidate.id === brief.paneId)
     const previousTargetId = briefTargetIds.get(brief.paneId)
@@ -936,11 +1085,17 @@ async function main(): Promise<void> {
   }
 
   let observeCommanderStatus: ((change: AgentStatusChange, restored?: boolean) => void) | undefined
+  // Set once Commander's transcript lookup exists; statuses can publish before then.
+  let seedPaneActivity: ((status: AgentStatus) => void) | undefined
   let reconcileCommander: (() => void) | undefined
 
   const publishAgentStatusChange = (change: AgentStatusChange, restored = false): void => {
     observeCommanderStatus?.(change, restored)
+    if (change?.type === 'remove') paneActivity.forget(change.paneId)
     if (change?.type === 'upsert') {
+      const activity = paneActivity.record(change.status)
+      if (activity) broadcast({ type: 'pane_activity', activity })
+      seedPaneActivity?.(change.status)
       if (reconcileWebPaneAgentSession(change.status.paneId)) publishWebPanes()
       void canvasPush?.statusChanged(change.status.paneId)
       void guides?.statusChanged(change.status.paneId)
@@ -969,6 +1124,10 @@ async function main(): Promise<void> {
     if (change) companion?.publish()
     if (restored) pushNotifier?.observe(change)
     else pushNotifier?.handleStatusChange(change)
+    if (change?.type === 'upsert') {
+      schedules?.observeStatus(change.status.paneId, change.status.status, change.status.summary)
+        .catch((error: unknown) => console.error('[commando] scheduled run status update failed', error))
+    }
     if (change) {
       const pane = paneForId(change.type === 'remove' ? change.paneId : change.status.paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -1026,7 +1185,24 @@ async function main(): Promise<void> {
   }
   const interactions = new AgentInteractionBroker()
   const chatImages = new ChatImageStore(undefined, (message) => console.warn(`[chat-images] ${message}`))
+  const replyResources = new ChatReplyResources(undefined, (message) => console.warn(`[chat-resources] ${message}`))
   const replyImages = new ChatReplyImages(chatImages, undefined, (message) => console.warn(`[chat-images] ${message}`))
+  // A new embed is retained as it registers; the shared retain set catches up shortly after, once per burst.
+  let embedRetainTimer: ReturnType<typeof setTimeout> | undefined
+  const replyEmbeds = new ChatReplyEmbeds({
+    artifacts: redlineArtifacts,
+    log: (message) => console.warn(`[chat-embeds] ${message}`),
+    onRetainedChange: () => {
+      if (embedRetainTimer) return
+      embedRetainTimer = setTimeout(() => {
+        embedRetainTimer = undefined
+        try { retainTabArtifacts() } catch (error) { console.warn('[chat-embeds] Could not retain embed registrations', error) }
+      }, 1000)
+      embedRetainTimer.unref?.()
+    },
+  })
+  embedArtifactIds = () => replyEmbeds.retainedIds()
+  const replyDiagrams = new ChatReplyDiagrams(chatImages, { log: (message) => console.warn(`[chat-diagrams] ${message}`) })
   // A turn can launch a background run and finish between two external-run polls, so report it as it happens.
   let noteChatBusy: ((paneId: string) => void) | undefined
   const modelCatalog = new ModelCatalog()
@@ -1035,8 +1211,37 @@ async function main(): Promise<void> {
     imagePath: (image) => chatImages.path(image.id),
     fingerprint: (model) => loginFingerprint(model),
   })
+  // One plan-limits reading per Claude login for all its chats (the endpoint is rate limited per account).
+  const claudePlanUsage = new ClaudePlanUsage({
+    logins: () => agentHosts.claudeLogins(),
+    deliver: (configDir, usage) => agentHosts.deliverPlanUsage(configDir, usage),
+    log: (message) => console.warn(`[commando] ${message}`),
+  })
+  claudePlanUsage.start()
+  const recordCreatedPullRequests = (paneId: string, refs: PanePrRef[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (!targetId) return
+    try { for (const ref of refs) boards.capturePr(targetId, ref, sessionBriefs.get(paneId)?.agentSession) }
+    catch (error) { boardOptions.onError(error) }
+    void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
+  }
+  const recordImpactedPullRequests = (paneId: string, reports: PrImpactReport[]): void => {
+    const targetId = paneForId(paneId)?.targetId
+    if (targetId) void prs.recordPaneImpacts(targetId, reports).then(() => prs.listPanePullRequests(targetId)).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
+  }
   const agentHosts: AgentHostHub = new AgentHostHub({
     onSessionInfo: (session) => void modelCatalog.record(session),
+    dismissedAsks: (paneId) => sessionBriefs.get(paneId)?.dismissedAsks ?? [],
+    // Block asks are derived, never stored: only the client's copy of the brief changes.
+    onBlockAsks: (paneId) => {
+      const pane = paneForId(paneId)
+      const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      const brief = sessionBriefs.get(paneId) ?? (pane && session ? withSimulatorClaim(null, pane, session.name) : null)
+      if (brief) void queueBriefPublication(async () => broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) }))
+    },
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
+    planUsage: claudePlanUsage,
     currentHostBuild,
     paneExists,
     targetIdFor: (paneId) => paneForId(paneId)?.targetId,
@@ -1064,9 +1269,13 @@ async function main(): Promise<void> {
     }),
     log: (message) => console.log(message),
     handoffs: chatHandoffs,
-    replyImages: (items, cwd) => replyImages.attach(items, cwd),
+    replyResources: (items, cwd) => replyResources.attach(items, cwd),
+    // HTML mock-ups and canvas boards use image syntax too, so they resolve with the images.
+    replyImages: async (items, cwd) => replyEmbeds.attach(await replyImages.attach(items, cwd), cwd),
+    replyDiagrams: (items, cwd, wait) => replyDiagrams.attach(items, cwd, wait),
     onHandoffsChange: () => publishChatHandoffs(),
   })
+  chatBlockAsks = agentHosts
   const prAutofix = new PrAutofixWatcher(new PrAutofixStore(), {
     snapshot: (repo, number, targetId) => prs.autofixSnapshot(repo, number, targetId),
     linkedPrs: async (targetId) => (await prs.listPanePullRequests(targetId)).pullRequests,
@@ -1095,6 +1304,13 @@ async function main(): Promise<void> {
   })
   noteChatBusy = (paneId) => externalAgents.noteBusy(paneId)
   chatResumeSettings = (paneId) => agentHosts.resumeSettings(paneId)
+  const cloudDiscovery = new CloudDiscoveryService({
+    listTrackedTasks: () => cloudTasks?.listTasks(true) ?? [],
+    listOpenChats: () => agentHosts.states().map((state) => ({
+      provider: state.session.provider,
+      sessionId: state.session.sessionId,
+    })),
+  })
   let publishedHandoffs = ''
   const chatHandoffsMessage = (): ServerMessage => ({ type: 'chat_handoffs', sessionIds: chatHandoffs.inClaudeCode(), handoffs: chatHandoffs.active() })
   function publishChatHandoffs(): void {
@@ -1128,7 +1344,7 @@ async function main(): Promise<void> {
         return
       }
     }
-    const { type: _type, paneId: _paneId, text: _text, images: _images, requestId: _requestId, ...options } = message
+    const { type: _type, paneId: _paneId, text: _text, images: _images, requestId: _requestId, answersAsk, ...options } = message
     // An older host would send a queued, relayed or Implement message straight away (in plan mode), so it isn't offered one.
     if ((options.delivery || options.relayTo || options.permissionMode) && !agentHosts.takesTurnFlow(message.paneId)) {
       sendError(client, 'chat_unavailable', 'This chat started before queueing and steering; restart it to use them', message.requestId)
@@ -1136,6 +1352,13 @@ async function main(): Promise<void> {
     }
     if (!agentHosts.send(message.paneId, message.text, message.requestId, images, options)) {
       sendError(client, 'chat_unavailable', 'No agent host is connected for this pane', message.requestId)
+      return
+    }
+    if (answersAsk && isMainChatKey(message.paneId)) {
+      const keys = typeof answersAsk === 'string' ? [answersAsk] : answersAsk
+      agentHosts.answerBlockAsks(message.paneId, keys, message.text)
+      const brief = await sessionBriefs.answerAsks(message.paneId, keys)
+      if (brief) void publishSessionBrief(brief)
     }
   }
   const chatPlans = new ChatPlanStore(notes)
@@ -1600,6 +1823,12 @@ async function main(): Promise<void> {
       .discover(snapshotRevision + 1)
       .then(async (nextSnapshot) => {
         const nextServerId = tmux.serverId
+        // Saved pane times only apply to the tmux server that numbered those panes.
+        if (nextServerId) {
+          if (paneSeen.bindServer(nextServerId)) broadcast({ type: 'pane_seen', seen: paneSeen.snapshot(), snapshot: true })
+          paneViews.bindServer(nextServerId)
+          if (paneActivity.bindServer(nextServerId)) broadcast({ type: 'pane_activity', activity: paneActivity.snapshot(), snapshot: true })
+        }
         const repos = await paneRepos.resolve(nextSnapshot.panes.map((pane) => pane.path))
         for (const pane of nextSnapshot.panes) {
           const repo = repos.get(pane.path)
@@ -1666,6 +1895,15 @@ async function main(): Promise<void> {
           await queueBriefPublication(async () => {
             broadcast({ type: 'session_brief_snapshot', briefs: await clientSessionBriefs() })
           })
+        }
+        for (const pane of snapshot.panes) if (!seededBoardTargets.has(pane.targetId)) {
+          seededBoardTargets.add(pane.targetId)
+          const session = sessionBriefs.get(pane.id)?.agentSession
+          void boardPrRecords.list(pane.targetId).then((refs) => {
+            for (const ref of refs) boards.capturePr(pane.targetId, ref, session)
+          }).catch(boardOptions.onError)
+          const brief = sessionBriefs.get(pane.id)
+          if (brief) { try { boards.captureBrief(brief) } catch (error) { boardOptions.onError(error) } }
         }
         await agentHosts.reconcile()
         if (tmux.serverId) agentResume.reconcile(snapshot.panes, tmux.serverId, (paneId) => {
@@ -1739,6 +1977,7 @@ async function main(): Promise<void> {
         }
 
         syncRequiredSessions()
+        startAskBriefsWhenReady?.()
         if (snapshotStateChanged) {
           broadcast({ type: 'snapshot', snapshot })
           companion?.publish()
@@ -1789,6 +2028,13 @@ async function main(): Promise<void> {
     },
     (creations) => broadcast({ type: 'session_creations', creations }),
   )
+
+  const cursorCloudEnvironmentsApi = new CursorCloudEnvironmentsApi()
+  const cursorCloudAgentsApi = new CursorCloudAgentsApi({
+    chatSessions: () => agentHosts.states().map((state) => state.session),
+    snapshot: () => snapshot,
+    creations: sessionCreations,
+  })
 
   const sessionIdes = new SessionIdeService({
     dataDirectory: process.env.COMMANDO_IDE_DATA_DIR ?? join(homedir(), '.commando', 'ides'),
@@ -1902,12 +2148,18 @@ async function main(): Promise<void> {
     isAuxiliary: (sessionId) => auxiliarySessionIds(snapshot.sessions, snapshot.panes).has(sessionId),
     archive: (sessionId) => sessionManagement.archiveSession(sessionId),
   })
+  const gitDiffInspector = new GitDiffInspector(githubOffReason
+    ? (file, args, options) => file === 'gh' ? Promise.reject(new Error(githubOffReason)) : defaultGitProcessExecutor(file, args, options)
+    : defaultGitProcessExecutor, process.env, Date.now, undefined, prs.githubGate)
+  // Language-server providers (tsserver, ...) are appended here; without one, navigation uses git grep.
+  // Precise answers for TypeScript/JavaScript: a tsserver per worktree, started on the first
+  // lookup, stopped after 10 idle minutes, at most two alive (~0.8 GB each on this repo).
+  const codeNav = new CodeNavService(gitDiffInspector, [new TypeScriptNavProvider()])
   const gitDiffApi = new GitDiffApi({
-    inspector: new GitDiffInspector(githubOffReason
-      ? (file, args, options) => file === 'gh' ? Promise.reject(new Error(githubOffReason)) : defaultGitProcessExecutor(file, args, options)
-      : defaultGitProcessExecutor, process.env, Date.now, undefined, prs.githubGate),
+    inspector: gitDiffInspector,
+    codeNav,
     panePath: (paneId) => paneForId(paneId)?.path,
-    repoInfo: (directory) => gitWorktrees.probe(directory),
+    repoInfo: (directory) => gitWorktrees.probe(directory, { github: true }),
     panePullRequestEvidence: async (paneId) => {
       const status = agentStatuses.get(paneId)
       if (!status || status.provider === 'unknown') return undefined
@@ -1923,6 +2175,9 @@ async function main(): Promise<void> {
     panePath: (paneId) => paneForId(paneId)?.path,
     paneTargetId: (paneId) => paneForId(paneId)?.targetId,
     screenshots: paneScreenshots,
+    artifacts: redlineArtifacts,
+    onDeckReplaced: (artifactId) => canvasWatch.replaced(artifactId),
+    openResourceTile: (paneId, url, content, engine = 'webkit') => webPanesApi.open({ url: `http://127.0.0.1:${port}${url}`, anchor: paneId, ...(content ? { engine: 'webkit', content } : { engine }) }, 'owner').pane.id,
     setPaneMark: (targetId, input) => paneMarks.set(targetId, input),
     acknowledgePaneMark: (targetId) => paneMarks.acknowledge(targetId),
     clearPaneMark: (targetId) => paneMarks.remove(targetId),
@@ -1937,6 +2192,13 @@ async function main(): Promise<void> {
     onPanesChanged: async () => {
       await refreshSnapshot()
     },
+    paneViews: () => {
+      // Seeing a finished turn counts as a view, so panes read before views were recorded have one.
+      const viewedAt: Record<string, number> = { ...paneSeen.snapshot() }
+      for (const [paneId, at] of Object.entries(paneViews.snapshot())) viewedAt[paneId] = Math.max(viewedAt[paneId] ?? 0, at)
+      const viewing = new Set([...clients].flatMap((client) => [...client.subscribedPaneIds]))
+      return { viewedAt, viewing: [...viewing].filter(paneExists), tiles: tileViews.snapshot() }
+    },
   })
   const portManagement = new PortManagementApi({
     actions: tmux,
@@ -1946,7 +2208,12 @@ async function main(): Promise<void> {
       await refreshSnapshot()
     },
   })
-  const providerUsage = new ProviderUsageService()
+  // The Island shows the default profile's Claude usage, from the same per-login reading.
+  const providerUsage = new ProviderUsageService({
+    readClaude: async () => claudePlanUsage.providerUsage(
+      defaultClaudeProfile(await agentProfilePreferences.claudeProfiles({ includeHidden: false }))?.configDir,
+    ),
+  })
   const pushDevices = new PushDeviceRegistry()
   await pushDevices.load().catch((error: unknown) => {
     console.error('[commando] failed to load persisted push devices', error)
@@ -1961,6 +2228,7 @@ async function main(): Promise<void> {
   })
   const notifier = new PushNotifier({
     registry: pushDevices,
+    quietDone: (paneId) => schedules?.isQuietRunChat(paneId) ?? false,
     principalActive: (id) => pairing.isActive(id),
     sender: expoPush,
     paneContext: (paneId) => {
@@ -2020,23 +2288,74 @@ async function main(): Promise<void> {
     paneExists,
     paneCommand: (paneId) => paneForId(paneId)?.command,
     onChange: publishAgentStatusChange,
-    onPullRequestsCreated: (paneId, refs) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) void prs.recordPanePullRequests(targetId, refs).catch((error: unknown) => console.error('[commando] failed to record created PRs', error))
-    },
-    onPullRequestsImpacted: (paneId, reports) => {
-      const targetId = paneForId(paneId)?.targetId
-      if (targetId) void prs.recordPaneImpacts(targetId, reports).catch((error: unknown) => console.error('[commando] failed to record impacted PRs', error))
-    },
+    onPullRequestsCreated: recordCreatedPullRequests,
+    onPullRequestsImpacted: recordImpactedPullRequests,
     interactions,
+    chatAsideSession: (paneId, sessionId) => agentHosts.isAsideSession(paneId, sessionId),
     chatOwnsPane: (paneId) => agentHosts.owns(paneId),
+    chatProvider: (paneId) => agentHosts.providerFor(paneId),
     verifyCursorAssociation: verifyCursorHookAssociation,
     cursorForeground: cursorForegroundIsCurrent,
   })
+  const boardsApi = new BoardsApi({
+    store: boards, thumbs: boardThumbCache, agentToken: agentHookToken, ownerAuthorized: requestIsOwnerAuthorized,
+    paneForId, paneForTarget: (targetId) => snapshot.panes.find((p) => p.targetId === targetId && !p.dead),
+    agentSession: (paneId) => sessionBriefs.get(paneId)?.agentSession,
+    artifacts: redlineArtifacts, onRevive: publishWebPanes,
+    revealInFinder: process.platform === 'darwin' ? revealInFinder : undefined,
+  })
+  const startupChatPanes = new Set<string>()
+  let askBriefsStopped = false
+  askBriefer = new AskBriefer({
+    storePath: process.env.COMMANDO_ASK_BRIEFS_STORE_PATH ?? `${sessionBriefs.statePath}.ask-briefs.json`,
+    getBrief: (paneId) => sessionBriefs.get(paneId),
+    briefs: () => sessionBriefs.values(),
+    items: (paneId) => agentHosts.items(paneId),
+    cwd: (paneId) => paneForId(paneId)?.path,
+    contextReady: (paneId) => {
+      if (agentHosts.snapshotReady(paneId)) startupChatPanes.delete(paneId)
+      return !startupChatPanes.has(paneId)
+    },
+    githubDisabledReason: () => githubOffReason,
+    changed: (paneId) => {
+      void queueBriefPublication(async () => {
+        const brief = sessionBriefs.get(paneId)
+        if (brief) broadcast({ type: 'session_brief', brief: await clientSessionBrief(brief) })
+      })
+    },
+  })
+  await askBriefer.load()
+  sessionBriefs.onChange(() => {
+    void askBriefer!.sync().catch((error: unknown) => console.error('[commando] failed to sync ask briefs', error))
+  })
+  await askBriefer.sync()
+  let startingAskBriefs = false
+  startAskBriefsWhenReady = () => {
+    if (!listening || snapshotRevision === 0 || startingAskBriefs || askBriefsStopped) return
+    startingAskBriefs = true
+    void (async () => {
+      const rows = parseProcessTable(await readProcessTable())
+      startupChatPanes.clear()
+      for (const pane of snapshot.panes) {
+        if (pane.processId !== undefined && findChatHost(rows, pane.processId)) startupChatPanes.add(pane.id)
+      }
+      // Reconnects need the open listener. Only fully restored, verified snapshots count as ready.
+      const pending = await agentHosts.waitForSnapshots([...startupChatPanes])
+      startupChatPanes.clear()
+      for (const paneId of pending) startupChatPanes.add(paneId)
+      await agentHosts.reconcile()
+      if (!askBriefsStopped) await askBriefer!.start()
+    })().catch((error: unknown) => {
+      startingAskBriefs = false
+      console.error('[commando] failed to ready ask briefs', error)
+    })
+  }
   const sessionBriefApi = new SessionBriefApi({
     token: agentHookToken,
     store: sessionBriefs,
     screenshots: paneScreenshots,
+    decorate: clientSessionBrief,
+    attachBrief: (paneId, ask, brief) => askBriefer!.attach(paneId, ask, brief),
     paneTarget: (paneId) => {
       const pane = paneForId(paneId)
       const session = pane && snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
@@ -2047,7 +2366,7 @@ async function main(): Promise<void> {
   })
   const simLive = new SimLiveService({ log: (message) => console.log(`[sim-live] ${message}`) })
   const simLogs = new SimLogsService()
-  const simWallApi = new SimWallApi({ registry: simLeaseRegistry, paneExists: leasePaneExists, cacheDirectory: defaultSimSnapshotDirectory(port) })
+  const simWallApi = new SimWallApi({ registry: simLeaseRegistry, paneExists: leasePaneExists, cacheDirectory: defaultSimSnapshotDirectory(port), onHealed: (udid) => simLive.restartInput(udid) })
   const webPaneAgentLabel = (paneId: string): string | undefined => {
     const status = agentStatuses.get(paneId)
     if (!status || status.provider === 'unknown') return undefined
@@ -2112,24 +2431,32 @@ async function main(): Promise<void> {
   // One paste at a time per agent pane, whichever tab is pushing.
   const agentPushes = new Set<string>()
   const chatSessionFor = (paneId: string) => agentHosts.states().find((chat) => chat.paneId === paneId)?.session
-  /** A canvas's manifest title, or a page's title; undefined when neither is known yet. */
-  const tileTitle = (pane: WebPane): string | undefined => {
-    if (pane.content?.kind === 'canvas') {
-      const path = redlineArtifacts.resolve(pane.content.artifactId, pane.content.manifest)
-      try { if (path) return parseCanvasSource(readFileSync(path, 'utf8'), pane.content.manifest).manifest.title || undefined } catch { /* The journal still works without a manifest. */ }
-      return undefined
+  const boardTileTitles = new BoardTileTitles({ artifacts: redlineArtifacts, changed: () => captureOpenBoardTabs() })
+  const tileTitle = (pane: WebPane): string | undefined => boardTileTitles.title(pane)
+  let publishedBoardTabs = new Map<string, string>()
+  const captureOpenBoardTabs = (): void => {
+    const current = new Map<string, string>()
+    for (const pane of webPanes.list()) {
+      const targetId = paneForId(pane.anchorPaneId)?.targetId
+      if (!targetId) continue
+      current.set(pane.id, targetId)
+      try { boards.captureWebPane(targetId, pane, sessionBriefs.get(pane.anchorPaneId)?.agentSession, tileTitle(pane)) }
+      catch (error) { boardOptions.onError(error) }
     }
-    return pane.title?.trim() || undefined
+    for (const targetId of new Set([...publishedBoardTabs].filter(([id, target]) => current.get(id) !== target).map(([, target]) => target))) boards.changed(targetId)
+    publishedBoardTabs = current
   }
   webPanes.closedTabHooks = {
+    onClosed: (targetId, pane, title) => boards.snapshotOnClose(targetId, pane, title, sessionBriefs.get(pane.anchorPaneId)?.agentSession),
     targetIdFor: (paneId) => paneForId(paneId)?.targetId ?? paneTargets.get(paneId),
     titleFor: tileTitle,
     liveTargets: () => new Set(snapshot.panes.map((pane) => pane.targetId)),
     adopt: (closedId, liveId) => canvasThreads.reassign(closedId, liveId),
   }
+  boards.backfillClosedTabs()
   canvasPush = new CanvasPush({
     sending: agentPushes,
-    repoRoot: fileURLToPath(new URL('../', import.meta.url)),
+    repoRoot: COMMANDO_ROOT,
     pane: (id) => webPanes.get(id),
     title: (pane) => tileTitle(pane) ?? (pane.content?.kind === 'canvas' ? 'Canvas' : tileFileName(pane.url)),
     owns: (paneId) => agentHosts.owns(paneId),
@@ -2156,12 +2483,35 @@ async function main(): Promise<void> {
   const claudeProfileCache = new ClaudeProfileCache()
   const agentProfilePreferences = new AgentProfilePreferences(undefined, undefined, () => claudeProfileCache.list(), () => claudeProfileCache.refresh())
   const agentLoginProber = new AgentLoginProber()
+  /** Codex rollouts by conversation id, looked up under the CODEX_HOME the conversation ran on. */
+  const codexRolloutLookups = new Map<string, Map<string, ResumeRolloutLookup>>()
+  const codexRolloutPath = async (sessionId: string, codexHome = codexHomeOf(process.env)): Promise<string | undefined> => {
+    if (!codexHome) return undefined
+    let lookups = codexRolloutLookups.get(codexHome)
+    if (!lookups) codexRolloutLookups.set(codexHome, lookups = new Map())
+    return (await findResumeRollout(join(codexHome, 'sessions'), sessionId, Date.now(), lookups))?.path
+  }
+  /** The CODEX_HOME a pane's Codex chat or terminal Codex runs on, when it can be read. */
+  const paneCodexHome = async (pane: TmuxPane): Promise<string | undefined> => {
+    const chat = agentHosts.states().find((state) => state.paneId === pane.id)?.session
+    if (chat) return chat.provider === 'codex' ? chat.codexHome : undefined
+    if (agentStatuses.get(pane.id)?.provider !== 'codex' || pane.processId === undefined) return undefined
+    return launchCodexHome(await readPaneAgentLaunch(pane.processId, 'codex').catch(() => undefined))
+  }
+  // What a calling pane's agent is and may do: shared by the chats and schedules agents open.
+  const callerReaders = {
+    status: (paneId: string) => agentStatuses.get(paneId),
+    chatSession: (paneId: string) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
+    agentLaunch: readPaneAgentLaunch,
+    codexPolicy: async (sessionId: string, codexHome: string | undefined) => {
+      const file = await codexRolloutPath(sessionId, codexHome)
+      return file ? codexTurnPolicy((await tailJsonLines(file)).lines) : undefined
+    },
+  }
   const agentChatsApi = new AgentChatsApi({
     agentToken: agentHookToken,
     ownerAuthorized: requestIsAuthorized,
     snapshot: () => snapshot,
-    status: (paneId) => agentStatuses.get(paneId),
-    chatSession: (paneId) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
     chatOwns: (paneId) => agentHosts.owns(paneId),
     sendChat: (paneId, text, requestId) => agentHosts.send(paneId, text, requestId, [], { delivery: 'queue' }),
     sendTerminal: sendAgentTerminal,
@@ -2174,10 +2524,87 @@ async function main(): Promise<void> {
     plans: chatPlans,
     prepareCommands: repoPrepareCommands,
     requests: agentChatRequests,
-    agentLaunch: readPaneAgentLaunch,
+    ...callerReaders,
     beforePaneCreated: async (windowId) => { await tmux.releaseWindowPaneResizes(windowId) },
     // A coalesced in-flight refresh can predate the new pane or its lineage options.
     refreshSnapshot: refreshSnapshotFresh,
+  })
+  const scheduleService = new ScheduleService({
+    store: new ScheduleStore(),
+    createChat: async ({ schedule, run, prompt, cwd }) => {
+      const { provider, configDir, codexHome, model, permissionMode } = schedule.agent
+      const agent: SessionAgentLaunch = { provider, ...chatLaunchPermission(provider, permissionMode), ...(configDir ? { configDir } : {}), ...(provider === 'codex-chat' && codexHome ? { codexHome } : {}), ...(model ? { model } : {}), prompt }
+      if (Buffer.byteLength(prompt) > MAX_PANE_PROMPT_BYTES) {
+        const file = await chatPlans.stash(prompt)
+        agent.prompt = `Read the full opening brief at ${JSON.stringify(file.path)} and follow its instructions.`
+        if (chatUsesClaudeProfile(provider) || provider === 'cursor-chat') agent.readableDir = file.dir
+      }
+      const sessionName = scheduleSessionName(schedule, run)
+      let start = cwd
+      let worktree: { branch: string; prepareCommand?: string } | undefined
+      if (schedule.worktree) {
+        const repo = await gitWorktrees.probe(cwd)
+        if (!repo.isRepo || !repo.mainRoot) throw new Error(`${cwd} is not inside a git repository`)
+        start = repo.mainRoot
+        worktree = { branch: scheduleRunBranch(schedule, run), prepareCommand: await repoPrepareCommands.get(repo.mainRoot) }
+      }
+      await refreshSnapshotFresh()
+      const names = new Set(snapshot.sessions.map((session) => session.name))
+      let name = sessionName, suffix = 2
+      while (names.has(name)) name = `${sessionName}-${suffix++}`
+      const result = await tmuxCreator.createSession({ name, cwd: start, ...(worktree ? { worktree } : {}), agent })
+      saveResurrectAfter(`starting scheduled run ${name}`)
+      // The chat is running from here on, so finding its stable target gets a few tries.
+      let pane: TmuxPane | undefined
+      for (let attempt = 0; attempt < 3 && !pane?.targetId; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 1_000))
+        await refreshSnapshotFresh().catch((error: unknown) => console.error('[commando] refresh after a scheduled run started failed', error))
+        pane = snapshot.panes.find((candidate) => candidate.id === result.created.paneId)
+      }
+      if (!pane?.targetId) throw new Error(`The chat opened as session ${name} but Commando could not track it`)
+      return { targetId: pane.targetId, paneId: pane.id, sessionName: result.created.sessionName, cwd: result.created.panePath, ...(result.worktree ? { worktree: result.worktree.path } : {}) }
+    },
+    paneTarget: (paneId) => paneForId(paneId)?.targetId,
+    ready: () => snapshotReady,
+    chat: (targetId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.targetId === targetId)
+      if (!pane) return undefined
+      const status = agentStatuses.get(pane.id)
+      return { paneId: pane.id, ...(status ? { status: status.status, summary: status.summary } : {}) }
+    },
+    push: (paneId, title, body, dedupeKey) => pushNotifier?.alert({ paneId, provider: agentStatuses.get(paneId)?.provider ?? 'unknown', title, body, dedupeKey }) ?? false,
+    // Only a session that still holds just the run's chat is archived; anything the user added stays.
+    archive: async (targetId) => {
+      const pane = snapshot.panes.find((candidate) => candidate.targetId === targetId)
+      if (!pane || snapshot.panes.filter((candidate) => candidate.sessionId === pane.sessionId).length !== 1) return false
+      await sessionManagement.archiveSession(pane.sessionId)
+      return true
+    },
+    restore: (targetId) => sessionManagement.restoreTarget(targetId),
+    defaultAgent: async () => {
+      const profiles = await agentProfilePreferences.claudeProfiles({ includeHidden: false })
+      const profile = profiles.find((candidate) => candidate.isDefault) ?? profiles[0]
+      return { provider: 'claude-chat', ...(profile ? { configDir: profile.configDir } : {}) }
+    },
+    changed: ({ created }) => broadcast({ type: 'schedules_changed', ...(created ? { created: { id: created.id, name: created.name, createdBy: created.createdBy } } : {}) }),
+    log: (message, error) => console.error(`[commando] ${message}`, error ?? ''),
+  })
+  schedules = scheduleService
+  const schedulesApi = new SchedulesApi({
+    service: scheduleService,
+    agentToken: agentHookToken,
+    pane: (paneId) => paneForId(paneId),
+    callerAgent: (pane) => callerScheduleAgent({
+      chat: agentHosts.states().find((state) => state.paneId === pane.id)?.session,
+      provider: agentStatuses.get(pane.id)?.provider,
+      launch: (provider) => pane.processId === undefined ? Promise.resolve(undefined) : readPaneAgentLaunch(pane.processId, provider),
+    }),
+    callerLabel: (pane) => {
+      const status = agentStatuses.get(pane.id)
+      const session = snapshot.sessions.find((candidate) => candidate.id === pane.sessionId)
+      return [status && status.provider !== 'unknown' ? status.provider : 'agent', session?.name].filter(Boolean).join(' · ')
+    },
+    callerRank: (pane) => callerPermissionRank(pane, callerReaders),
   })
   // Its own resolver: the panes' one forgets every folder a request doesn't name.
   const conversationRepos = new PaneRepoResolver((directory) => gitWorktrees.probe(directory), { ttlMs: 5 * 60_000 })
@@ -2197,6 +2624,8 @@ async function main(): Promise<void> {
   await commander.load()
   const diffFilters = new DiffFiltersStore({ changed: (filters) => broadcast({ type: 'diff_filters', filters }) })
   await diffFilters.load()
+  const releaseUpdates = await releaseUpdatesFromEnv(process.env, STATIC_ROOT, (status) => broadcast({ type: 'release_status', status }))
+  await releaseUpdates?.start()
   // Assigned once relays exist; relay updates report offer deliveries to it.
   let deviceLockApi: DeviceLockApi | undefined
   const commanderRelays = new CommanderRelays({
@@ -2228,13 +2657,25 @@ async function main(): Promise<void> {
     return status.agentSessionId ? (await chatConversations.find('claude', status.agentSessionId))?.configDir : undefined
   }
   const turnBriefs = new TurnBriefs({
-    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, port,
+    statePath: `${sessionBriefs.statePath}.turn-briefs.json`, recordsPath: `${sessionBriefs.statePath}.turn-records.json`, port,
     commanderTarget: () => commander.state().targetId,
     configDir: async (id) => { const pane = paneForId(id); return pane ? commanderConfigDir(pane) : undefined },
     changed: (brief) => {
       broadcast({ type: 'turn_brief', brief })
       void commanderStalls.check().catch(commanderError)
     },
+    chatItems: (turn) => agentHosts.items(turn.status.paneId),
+    details: async (turn, { since, until, previousTurnId, items }) => {
+      // Tiles are read before the PR lookup yields, so the next turn's can't slip in.
+      const panes = webPanes.list()
+      return gatherTurnDetails({
+        status: turn.status, since, until, previousTurnId, items,
+        brief: sessionBriefs.get(turn.status.paneId) ?? undefined,
+        prs: await prs.paneRecords(turn.targetId).catch(() => []),
+        webPanes: panes,
+      })
+    },
+    recordChanged: (record) => broadcast({ type: 'turn_record', record }),
   })
   await turnBriefs.load()
   const commanderStalls: CommanderStalls = new CommanderStalls({
@@ -2242,7 +2683,6 @@ async function main(): Promise<void> {
     status: (id) => agentStatuses.get(id),
     commander: () => commander.state(), relays: commanderRelays,
   })
-  const codexRolloutLookups = new Map<string, ResumeRolloutLookup>()
   const commanderApi: CommanderApi = new CommanderApi({
     agentToken: agentHookToken, ownerAuthorized: requestIsAuthorized, snapshot: () => snapshot,
     claudeProfiles: () => agentProfilePreferences.claudeProfiles({ includeHidden: true }),
@@ -2252,13 +2692,33 @@ async function main(): Promise<void> {
     owns: (id) => agentHosts.owns(id), items: (id) => agentHosts.items(id), seen: () => paneSeen.snapshot(),
     configDir: commanderConfigDir,
     screen: async (pane) => (await captureRenderedCompanionOutput(tmux, pane.sessionId, pane.id)).output,
-    codexRollout: async (sessionId) => (await findResumeRollout(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'), sessionId, Date.now(), codexRolloutLookups))?.path,
+    codexRollout: async (sessionId, pane) => codexRolloutPath(sessionId, await paneCodexHome(pane)),
   })
+  // Backfills panes with no recorded activity (first run, or work done before this
+  // daemon tracked it) from when their transcript was last written.
+  const activitySeedAttempts = new Set<string>()
+  seedPaneActivity = (status) => {
+    const pane = paneForId(status.paneId)
+    if (!pane || !status.agentSessionId || paneActivity.has(pane.id) || activitySeedAttempts.has(pane.id)) return
+    activitySeedAttempts.add(pane.id)
+    void commanderApi.transcriptFile(pane)
+      .then(async (file) => file ? paneActivity.seed(pane.id, (await stat(file)).mtimeMs) : null)
+      .then((activity) => { if (activity) broadcast({ type: 'pane_activity', activity }) })
+      .catch(() => undefined)
+  }
   observeCommanderStatus = createCommanderStatusObserver({
     pane: paneForId, owns: (id) => agentHosts.owns(id), items: (id) => agentHosts.items(id),
     finalMessage: (id) => agentStatuses.finalMessage(id), sessionBrief: (id) => sessionBriefs.get(id) ?? undefined,
     chatSession: (id) => agentHosts.states().find((s) => s.paneId === id)?.session,
-    briefs: turnBriefs, stalls: commanderStalls, relays: commanderRelays, error: commanderError,
+    briefs: {
+      observe: (turn) => {
+        turnBriefs.observe(turn)
+        const prompt = [...agentHosts.items(turn.status.paneId)].reverse().find((item) => item.kind === 'user_message')
+        try { boardLinkHarvest.observe(turn, prompt?.kind === 'user_message' ? prompt.text : undefined, sessionBriefs.get(turn.status.paneId)?.agentSession) }
+        catch (error) { boardOptions.onError(error) }
+      },
+      remove: (paneId) => { turnBriefs.remove(paneId); boardLinkHarvest.remove(paneId) },
+    }, stalls: commanderStalls, relays: commanderRelays, error: commanderError,
   })
   reconcileCommander = () => {
     commander.reconcile()
@@ -2297,9 +2757,12 @@ async function main(): Promise<void> {
     // Delivered like a Commander relay: queued until the agent's turn ends.
     message: async (paneId, text) => (await commanderRelays.enqueue({ paneId, origin: 'devices', kind: 'relay', delivery: 'queue', text })).id,
     cancelMessage: async (id) => { await commanderRelays.cancel(id) },
-    cli: `node ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
+    // A Codex agent (hosted chat or terminal) runs it with Commando's Node link, which its sandbox rules allow.
+    cli: (paneId) => `${hookNodeCommand(agentHosts.providerFor(paneId) ?? agentStatuses.get(paneId)?.provider)} ${JSON.stringify(join(homedir(), '.commando', 'hooks', 'commando-device.mjs'))}`,
   })
   deviceLockApi.start()
+  // Prompts to Codex agents name Commando's Node link once it exists; make it before the first one.
+  void (async () => ensureCommandoNode(homedir(), await realpath(process.execPath)))().catch((error) => console.error('[commando] failed to make the Commando Node link', error))
   // Every brief publish reads the claims, so build them once per change rather than per brief.
   let cachedDeviceClaims: ReturnType<typeof deviceLockClaimsByPane> | undefined
   deviceClaims = () => (cachedDeviceClaims ??= deviceLockClaimsByPane(deviceLockRegistry))
@@ -2338,6 +2801,7 @@ async function main(): Promise<void> {
   })
   const conversationTitles = new ConversationTitles({ briefs: sessionBriefs, index: chatConversations, onChange: publishSessionBrief })
   conversationTitles.start()
+  const persistedAsides = new PersistedAsideSessions()
   const chatConversationsApi = new ChatConversationsApi({
     index: chatConversations,
     resumes: agentResume,
@@ -2347,6 +2811,7 @@ async function main(): Promise<void> {
     serverId: () => snapshotServerId,
     chatSession: (paneId) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
     chatSessions: () => agentHosts.states().map((state) => state.session),
+    asideSessionIds: async () => asideSessionIds(agentHosts.states(), await persistedAsides.sessionIds()),
     agentSessions: () => snapshot.panes.flatMap((pane) => agentStatuses.openConversationStatus(pane.id, pane.command, processStatusForPane(pane).provider) ?? []),
     creator: tmuxCreator,
     beforePaneCreated: async (paneId) => {
@@ -2354,15 +2819,36 @@ async function main(): Promise<void> {
       if (windowId) await tmux.releaseWindowPaneResizes(windowId)
     },
     refreshSnapshot: refreshSnapshotFresh,
-    restoreWorktree: async ({ candidates, branch, path }) => {
-      const mainRoot = await gitWorktrees.mainCheckoutFor(candidates, path, branch)
-      if (!mainRoot) throw new Error(`could not tell which repository ${path} belonged to`)
-      await gitWorktrees.createWorktree({ mainRoot, branch, path, existingBranchOnly: true })
-    },
+    restoreWorktree: ({ candidates, branch, path }) => gitWorktrees.restoreDeletedWorktree(candidates, path, branch),
+  })
+  const chatHandoffApi = new ChatHandoffApi({
+    chatSession: (paneId) => agentHosts.states().find((state) => state.paneId === paneId)?.session,
+    chatItems: (paneId) => agentHosts.items(paneId),
+    creator: tmuxCreator,
+    plans: chatPlans,
+    prepareHandoff: (paneId, from, to) => agentHosts.prepareProviderHandoff(paneId, from, to),
+    announceHandoff: (paneId) => agentHosts.announceProviderHandoff(paneId),
+    cancelHandoff: (paneId) => agentHosts.cancelProviderHandoff(paneId),
+    refreshSnapshot: refreshSnapshotFresh,
   })
   // The first scan reads every transcript's head; do it before anyone opens the picker.
   setTimeout(() => { void chatConversations.list().catch((error: unknown) => console.warn('[commando] Could not list chat conversations', error)) }, 5_000).unref()
+  const chatMessageIndex = new ChatMessageIndex({
+    dbPath: resolve(process.env.COMMANDO_CHAT_MESSAGES_INDEX_PATH ?? `${sessionBriefs.statePath}.messages-index.sqlite`),
+    claudeConfigDirs: async () => (await claudeProfileCache.list()).map((profile) => profile.configDir),
+  })
+  const chatMessagesApi = new ChatMessagesApi({
+    index: chatMessageIndex,
+    snapshot: () => snapshot,
+    briefs: sessionBriefs,
+    chats: () => agentHosts.states().filter((state) => isMainChatKey(state.paneId)),
+    agentSessions: () => snapshot.panes.flatMap((pane) => agentStatuses.openConversationStatus(pane.id, pane.command, processStatusForPane(pane).provider) ?? []),
+  })
+  setTimeout(() => { void chatMessageIndex.triggerSync() }, 6_000).unref()
   const webPanesApi = new WebPanesApi({
+    restoreSnapshot: (id, destination) => boards.restoreSnapshot(id, destination),
+    onRestored: (pane) => invalidateRestoredWebPane(chromiumEngine, webTileRelay, pane),
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id),
     service: webPanes,
     guides,
     feedback: webPaneFeedback,
@@ -2418,25 +2904,26 @@ async function main(): Promise<void> {
     cdpInfo: (webPaneId) => {
       const pane = webPanes.get(webPaneId)
       if (!pane) return Promise.reject(new Error('Web pane does not exist'))
+      if (readOnlyPane(pane)) return Promise.reject(new WebPaneError(409, 'Saved copies cannot expose CDP'))
       chromiumEngine.updatePendingSnapshot(webPaneId, webPanePending.snapshot(webPaneId))
       return chromiumEngine.cdpInfo(webPaneId, pane.url)
     },
     onConfirmed: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       chromiumEngine.updatePendingSnapshot(pane.id, webPanePending.snapshot(pane.id))
       void chromiumEngine.navigate(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile navigation after confirm failed', error)
       })
     },
     onReopen: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       chromiumEngine.updatePendingSnapshot(pane.id, webPanePending.snapshot(pane.id))
       void chromiumEngine.navigate(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile navigation after reopen failed', error)
       })
     },
     onReload: (pane) => {
-      if (pane.engine !== 'chromium') return
+      if (pane.engine !== 'chromium' || readOnlyPane(pane)) return
       void chromiumEngine.reload(pane.id, pane.url).catch((error: unknown) => {
         console.error('[commando] chromium tile reload failed', error)
       })
@@ -2451,13 +2938,27 @@ async function main(): Promise<void> {
   })
   const canvasSnapshots = new CanvasSnapshotsStore(redlineArtifacts, defaultCanvasSnapshotsPath(port))
   canvasSnapshots.prune()
-  const canvasWatch = new CanvasWatch(redlineArtifacts, (change) => broadcast({ type: 'canvas_changed', ...change }))
+  const deckBackups = new FolderBackups(redlineArtifacts)
+  void deckBackups.prune().catch((error: unknown) => console.warn('[commando] deck backup prune failed', error))
+  const canvasWatch = new CanvasWatch(redlineArtifacts, (change) => {
+    // `['*']` is the daemon's own reload signal (a registration, a replaced copy), not an edit.
+    if (change.changed.some((path) => path !== '*')) deckBackups.changed(change.artifactId)
+    broadcast({ type: 'canvas_changed', ...change })
+    boardThumbWorker.changed(change.artifactId)
+    captureOpenBoardTabs()
+  })
   canvasWatch.sync(webPanes.list())
   canvasThreads.retain(new Set([...webPanes.list().map((pane) => pane.id), ...webPanes.retainedIds()]))
   const redlineApi = new RedlineApi({
+    readOnlyArtifact: (id) => redlineArtifacts.isReadOnly(id) || webPanes.list().some((pane) => isReadOnlyWebPane(pane) && pane.content?.kind !== 'simulator' && pane.content?.artifactId === id),
     agentToken: agentHookToken,
     ownerAuthorized: (request, url) => requestIsAuthorized(request, url),
     artifacts: redlineArtifacts,
+    backups: deckBackups,
+    onRegistered: (artifactId) => {
+      canvasWatch.replaced(artifactId)
+      canvasWatch.sync(webPanes.list())
+    },
     snapshots: canvasSnapshots,
     screenshot: (url, width, height) => chromiumEngine.screenshot(url, width, height),
     baseUrl: `http://127.0.0.1:${port}`,
@@ -2465,6 +2966,11 @@ async function main(): Promise<void> {
 
   const handleClientMessage = (client: ClientState, message: ParsedClientMessage): void => {
     switch (message.type) {
+      case 'tiles_on_screen': {
+        client.tilesOnScreen = new Set(message.tileIds)
+        refreshTileViews()
+        break
+      }
       case 'mark_panes_seen': {
         const changed = paneSeen.mark(message.paneIds.filter(paneExists))
         if (Object.keys(changed).length > 0) broadcast({ type: 'pane_seen', seen: changed })
@@ -2480,6 +2986,8 @@ async function main(): Promise<void> {
           return
         }
         const previous = client.subscribedPaneIds
+        // A pane leaving the screen was last viewed now; one arriving is viewed from now.
+        paneViews.record([...new Set([...previous, ...message.paneIds])].filter(paneExists))
         const previouslyObserved = new Set([...previous, ...client.statusPaneIds])
         client.subscribedPaneIds = new Set(message.paneIds)
         client.statusPaneIds = new Set(
@@ -2810,6 +3318,25 @@ async function main(): Promise<void> {
         })
         return
       }
+      case 'chat_aside': {
+        void (async () => {
+          if (message.action.action === 'open' && message.action.images?.length) {
+            const stored = await Promise.all(message.action.images.map((image) => chatImages.exists(image.id)))
+            if (stored.includes(false)) return send(client, { type: 'chat_aside_result', paneId: message.paneId, requestId: message.requestId, ok: false, error: 'An attached image is no longer stored; attach it again' })
+          }
+          const result = await agentHosts.aside(message.paneId, message.action)
+          if (result.ok && message.action.action === 'promote') {
+            const main = agentHosts.states().find((state) => state.paneId === message.paneId)
+            const asideId = message.action.asideId
+            const record = main?.asides?.find((entry) => entry.id === asideId && entry.status === 'promoted')
+            if (!main || !record?.sessionId) throw new Error('The promoted conversation is no longer available')
+            const created = await chatConversationsApi.promoteAside(main.session, record.sessionId)
+            return send(client, { type: 'chat_aside_result', paneId: message.paneId, requestId: message.requestId, ...result, promotedPaneId: created.paneId })
+          }
+          send(client, { type: 'chat_aside_result', paneId: message.paneId, requestId: message.requestId, ...result })
+        })().catch((error: unknown) => send(client, { type: 'chat_aside_result', paneId: message.paneId, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }))
+        return
+      }
       case 'chat_mcp': {
         void agentHosts.mcp(message.paneId, message.request).then(async (result) => {
           // A browser blocks a page opened this long after the key press, so the daemon opens it on this Mac.
@@ -2836,9 +3363,23 @@ async function main(): Promise<void> {
         void next.finally(() => { if (chatSends.get(paneId) === next) chatSends.delete(paneId) })
         return
       }
+      case 'chat_configure':
+        if (message.settings.configDir !== undefined) {
+          // A profile switch moves the conversation into another config folder, so only a listed profile will do.
+          const { configDir } = message.settings
+          void (async () => {
+            const session = agentHosts.states().find((state) => state.paneId === message.paneId)?.session
+            if (!session) return sendError(client, 'chat_unavailable', 'No agent host is connected for this pane', message.requestId)
+            if (!hostTakesProfileSwitch(session)) return sendError(client, 'chat_unavailable', 'This chat cannot switch Claude profiles; restart it first', message.requestId)
+            const profiles = await agentProfilePreferences.claudeProfiles({ includeHidden: true })
+            if (!profiles.some((profile) => profile.configDir === configDir)) return sendError(client, 'chat_unavailable', 'Unknown Claude profile', message.requestId)
+            if (!agentHosts.configure(message.paneId, message.settings, message.requestId)) sendError(client, 'chat_unavailable', 'No agent host is connected for this pane', message.requestId)
+          })().catch((error: unknown) => sendError(client, 'chat_unavailable', error instanceof Error ? error.message : 'Profile switch failed', message.requestId))
+          return
+        }
+      // falls through
       case 'chat_interrupt':
       case 'chat_restart':
-      case 'chat_configure':
       case 'chat_answer': {
         const delivered = message.type === 'chat_interrupt'
             ? agentHosts.interrupt(message.paneId, message.requestId, message.dropQueued)
@@ -2873,6 +3414,17 @@ async function main(): Promise<void> {
         // Unbounded for this client from now on: it asked for the whole conversation.
         client.fullChatPanes.add(message.paneId)
         send(client, { type: 'chat_state', chat })
+        return
+      }
+      case 'dismiss_ask': {
+        // Nothing reaches the agent now: the brief remembers the dismissal for its next turn.
+        const { paneId, key } = message
+        void (async () => {
+          const block = BLOCK_ASK_KEY.test(key) ? agentHosts.dismissBlockAsk(paneId, key) : undefined
+          const brief = await sessionBriefs.dismissAsk(paneId, key, block?.question)
+          if (brief) await publishSessionBrief(brief)
+          else if (!block) sendError(client, 'ask_unavailable', 'That question is no longer open', message.requestId)
+        })().catch((error: unknown) => sendError(client, 'ask_unavailable', error instanceof Error ? error.message : 'Dismiss failed', message.requestId))
         return
       }
       case 'chat_return': {
@@ -2993,6 +3545,7 @@ async function main(): Promise<void> {
       socket,
       subscribedPaneIds: new Set(),
       statusPaneIds: new Set(),
+      tilesOnScreen: new Set(),
       paneStreams: new Map(),
       lastStatus: new Map(),
       inputLimiter: new TokenBucketRateLimiter(),
@@ -3015,12 +3568,15 @@ async function main(): Promise<void> {
     void queueBriefPublication(async () => {
       send(client, { type: 'session_brief_snapshot', briefs: await clientSessionBriefs() })
       send(client, { type: 'turn_brief_snapshot', briefs: turnBriefs.values() })
+      send(client, { type: 'turn_record_snapshot', records: turnBriefs.recordsFor(snapshot.panes.map((pane) => pane.targetId)) })
       send(client, { type: 'commander_relay_snapshot', relays: commanderRelays.values() })
       send(client, { type: 'commander_state', state: commander.state() })
     })
     send(client, { type: 'diff_filters', filters: diffFilters.get() })
+    if (releaseUpdates) send(client, { type: 'release_status', status: releaseUpdates.status() })
     send(client, { type: 'pane_mark_snapshot', marks: paneMarks.values() })
     send(client, { type: 'pane_seen', seen: paneSeen.snapshot(), snapshot: true })
+    send(client, { type: 'pane_activity', activity: paneActivity.snapshot(), snapshot: true })
     send(client, { type: 'agent_resume_snapshot', resumes: agentResume.snapshot() })
     send(client, { type: 'session_creations', creations: sessionCreations.list() })
     send(client, { type: 'chat_snapshot', chats: agentHosts.states() })
@@ -3063,6 +3619,8 @@ async function main(): Promise<void> {
     })
     const removeClient = (): void => {
       if (!clients.delete(client)) return
+      paneViews.record([...client.subscribedPaneIds].filter(paneExists))
+      refreshTileViews()
       client.releaseInteractions?.()
       client.releaseInteractions = null
       client.releaseUsage?.()
@@ -3130,14 +3688,17 @@ async function main(): Promise<void> {
 
       if (await agentStatusHooks.handle(request, response, url)) return
       if (await sessionBriefApi.handle(request, response, url)) return
+      if (await boardsApi.handle(request, response, url)) return
       if (await simLeaseApi.handle(request, response, url)) return
       if (await deviceLockApi?.handle(request, response, url)) return
       if (paneTargetApi.handle(request, response, url)) return
       if (await webPanesApi.handle(request, response, url)) return
       if (await commanderApi.handle(request, response, url)) return
       if (await agentChatsApi.handle(request, response, url)) return
+      if (await schedulesApi.handleAgent(request, response, url)) return
       if (await agentSessionArchiveApi.handle(request, response, url)) return
       if (await redlineApi.handle(request, response, url)) return
+      if (await handleAskBriefPage(request, response, url, askBriefer!)) return
       if (await handlePaneScreenshotImage(request, response, url, paneScreenshots)) return
       if (await handleChatImage(request, response, url, chatImages)) return
 
@@ -3172,23 +3733,28 @@ async function main(): Promise<void> {
         if (!(await requestIsAuthorized(request, url))) {
           response.setHeader('WWW-Authenticate', 'Bearer realm="commando"')
           writeJson(response, 401, { error: 'Unauthorized',
-            ...((url.pathname === '/api/hosts' || url.pathname.startsWith('/api/hosts/')) ? { code: 'unauthorized' } : {}),
+            ...((url.pathname === '/api/hosts' || url.pathname.startsWith('/api/hosts/') || url.pathname === '/api/report-back' || url.pathname.startsWith('/api/report-back/')) ? { code: 'unauthorized' } : {}),
           })
           return
         }
         if (await hostsApi.handle(request, response, url)) return
+        if (await reportBackApi.handle(request, response, url)) return
+        if (await schedulesApi.handleOwner(request, response, url)) return
         if (await diffFilters.handle(request, response, url)) return
+        if (await releaseUpdates?.handle(request, response, url)) return
         if (url.pathname === '/api/sims/live-status' && request.method === 'GET') { writeJson(response, 200, simLive.status()); return }
         if (await simWallApi.handle(request, response, url)) return
         if (await deviceWallApi.handle(request, response, url)) return
         if (await deviceFarm.handle(request, response, url)) return
-        if (/^\/api\/(?:cloud-tasks|cloud-providers|cloud-operations)(?:\/|$)/.test(url.pathname)) {
+        if (/^\/api\/(?:cloud-tasks|cloud-providers|cloud-operations|cloud)(?:\/|$)/.test(url.pathname)) {
           if (!cloudTasks) {
             writeJson(response, 503, { code: 'cloud_storage_unavailable', error: 'Cloud task storage is unavailable. Saved history has not been reset.' })
             return
           }
-          if (await handleCloudTasksApi(request, response, url, cloudTasks)) return
+          if (await handleCloudTasksApi(request, response, url, cloudTasks, cloudDiscovery)) return
         }
+        if (await cursorCloudEnvironmentsApi.handle(request, response, url)) return
+        if (await cursorCloudAgentsApi.handle(request, response, url)) return
         if (await handleNoteVaultsApi(request, response, url, notes)) return
         if (await handleNotesApi(request, response, url, notes)) return
         if (await handleLinearApi(request, response, url, linear)) return
@@ -3202,6 +3768,7 @@ async function main(): Promise<void> {
         if (await handleChatVideoUpload(request, response, url, chatImages)) return
         if (await handleChatStashApi(request, response, url, chatStash, () => broadcast({ type: 'chat_stash', entries: chatStash.list() }))) return
         if (await handleChatPlans(request, response, url, chatPlans)) return
+        if (await chatHandoffApi.handle(request, response, url)) return
         if (await handleRepoPrepareCommands(request, response, url, repoPrepareCommands)) return
         if (await handleAgentProfilesApi(request, response, url, {
           preferences: agentProfilePreferences, prober: agentLoginProber, creator: tmuxCreator,
@@ -3209,6 +3776,7 @@ async function main(): Promise<void> {
           refreshSnapshot: async () => { await refreshSnapshotFresh() },
         })) return
         if (await handleSessionNamingApi(request, response, url, sessionNamer)) return
+        if (await handleAskBriefsApi(request, response, url, askBriefer!)) return
         if (await handleUsageApi(request, response, url, providerUsage)) return
         if (await sessionManagement.handle(request, response, url)) return
         if (await sessionIdeApi.handle(request, response, url)) return
@@ -3219,6 +3787,7 @@ async function main(): Promise<void> {
         if (await trackedProcessesApi.handle(request, response, url)) return
         if (await gitDiffApi.handle(request, response, url)) return
         if (await chatConversationsApi.handle(request, response, url)) return
+        if (await chatMessagesApi.handle(request, response, url)) return
         if (await handleTmuxCreateApi(
           request,
           response,
@@ -3362,10 +3931,22 @@ async function main(): Promise<void> {
     })
   })))
   listening = true
+  startAskBriefsWhenReady()
+
+  let reportBackUrl: string | null = null
+  if (reportBackMcp) {
+    try {
+      const bound = await reportBackMcp.start()
+      reportBackUrl = bound.url
+    } catch (error) {
+      console.warn(`[commando] report-back MCP failed to bind 127.0.0.1:${reportBackPort}`, error)
+    }
+  }
 
   hostsHealth.start()
   externalAgents.start()
   prAutofix.start()
+  scheduleService.start()
   const snapshotTimer = setInterval(() => {
     canvasSnapshots.prune()
     void refreshSnapshot().catch(reportTmuxError)
@@ -3395,14 +3976,23 @@ async function main(): Promise<void> {
     console.log(`[commando] owner auth:  ${ownerEmail}`)
     console.log(`[commando] token URL:   http://127.0.0.1:${port}/#token=${encodedToken}`)
   }
+  if (reportBackUrl) {
+    console.log(`[commando] report-back: ${reportBackUrl}`)
+  }
 
   let shuttingDown = false
   const shutdown = (): void => {
     if (shuttingDown) return
     shuttingDown = true
+    paneActivity.flush()
+    paneSeen.flush()
+    paneViews.flush()
+    tileViews.flush()
+    try { boards.flush() } catch (error) { boardOptions.onError(error) }
     stopRunningGit()
     hostsHealth.stop()
     hostsProxy.close()
+    releaseUpdates?.stop()
     clearInterval(snapshotTimer)
     clearInterval(trackedProcessTimer)
     clearInterval(artifactRetainTimer)
@@ -3414,13 +4004,21 @@ async function main(): Promise<void> {
       console.error('[commando] Cloud dispatcher stopped with uncertain delivery; saved tasks require reconciliation')
     })
     // Keep SQLite available to late CLI receipts while shutdown drains children.
-    process.once('beforeExit', () => cloudTaskStore?.close())
+    process.once('beforeExit', () => {
+      cloudTaskStore?.close()
+      chatMessageIndex.close()
+    })
     if (structuralRefreshTimer) clearTimeout(structuralRefreshTimer)
     for (const client of clients) client.socket.terminate()
     // Agent hosts keep their turns running and reconnect to the next daemon.
     for (const socket of agentHostWebSocketServer.clients) socket.terminate()
     companion?.close()
+    boardChanges.stop()
+    claudePlanUsage.stop()
+    boardThumbWorker.stop()
     turnBriefs.stop()
+    askBriefsStopped = true
+    void askBriefer?.stop().catch((error: unknown) => console.error('[commando] failed to stop ask briefs', error))
     commanderRelays.stop()
     commanderStalls.stop()
     deviceLockApi?.stop()
@@ -3428,12 +4026,15 @@ async function main(): Promise<void> {
     clearInterval(deviceAlertTimer)
     clearTimeout(devicePublish)
     conversationTitles.stop()
+    scheduleService.stop()
     pushNotifier?.close()
     simLive.close()
     simLogs.close()
     canvasWatch.close()
+    deckBackups.close()
     webTileRelay.close()
     chromiumEngine.dispose()
+    void codeNav.dispose().catch((error: unknown) => console.error('[commando] Code navigation cleanup failed', error))
     void sessionIdes.close().catch((error: unknown) => console.error('[commando] IDE cleanup failed', error))
     sessionIdeApi.close()
     void tmux.releaseAllPaneResizes().finally(() => {
@@ -3441,9 +4042,12 @@ async function main(): Promise<void> {
       webSocketServer.close()
       companionWebSocketServer.close()
       agentHostWebSocketServer.close()
-      void Promise.all(httpServers.map(({ server }) => new Promise<void>((resolveClose) => {
-        server.close(() => resolveClose())
-      }))).finally(() => auth?.close())
+      void Promise.all([
+        ...httpServers.map(({ server }) => new Promise<void>((resolveClose) => {
+          server.close(() => resolveClose())
+        })),
+        reportBackMcp ? reportBackMcp.close() : Promise.resolve(),
+      ]).finally(() => auth?.close())
     })
   }
   process.once('SIGINT', shutdown)

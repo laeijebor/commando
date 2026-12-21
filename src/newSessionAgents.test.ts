@@ -6,6 +6,7 @@ describe('New session agents', () => {
     const profiles = [{ name: 'claudep', configDir: '/h/.claudep' }, { name: 'claudew', configDir: '/h/.claudew', label: 'Work' }]
     expect(agentOptions(profiles).map((option) => [option.group, option.label, option.tag ?? ''])).toEqual([
       ['Chat', 'Claude chat', 'claudep'], ['Chat', 'Claude chat', 'Work'], ['Chat', 'Codex chat', ''], ['Chat', 'Muse chat', ''], ['Chat', 'Cursor chat', ''], ['Chat', 'DeepSeek chat', ''],
+      ['Chat', 'GPT chat', 'claudep'], ['Chat', 'GPT chat', 'Work'],
       ['Terminal', 'Claude terminal', 'claudep'], ['Terminal', 'Claude terminal', 'Work'], ['Terminal', 'Codex', ''], ['Terminal', 'OpenCode', ''], ['Terminal', 'Cursor', ''],
       ['Other', 'Shell', ''], ['Other', 'Nothing', ''],
     ])

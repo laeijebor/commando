@@ -76,6 +76,19 @@ describe('PaneWorklog', () => {
     expect(onRetryResume).toHaveBeenCalledOnce()
   })
 
+  it('offers Resume for a conversation that ended in the pane, in place of the restore hint', () => {
+    const onRetryResume = vi.fn()
+    render(<PaneWorklog brief={brief} paneLabel="Tests" hookConnected={false} onRetryResume={onRetryResume} resume={{
+      targetId: '11111111-1111-4111-8111-111111111111', paneId: '%12', provider: 'claude', sessionId: 'ba080dbd-899d-41d3-a94d-44032d806009',
+      command: 'env claude --resume ba080dbd-899d-41d3-a94d-44032d806009', state: 'ended', updatedAt: 1,
+    }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Expand worklog for Tests' }))
+    expect(screen.getByRole('status')).toHaveTextContent('The Claude conversation in this pane has ended.')
+    expect(screen.queryByText(/Saved worklog restored/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(onRetryResume).toHaveBeenCalledOnce()
+  })
+
   it('folds earlier conversations below the current one and can type their resume command', () => {
     const onTypeCommand = vi.fn()
     const onOpenScreenshot = vi.fn()
@@ -103,7 +116,7 @@ describe('PaneWorklog', () => {
     expect(earlier).toHaveTextContent('Login fix')
     expect(earlier).toHaveTextContent('Claude · ended')
     expect(earlier).toHaveTextContent('1/1 tasks')
-    expect(screen.getByLabelText('Activity for Tests')).not.toHaveTextContent('Refresh tokens eagerly')
+    expect(screen.getByLabelText('Recap for Tests')).not.toHaveTextContent('Refresh tokens eagerly')
     fireEvent.click(earlier.querySelector('summary')!)
     expect(earlier).toHaveTextContent('Refresh tokens eagerly')
     fireEvent.click(within(earlier).getByRole('button', { name: /claudep --resume/ }))
@@ -111,6 +124,26 @@ describe('PaneWorklog', () => {
     expect(earlier).toHaveTextContent('2 images')
     fireEvent.click(within(earlier).getByRole('button', { name: 'Login screens' }))
     expect(onOpenScreenshot).toHaveBeenCalledWith(expect.objectContaining({ id: 'shots' }), undefined, expect.anything())
+  })
+
+  it('starts a new conversation with an empty Recap and keeps the old turns under Earlier sessions', () => {
+    const old = { provider: 'claude' as const, id: 'aaaaaaaa-1111-4111-8111-111111111111' }
+    const turn = { targetId: 'target', paneId: '%12', outcomeSource: 'model' as const, kind: 'needs_you' as const }
+    render(<PaneWorklog
+      brief={{ ...brief, state: 'working', updates: [{ id: 'first', paneId: '%12', kind: 'note', text: 'Start fresh', author: 'user', source: 'hook', createdAt: 200 }],
+        agentSession: { provider: 'claude', id: 'bbbbbbbb-2222-4222-8222-222222222222' },
+        earlierSessions: [{ agentSession: old, headline: 'Login fix', updates: [], endedAt: 150 }] }}
+      turns={[{ ...turn, turnKey: '100', outcome: 'Asked which login flow to keep', prompt: 'Fix login', endedAt: 100, agentSession: old }]}
+      paneLabel="Tests"
+      fullWidth
+    />)
+    const recap = screen.getByLabelText('Recap for Tests')
+    expect(recap).not.toHaveTextContent('Asked which login flow to keep')
+    expect(within(recap).getAllByRole('article')).toHaveLength(1)
+    expect(within(recap).getByRole('article')).toHaveTextContent('You: Start fresh')
+    const earlier = screen.getByLabelText('Earlier sessions for Tests')
+    fireEvent.click(earlier.querySelector('summary')!)
+    expect(within(earlier).getByRole('list', { name: 'Turns' })).toHaveTextContent('Asked which login flow to keep · You: Fix login')
   })
 
   it('lists the pane\'s device locks among the important terms', () => {
@@ -318,7 +351,7 @@ describe('PaneWorklog', () => {
     expect(window.localStorage.getItem('commando.pane-worklog.$1:%12')).toContain('"visibilitySet":true')
   })
 
-  it('shows the current plan and newest-first activity in its source pane', () => {
+  it('shows the current plan and a newest-first recap in its source pane', () => {
     render(<PaneWorklog brief={brief} paneLabel="Tests" />)
     fireEvent.click(screen.getByRole('button', { name: 'Expand worklog for Tests' }))
 
@@ -329,13 +362,14 @@ describe('PaneWorklog', () => {
     expect(worklog).toHaveTextContent('Discard old direction')
     expect(worklog).toHaveTextContent('Verify the running app')
 
-    const events = screen.getByLabelText('Activity for Tests').querySelectorAll('.pane-worklog-event')
-    expect(events[0]).toHaveTextContent('Keep it chat-like')
-    expect(events[0]).toHaveTextContent('You')
-    expect(events[0]).toHaveClass('is-user')
-    expect(events[1]).toHaveTextContent('Use a pane-local split')
-    expect(events[1]).not.toHaveClass('is-user')
-    expect(events[2]).toHaveTextContent('Current flow mapped')
+    // No turn has finished yet: the running turn leads with the prompt, and older rows keep rows of their own.
+    const recap = screen.getByLabelText('Recap for Tests')
+    const running = within(recap).getByRole('article', { name: 'Working: Building pane worklog' })
+    expect(running).toHaveTextContent('You: Keep it chat-like')
+    const rows = recap.querySelectorAll('.turn-recap-updates.is-loose')
+    expect(rows[0]).toHaveTextContent('Use a pane-local split')
+    expect(rows[1]).toHaveTextContent('Current flow mapped')
+    expect(recap.compareDocumentPosition(screen.getByLabelText('Personal notes for Tests')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('persists the minimized and plan-collapse controls per pane identity', () => {
@@ -438,8 +472,8 @@ describe('PaneWorklog', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Published shots/ }))
     expect(onOpenScreenshot).toHaveBeenCalledWith(folder, undefined, expect.any(HTMLElement))
-    expect(screen.getByText('Published old shots').closest('article')).not.toHaveAttribute('role')
-    expect(screen.getAllByText('Published shots')[1].closest('article')).not.toHaveAttribute('role')
+    expect(screen.getByText('Published old shots').closest('button')).toBeNull()
+    expect(screen.getAllByText('Published shots')[1].closest('button')).toBeNull()
   })
 
   it('shows an open pull request indicator while minimized', async () => {

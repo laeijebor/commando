@@ -1,9 +1,13 @@
+import { ChatChannel } from '../chat/channel'
+import { ASIDE_REPORT_PROMPT, hostTakesAsides, parseAsideReports } from '@commando/agent-chat'
 import { pendingRequests } from '@commando/chat-timeline'
 import { DemoDaemonClient } from './client'
 import { demoMessages, demoIdentities } from './seed'
 import { demoHost, isDemoHost, autoDemoEnabled } from './flags'
 import { demoResponse } from './http'
 import { DEMO_SUBAGENT_PANE } from './subagents'
+import { DEMO_TURNS_PANE } from './turns'
+import { recordsByChatTurn } from '@commando/turn-cards'
 import { useDaemonStore } from '../daemon/store'
 import { useChatStore } from '../chat/store'
 import { useSessionPreferences } from '../ui/sessionPreferences'
@@ -135,5 +139,64 @@ it('fans the extra Claude chat out to subagents and answers their stop, transcri
 
   client.send({ type: 'chat_send', paneId: DEMO_SUBAGENT_PANE, text: 'Keep it amber', relayTo: { agentId: 'demo-agent-metrics', label: 'Port the metrics line' } })
   expect(chat().items.at(-1)).toMatchObject({ kind: 'user_message', relayTo: { agentId: 'demo-agent-metrics' } })
+  client.stop()
+})
+
+it('seeds an open aside, a closed aside and a Main report without adding a pane row', () => {
+  const client = new DemoDaemonClient({ host: demoHost() })
+  client.start()
+  const chats = useChatStore.getState().byHost[client.hostId]!
+  const main = chats['%demo0']!
+  expect(hostTakesAsides(main.session)).toBe(true)
+  expect(main.asides?.map((record) => record.status)).toEqual(['open', 'closed'])
+  expect(chats['%demo0~layout01']?.session.aside?.parentPaneId).toBe('%demo0')
+  expect(chats['%demo0~layout01']?.items.some((entry) => entry.kind === 'assistant_message')).toBe(true)
+  expect(main.items.some((entry) => entry.kind === 'user_message' && entry.text.includes('<!-- commando-aside:report01 -->'))).toBe(true)
+  const report = main.items.find((entry) => entry.kind === 'user_message' && entry.text.includes('<!-- commando-aside:report01 -->'))!
+  expect(report.kind === 'user_message' && parseAsideReports(report.text)).toEqual([expect.objectContaining({ kind: 'report', asideId: 'report01' })])
+  expect(useDaemonStore.getState().byHost[client.hostId]?.snapshot?.panes.some((pane) => pane.id.includes('~'))).toBe(false)
+  client.stop()
+})
+it('supports demo aside lifecycle and drafting over the real channel', async () => {
+  const client = new DemoDaemonClient({ host: demoHost() })
+  client.start()
+  const channel = new ChatChannel(client, '%demo0', { sendRefused: jest.fn(), actionRefused: jest.fn() })
+  const unsubscribe = client.subscribe((message) => channel.receive(message))
+  const opened = await channel.aside({ action: 'open', text: 'Explore the spacing' })
+  expect(opened.ok).toBe(true)
+  const key = `%demo0~${opened.asideId}`
+  expect(useChatStore.getState().byHost[client.hostId]?.[key]?.items[0]).toMatchObject({ text: 'Explore the spacing' })
+  await expect(channel.aside({ action: 'close', asideId: opened.asideId! })).resolves.toMatchObject({ ok: true })
+  expect(useChatStore.getState().byHost[client.hostId]?.[key]).toBeUndefined()
+  await expect(channel.aside({ action: 'reopen', asideId: opened.asideId! })).resolves.toMatchObject({ ok: true })
+  expect(useChatStore.getState().byHost[client.hostId]?.[key]).toBeDefined()
+  unsubscribe(); channel.dispose(); client.stop()
+})
+it('drafts a demo report when the shared report prompt is sent', () => {
+  const client = new DemoDaemonClient({ host: demoHost() })
+  client.start()
+  const channel = new ChatChannel(client, '%demo0~layout01', { sendRefused: jest.fn(), actionRefused: jest.fn() })
+  channel.send(ASIDE_REPORT_PROMPT)
+  jest.advanceTimersByTime(250)
+  const aside = useChatStore.getState().byHost[client.hostId]!['%demo0~layout01']!
+  expect(aside.items.at(-1)).toMatchObject({ kind: 'assistant_message', status: 'completed', text: expect.stringContaining('Keyboard layout checked') })
+  expect(aside.session.status).toBe('idle')
+  channel.dispose(); client.stop()
+})
+
+it('seeds open asks and finished turns, and an answer naming an ask closes it', () => {
+  const client = new DemoDaemonClient({ host: demoHost() })
+  client.start()
+  const state = () => useDaemonStore.getState().byHost[client.hostId]!
+  const chat = useChatStore.getState().byHost[client.hostId]![DEMO_TURNS_PANE]!
+  expect(state().briefs[DEMO_TURNS_PANE]?.asks?.map((ask) => ask.key)).toEqual(['reply-density', 'card-files'])
+  const cards = recordsByChatTurn(chat.items, state().turnRecords[DEMO_TURNS_PANE])
+  expect([...cards.keys()].sort()).toEqual(['demo-layout-0', 'demo-layout-1', 'demo-layout-2', 'demo-layout-3', 't1'])
+  expect(cards.get('demo-layout-2')?.outcome).toBe('Reading position survives streaming; jump button added')
+  const groups = buildChatGroups(state(), useChatStore.getState().byHost[client.hostId]!)
+  expect(groups.flatMap((group) => group.sessions).find((row) => row.session.name === 'native-preview')?.indicator?.asks).toBe(2)
+  client.send({ type: 'chat_send', paneId: DEMO_TURNS_PANE, text: 'Re: How dense should replies read on the phone? → Compact', answersAsk: 'reply-density' })
+  jest.advanceTimersByTime(300)
+  expect(state().briefs[DEMO_TURNS_PANE]?.asks?.map((ask) => ask.key)).toEqual(['card-files'])
   client.stop()
 })

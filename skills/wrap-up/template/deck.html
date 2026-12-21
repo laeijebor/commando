@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wrap-up · Reconnect loop fix</title>
+<meta name="deck:title" content="Wrap-up · Reconnect loop fix">
+<meta name="deck:size" content="16:9">
+<link rel="stylesheet" href="slides.css">
+<link rel="stylesheet" href="wrap-up.css">
+<link rel="stylesheet" href="themes/ink.css" id="theme">
+</head>
+<body><main class="deck">
+<!-- One slide. Replace every example item; keep empty lanes with a .empty line. -->
+<section class="slide wrap" id="recap" data-title="Wrap-up">
+  <p class="kicker">Wrap-up · Reconnect loop fix · 9 Dec 2026</p>
+  <h2 data-canvas-label="Headline">The reconnect fix is in review; the retry cap and the docs are still open</h2>
+  <div class="lanes">
+    <div class="lane" data-kind="done" data-canvas-label="Done">
+      <header><span class="ic">✓</span><h3>Done</h3><span class="count">3</span></header>
+      <ul>
+        <li>Backoff replaces the tight loop<span class="ev">a1b2c3d · PR #156</span></li>
+        <li>Socket closes on sign-out<span class="ev">d4e5f6a</span></li>
+        <li>Regression test for the loop<span class="ev">npm test · 212 passed</span></li>
+      </ul>
+    </div>
+    <div class="lane" data-kind="open" data-canvas-label="Discussed, not actioned">
+      <header><span class="ic">○</span><h3>Not yet actioned</h3><span class="count">2</span></header>
+      <ul>
+        <li>Cap retries at 10<span class="why">Agreed; no code yet</span></li>
+        <li>Document the backoff in README<span class="why">Raised by you at the start</span></li>
+      </ul>
+    </div>
+    <div class="lane" data-kind="deferred" data-canvas-label="Deferred">
+      <header><span class="ic">⏸</span><h3>Deferred</h3><span class="count">1</span></header>
+      <ul>
+        <li>Offline queue for messages<span class="why">After the fix ships</span></li>
+      </ul>
+    </div>
+    <div class="lane" data-kind="rejected" data-canvas-label="Rejected">
+      <header><span class="ic">✕</span><h3>Rejected</h3><span class="count">1</span></header>
+      <ul>
+        <li>Switch to long polling<span class="why">Doubles server load</span></li>
+      </ul>
+    </div>
+  </div>
+  <div class="strip">
+    <div class="waiting" data-canvas-label="Waiting on you"><b>Waiting on you</b>Cap retries at 10, or back off forever?</div>
+    <div class="next" data-canvas-label="Next"><b>Suggested next</b>Add the retry cap, then promote to next.</div>
+  </div>
+  <aside class="notes">Full list, evidence links and anything that did not fit on the slide.</aside>
+</section>
+</main>
+<script src="deck.js"></script>
+</body>
+</html>

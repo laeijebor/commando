@@ -1,18 +1,28 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { GitDiffView } from './GitDiffView'
-import type { GitDiffApiClient, GitDiffSummary } from './gitApi'
+import type { GitDiffApiClient, GitDiffSummary, GitFileContents } from './gitApi'
+import type { CodeNavResult } from '../shared/code-nav'
+import { pierreRenders } from './pierreReactMock'
 import { applyDiffFiltersChange, DEFAULT_DIFF_FILTERS, type DiffFiltersChange } from '../shared/diff-filters'
 import { currentDiffFilters, resetDiffFilters, setDiffFilters, setDiffFiltersSaver } from './diffFilters'
+
+vi.mock('@pierre/diffs/react', () => import('./pierreReactMock'))
+
+// Most of these tests exercise the daemon-rendered ANSI output; the rich engine has its own suite below.
+beforeEach(() => {
+  window.localStorage.setItem('commando-diff-engine', 'difftastic')
+})
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
   window.localStorage.clear()
+  pierreRenders.length = 0
 })
 
 const summary: GitDiffSummary = {
@@ -32,6 +42,10 @@ function fakeApi(nextSummary: GitDiffSummary = summary): GitDiffApiClient {
       target: target ?? nextSummary.target ?? 'main',
     })),
     fileDiff: vi.fn(async (_paneId: string, file: string) => ({ file, diff: 'DIFF' })),
+    fileContents: vi.fn(async (_paneId: string, file: string) => ({ file, old: null, new: null })),
+    blame: vi.fn(async (_paneId: string, file: string, rev: string) => ({ file, rev, commits: {}, lines: [] })),
+    navigate: vi.fn().mockResolvedValue({ kind: "definition", source: "text", rev: "worktree", locations: [], truncated: false }),
+    fileAt: vi.fn().mockResolvedValue({ file: "", rev: "worktree", contents: null, unavailable: "missing" }),
     search: vi.fn(async (_paneId: string, query: string) => ({
       query,
       matches: [],
@@ -755,4 +769,447 @@ it('closes the generated-pattern editor when the pane moves to another repo, ins
   expect(saved).toEqual([])
   setDiffFiltersSaver(null)
   setDiffFilters(DEFAULT_DIFF_FILTERS)
+})
+
+describe('GitDiffView rich engine', () => {
+  beforeEach(() => { window.localStorage.removeItem('commando-diff-engine') })
+
+  const contents: GitFileContents = {
+    file: 'a.ts',
+    old: { path: 'a.ts', contents: 'const needle = 1\nkeep\n', rev: 'base-sha' },
+    new: { path: 'a.ts', contents: 'const needle = 2\nkeep\nneedle again\n', rev: 'worktree' },
+  }
+
+  function richApi(nextSummary: GitDiffSummary = summary, next: GitFileContents = contents) {
+    const api = fakeApi(nextSummary)
+    vi.mocked(api.fileContents).mockImplementation(async (_paneId, file) => ({ ...next, file }))
+    return api
+  }
+
+  it('is the default engine and renders both file versions without asking the daemon for ANSI', async () => {
+    const api = richApi()
+    renderView(api)
+    expect(await screen.findByTestId('pierre-diff')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'rich' })).toHaveAttribute('aria-pressed', 'true')
+    expect(api.fileContents).toHaveBeenCalledWith('%1', 'a.ts', { target: undefined })
+    expect(api.fileDiff).not.toHaveBeenCalled()
+    expect(pierreRenders.at(-1)?.oldFile?.contents).toBe(contents.old!.contents)
+    expect(pierreRenders.at(-1)?.newFile?.contents).toBe(contents.new!.contents)
+    expect(pierreRenders.at(-1)?.options?.diffStyle).toBe('split')
+    expect(window.localStorage.getItem('commando-diff-engine')).toBeNull()
+  })
+
+  it('respects a stored ANSI engine choice', async () => {
+    window.localStorage.setItem('commando-diff-engine', 'delta')
+    const api = richApi()
+    renderView(api)
+    await screen.findByText('DIFF')
+    expect(api.fileDiff).toHaveBeenCalledWith('%1', 'a.ts', expect.objectContaining({ engine: 'delta' }))
+    expect(api.fileContents).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /blame/ })).not.toBeInTheDocument()
+  })
+
+  it('names the running engine while loading', async () => {
+    const api = richApi()
+    vi.mocked(api.fileContents).mockImplementation(() => new Promise(() => undefined))
+    renderView(api)
+    expect(await screen.findByText('Loading file contents')).toBeInTheDocument()
+    cleanup()
+    window.localStorage.setItem('commando-diff-engine', 'delta')
+    vi.mocked(api.fileDiff).mockImplementation(() => new Promise(() => undefined))
+    renderView(api)
+    expect(await screen.findByText('Running delta')).toBeInTheDocument()
+  })
+
+  it('passes a PR comparison and its fallbacks to the file contents request', async () => {
+    const api = richApi()
+    render(
+      <GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={summary}
+        comparison={{ base: 'base-oid', head: 'head-oid', baseFallbackRepo: 'owner/repo', baseFallbackBranch: 'main', baseLabel: 'main', headLabel: 'feature' }} />,
+    )
+    await screen.findByTestId('pierre-diff')
+    expect(api.fileContents).toHaveBeenCalledWith('%1', 'a.ts', {
+      target: 'base-oid', head: 'head-oid', baseFallbackRepo: 'owner/repo', baseFallbackBranch: 'main',
+    })
+  })
+
+  it.each([
+    ['binary', 'Binary file'],
+    ['too-large', 'Too large for the rich view'],
+  ] as const)('falls back to difftastic for a %s file and says why', async (unavailable, note) => {
+    const api = richApi(summary, { file: 'a.ts', old: null, new: null, unavailable })
+    renderView(api)
+    expect(await screen.findByText('DIFF')).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent(note)
+    expect(api.fileDiff).toHaveBeenCalledWith('%1', 'a.ts', expect.objectContaining({ engine: 'difftastic' }))
+    expect(screen.queryByTestId('pierre-diff')).not.toBeInTheDocument()
+  })
+
+  it('shows added and deleted files with only one side', async () => {
+    const api = richApi(summary, { file: 'a.ts', old: null, new: { path: 'a.ts', contents: 'new\n', rev: 'worktree' } })
+    renderView(api)
+    await screen.findByTestId('pierre-diff')
+    expect(pierreRenders.at(-1)).toMatchObject({ oldFile: null, newFile: { name: 'a.ts', contents: 'new\n' } })
+  })
+
+  it('keeps the rendered diff across silent refreshes and re-fetches only when stats change', async () => {
+    vi.useFakeTimers()
+    const api = richApi()
+    await act(async () => { renderView(api) })
+    const output = document.querySelector('.git-diff-output') as HTMLElement
+    const rendered = screen.getByTestId('pierre-diff')
+    const renders = pierreRenders.length
+    output.scrollTop = 90
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(api.fileContents).toHaveBeenCalledTimes(1)
+
+    let finish!: (value: GitFileContents) => void
+    vi.mocked(api.fileContents).mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    vi.mocked(api.summary).mockResolvedValue({ ...summary, files: [{ ...summary.files![0], additions: 4 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(api.fileContents).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Loading file contents')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pierre-diff')).toBe(rendered)
+    // Identical contents keep the same objects, so Pierre has nothing to re-render.
+    await act(async () => { finish({ ...contents, old: { ...contents.old! }, new: { ...contents.new! } }) })
+    expect(pierreRenders.at(-1)?.newFile).toBe(pierreRenders[renders - 1].newFile)
+    expect(screen.getByTestId('pierre-diff')).toBe(rendered)
+    expect(output.scrollTop).toBe(90)
+  })
+
+  it('unmounts the rich view while hidden, so its workers are freed, and restores the reading position', async () => {
+    const api = richApi()
+    const view = (visible: boolean) => <GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={summary} visible={visible} />
+    const { rerender } = render(view(true))
+    await screen.findByTestId('pierre-diff')
+    const output = document.querySelector('.git-diff-output') as HTMLElement
+    Object.defineProperty(output, 'scrollHeight', { configurable: true, value: 5000 })
+    Object.defineProperty(output, 'clientHeight', { configurable: true, value: 500 })
+    output.scrollTop = 1200
+    fireEvent.scroll(output)
+
+    rerender(view(false))
+    expect(screen.queryByTestId('pierre-diff')).not.toBeInTheDocument()
+    // The browser clamps the scroll once the rows are gone; that must not be remembered.
+    output.scrollTop = 0
+    fireEvent.scroll(output)
+
+    rerender(view(true))
+    expect(await screen.findByTestId('pierre-diff')).toBeInTheDocument()
+    expect(output.scrollTop).toBe(1200)
+    expect(api.fileContents).toHaveBeenCalledTimes(1)
+  })
+
+  it('clamps a restore the shorter content can no longer reach, and never applies it later', async () => {
+    const api = richApi()
+    const view = (visible: boolean) => <GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={summary} visible={visible} />
+    const { rerender } = render(view(true))
+    await screen.findByTestId('pierre-diff')
+    const output = document.querySelector('.git-diff-output') as HTMLElement
+    Object.defineProperty(output, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(output, 'scrollHeight', { configurable: true, value: 5000 })
+    output.scrollTop = 4000
+    fireEvent.scroll(output)
+    rerender(view(false))
+    Object.defineProperty(output, 'scrollHeight', { configurable: true, value: 1000 })
+    rerender(view(true))
+    await screen.findByTestId('pierre-diff')
+    expect(output.scrollTop).toBe(500)
+
+    // A later render (highlighting, a refresh) must not pull the reader back.
+    output.scrollTop = 100
+    fireEvent.scroll(output)
+    Object.defineProperty(output, 'scrollHeight', { configurable: true, value: 9000 })
+    act(() => { pierreRenders.at(-1)!.options!.onPostRender!(document.createElement('div'), undefined as never, 'update' as never) })
+    expect(output.scrollTop).toBe(100)
+  })
+
+  it('returns to the reading position, not the current search match, when shown again', async () => {
+    const scrollIntoView = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrollIntoView
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    const api = richApi()
+    const view = (visible: boolean) => <GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={summary} visible={visible} />
+    const { rerender } = render(view(true))
+    await screen.findByTestId('pierre-diff')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search diff contents' }), { target: { value: 'needle' } })
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+    rerender(view(false))
+    scrollIntoView.mockClear()
+    rerender(view(true))
+    await screen.findByTestId('pierre-diff')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 / 3'))
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next diff match' }))
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+  })
+
+  it('counts, highlights and steps through matches in the rendered rows', async () => {
+    renderView(richApi())
+    await screen.findByTestId('pierre-diff')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search diff contents' }), { target: { value: 'NEEDLE' } })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 / 3'))
+    const active = () => document.querySelector('[data-commando-search-active]')?.textContent
+    expect(active()).toBe('const needle = 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Next diff match' }))
+    expect(screen.getByRole('status')).toHaveTextContent('2 / 3')
+    await waitFor(() => expect(active()).toBe('const needle = 2'))
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search diff contents' }), { key: 'Enter' })
+    await waitFor(() => expect(active()).toBe('needle again'))
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search diff contents' }), { key: 'Enter', shiftKey: true })
+    expect(screen.getByRole('status')).toHaveTextContent('2 / 3')
+  })
+
+  it('keeps searching all files while the rich view is showing', async () => {
+    const api = richApi()
+    vi.mocked(api.search).mockResolvedValue({ query: 'needle', matches: [], files: [{ file: 'a.ts', matches: 3 }], totalMatches: 3, matchingFiles: 1, truncated: false })
+    renderView(api)
+    await screen.findByTestId('pierre-diff')
+    fireEvent.click(screen.getByRole('button', { name: 'all' }))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search diff contents' }), { target: { value: 'needle' } })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1/3 here · 3 across 1 files'))
+  })
+
+  it('fetches blame for both revisions when turned on, and remembers the choice', async () => {
+    const api = richApi()
+    renderView(api)
+    await screen.findByTestId('pierre-diff')
+    expect(api.blame).not.toHaveBeenCalled()
+    const toggle = screen.getByRole('button', { name: 'blame' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.blame).toHaveBeenCalledTimes(2))
+    expect(api.blame).toHaveBeenCalledWith('%1', 'a.ts', 'base-sha')
+    expect(api.blame).toHaveBeenCalledWith('%1', 'a.ts', 'worktree')
+    expect(window.localStorage.getItem('commando-diff-blame')).toBe('on')
+
+    // Blame at a commit is cached; worktree blame is refetched, since committing the shown
+    // edits changes it without changing the contents.
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.blame).toHaveBeenCalledTimes(3))
+    expect(vi.mocked(api.blame).mock.calls.filter(([, , rev]) => rev === 'base-sha')).toHaveLength(1)
+    expect(vi.mocked(api.blame).mock.calls.filter(([, , rev]) => rev === 'worktree')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'difftastic' }))
+    expect(screen.queryByRole('button', { name: 'blame' })).not.toBeInTheDocument()
+  })
+
+  it('skips the missing side of an added file and keeps the diff when blame fails', async () => {
+    window.localStorage.setItem('commando-diff-blame', 'on')
+    const api = richApi(summary, { file: 'a.ts', old: null, new: { path: 'a.ts', contents: 'new\n', rev: 'head-sha' } })
+    vi.mocked(api.blame).mockRejectedValue(new Error('no such path'))
+    renderView(api)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Blame unavailable: no such path')
+    expect(api.blame).toHaveBeenCalledExactlyOnceWith('%1', 'a.ts', 'head-sha')
+    expect(screen.getByTestId('pierre-diff')).toBeInTheDocument()
+  })
+})
+
+describe('GitDiffView code navigation', () => {
+  beforeEach(() => { window.localStorage.removeItem('commando-diff-engine') })
+
+  const navSummary: GitDiffSummary = {
+    ...summary,
+    files: [
+      { path: 'a.ts', status: 'M', additions: 1, deletions: 1, binary: false },
+      { path: 'b.ts', status: 'M', additions: 2, deletions: 0, binary: false },
+    ],
+  }
+  const sides: Record<string, GitFileContents> = {
+    'a.ts': {
+      file: 'a.ts',
+      old: { path: 'a.ts', contents: 'const needle = 1\nkeep\n', rev: 'base-sha' },
+      new: { path: 'a.ts', contents: 'const needle = 2\nkeep\nuse(needle)\n', rev: 'worktree' },
+    },
+    'b.ts': {
+      file: 'b.ts',
+      old: { path: 'b.ts', contents: 'one\n', rev: 'base-sha' },
+      new: { path: 'b.ts', contents: 'one\ntwo\nexport function needle() {}\n', rev: 'worktree' },
+    },
+  }
+  const definition: CodeNavResult = {
+    kind: 'definition',
+    source: 'language-server',
+    rev: 'worktree',
+    locations: [{ file: 'b.ts', line: 3, character: 16, preview: 'export function needle() {}' }],
+    truncated: false,
+  }
+
+  function navApi(result: CodeNavResult = definition) {
+    const api = fakeApi(navSummary)
+    vi.mocked(api.fileContents).mockImplementation(async (_paneId, file) => sides[file])
+    vi.mocked(api.navigate).mockResolvedValue(result)
+    vi.mocked(api.fileAt).mockImplementation(async (_paneId, file, rev) => ({ file, rev, contents: sides[file]?.new?.contents ?? null }))
+    return api
+  }
+
+  function clickToken(side: 'deletions' | 'additions', lineNumber: number, start: number, text: string, modifiers: MouseEventInit = { metaKey: true }) {
+    act(() => {
+      pierreRenders.at(-1)!.options!.onTokenClick!({
+        type: 'token', side, lineNumber, lineCharStart: start, lineCharEnd: start + text.length, tokenText: text,
+        tokenElement: document.createElement('span'),
+      }, new MouseEvent('click', modifiers))
+    })
+  }
+
+  async function renderNav(api = navApi(), onOpenInIde?: (path: string, position?: { line: number; column?: number }) => void) {
+    render(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} onOpenInIde={onOpenInIde} />)
+    await screen.findByTestId('pierre-diff')
+    return api
+  }
+
+  it.each([
+    ['additions', 'worktree', { metaKey: true }],
+    ['deletions', 'base-sha', { ctrlKey: true }],
+  ] as const)('Cmd/Ctrl-click on the %s side asks for the definition in that side’s file', async (side, rev, modifiers) => {
+    const api = await renderNav()
+    clickToken(side, 1, 5, ' needle', modifiers)
+    expect(await screen.findByRole('region', { name: 'Navigation for needle' })).toBeInTheDocument()
+    expect(api.navigate).toHaveBeenCalledExactlyOnceWith('%1', { kind: 'definition', file: 'a.ts', rev, line: 1, character: 6, symbol: 'needle' })
+  })
+
+  it('leaves plain clicks and punctuation to text selection', async () => {
+    const api = await renderNav()
+    clickToken('additions', 1, 6, 'needle', {})
+    clickToken('additions', 1, 13, ' = ')
+    expect(api.navigate).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: /Navigation for/ })).not.toBeInTheDocument()
+  })
+
+  it('shows a location in the diff, selecting its file and revealing the line on the new side', async () => {
+    const api = await renderNav()
+    clickToken('additions', 3, 4, 'needle')
+    expect(await screen.findByRole('button', { name: /Show in diff/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show in diff/ }))
+    await waitFor(() => expect(api.fileContents).toHaveBeenLastCalledWith('%1', 'b.ts', { target: undefined }))
+    await waitFor(() => expect(screen.getByTestId('pierre-diff').querySelector('[data-commando-nav-target]')).toHaveTextContent('export function needle() {}'))
+    expect(screen.getByTestId('pierre-diff').querySelector('[data-commando-nav-target]')!.closest('code')).toHaveAttribute('data-additions')
+    expect(screen.getByRole('treeitem', { name: /b\.ts/ }).querySelector('.git-diff-file')).toHaveClass('selected')
+    // The peek stays open on the new file.
+    expect(screen.getByRole('region', { name: 'Navigation for needle' })).toBeInTheDocument()
+  })
+
+  it('offers Show in diff only for changed files at the rev the diff shows', async () => {
+    await renderNav(navApi({ ...definition, locations: [{ file: 'lib/other.ts', line: 2, character: 0, preview: 'needle' }] }))
+    clickToken('additions', 3, 4, 'needle')
+    expect(await screen.findByText('lib/other.ts:2')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show in diff/ })).not.toBeInTheDocument()
+    cleanup()
+    await renderNav(navApi({ ...definition, rev: 'f'.repeat(40) }))
+    clickToken('additions', 3, 4, 'needle')
+    expect(await screen.findByText('b.ts:3')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show in diff/ })).not.toBeInTheDocument()
+  })
+
+  it('opens the selected location in the IDE at its line and column', async () => {
+    const onOpenInIde = vi.fn()
+    await renderNav(navApi(), onOpenInIde)
+    clickToken('additions', 3, 4, 'needle')
+    const peek = await screen.findByRole('region', { name: 'Navigation for needle' })
+    fireEvent.click(await within(peek).findByRole('button', { name: /Open in IDE/ }))
+    expect(onOpenInIde).toHaveBeenLastCalledWith('/repo/b.ts', { line: 3, column: 17 })
+    // The file's own Open in IDE button still opens it without a line.
+    fireEvent.click(screen.getByRole('button', { name: 'Open a.ts in IDE' }))
+    expect(onOpenInIde).toHaveBeenLastCalledWith('/repo/a.ts')
+  })
+
+  it('ignores the answer to an earlier click that lands after a later one', async () => {
+    const api = navApi()
+    let finishFirst!: (result: CodeNavResult) => void
+    vi.mocked(api.navigate)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
+      .mockResolvedValueOnce({ ...definition, locations: [{ file: 'a.ts', line: 3, character: 4, preview: 'use(other)' }] })
+    await renderNav(api)
+    clickToken('additions', 1, 6, 'needle')
+    clickToken('additions', 3, 4, 'other')
+    expect(await screen.findByRole('region', { name: 'Navigation for other' })).toBeInTheDocument()
+    expect(await screen.findByText('a.ts:3')).toBeInTheDocument()
+    await act(async () => { finishFirst(definition) })
+    expect(screen.queryByText('b.ts:3')).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument()
+  })
+
+  it('forgets Show in diff when another file is selected before the target renders', async () => {
+    const api = navApi()
+    let finishB!: (contents: GitFileContents) => void
+    await renderNav(api)
+    clickToken('additions', 3, 4, 'needle')
+    vi.mocked(api.fileContents).mockImplementationOnce(() => new Promise((resolve) => { finishB = resolve }))
+    fireEvent.click(await screen.findByRole('button', { name: /Show in diff/ }))
+    fireEvent.click(screen.getByRole('treeitem', { name: /a\.ts/ }).querySelector('.git-diff-file')!)
+    await act(async () => { finishB(sides['b.ts']) })
+    await waitFor(() => expect(screen.getByTestId('pierre-diff')).toHaveTextContent('use(needle)'))
+    fireEvent.click(screen.getByRole('treeitem', { name: /b\.ts/ }).querySelector('.git-diff-file')!)
+    await waitFor(() => expect(screen.getByTestId('pierre-diff')).toHaveTextContent('export function needle() {}'))
+    expect(screen.getByTestId('pierre-diff').querySelector('[data-commando-nav-target]')).toBeNull()
+  })
+
+  it('forgets Show in diff when the target file has no rich view', async () => {
+    const api = navApi()
+    vi.mocked(api.fileContents).mockImplementation(async (_paneId, file) => (
+      file === 'b.ts' ? { file, old: null, new: null, unavailable: 'binary' } : sides[file]
+    ))
+    const props = { paneId: '%1', panePath: '/repo', api, initialSummary: navSummary }
+    const { rerender } = render(<GitDiffView {...props} />)
+    await screen.findByTestId('pierre-diff')
+    clickToken('additions', 3, 4, 'needle')
+    fireEvent.click(await screen.findByRole('button', { name: /Show in diff/ }))
+    expect(await screen.findByText(/Binary file: showing difftastic/)).toBeInTheDocument()
+    // Later the same file becomes showable: showing the diff again refreshes it with new stats.
+    vi.mocked(api.fileContents).mockImplementation(async (_paneId, file) => sides[file])
+    vi.mocked(api.summary).mockResolvedValue({ ...navSummary, files: [navSummary.files![0], { ...navSummary.files![1], additions: 5 }] })
+    rerender(<GitDiffView {...props} visible={false} />)
+    rerender(<GitDiffView {...props} visible />)
+    await waitFor(() => expect(screen.getByTestId('pierre-diff')).toHaveTextContent('export function needle() {}'))
+    expect(screen.getByTestId('pierre-diff').querySelector('[data-commando-nav-target]')).toBeNull()
+  })
+
+  it('drops the peek when the diff it was opened on changes', async () => {
+    const api = navApi()
+    const comparison = { base: 'base-oid', head: 'head-1', baseLabel: 'main', headLabel: 'feature' }
+    const { rerender } = render(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} comparison={comparison} />)
+    await screen.findByTestId('pierre-diff')
+    clickToken('additions', 3, 4, 'needle')
+    await screen.findByRole('region', { name: 'Navigation for needle' })
+    rerender(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} comparison={{ ...comparison, head: 'head-2' }} />)
+    expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument()
+
+    // A new target or another repository drops it too.
+    cleanup()
+    const live = navApi()
+    const view = render(<GitDiffView paneId="%1" panePath="/repo" api={live} initialSummary={navSummary} />)
+    await screen.findByTestId('pierre-diff')
+    clickToken('additions', 3, 4, 'needle')
+    await screen.findByRole('region', { name: 'Navigation for needle' })
+    const target = screen.getByRole('combobox', { name: 'Diff target branch' })
+    fireEvent.change(target, { target: { value: 'origin/main' } })
+    fireEvent.blur(target)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument())
+    clickToken('additions', 3, 4, 'needle')
+    await screen.findByRole('region', { name: 'Navigation for needle' })
+    vi.mocked(live.summary).mockResolvedValue({ ...navSummary, root: '/other-repo' })
+    view.rerender(<GitDiffView paneId="%1" panePath="/other-repo" api={live} initialSummary={{ ...navSummary, root: '/other-repo' }} />)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument())
+  })
+
+  it('closes on Esc and unmounts with the rich view while hidden', async () => {
+    const api = navApi()
+    const { rerender } = render(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} />)
+    await screen.findByTestId('pierre-diff')
+    clickToken('additions', 3, 4, 'needle')
+    const peek = await screen.findByRole('region', { name: 'Navigation for needle' })
+    await waitFor(() => expect(peek).toContainElement(document.activeElement as HTMLElement))
+    rerender(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} visible={false} />)
+    expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument()
+    rerender(<GitDiffView paneId="%1" panePath="/repo" api={api} initialSummary={navSummary} visible />)
+    fireEvent.keyDown(await screen.findByRole('region', { name: 'Navigation for needle' }), { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument()
+    // Esc with focus back on the page closes it too.
+    clickToken('additions', 3, 4, 'needle')
+    await screen.findByRole('region', { name: 'Navigation for needle' })
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: 'Navigation for needle' })).not.toBeInTheDocument()
+  })
 })

@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { stripAttachmentNotes } from '../shared/agent-chat.js'
 import { isChatConversationSessionId, type ChatConversation, type ChatConversationProvider } from '../shared/chat-conversations.js'
 import type { PaneRepo } from '../shared/protocol.js'
+import { isGptTranscriptEntry } from './agent-host/gpt/models.js'
+import { isMarkedGptSession } from './agent-host/gpt/sessions.js'
 import { deepseekConfigDir } from './agent-host/deepseek.js'
 import { listClaudeProfiles } from './tmux-create.js'
 
@@ -118,7 +120,13 @@ function shortTitle(value: string): string {
   return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line
 }
 
-export async function parseClaudeTranscript(file: string, size: number, configDir?: string): Promise<Parsed> {
+/** GPT chats keep their transcripts in a Claude profile, so the model that answered (before any answer, Commando's own note) tells them apart. */
+async function claudeCodeProvider(entries: readonly Record<string, unknown>[], sessionId: string, home: string | undefined): Promise<'claude' | 'gpt'> {
+  const reply = [...entries].reverse().find((entry) => entry.type === 'assistant' && !entry.isSidechain && record(entry.message).model !== '<synthetic>')
+  return (reply ? isGptTranscriptEntry(reply) : await isMarkedGptSession(sessionId, home)) ? 'gpt' : 'claude'
+}
+
+export async function parseClaudeTranscript(file: string, size: number, configDir?: string, home?: string): Promise<Parsed> {
   const sessionId = basename(file, '.jsonl')
   if (!isChatConversationSessionId(sessionId)) return null
   const { head, tail, headEnd } = await headAndTail(file, size)
@@ -165,7 +173,7 @@ export async function parseClaudeTranscript(file: string, size: number, configDi
   }
   const label = title ?? prompt
   if (!label) return null
-  return { provider: 'claude', sessionId, cwd, title: shortTitle(label), ...(branch ? { branch } : {}), ...(configDir ? { configDir } : {}) }
+  return { provider: await claudeCodeProvider([...head, ...tail], sessionId, home), sessionId, cwd, title: shortTitle(label), ...(branch ? { branch } : {}), ...(configDir ? { configDir } : {}) }
 }
 
 /** Most rollouts are `codex exec` jobs; their first line says so, so only that is read for them. */
@@ -270,6 +278,8 @@ export class ChatConversationIndex {
   private readonly parsed = new Map<string, { mtimeMs: number; size: number; cwd?: string; value: Parsed }>()
   private threadNames: { mtimeMs: number; names: Map<string, string> } | undefined
   private last: ChatConversation[] = []
+  /** The scan under way; callers arriving meanwhile share it rather than parse everything again. */
+  private scanning: Promise<ChatConversation[]> | undefined
 
   constructor(private readonly options: ChatConversationIndexOptions) {
     this.home = options.home ?? homedir()
@@ -411,7 +421,7 @@ export class ChatConversationIndex {
     if (cached && cached.mtimeMs === candidate.mtimeMs && cached.size === candidate.size && cached.cwd === candidate.cwd) return cached.value
     try {
       const parsed = await (candidate.provider === 'claude' || candidate.provider === 'deepseek'
-        ? parseClaudeTranscript(candidate.file, candidate.size, candidate.configDir)
+        ? parseClaudeTranscript(candidate.file, candidate.size, candidate.configDir, this.home)
         : candidate.provider === 'cursor' ? parseCursorTranscript(candidate.file, candidate.size, candidate.cwd)
         : parseCodexRollout(candidate.file, candidate.size, threadNames))
       const value = parsed && candidate.provider === 'deepseek' ? { ...parsed, provider: 'deepseek' as const } : parsed
@@ -464,7 +474,12 @@ export class ChatConversationIndex {
     return [...found.values()]
   }
 
-  async list(): Promise<ChatConversation[]> {
+  list(): Promise<ChatConversation[]> {
+    this.scanning ??= this.scan().finally(() => { this.scanning = undefined })
+    return this.scanning
+  }
+
+  private async scan(): Promise<ChatConversation[]> {
     const [claude, codex, cursor, threadNames, cursorChats] = await Promise.all([this.claudeFiles(), this.codexFiles(), this.cursorFiles(), this.codexThreadNames(), this.cursorConversations()])
     const opencode = this.opencodeConversations()
     const muse = this.museConversations()

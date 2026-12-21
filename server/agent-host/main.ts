@@ -1,3 +1,4 @@
+import { isCursorEnvironmentName } from '../../shared/cursor-cloud-agents.js'
 import { existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -13,20 +14,28 @@ import { agentHostBuild } from './build.js'
 import { AgentHost } from './host.js'
 import { createChatProviderSession } from './factory.js'
 import type { ChatProviderSession } from './provider.js'
-import { claudeCodeSwitchCommand as providerSwitchCommand } from './session.js'
+import { claudeCodeSwitchCommand as providerSwitchCommand, type AgentSessionSpec } from './session.js'
+import { AsideStore } from './asides.js'
+import { dismissedAskNotices } from './commando-context.js'
+import { claudeConfigDirOf, movingAsideIds, prepareClaudeMove } from './claude-profile-move.js'
 
 export { claudeCodeFlags } from './session.js'
 
-const USAGE = `Usage: commando-agent <claude|codex|muse|cursor|deepseek> [options]
+const USAGE = `Usage: commando-agent <claude|codex|muse|cursor|deepseek|gpt> [options]
 
 Runs a provider session in this tmux pane and shows it as a chat in Commando.
 Codex uses the local codex app-server and Muse uses muse serve, each with its existing login.
-Cursor uses the local Cursor SDK; use /login to sign in.
+Cursor uses the Cursor SDK locally or in the cloud; use /login to sign in.
 DeepSeek uses Claude Code with its own API key and profile in ~/.commando/deepseek.
+GPT uses Claude Code on a Claude profile, with your ChatGPT plan (it asks you to sign in with ChatGPT).
 
 Options:
   --config-dir DIR                 Claude config dir (default: $CLAUDE_CONFIG_DIR)
   --resume ID                      Resume an existing provider session
+  --runtime local|cloud            Cursor runtime (default: local)
+  --cloud-repo URL                 Cloud repository: https://github.com/owner/repo
+  --cloud-env NAME                 Cloud environment (optional)
+  --cloud-ref REF                  Cloud starting branch or ref (optional)
   --model MODEL                    Model to use
   --effort LEVEL                   low | medium | high | xhigh | max
   --fast                           Fast mode, on a model that offers it
@@ -37,6 +46,7 @@ Options:
   --dangerously-skip-permissions   Same as --permission-mode bypassPermissions
   --allow-dangerously-skip-permissions
                                    Allow switching to bypassPermissions later in the chat
+                                   (Codex and Cursor chats always may)
   --claude-path PATH               Claude Code executable (default: claude on PATH)
   --readable-dir DIR               Let Claude read DIR without asking (a stashed plan's folder only)
   --image ID[:NAME]                Send an uploaded image or video with the first message (repeatable)
@@ -52,6 +62,11 @@ function expandHome(path: string): string {
 
 export interface HostArgs {
   provider: ChatProvider
+  /** Cursor only; absent keeps the existing local launch and resume flags. */
+  runtime?: 'local' | 'cloud'
+  cloudRepo?: string
+  cloudRef?: string
+  cloudEnv?: string
   configDir?: string
   resume?: string
   model?: string
@@ -60,7 +75,7 @@ export interface HostArgs {
   permissionMode: ChatSessionPermissionMode
   /** In plan mode, the mode the chat had before it; Implement returns to it. */
   prePlanPermissionMode?: ChatSessionPermissionMode
-  /** The chat may switch to bypassPermissions (it was started with it). */
+  /** The chat may switch to bypassPermissions later (Codex and Cursor chats always may). */
   bypassAllowed?: boolean
   claudePath?: string
   /** A stashed plan's folder this chat (only) may read. */
@@ -78,7 +93,7 @@ export function parseHostArgs(argv: string[], env: Record<string, string | undef
   const [provider, ...rest] = argv
   if (!isChatProvider(provider)) return USAGE
   const args: HostArgs = { provider, permissionMode: provider === 'cursor' ? 'bypassPermissions' : 'default', ...(provider === 'cursor' ? { bypassAllowed: true } : {}) }
-  if (provider === 'claude' && env.CLAUDE_CONFIG_DIR) args.configDir = expandHome(env.CLAUDE_CONFIG_DIR)
+  if ((provider === 'claude' || provider === 'gpt') && env.CLAUDE_CONFIG_DIR) args.configDir = expandHome(env.CLAUDE_CONFIG_DIR)
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]
     const value = rest[index + 1]
@@ -90,6 +105,30 @@ export function parseHostArgs(argv: string[], env: Record<string, string | undef
     }
     try {
       switch (flag) {
+        case '--runtime': {
+          if (provider !== 'cursor') return `--runtime is only for cursor\n\n${USAGE}`
+          const runtime = needValue()
+          if (runtime !== 'local' && runtime !== 'cloud') return `Unknown runtime: ${runtime}\n\n${USAGE}`
+          args.runtime = runtime
+          break
+        }
+        case '--cloud-repo':
+        case '--cloud-env':
+        case '--cloud-ref': {
+          if (provider !== 'cursor') return `${flag} is only for cursor\n\n${USAGE}`
+          const input = flag === '--cloud-env' ? needValue(true) : needValue()
+          if (flag === '--cloud-repo') {
+            if (!/^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/.test(input) || input !== input.trim() || input.endsWith('.git') || /\/(?:\.|\.\.)$/.test(input)) return `Invalid cloud repository: ${input}\n\n${USAGE}`
+            args.cloudRepo = input
+          } else if (flag === '--cloud-env') {
+            if (!isCursorEnvironmentName(input)) return `Invalid cloud environment\n\n${USAGE}`
+            args.cloudEnv = input
+          } else {
+            if (!/^[A-Za-z0-9._/-]{1,200}$/.test(input) || input !== input.trim() || input.startsWith('-') || input.includes('..')) return `Invalid cloud ref: ${input}\n\n${USAGE}`
+            args.cloudRef = input
+          }
+          break
+        }
         case '--config-dir': args.configDir = expandHome(needValue()); break
         case '--resume': args.resume = needValue(); break
         case '--model': {
@@ -152,21 +191,33 @@ export function parseHostArgs(argv: string[], env: Record<string, string | undef
     }
   }
   if (args.resume && !/^[A-Za-z0-9-]{8,80}$/.test(args.resume)) return `Invalid session id: ${args.resume}`
+  if (args.runtime === 'cloud' && !args.cloudRepo) return '--cloud-repo is required with --runtime cloud'
+  if (args.runtime !== 'cloud' && (args.cloudRepo !== undefined || args.cloudRef !== undefined || args.cloudEnv !== undefined)) return '--cloud-repo, --cloud-ref and --cloud-env require --runtime cloud'
   return args
 }
 
 /** Variables a respawned host needs to find the same daemon. */
 const DAEMON_ENV_KEYS = ['COMMANDO_PORT', 'COMMANDO_AGENT_HOOK_TOKEN_PATH', 'COMMANDO_TMUX_SOCKET_NAME', 'COMMANDO_TMUX_SOCKET_PATH', 'COMMANDO_CHAT_IMAGES_DIR', 'COMMANDO_CHAT_PLANS_DIR', 'ARGENT_SIMULATOR_NO_WINDOW'] as const
 
-/** Preserve pane-local daemon settings and the Codex account/config on restart. */
+/** Preserve pane-local daemon settings and provider config directories on restart. */
 export function restartEnv(provider: ChatProvider, env: Record<string, string | undefined>): string[] {
-  const keys = provider === 'codex' ? [...DAEMON_ENV_KEYS, 'CODEX_HOME'] : provider === 'muse' ? [...DAEMON_ENV_KEYS, 'XDG_CONFIG_HOME', 'XDG_DATA_HOME'] : DAEMON_ENV_KEYS
+  const keys = provider === 'codex'
+    ? [...DAEMON_ENV_KEYS, 'CODEX_HOME']
+    : provider === 'muse'
+      ? [...DAEMON_ENV_KEYS, 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']
+      : provider === 'cursor'
+        ? [...DAEMON_ENV_KEYS, 'CURSOR_DATA_DIR', 'CURSOR_CONFIG_DIR']
+        : DAEMON_ENV_KEYS
   return keys.flatMap((key) => env[key] ? ['-e', `${key}=${env[key]}`] : [])
 }
 
 /** The flags that recreate this chat pane's session settings (no prompt, no resume target). */
 export function sessionFlags(args: HostArgs): string[] {
   return [
+    ...(args.runtime ? ['--runtime', args.runtime] : []),
+    ...(args.cloudRepo ? ['--cloud-repo', args.cloudRepo] : []),
+    ...(args.cloudRef ? ['--cloud-ref', args.cloudRef] : []),
+    ...(args.cloudEnv ? ['--cloud-env', args.cloudEnv] : []),
     ...(args.configDir ? ['--config-dir', args.configDir] : []),
     ...(args.model ? ['--model', args.model] : []),
     ...(args.effort ? ['--effort', args.effort] : []),
@@ -261,8 +312,16 @@ async function main(): Promise<void> {
   const tokenPath = process.env.COMMANDO_AGENT_HOOK_TOKEN_PATH || resolve(homedir(), '.commando', 'agent-hook-token')
   const launcher = process.env.COMMANDO_AGENT_LAUNCHER
   const resumeCommand = launcher ? chatResumeCommand(launcher, parsed) : undefined
+  if (parsed.provider === 'cursor') {
+    process.env.COMMANDO_CHAT_PROVIDER = 'cursor'
+    if (resumeCommand) process.env.COMMANDO_CHAT_RESUME = resumeCommand
+  }
   // Picker changes update these, so restarts and resumes carry them.
   let settings = parsed
+  /** The profile the chat asked to move to, once idle. */
+  let profileTarget: string | undefined
+  /** Claude has ended (or failed); a turn it left open will never finish. */
+  let stopped = false
   const write = (line: string) => process.stdout.write(`${line}\n`)
   const hostBuild = await agentHostBuild().catch((error: unknown) => {
     write(dim(`Couldn't fingerprint this host (${error instanceof Error ? error.message : String(error)}); Commando won't offer to restart it after an update.`))
@@ -277,14 +336,16 @@ async function main(): Promise<void> {
     async () => (await readFile(tokenPath, 'utf8')).trim(),
     'pane',
     { info: (message) => write(dim(message)) },
-    { restart: () => requestRestart() },
+    { restart: () => requestRestart(), activity: () => queueMicrotask(() => checkRestart()) },
   )
   let session: ChatProviderSession
+  let sessionSpec: AgentSessionSpec
   try {
-    session = await createChatProviderSession(parsed.provider, {
+    session = await createChatProviderSession(parsed.provider, sessionSpec = {
       paneId,
       cwd: process.cwd(),
       permissionMode: parsed.permissionMode,
+      ...(parsed.runtime === 'cloud' ? { cursorCloud: { repoUrl: parsed.cloudRepo!, ...(parsed.cloudRef ? { startingRef: parsed.cloudRef } : {}), ...(parsed.cloudEnv ? { environment: parsed.cloudEnv } : {}) } } : {}),
       ...(parsed.prePlanPermissionMode ? { prePlanPermissionMode: parsed.prePlanPermissionMode } : {}),
       env: process.env,
       ...(parsed.configDir ? { configDir: parsed.configDir } : {}),
@@ -298,6 +359,7 @@ async function main(): Promise<void> {
       ...(parsed.prompt ? { initialPrompt: parsed.prompt } : {}),
       ...(parsed.images ? { initialImages: parsed.images } : {}),
       ...(resumeCommand ? { resumeCommand } : {}),
+      askNotices: () => dismissedAskNotices({ port, paneId, token: async () => (await readFile(tokenPath, 'utf8')).trim() }),
       ...(hostBuild ? { hostBuild } : {}),
       images: new ChatImageStore(undefined, (message) => write(dim(message))),
       ...(readableDir ? { readableDirectories: [readableDir] } : {}),
@@ -327,7 +389,13 @@ async function main(): Promise<void> {
       process.stdout.write(terminalTitle(next))
     }
     settings = withSessionSettings(parsed, info)
-    if (launcher) session.setResumeCommand(chatResumeCommand(launcher, settings))
+    profileTarget = info.profileSwitch
+    stopped = info.status === 'closed' || info.status === 'error'
+    if (launcher) {
+      const nextResume = chatResumeCommand(launcher, settings)
+      if (parsed.provider === 'cursor') process.env.COMMANDO_CHAT_RESUME = nextResume
+      session.setResumeCommand(nextResume)
+    }
   })
   let switching = false
   session.on('closed', () => {
@@ -335,13 +403,10 @@ async function main(): Promise<void> {
     const { session: info } = session.snapshot()
     write(color(31, `Session ended${info.error ? `: ${info.error}` : ''}. Press Ctrl-C twice to quit.`))
   })
-  host.add(session)
+  host.add(session, sessionSpec)
   write(dim(`Commando chat · ${providerName(parsed.provider)}${parsed.configDir ? ` (${parsed.configDir.replace(homedir(), '~')})` : ''} · ${process.cwd().replace(homedir(), '~')}`))
   write(dim('Type here or in the Commando chat. Ctrl-C interrupts a turn; press it twice to quit.'))
-  void session.start()
-  host.start()
-
-  // Restart on the same conversation (to pick up new host code) once Claude is idle.
+  // Restart on the same conversation once the main chat and its asides are idle.
   let restarting = false
   // Set from the respawn until it fails: a later idle update must not respawn the new host too.
   let respawning = false
@@ -351,22 +416,97 @@ async function main(): Promise<void> {
     restarting = false
     respawning = false
   }
-  const restartNow = async () => {
-    if (respawning) return
-    const sessionId = session.snapshot().session.sessionId
-    if (!launcher) return restartFailed('Restart needs the commando-agent launcher; quit and start it again instead.')
-    respawning = true
-    // tmux replaces this process with a fresh host in the same pane (same pane id
-    // and Commando target), continuing the same conversation. Nothing is closed
-    // first: on success -k ends this process, on failure this host keeps going.
-    const command = ['exec', launcher, settings.provider, ...sessionFlags(settings), ...(sessionId ? ['--resume', sessionId] : [])]
+  /** tmux replaces this process with a fresh host on these settings, in the same pane. */
+  const respawn = (next: HostArgs, sessionId: string | undefined, done: (error: Error | null) => void) => {
+    const command = ['exec', launcher!, next.provider, ...sessionFlags(next), ...(sessionId ? ['--resume', sessionId] : [])]
       .map((word, index) => index === 0 ? word : shellQuote(word)).join(' ')
     // The tmux server's environment can differ from this host's (a dev daemon on
     // another port or Codex account), so carry the daemon and provider settings.
-    const env = restartEnv(settings.provider, process.env)
+    const env = restartEnv(next.provider, process.env)
+    execFile('tmux', ['respawn-pane', '-k', ...env, '-t', paneId, '-c', process.cwd(), command], done)
+  }
+  const restartNow = async () => {
+    if (respawning) return
+    const { sessionId, profileSwitch } = session.snapshot().session
+    if (!launcher) {
+      if (profileSwitch) session.cancelProfileSwitch?.("Switching profiles needs the commando-agent launcher; quit and resume this chat on the other profile instead.")
+      return restartFailed('Restart needs the commando-agent launcher; quit and start it again instead.')
+    }
+    respawning = true
+    if (profileSwitch) return switchProfile(profileSwitch, sessionId)
+    // Same conversation: nothing is closed first. On success -k ends this
+    // process; on failure this host keeps going. Background shells would die
+    // unrecorded with it, so they are stopped first.
     write(dim('Restarting to update…'))
-    execFile('tmux', ['respawn-pane', '-k', ...env, '-t', paneId, '-c', process.cwd(), command], (error) => {
+    // Only Codex has any: other providers respawn at once.
+    if (session.stopBackgroundWork) {
+      await session.stopBackgroundWork()
+      // A message sent during the wait would be cut off mid-turn: the next idle update retries.
+      if (session.busy || host.asidesBusy(paneId)) {
+        respawning = false
+        write(dim('Will restart to update when this chat and its asides finish.'))
+        return
+      }
+    }
+    respawn(settings, sessionId, (error) => {
       if (error) restartFailed(`Restart failed: ${error.message}. The chat keeps running; quit and start commando-agent again to restart it.`)
+    })
+  }
+  /**
+   * Moves the conversation (and its asides) into another Claude profile's
+   * folder and restarts on it. Claude stops first: even idle, it can still
+   * write to the transcript (a title, say).
+   */
+  const switchProfile = async (to: string, sessionId: string | undefined) => {
+    const next: HostArgs = { ...settings, configDir: to }
+    const label = to.replace(homedir(), '~')
+    const refuse = (message: string) => {
+      respawning = false
+      write(color(31, message))
+      session.cancelProfileSwitch?.(message)
+      // An update restart asked for meanwhile still happens.
+      checkRestart()
+    }
+    // Before any wait, so a message sent now is refused rather than cut off by the close.
+    session.startProfileSwitch?.()
+    if (!sessionId) {
+      // Nothing written yet, so there is nothing to move.
+      write(dim(`Switching to ${label}…`))
+      return respawn(next, undefined, (error) => { if (error) refuse(`Couldn't switch to ${label}: ${error.message}`) })
+    }
+    const from = claudeConfigDirOf(settings.configDir)
+    // The chat and its asides, as saved now.
+    const prepare = async () => prepareClaudeMove(from, to, [sessionId, ...movingAsideIds(await new AsideStore().load(sessionId).catch(() => []))])
+    try {
+      await prepare()
+    } catch (error) {
+      return refuse(`Couldn't switch to ${label}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    write(dim(`Switching to ${label}…`))
+    switching = true
+    // A chat whose Claude already stopped (its login failed, say) has nothing to wait for.
+    const { status } = session.snapshot().session
+    const ended = status === 'closed' || status === 'error'
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => session.on('closed', () => resolve()))
+    await host.closeAsides(paneId)
+    session.close()
+    await Promise.race([ended, new Promise<void>((resolve) => setTimeout(resolve, 10_000))])
+    let undo: (() => Promise<void>) | undefined
+    try {
+      // Prepared again once everything has stopped, so an aside opened meanwhile moves too.
+      undo = await (await prepare()).run()
+    } catch (error) {
+      // Nothing moved; come back on this profile.
+      write(color(31, `Couldn't move the conversation to ${label}: ${error instanceof Error ? error.message : String(error)}. Restarting on ${from.replace(homedir(), '~')}.`))
+      return respawn(settings, sessionId, (failed) => { if (failed) write(color(31, `Restart failed: ${failed.message}. Quit and start commando-agent again with --resume ${sessionId}.`)) })
+    }
+    respawn(next, sessionId, (error) => {
+      if (!error) return
+      void undo?.().then(
+        () => write(color(31, `Couldn't start on ${label}: ${error.message}. The conversation is back where it was; quit and start commando-agent again with --resume ${sessionId}.`)),
+        (failed: unknown) => write(color(31, `Couldn't start on ${label}: ${error.message}, nor move the conversation back (${failed instanceof Error ? failed.message : String(failed)}). Resume it from ${label} with --resume ${sessionId}.`)),
+      )
     })
   }
   /** The daemon keeps the queue before the provider hands its conversation to its TUI. */
@@ -409,14 +549,20 @@ async function main(): Promise<void> {
   const requestRestart = () => {
     if (restarting) return
     restarting = true
-    if (!session.busy) return void restartNow()
-    write(dim('Will restart to update when this turn finishes.'))
-    session.on('session', (info) => {
-      // Queued messages go out when a turn ends; wait until they have been answered too.
-      if (restarting && info.status === 'idle' && !session.busy) void restartNow()
-    })
+    if (!session.busy && !host.asidesBusy(paneId)) return void restartNow()
+    write(dim('Will restart to update when this chat and its asides finish.'))
   }
+  const checkRestart = () => {
+    // Busy includes pending answers and queued sends, as well as active turns.
+    // A profile switch waits the same way, and is off again if the chat withdraws it.
+    const wanted = restarting || Boolean(profileTarget)
+    // A stopped Claude may have left its turn open for good, so a profile switch doesn't wait on it; it still waits for running asides.
+    if (wanted && ((profileTarget && stopped) || !session.busy) && !host.asidesBusy(paneId)) void restartNow()
+  }
+  session.on('session', () => checkRestart())
   session.on('restart', () => requestRestart())
+  void session.start()
+  host.start()
 
   const prompt = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY })
   let lastInterrupt = 0
@@ -424,7 +570,7 @@ async function main(): Promise<void> {
   const quit = () => {
     if (quitting) return
     quitting = true
-    const ended = parsed.provider !== 'claude' && parsed.provider !== 'deepseek' ? new Promise<void>((resolve) => session.on('closed', resolve)) : undefined
+    const ended = parsed.provider !== 'claude' && parsed.provider !== 'deepseek' && parsed.provider !== 'gpt' ? new Promise<void>((resolve) => session.on('closed', resolve)) : undefined
     session.close()
     host.remove(paneId)
     const exit = () => { host.stop(); process.exit(0) }
@@ -436,6 +582,10 @@ async function main(): Promise<void> {
     const now = Date.now()
     if (now - lastInterrupt < 1500) return quit()
     lastInterrupt = now
+    if (parsed.runtime === 'cloud') {
+      write(dim('Press Ctrl-C again to detach. Use Stop in the chat to cancel the cloud run.'))
+      return
+    }
     write(dim('Interrupting… (Ctrl-C again to quit)'))
     void session.interrupt()
   })

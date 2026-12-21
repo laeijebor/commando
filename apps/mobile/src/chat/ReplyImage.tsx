@@ -1,13 +1,13 @@
-import { createContext, use, useState } from 'react'
+import { use, useState } from 'react'
 import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 import Feather from '@expo/vector-icons/Feather'
 
-import { chatImageStillId, chatImageUrl, findChatReplyImage, type ChatReplyImage, type ChatReplyImageError } from '@commando/agent-chat'
+import { chatImageStillId, findChatReplyEmbed, findChatReplyImage, type ChatReplyImageError } from '@commando/agent-chat'
 import { useTheme } from '../theme'
+import { EmbedCard } from './EmbedCard'
 import { ImageViewer } from './ImageViewer'
-
-/** The reply a Markdown image belongs to: its stored images, the daemon to load them from, and whether it still streams. */
-export const ReplyImagesContext = createContext<{ images?: readonly ChatReplyImage[]; baseUrl?: string; running?: boolean }>({})
+import { chatImageUri } from './images'
+import { ReplyContext } from './replyContext'
 
 const NOTICES: Record<ChatReplyImageError | 'undrawable' | 'unresolved', string> = {
   missing: 'Image not found',
@@ -69,13 +69,16 @@ function ShownImage({ uri, alt, name, external = false }: { uri: string; alt: st
 /**
  * An image in an agent's reply. A local file shows once the daemon has stored
  * it, an SVG as the PNG the daemon draws of it (React Native can't draw SVG);
- * a web address loads as is; anything else is named, never a broken image.
+ * a web address loads as is; an HTML mock-up or canvas (image syntax too) is
+ * a card; anything else is named, never a broken image.
  */
 export function ReplyImage({ src, alt }: { src: string; alt: string }): React.JSX.Element {
   const theme = useTheme()
-  const { images, baseUrl = '', running } = use(ReplyImagesContext)
+  const { images, embeds, baseUrl = '', running } = use(ReplyContext)
+  const embed = findChatReplyEmbed(embeds, src)
+  if (embed) return <EmbedCard embed={embed} alt={alt} />
   const image = findChatReplyImage(images, src)
-  if (image && 'id' in image) return <ShownImage key={image.id} uri={`${baseUrl}${chatImageUrl(chatImageStillId(image.id))}`} alt={alt} name={fileName(image.src)} />
+  if (image && 'id' in image) return <ShownImage key={image.id} uri={chatImageUri(baseUrl, chatImageStillId(image.id))} alt={alt} name={fileName(image.src)} />
   if (image) return <Notice reason={image.error} src={image.src} />
   if (/^https?:\/\//i.test(src)) return <ShownImage key={src} uri={src} alt={alt} name={fileName(src)} external />
   if (running) {

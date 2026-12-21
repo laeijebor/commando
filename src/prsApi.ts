@@ -1,5 +1,7 @@
-import type { NewStackedPr, PrStack, StackedPrResult } from '../shared/pr-stacks.js'
+import type { PrMergeResult } from '../shared/pr-merge.js'
+import type { NewStackedPr, PrStack, PrStackMembership, StackedPrResult } from '../shared/pr-stacks.js'
 import type { PanePrList, PrAutofixStatus, PrList, PrScope, PrStateFilter } from '../shared/pr-types.js'
+import { parsePrChipSummary } from '../shared/rich-links.js'
 export type { PanePrList, PanePrSummary, PrList, PrScope, PrStateFilter, PrSummary, PrStatus, PrCheckState, PrCheckRun, PrChecks, PrReview } from '../shared/pr-types.js'
 export type PrThreadExcerpt = { path: string | null; author: string | null; excerpt: string }
 export type PrThreads = { repo: string; number: number; threads: PrThreadExcerpt[]; truncated: boolean; fetchedAt: number }
@@ -100,12 +102,21 @@ export function createPrsApi(token: string, fetcher: typeof fetch = fetch) {
       (await request<{ conflicts: import('../shared/pr-quick-look.js').PrConflicts }>(`/conflicts?repo=${encodeURIComponent(repo)}&number=${number}`)).conflicts,
     details: async (repo: string, number: number) =>
       (await request<{ details: import('../shared/pr-quick-look.js').PrDetails }>(`/details?repo=${encodeURIComponent(repo)}&number=${number}`)).details,
+    /** Title and state for a chat PR chip; null when the daemon's answer isn't one. */
+    summary: async (repo: string, number: number) =>
+      parsePrChipSummary((await request<{ summary?: unknown }>(`/summary?repo=${encodeURIComponent(repo)}&number=${number}`)).summary),
     diff: async (repo: string, number: number) =>
       (await request<{ diff: import('../shared/pr-quick-look.js').PrRemoteDiff }>(`/diff?repo=${encodeURIComponent(repo)}&number=${number}`)).diff,
     renderDiff: async (path: string, patch: string, width: number) =>
       (await request<{ ansi: string }>('/diff-render', { method: 'POST', body: JSON.stringify({ path, patch, width }) })).ansi,
-    merge: async (repo: string, number: number, headRefOid: string, baseRefName?: string) =>
-      request<{ merged: true }>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}) }) }),
+    /** Merge scopes the daemon's gh token lacks; empty when unknown. */
+    missingMergeScopes: async () => {
+      const { missingScopes } = await request<{ missingScopes?: unknown }>('/token-scopes')
+      return Array.isArray(missingScopes) ? missingScopes.filter((scope): scope is string => typeof scope === 'string') : []
+    },
+    /** `stack` is the PR's place in a stack as shown to the user; the daemon refuses if merging would now take other PRs along. */
+    merge: async (repo: string, number: number, headRefOid: string, baseRefName: string | undefined, stack: PrStackMembership | null | undefined) =>
+      request<PrMergeResult>('/merge', { method: 'POST', body: JSON.stringify({ repo, number, headRefOid, ...(baseRefName ? { baseRefName } : {}), ...(stack ? { stack: { number: stack.number, position: stack.position } } : {}) }) }),
     list: async (repo: string, state: PrStateFilter, options?: { refresh?: boolean; scope?: PrScope }) =>
       (await request<{ list: PrList }>(
         `?repo=${encodeURIComponent(repo)}&state=${encodeURIComponent(state)}&scope=${encodeURIComponent(options?.scope ?? 'mine')}${options?.refresh ? '&refresh=1' : ''}`,
