@@ -103,9 +103,18 @@ export function ReplyInput({ field, value, disabled, label, onEdit, onSelect }: 
       },
       handleKeyDown(view, event) {
         if (event.defaultPrevented || event.isComposing || !field.current) return false
-        const edit = lineEditFor(event, field.current)
+        // A quoted passage occupies one position, even when it contains newlines.
+        const { doc, selection, tr } = view.state
+        const edit = lineEditFor(event, {
+          get value() { return doc.textBetween(0, doc.content.size, '', '\uFFFC') },
+          selectionStart: selection.from,
+          selectionEnd: selection.to,
+          selectionDirection: field.current.selectionDirection,
+        })
         if (edit?.kind === 'select') {
-          field.current.setSelectionRange(edit.start, edit.end, edit.direction)
+          const { start, end, direction } = edit
+          const range = direction === 'backward' ? TextSelection.create(doc, end, start) : TextSelection.create(doc, start, end)
+          view.dispatch(tr.setSelection(range).scrollIntoView())
           return true
         }
         if (edit?.kind === 'insert' || (event.key === 'Enter' && event.shiftKey)) {
