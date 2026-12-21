@@ -682,6 +682,11 @@ function ChatColumn({
       const unchanged = before && range
         && before.compareBoundaryPoints(Range.START_TO_START, range) === 0
         && before.compareBoundaryPoints(Range.END_TO_END, range) === 0
+      // A contenteditable draft exposes its selection to the document. Preserve
+      // the clipboard when selecting draft text to paste over it.
+      const inComposer = (target: Node | null) =>
+        (target instanceof Element ? target : target?.parentElement)?.closest('[data-chat-composer]')
+      if (selection && (inComposer(selection.anchorNode) || inComposer(selection.focusNode))) return
       const text = node && selection && !selection.isCollapsed && !unchanged && node.contains(selection.anchorNode) ? selection.toString() : ''
       if (text) {
         void navigator.clipboard?.writeText(text).then(() => selectionCopied.current?.(), () => undefined)
