@@ -47,7 +47,7 @@ function position(doc: Node, at: number) {
   return doc.content.size
 }
 
-export type ReplyField = Pick<HTMLTextAreaElement, 'focus' | 'selectionStart' | 'selectionEnd' | 'value' | 'setSelectionRange'>
+export type ReplyField = Pick<HTMLTextAreaElement, 'focus' | 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'value' | 'setSelectionRange'>
 
 /** Only drafts with inline quotes need a structured editor. */
 export function ReplyInput({ field, value, disabled, label, onEdit, onSelect }: {
@@ -121,6 +121,10 @@ export function ReplyInput({ field, value, disabled, label, onEdit, onSelect }: 
       get value() { return view.state.doc.textContent },
       get selectionStart() { return offset(view.state.doc, view.state.selection.from) },
       get selectionEnd() { return offset(view.state.doc, view.state.selection.to) },
+      get selectionDirection(): HTMLTextAreaElement['selectionDirection'] {
+        const { anchor, head } = view.state.selection
+        return anchor === head ? 'none' : anchor > head ? 'backward' : 'forward'
+      },
       setSelectionRange(start, end, direction) {
         const { doc, tr } = view.state
         const a = position(doc, start ?? 0), b = position(doc, end ?? 0)

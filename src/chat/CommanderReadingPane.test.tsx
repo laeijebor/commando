@@ -30,7 +30,7 @@ describe('CommanderSplit', () => {
   })
   it('steps, opens the session, and closes on Esc unless it came from a message box or an inner view', () => {
     width(1200)
-    const props = peek({ view: <><textarea aria-label="Draft" defaultValue="" /><button type="button" onKeyDown={(event) => event.preventDefault()}>Inner</button></> })
+    const props = peek({ view: <><textarea aria-label="Draft" defaultValue="" /><div role="textbox" contentEditable data-chat-composer="" aria-label="Reply draft" /><button type="button" onKeyDown={(event) => event.preventDefault()}>Inner</button></> })
     render(<CommanderSplit peek={props}><p>Commander chat</p></CommanderSplit>)
     expect(screen.getByRole('region', { name: 'Fix login chat' })).toHaveTextContent('Fix login')
     fireEvent.click(screen.getByRole('button', { name: 'Next agent' }))
@@ -40,6 +40,7 @@ describe('CommanderSplit', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open in session/ }))
     expect(props.onOpen).toHaveBeenCalledOnce()
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Draft' }), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Reply draft' }), { key: 'Escape' })
     fireEvent.keyDown(screen.getByRole('button', { name: 'Inner' }), { key: 'Escape' })
     expect(props.onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(screen.getByRole('button', { name: 'Next agent' }), { key: 'Escape' })
