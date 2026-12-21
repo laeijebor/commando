@@ -223,14 +223,14 @@ npx eas-cli upload --platform ios --build-path /tmp/Commando-ipa/Commando.ipa
 Only devices in that profile can install it. Builds made before EAS Update was
 added never check for updates and must be replaced once.
 
-### Continuous delivery from `next`
+### Continuous delivery from `main`
 
-`scripts/mobile-ota.mjs` publishes an update whenever local `next` moves and
+`scripts/mobile-ota.mjs` publishes an update whenever local `main` moves and
 the change touches `apps/mobile/` or `shared/`. A LaunchAgent
-(`com.commando.mobile-ota`) watches the `next` ref, with a 15-minute poll as a
+(`com.commando.mobile-ota`) watches the `main` ref, with a 15-minute poll as a
 fallback, so it runs while the Mac is awake. Each run:
 
-1. checks `next` out in its own detached worktree (`../commando-mobile-ota`);
+1. checks `main` out in its own detached worktree (`../commando-mobile-ota`);
 2. compares the native fingerprint and runtime version with the baseline
    recorded for the installed build, and stops if they differ, because that
    change needs a new build;
@@ -242,10 +242,10 @@ goes to `~/.commando/logs/mobile-ota.log`. State lives in
 `~/.commando/mobile-ota.json`.
 
 ```sh
-node scripts/mobile-ota.mjs install    # once; re-run after moving the repo
+node scripts/mobile-ota.mjs install    # once; re-run after moving the repo or changing the watched branch
 node scripts/mobile-ota.mjs baseline <commit>   # the commit a new native build was made from
 node scripts/mobile-ota.mjs status
-node scripts/mobile-ota.mjs run --force   # publish now, even if next hasn't moved
+node scripts/mobile-ota.mjs run --force   # publish now, even if main hasn't moved
 node scripts/mobile-ota.mjs uninstall
 ```
 

@@ -181,7 +181,7 @@ install_app() {
     log "Installed $app"
 }
 
-# The commit a rebuild installs: local main, which the user promotes next into.
+# The commit a rebuild installs: local main, which agents integrate finished work into.
 release_commit() {
     git -C "$root" rev-parse --verify --quiet 'refs/heads/main^{commit}' || fail "$root has no local main branch"
 }

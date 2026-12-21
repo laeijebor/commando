@@ -14,39 +14,40 @@
 
 - **Use the default Commando vault for planning.** Treat the relevant Markdown note in `~/.commando/notes-vaults/default` as the source of truth for plans and task status. Update its checklist as work progresses, and mark items complete only after verification.
 
-- **Integrate into `next`, not `main`.** Every merge into local `main` restarts the user's running daemon (`tsx watch`) and interrupts their work. Finished work therefore collects on a local `next` branch, and the user moves `next` into `main` in one go when a few items are ready.
+- **Integrate into local `main`.** The user's Commando runs from a release build (`~/.commando/releases/current`), not from the main checkout. When local `main` moves, the app shows an update banner and the user chooses when to rebuild, so integrating never interrupts their session.
 
-  Before integrating into `next`:
+  Before integrating into `main`:
   1. `npm run typecheck` passes
   2. `npm test` passes (vitest)
   3. You have exercised the feature end-to-end where practical (e.g. `npm run dev` and drive the affected flow, or the relevant Playwright test)
 
-  **Integrating into `next` is the default, with standing user authorization.** Once the checks above pass, integrate the branch into `next` without asking. Do not stop at opening a PR. An explicit request to leave work unintegrated or await review takes precedence.
+  **Integrating into `main` is the default, with standing user authorization.** Once the checks above pass, integrate the branch into local `main` without asking. Do not stop at opening a PR. An explicit request to leave work unintegrated or await review takes precedence.
 
-  **Never merge into local `main` yourself.** Only the user decides when `next` reaches `main`, or asks you to do it. The one exception is a change that cannot interrupt the running session, such as a docs-only change to this file that agents need to see; that may go straight to `main`.
-
-  `next` is a local branch, like local `main`: never push it and never check it out (keeping it unchecked-out is what lets `git fetch . HEAD:next` update it). Integrate through a short-lived worktree so your feature branch stays clean for its PR:
+  Local `main` is checked out in the main checkout and is never pushed. Integrate through a short-lived worktree so conflicts are resolved away from `main` and your feature branch stays clean for its PR:
 
   ```sh
-  MAIN=<main-checkout>
-  git -C "$MAIN" branch next main 2>/dev/null || true       # first time only: start next from local main
-  git -C "$MAIN" worktree add ../commando-integrate-<feature> -b integrate-<feature> next
-  cd ../commando-integrate-<feature>
-  git merge main                                            # keep next level with main
-  git merge <feature>                                       # resolve any conflicts here
-  # If either merge needed conflict resolution, run typecheck and tests in this worktree.
-  git fetch . HEAD:next                                     # fast-forward only; if next moved, merge next and retry
-  cd - && git -C "$MAIN" worktree remove ../commando-integrate-<feature>
+  MAIN=$(git worktree list | head -1 | cut -d' ' -f1)      # the main checkout
+  INT="$(dirname "$MAIN")/commando-integrate-<feature>"
+  git -C "$MAIN" worktree add "$INT" -b integrate-<feature> main
+  cd "$INT"
+  git cherry-pick $(git rev-list --reverse --no-merges $(git merge-base origin/main <feature>)..<feature>)   # the branch's own commits; resolve conflicts here
+  # If the cherry-pick needed conflict resolution, run typecheck and tests in this worktree.
+  git -C "$MAIN" merge --ff-only integrate-<feature>        # if main moved, merge main here and retry
+  cd - && git -C "$MAIN" worktree remove "$INT"
   git -C "$MAIN" branch -D integrate-<feature>
   ```
 
-  **Preserve the active session.** Preserve unrelated commits and untracked files; never reset, stash, or overwrite another agent's work, including what is already on `next`. Ask first if applying the change would require restarting/reconfiguring the shared daemon or tmux server, or a migration or destructive operation.
+  Cherry-pick rather than merge: feature branches start from `origin/main`, which has diverged from local `main`, so merging one drags in unrelated `origin/main` history and conflicts in files the branch never touched. A branch cut from local `main` can be merged with `git merge <feature>` instead.
 
-  **Moving `next` into `main` (only when the user asks).** Confirm the main checkout is clean, then `git -C "$MAIN" merge --ff-only next`. If `main` has moved on, merge `main` into `next` through an integration worktree as above, test, and retry.
+  The fast-forward updates the main checkout's files, so it needs that checkout clean. If it has uncommitted changes, stop and report them; never stash, reset or commit them.
 
-  **Remote merging is separate.** Opening a PR does not block integrating into `next`. Merge on GitHub / `origin/main` only when the user requests it, after any required review is complete. Do not push unrelated local-only commits as part of merging a PR remotely.
+  **Preserve the active session.** Preserve unrelated commits and untracked files; never reset, stash, or overwrite another agent's work, including what is already on `main`. Ask first if applying the change would require restarting/reconfiguring the shared daemon or tmux server, or a migration or destructive operation. Never run the release rebuild yourself; the user starts it from the update banner.
 
-  After integrating, remove only your own finished worktree (`git -C "$MAIN" worktree remove ../commando-<feature>`). Keep the feature branch while its PR is open; once the PR is merged or closed, delete it if `git -C "$MAIN" merge-base --is-ancestor <feature> next` succeeds (`git branch -d` refuses, because it checks against the checked-out `main`).
+  **`next` is retired.** Work used to collect on a local `next` branch before reaching `main`. Do not integrate into `next` any more. If a local `next` still holds commits that `main` lacks, tell the user rather than moving them.
+
+  **Remote merging is separate.** Opening a PR does not block integrating into `main`. Merge on GitHub / `origin/main` only when the user requests it, after any required review is complete. Do not push unrelated local-only commits as part of merging a PR remotely.
+
+  After integrating, remove only your own finished worktree (`git -C "$MAIN" worktree remove ../commando-<feature>`). Keep the feature branch while its PR is open; once the PR is merged or closed, delete it with `git -C "$MAIN" branch -D <feature>` if `git -C "$MAIN" merge-base --is-ancestor <feature> main` succeeds (`branch -d` checks the branch's upstream instead, which a pushed PR branch always passes).
 
   If any check fails, do not integrate — fix it in the worktree first, or leave the branch unintegrated and report what's failing.
 
