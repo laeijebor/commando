@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Worker } from 'node:worker_threads'
 import { useEffect, useState } from 'react'
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -94,6 +95,61 @@ it('keeps applying daemon messages while another component renders without end',
   }
   view.unmount()
 })
+
+it('catches up after a stall while messages keep arriving faster than the app renders', async () => {
+  const sockets: EventTarget[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget { constructor() { super(); sockets.push(this) } close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ revision: 1, sessions: [], windows: [], panes: [], ports: [] }) })))
+  const starved = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.useFakeTimers({ toFake: ['Date'] })
+  let updaterRuns = 0
+  let seen: number[] = []
+  function Harness() {
+    const [codes, setCodes] = useState<number[]>([])
+    useDaemon('owner', false, (message) => {
+      if (message.type === 'error') setCodes((current) => { updaterRuns++; return [...current, Number(message.code)] })
+    })
+    seen = codes
+    // The app's render cost, longer than the gap between messages.
+    const end = performance.now() + 60
+    while (performance.now() < end) { /* busy */ }
+    return null
+  }
+  const view = render(<Harness />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  const reactAct = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const actEnvironment = reactAct.IS_REACT_ACT_ENVIRONMENT
+  reactAct.IS_REACT_ACT_ENVIRONMENT = false
+  let sent = 0
+  const deliver = () => {
+    const code = String(sent++)
+    sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'error', code, message: code }) }))
+  }
+  // A worker keeps sending while the page is busy, as the daemon does; a timer here would slow down with it.
+  let worker: Worker | undefined
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    deliver()
+    vi.setSystemTime(Date.now() + TRANSITION_STARVED_MS)
+    deliver()
+    worker = new Worker("const { parentPort } = require('node:worker_threads'); setInterval(() => parentPort.postMessage(0), 25)", { eval: true })
+    worker.on('message', deliver)
+    await new Promise((resolve) => setTimeout(resolve, 2_500))
+    await worker.terminate()
+    expect(starved).toHaveBeenCalled()
+    await waitFor(() => expect(seen).toHaveLength(sent))
+    expect(seen).toEqual(Array.from({ length: sent }, (_, index) => index))
+    expect(sent).toBeGreaterThan(30)
+    // Replaying the whole backlog on every render ran each update many times over.
+    expect(updaterRuns).toBeLessThan(sent * 3)
+  } finally {
+    await worker?.terminate()
+    reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment
+    vi.useRealTimers()
+    starved.mockRestore()
+  }
+  view.unmount()
+}, 15_000)
 
 it('passes terminal output through without rendering the app', async () => {
   const sockets: EventTarget[] = []

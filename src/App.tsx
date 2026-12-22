@@ -77,6 +77,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type SetStateAction,
 } from 'react'
 
 import type {
@@ -1289,7 +1290,14 @@ function HostApp() {
   const [sessionCreations, setSessionCreations] = useState<SessionCreation[]>([])
   const [externalRuns, setExternalRuns] = useState<Record<string, ExternalAgentRun[]>>({})
   const [tileEvents, setTileEvents] = useState<Record<string, ChatCardEvent[]>>({})
-  const [chats, setChats] = useState<Record<string, ChatState>>({})
+  const [chats, storeChats] = useState<Record<string, ChatState>>({})
+  // Chats are merged once, as each message arrives. React can replay a queued updater on every
+  // render, and merging a long chat's items again each time is what froze the app.
+  const latestChats = useRef(chats)
+  const setChats = (update: SetStateAction<Record<string, ChatState>>) => {
+    latestChats.current = typeof update === 'function' ? update(latestChats.current) : update
+    storeChats(latestChats.current)
+  }
   const [asideViews, setAsideViews] = useState<Record<string, string | undefined>>({})
   // The opened chat each chat shows in place of its own, both by target id.
   const [openedChatViews, setOpenedChatViews] = useState<Record<string, string | undefined>>({})

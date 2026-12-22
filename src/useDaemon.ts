@@ -26,6 +26,9 @@ export type ConnectionState = {
 /** React renders a transition held back by input this long without yielding; longer means nothing will let it through. */
 export const TRANSITION_STARVED_MS = 5_000
 
+/** The gap left after each direct batch, in which React can run the transitions that are waiting. */
+export const DIRECT_BATCH_GAP_MS = 100
+
 /** Terminal bytes go straight to the terminal sinks and never set React state, so they must not render the app. */
 const SINK_ONLY_MESSAGES: ReadonlySet<ServerMessage['type']> = new Set(['pane_data', 'pane_reset'])
 
@@ -71,19 +74,64 @@ export function useDaemon(
   // component that renders without end (an effect that sets state on every commit) holds them
   // all back while it runs: answered asks, chat and briefs would stay as they were. So count
   // what has committed, and once none has for a while, apply messages directly until it catches up.
+  //
+  // Direct updates are normal-priority themselves, and React replays every update queued behind a
+  // waiting transition on each render. One render per message would keep the transitions waiting
+  // for as long as messages arrive, with each render slower than the last. So messages are held
+  // and applied in batches, with a gap after each one commits for the transitions to finish.
   const [committedTransition, setCommittedTransition] = useState(0)
   const transitions = useRef({ sent: 0, waitingSince: 0, warned: false })
+  const direct = useRef({ held: [] as (() => void)[], batches: 0, busy: false, release: () => {} })
   useLayoutEffect(() => {
     const current = transitions.current
     current.waitingSince = committedTransition === current.sent ? 0 : Date.now()
     if (!current.waitingSince) current.warned = false
+    // Caught up: what is still held goes first, so messages keep their order.
+    if (!current.waitingSince) direct.current.release()
   }, [committedTransition])
+  const [committedDirect, setCommittedDirect] = useState(0)
+  useEffect(() => {
+    if (!committedDirect) return
+    const timer = window.setTimeout(() => {
+      direct.current.busy = false
+      direct.current.release()
+    }, DIRECT_BATCH_GAP_MS)
+    return () => window.clearTimeout(timer)
+  }, [committedDirect])
 
   useEffect(() => {
     if (!token && !sessionAuthenticated) {
       socketRef.current = null
       setConnection(INITIAL_CONNECTION)
       return
+    }
+
+    const applyAsTransition = (apply: () => void) => {
+      const pending = transitions.current
+      // Daemon updates re-render most of the app. As a transition that render yields to
+      // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
+      // startTransition swallows errors from its callback, so catch them inside it.
+      pending.waitingSince ||= Date.now()
+      const sent = ++pending.sent
+      startTransition(() => {
+        setCommittedTransition(sent)
+        apply()
+      })
+    }
+    const batches = direct.current
+    batches.release = () => {
+      if (!batches.held.length) return
+      const starved = transitions.current.waitingSince !== 0
+      if (starved && batches.busy) return
+      const held = batches.held.splice(0)
+      const applyHeld = () => { for (const apply of held) apply() }
+      if (!starved) {
+        applyAsTransition(applyHeld)
+        return
+      }
+      batches.busy = true
+      setCommittedDirect(++batches.batches)
+      applyHeld()
     }
 
     let cancelled = false
@@ -160,21 +208,14 @@ export function useDaemon(
             const pending = transitions.current
             if (SINK_ONLY_MESSAGES.has(message.type)) {
               apply()
-            } else if (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS) {
-              // Something is rendering without end; say so once, so the loop can be found.
+            } else if (batches.held.length || (pending.waitingSince && Date.now() - pending.waitingSince >= TRANSITION_STARVED_MS)) {
+              // Something is keeping React busy; say so once, so it can be found.
               if (!pending.warned) console.warn(`Commando: daemon updates were held back for ${TRANSITION_STARVED_MS / 1000}s, probably by a component that keeps re-rendering. Applying them directly until it settles.`)
               pending.warned = true
-              apply()
+              batches.held.push(apply)
+              batches.release()
             } else {
-              // Daemon updates re-render most of the app. As a transition that render yields to
-              // input, so a keystroke is not stuck behind it; typing restarts it once the key lands.
-              // startTransition swallows errors from its callback, so catch them inside it.
-              pending.waitingSince ||= Date.now()
-              const sent = ++pending.sent
-              startTransition(() => {
-                setCommittedTransition(sent)
-                apply()
-              })
+              applyAsTransition(apply)
             }
           }
         } catch {
@@ -287,6 +328,7 @@ export function useDaemon(
 
     return () => {
       cancelled = true
+      batches.held = []
       abortController.abort()
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
       const socket = socketRef.current
