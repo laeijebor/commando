@@ -54,6 +54,8 @@ final class WindowStager {
     private var released: CGWindowID?
     private var minimizedBefore: Set<CGWindowID> = []
     private var notes = WindowNotes()
+    /// Apps whose windows are being dragged about.
+    private var movedIn: Set<pid_t> = []
     private let options: HostOptions
 
     init(options: HostOptions) {
@@ -72,7 +74,14 @@ final class WindowStager {
         for _ in 0..<10 where Displays.all.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
         if virtualUUID == nil, let main = Displays.mainUUID { keeper.update { $0.home = main } }
         let windows = WindowServer.everyWindow().filter { options.sandboxPIDs?.contains($0.pid) ?? true }
-        notes = WindowNotes(windows, displays: Displays.all, home: journal.home)
+        let displays = Displays.all
+        notes = WindowNotes(windows, displays: displays, home: journal.home)
+        // These are not where they belong right now.
+        for window in windows {
+            guard let owed = journal.windows.first(where: { $0.id == window.id && $0.pid == window.pid }),
+                  owed.isUntouched(now: window.frame, displays: displays) else { continue }
+            notes.correct(window.id, to: owed.origin)
+        }
         for (id, window) in staged { notes.correct(id, to: window.origin) }
     }
 
@@ -172,24 +181,27 @@ final class WindowStager {
             // Where the user put it on the display is up to them.
             let isHere = DesktopGeometry.overlap(window.frame, display.bounds) > 0
             staged[window.id]?.isAway = false
+            if isHere { left(window.id, at: window.frame) }
             if !isHere || reason == .fill { move(window.id) { await self.settle(window.id) } }
             return
         }
 
         guard let started = ProcessInfoReader.startTime(of: access.pid) else { return }
         let isMinimized = window.minimized || minimizedBefore.contains(window.id)
-        let origin = journal.origin(of: window.id, pid: access.pid, started: started)
-            ?? StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
+        let displays = Displays.all
+        let origin = StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
             ?? notes.origin(of: window.id, pid: access.pid, fullScreen: window.fullScreen, minimized: isMinimized)
+            ?? journal.origin(of: window.id, pid: access.pid, started: started, now: window.frame, displays: displays)
             ?? WindowOrigin.of(
                 frame: window.frame, fullScreen: window.fullScreen, minimized: isMinimized,
-                displays: Displays.all, streamed: virtualUUID, home: journal.home
+                displays: displays, streamed: virtualUUID, home: journal.home
             )
         staged[window.id] = Staged(
             access: access, node: window.node, kind: window.kind, canResize: window.canResize, origin: origin,
             natural: origin.frame.size, frame: window.frame, alwaysFills: reason == .fill
         )
-        keeper.update { $0.record(.init(id: window.id, pid: access.pid, started: started, origin: origin)) }
+        let known = journal.windows.first { $0.id == window.id && $0.pid == access.pid && $0.started == started }
+        keeper.update { $0.record(.init(id: window.id, pid: access.pid, started: started, origin: origin, left: known?.left ?? [])) }
         let isFullScreen = window.fullScreen
         move(window.id) {
             if isFullScreen { await self.leaveFullScreen(window.id) }
@@ -226,15 +238,40 @@ final class WindowStager {
             let round = layout
             let area = usable
             let placement = Placement.staged(kind: window.kind, canResize: window.canResize, fill: fillWindows || window.alwaysFills, in: area)
+            left(id, at: placement.target(natural: window.natural), isOnItsWay: true)
             let frame = await window.access.run { access in
                 // The user made it full screen on the display: macOS keeps that fitting.
                 window.node.bool("AXFullScreen") ? window.node.frame : WindowMover.place(window.node, placement, natural: window.natural, app: access.app, permit: permit)
             }
             guard let frame, permit.isValid, staged[id] != nil else { return }
             staged[id]?.frame = frame
+            left(id, at: frame)
             staged[id]?.isOversized = StagingRules.isOversized(frame.size, in: display.mode == .fit ? area : display.bounds)
             onChange?()
             if round == layout { return }
+        }
+    }
+
+    private func left(_ id: CGWindowID, at frame: CGRect, isOnItsWay: Bool = false) {
+        guard let place = RestingPlace(frame, among: Displays.all) else { return }
+        keeper.update { $0.left(id, at: [place], isOnItsWay: isOnItsWay) }
+    }
+
+    /// The viewer may drag windows about on the display. They still go back at the end, also when
+    /// that end is a crash. Dragged to one of the Mac's own displays, they are somebody else's.
+    func windowsMoved(in access: AppAccess) {
+        guard isActive, !movedIn.contains(access.pid), staged.values.contains(where: { $0.access === access }) else { return }
+        movedIn.insert(access.pid)
+        Task {
+            // Dragging reports every step.
+            try? await Task.sleep(for: .milliseconds(500))
+            movedIn.remove(access.pid)
+            for (id, window) in staged where window.access === access && !window.isAway {
+                guard let frame = await access.run({ _ in window.node.frame }), isActive, let known = staged[id], !known.isAway else { continue }
+                guard DesktopGeometry.overlap(frame, display.bounds) > 0, !DesktopGeometry.isClose(frame, known.frame) else { continue }
+                staged[id]?.frame = frame
+                left(id, at: frame)
+            }
         }
     }
 
@@ -273,7 +310,9 @@ final class WindowStager {
                 WindowMover.minimize(window.node, patience: 1.2)
                 return frame
             }
-            if let frame, permit.isValid { self.staged[window.id]?.frame = frame }
+            guard let frame, permit.isValid else { return }
+            self.staged[window.id]?.frame = frame
+            self.left(window.id, at: frame)
         }.value
     }
 
@@ -285,25 +324,31 @@ final class WindowStager {
     private func putBack(_ id: CGWindowID, _ permit: Permit) async {
         guard permit.isValid, let window = staged[id] else { return }
         let home = journal.home, streamed = virtualUUID
-        let way = await window.access.run { access -> WindowOrigin.WayBack? in
+        let result = await window.access.run { access -> (way: WindowOrigin.WayBack, frame: CGRect?)? in
             // A slow app gets here late, so where the displays are is asked now.
             let way: WindowOrigin.WayBack = AppAccess.onMain {
-                permit.isValid ? window.origin.wayBack(displays: Displays.all, home: home, streamed: streamed, canResize: window.canResize) : .nowhere
+                guard permit.isValid else { return .nowhere }
+                let way = window.origin.wayBack(displays: Displays.all, home: home, streamed: streamed, canResize: window.canResize)
+                if let placement = way.placement { self.left(id, at: placement.target(natural: window.origin.frame.size), isOnItsWay: true) }
+                return way
             }
             // As on a Mac without a screen, or with its lid shut.
             guard let placement = way.placement else { return nil }
             var origin = window.origin
             if case .meanwhile = way { origin.fullScreen = false }
-            return WindowMover.restore(window.node, to: placement, origin: origin, app: access.app, permit: permit) ? way : nil
+            return WindowMover.restore(window.node, to: placement, origin: origin, app: access.app, permit: permit) ? (way, window.node.frame) : nil
         }
         // Whatever could not be put back keeps its entry in the journal and gets another try later.
-        guard let way, permit.isValid else { return }
+        guard let result, permit.isValid else { return }
         staged[id] = nil
         moves[id] = nil
         // If it is brought over again, it is from where it is then.
         notes.forget(id)
         // So does a window that still has to go back to a display that is away.
-        guard case .home = way else { return }
+        guard case .home = result.way else {
+            if let frame = result.frame { left(id, at: frame) }
+            return
+        }
         keeper.update { $0.windows.removeAll { $0.id == id } }
     }
 
@@ -385,8 +430,9 @@ final class WindowStager {
     }
 
     /// Puts back what the journal still lists: after a crash everything, after a normal session
-    /// only windows whose app was hanging or whose display is away.
-    /// A session that starts meanwhile takes over.
+    /// only windows whose app was hanging or whose display is away. This can be days later, so a
+    /// window that is not where it was left stays where it is now. A session that starts meanwhile
+    /// takes over.
     static func putBackLeftovers(options: HostOptions) async {
         // Behind the lock screen windows do not move. `DesktopController` tries again after it.
         guard hasLeftovers(options: options), !ScreenLock.isLocked else { return }
@@ -405,14 +451,27 @@ final class WindowStager {
             let access = AppAccess(pid: pid)
             let waiting: [SessionJournal.Window]? = await access.run { access in
                 group.sorted { $0.origin.restoreStage < $1.origin.restoreStage }.filter { window in
-                    guard let found = access.window(window.id) else { return false }
-                    let way = AppAccess.onMain { window.origin.wayBack(displays: Displays.all, home: journal.home, streamed: nil, canResize: found.canResize) }
-                    guard case .home(let placement) = way else { return true }
-                    return !WindowMover.restore(found.node, to: placement, origin: window.origin, app: access.app, permit: permit)
+                    // On another Space it can take more than one look to find it.
+                    guard let found = access.window(window.id) else { return WindowServer.owner(of: window.id) == pid }
+                    let next = AppAccess.onMain {
+                        let next = window.next(now: found.frame, canResize: found.canResize, displays: Displays.all, home: journal.home)
+                        if case .putBack(let placement) = next, let target = RestingPlace(placement.target(natural: window.origin.frame.size), among: Displays.all) {
+                            keeper.update { $0.left(window.id, at: [target], isOnItsWay: true) }
+                        }
+                        return next
+                    }
+                    switch next {
+                    case .putBack(let placement): return !WindowMover.restore(found.node, to: placement, origin: window.origin, app: access.app, permit: permit)
+                    case .wait: return true
+                    case .leaveAlone:
+                        Log.note("window \(window.id) is at \(found.frame), not where it was left, so it stays there")
+                        return false
+                    }
                 }
             }
             remaining += waiting ?? group
         }
-        keeper.update { [remaining] in $0.windows = remaining }
+        let ids = Set(remaining.map(\.id))
+        keeper.update { $0.windows.removeAll { !ids.contains($0.id) } }
     }
 }

@@ -10,6 +10,26 @@ struct SessionJournal: Codable, Equatable {
         /// Process start time: ids are reused, and after a restart of the Mac they all are.
         var started: Double
         var origin: WindowOrigin
+        /// Where the helper left it: usually one place, two while it is on the move, none before
+        /// it was moved at all.
+        var left: [RestingPlace] = []
+
+        func isUntouched(now: CGRect, displays: [DisplayPlace]) -> Bool { left.contains { $0.isUntouched(now: now, displays: displays) } }
+
+        enum Next: Equatable, Sendable {
+            case putBack(Placement)
+            /// Its display is away.
+            case wait
+            /// Somebody moved it after the session, which may be days ago. It is theirs now.
+            case leaveAlone
+        }
+
+        /// What to do with a window that a session left behind.
+        func next(now: CGRect, canResize: Bool, displays: [DisplayPlace], home: String?) -> Next {
+            guard isUntouched(now: now, displays: displays) else { return .leaveAlone }
+            guard case .home(let placement) = origin.wayBack(displays: displays, home: home, streamed: nil, canResize: canResize) else { return .wait }
+            return .putBack(placement)
+        }
     }
     /// The Mac's own main display before the session.
     var home: String?
@@ -39,9 +59,16 @@ struct SessionJournal: Codable, Equatable {
         windows.append(window)
     }
 
-    /// What an earlier session noted about a window that is still the same one.
-    func origin(of id: CGWindowID, pid: pid_t, started: Double) -> WindowOrigin? {
-        windows.first { $0.id == id && $0.pid == pid && $0.started == started }?.origin
+    /// What an earlier session noted about a window that is still the same one, and still where that
+    /// session left it.
+    func origin(of id: CGWindowID, pid: pid_t, started: Double, now: CGRect, displays: [DisplayPlace]) -> WindowOrigin? {
+        windows.first { $0.id == id && $0.pid == pid && $0.started == started && $0.isUntouched(now: now, displays: displays) }?.origin
+    }
+
+    /// Notes where a window goes, before it does, or where it ended up.
+    mutating func left(_ id: CGWindowID, at places: [RestingPlace], isOnItsWay: Bool = false) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[index].left = (isOnItsWay ? windows[index].left : []) + places
     }
 }
 
@@ -82,6 +109,18 @@ final class JournalKeeper {
     }
 
     func close() { permit.revoke() }
+}
+
+extension SessionJournal.Window {
+    /// Journals from before `left` was noted still count for the rest of what they say.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(CGWindowID.self, forKey: .id)
+        pid = try values.decode(pid_t.self, forKey: .pid)
+        started = try values.decode(Double.self, forKey: .started)
+        origin = try values.decode(WindowOrigin.self, forKey: .origin)
+        left = try values.decodeIfPresent([RestingPlace].self, forKey: .left) ?? []
+    }
 }
 
 enum ProcessInfoReader {

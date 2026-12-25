@@ -339,6 +339,7 @@ final class DesktopController: DesktopControlling {
             stageFront(of: access)
             checkFocus()
         case .windows: catalog.changed(access.pid)
+        case .moved: stager.windowsMoved(in: access)
         case .focus: if isFront(access) { checkFocus() }
         }
     }

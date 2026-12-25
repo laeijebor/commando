@@ -51,6 +51,26 @@ final class SessionJournalTests: XCTestCase {
         XCTAssertFalse(JournalKeeper.isKept(url))
     }
 
+    func testAnOriginOnlyCountsWhileTheWindowIsWhereItWasLeft() {
+        let display = DisplayPlace(uuid: "virtual", bounds: CGRect(x: 0, y: 0, width: 1000, height: 700), usable: CGRect(x: 0, y: 30, width: 1000, height: 670))
+        let frame = CGRect(x: 0, y: 30, width: 1000, height: 670)
+        var journal = SessionJournal(windows: [window])
+        journal.left(7, at: [RestingPlace(CGRect(x: 200, y: 200, width: 300, height: 300), on: display)])
+        journal.left(7, at: [RestingPlace(frame, on: display)], isOnItsWay: true)
+        XCTAssertEqual(journal.windows[0].left.count, 2, "either, until it has arrived")
+        journal.left(7, at: [RestingPlace(frame, on: display)])
+        XCTAssertEqual(journal.windows[0].left.count, 1)
+        XCTAssertEqual(journal.origin(of: 7, pid: 42, started: 100.5, now: frame, displays: [display]), window.origin)
+        XCTAssertNil(journal.origin(of: 7, pid: 42, started: 200, now: frame, displays: [display]), "another process got the same id")
+        XCTAssertNil(journal.origin(of: 7, pid: 42, started: 100.5, now: frame.offsetBy(dx: 90, dy: 0), displays: [display]), "moved since")
+    }
+
+    func testAnOlderJournalStillLoads() throws {
+        let old = #"{"home":"builtIn","showDock":true,"windows":[{"id":7,"pid":42,"started":100.5,"origin":{"display":"builtIn","frame":[[1,2],[3,4]],"fullScreen":false,"minimized":false}}]}"#
+        try Data(old.utf8).write(to: url)
+        XCTAssertEqual(SessionJournal.load(from: url), SessionJournal(home: "builtIn", showDock: true, windows: [window]))
+    }
+
     func testNothingMovesOnceThePermitRanOut() {
         let permit = Permit()
         permit.revoke()

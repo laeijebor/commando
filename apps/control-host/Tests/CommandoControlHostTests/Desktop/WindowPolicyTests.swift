@@ -116,6 +116,8 @@ final class WindowPolicyTests: XCTestCase {
         let real = WindowOrigin(display: "builtIn", frame: CGRect(x: 7, y: 60, width: 300, height: 200))
         notes.correct(1, to: real)
         XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false), real)
+        notes.correct(1, to: WindowOrigin(display: "builtIn", frame: .zero, fullScreen: true))
+        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false)?.fullScreen, true, "it was before the session staged it")
         notes.forget(1)
         XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false))
     }
@@ -148,6 +150,55 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertEqual(DesktopGeometry.usableArea(bounds: area, screenFrame: nil, visibleFrame: nil), area)
     }
 
+    // MARK: Left alone or not
+
+    private let mac = DisplayPlace(uuid: "builtIn", bounds: CGRect(x: 0, y: 0, width: 3024, height: 1964), usable: CGRect(x: 0, y: 65, width: 3024, height: 1899))
+    private let phone = DisplayPlace(uuid: "virtual", bounds: CGRect(x: 3024, y: 0, width: 1000, height: 700), usable: CGRect(x: 3024, y: 30, width: 1000, height: 670))
+
+    func testAWindowIsUntouchedWhereItWasLeft() throws {
+        let left = CGRect(x: 3224, y: 150, width: 420, height: 300)
+        let place = try XCTUnwrap(RestingPlace(left, among: [mac, phone]))
+        XCTAssertTrue(place.isUntouched(now: left.offsetBy(dx: 2, dy: -3), displays: [mac, phone]))
+        XCTAssertFalse(place.isUntouched(now: left.offsetBy(dx: 40, dy: 0), displays: [mac, phone]))
+        XCTAssertFalse(place.isUntouched(now: CGRect(x: 3224, y: 150, width: 500, height: 300), displays: [mac, phone]))
+        // The display is in another place after a new session began.
+        let moved = DisplayPlace(uuid: "virtual", bounds: CGRect(x: 0, y: 0, width: 1000, height: 700), usable: CGRect(x: 0, y: 30, width: 1000, height: 670))
+        XCTAssertTrue(place.isUntouched(now: CGRect(x: 200, y: 150, width: 420, height: 300), displays: [moved]))
+        XCTAssertNil(RestingPlace(CGRect(x: 9000, y: 0, width: 10, height: 10), among: [mac, phone]))
+    }
+
+    /// What macOS 26 did with three windows when the display they were on went away.
+    func testAWindowMacOSMovedToAnotherDisplayIsUntouched() throws {
+        for (left, now) in [
+            (CGRect(x: 3175, y: 30, width: 849, height: 670), CGRect(x: 2175, y: 679, width: 849, height: 670)),
+            (CGRect(x: 3664, y: 480, width: 360, height: 220), CGRect(x: 640, y: 515, width: 360, height: 220)),
+            (CGRect(x: 3224, y: 150, width: 420, height: 300), CGRect(x: 898, y: 584, width: 420, height: 300)),
+        ] {
+            let place = try XCTUnwrap(RestingPlace(left, among: [mac, phone]))
+            XCTAssertTrue(place.isUntouched(now: now, displays: [mac]), "\(now)")
+            XCTAssertFalse(place.isUntouched(now: now.offsetBy(dx: 30, dy: 0), displays: [mac]), "dragged since")
+            // Its app was hanging and has not moved it yet.
+            XCTAssertTrue(place.isUntouched(now: left, displays: [mac]))
+        }
+        // The Dock was hidden then and shows now.
+        let withDock = DisplayPlace(uuid: "builtIn", bounds: mac.bounds, usable: CGRect(x: 0, y: 65, width: 3024, height: 1800))
+        let filled = RestingPlace(CGRect(x: 3024, y: 30, width: 1000, height: 670), on: phone)
+        XCTAssertTrue(filled.isUntouched(now: CGRect(x: 1012, y: 679, width: 1000, height: 670), displays: [withDock]))
+    }
+
+    func testOnlyUntouchedWindowsGoBackLater() {
+        let origin = WindowOrigin(display: "builtIn", frame: CGRect(x: 300, y: 200, width: 800, height: 600))
+        var window = SessionJournal.Window(id: 7, pid: 42, started: 1, origin: origin)
+        let now = CGRect(x: 1012, y: 679, width: 1000, height: 670)
+        XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "it was never moved")
+        window.left = [RestingPlace(CGRect(x: 3024, y: 30, width: 1000, height: 670), on: phone)]
+        XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .putBack(Placement(rule: .exact(origin.frame), canResize: true)))
+        XCTAssertEqual(window.next(now: CGRect(x: 400, y: 300, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "dragged since")
+        XCTAssertEqual(window.next(now: origin.frame, canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "it already is back")
+        window.origin.display = "external"
+        XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .wait)
+    }
+
     // MARK: Journal
 
     func testJournalRoundTripAndIdentity() throws {
@@ -161,8 +212,7 @@ final class WindowPolicyTests: XCTestCase {
         let loaded = SessionJournal.load(from: url)
         XCTAssertEqual(loaded, journal)
         XCTAssertEqual(loaded.windows.count, 1)
-        XCTAssertEqual(loaded.origin(of: 7, pid: 42, started: 100.5), origin)
-        XCTAssertNil(loaded.origin(of: 7, pid: 42, started: 200), "another process got the same id")
+        XCTAssertEqual(loaded.windows.first?.origin, origin)
         SessionJournal(home: "builtIn").save(to: url)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(SessionJournal.load(from: url).isEmpty)

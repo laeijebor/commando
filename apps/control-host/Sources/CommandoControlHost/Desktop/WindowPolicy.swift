@@ -48,6 +48,12 @@ struct Placement: Equatable, Sendable {
         }
     }
 
+    /// Where the window ends up if its app agrees with that size.
+    func target(natural: CGSize) -> CGRect {
+        let size = size(natural: natural)
+        return CGRect(origin: origin(actual: size), size: size)
+    }
+
     /// The position for the size the window ended up with. One larger than the area keeps its top
     /// left corner in sight, where the title bar and its buttons are.
     func origin(actual: CGSize) -> CGPoint {
@@ -141,7 +147,12 @@ struct ListedWindow: Equatable, Sendable {
 /// Where windows were just before the streamed display appeared. It becomes the main display, and
 /// macOS moves windows of its own accord when that happens.
 struct WindowNotes: Equatable, Sendable {
-    private struct Note: Equatable, Sendable { var pid: pid_t; var origin: WindowOrigin }
+    private struct Note: Equatable, Sendable {
+        var pid: pid_t
+        var origin: WindowOrigin
+        /// Also right about full screen and minimized, which the WindowServer does not tell.
+        var isComplete = false
+    }
     private var notes: [CGWindowID: Note] = [:]
 
     init() {}
@@ -155,12 +166,63 @@ struct WindowNotes: Equatable, Sendable {
 
     func origin(of id: CGWindowID, pid: pid_t, fullScreen: Bool, minimized: Bool) -> WindowOrigin? {
         guard let note = notes[id], note.pid == pid else { return nil }
+        if note.isComplete { return note.origin }
         return WindowOrigin(display: note.origin.display, frame: note.origin.frame, fullScreen: fullScreen, minimized: minimized)
     }
 
     /// For a window that is not where it belongs while the notes are taken.
-    mutating func correct(_ id: CGWindowID, to origin: WindowOrigin) { notes[id]?.origin = origin }
+    mutating func correct(_ id: CGWindowID, to origin: WindowOrigin) {
+        guard let note = notes[id] else { return }
+        notes[id] = Note(pid: note.pid, origin: origin, isComplete: true)
+    }
     mutating func forget(_ id: CGWindowID) { notes[id] = nil }
+}
+
+/// A place the helper gave a window, to tell later whether anybody has touched it since. The frame
+/// and the usable area are both relative to their display's origin.
+struct RestingPlace: Codable, Equatable, Sendable {
+    var frame: CGRect
+    var area: CGRect
+    private static let tolerance = 4.0
+
+    init(_ frame: CGRect, on display: DisplayPlace) {
+        self.frame = frame.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY)
+        area = display.usable.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY)
+    }
+
+    /// Nil for a frame that is on none of them.
+    init?(_ frame: CGRect, among displays: [DisplayPlace]) {
+        guard let display = Self.display(under: frame, displays) else { return nil }
+        self.init(frame, on: display)
+    }
+
+    private static func display(under frame: CGRect, _ displays: [DisplayPlace]) -> DisplayPlace? {
+        let best = displays.max { DesktopGeometry.overlap($0.bounds, frame) < DesktopGeometry.overlap($1.bounds, frame) }
+        return best.flatMap { DesktopGeometry.overlap($0.bounds, frame) > 0 ? $0 : nil }
+    }
+
+    /// Whether a window that is at `now` was left alone. Its display may be gone: macOS then moves
+    /// it to another one, keeping its size and either its distance to the corner of the usable area
+    /// or its proportions there (observed on macOS 26).
+    func isUntouched(now: CGRect, displays: [DisplayPlace]) -> Bool {
+        guard DesktopGeometry.isClose(now.size, frame.size, tolerance: Self.tolerance) else { return false }
+        // On no display: its app has not noticed yet that the display is gone.
+        guard let display = Self.display(under: now, displays) else { return true }
+        // The Dock may have been hidden when macOS moved the window.
+        let withoutDock = CGRect(x: display.bounds.minX, y: display.usable.minY, width: display.bounds.width, height: display.bounds.maxY - display.usable.minY)
+        var places = [CGPoint(x: display.bounds.minX + frame.minX, y: display.bounds.minY + frame.minY)]
+        for target in [display.usable, withoutDock] {
+            places.append(CGPoint(x: target.minX + frame.minX - area.minX, y: target.minY + frame.minY - area.minY))
+            places.append(CGPoint(
+                x: target.minX + (target.width - frame.width) * Self.share(frame.minX - area.minX, of: area.width - frame.width),
+                y: target.minY + (target.height - frame.height) * Self.share(frame.minY - area.minY, of: area.height - frame.height)
+            ))
+        }
+        return places.contains { DesktopGeometry.isClose(CGRect(origin: $0, size: now.size), now, tolerance: Self.tolerance) }
+    }
+
+    /// A window that filled the area had no room to be anywhere else, and ends up in the middle.
+    private static func share(_ offset: Double, of room: Double) -> Double { room > 0 ? offset / room : 0.5 }
 }
 
 /// What staging needs to know about a window already on the display.

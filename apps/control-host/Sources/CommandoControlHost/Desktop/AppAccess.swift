@@ -20,6 +20,8 @@ enum AppEvent: Sendable {
     case frontWindow
     /// Windows opened, closed, were renamed or minimized.
     case windows
+    /// A window was moved or resized, by whomever.
+    case moved
     /// Typing goes somewhere else, or the caret moved.
     case focus
 }
@@ -83,6 +85,8 @@ final class AppAccess: @unchecked Sendable {
         kAXWindowMiniaturizedNotification: .windows,
         kAXTitleChangedNotification: .windows,
         kAXUIElementDestroyedNotification: .windows,
+        kAXWindowMovedNotification: .moved,
+        kAXWindowResizedNotification: .moved,
         kAXFocusedUIElementChangedNotification: .focus,
         kAXSelectedTextChangedNotification: .focus,
     ]
