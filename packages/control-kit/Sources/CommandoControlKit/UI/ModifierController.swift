@@ -50,6 +50,11 @@ final class ModifierController {
         entries.reduce(into: Modifiers()) { if $1.value.state != .off { $0.insert(Modifiers(rawValue: $1.key)) } }
     }
 
+    /// Kept for just the next key or click.
+    var latched: Modifiers {
+        entries.reduce(into: Modifiers()) { if $1.value.state == .latched { $0.insert(Modifiers(rawValue: $1.key)) } }
+    }
+
     func state(of modifier: Modifiers) -> State {
         if modifier == .capsLock { return capsLock ? .locked : .off }
         return entries[modifier.rawValue]?.state ?? .off

@@ -93,6 +93,49 @@ final class KeyboardEngineTests: XCTestCase {
         XCTAssertEqual(log.count, count)
     }
 
+    func testRepeatsFollowTheModifiersBeingHeld() {
+        press(1, "option"); advance(0.1)
+        press(2, "delete"); advance(0.6)
+        XCTAssertEqual(log.last, "repeat ⌥delete")
+        engine.ended(1); advance(0.1)
+        XCTAssertEqual(log.last, "repeat delete")
+        press(1, "command"); advance(0.1)
+        XCTAssertEqual(log.last, "repeat ⌘delete")
+        engine.ended(1); advance(0.1)
+        XCTAssertEqual(log.last, "repeat delete", "It was used, so letting go does not keep it")
+        engine.ended(2)
+        XCTAssertEqual(log.last, "up delete")
+        XCTAssertEqual(engine.modifiers.active, [])
+    }
+
+    func testAModifierTappedForAKeyLastsAsLongAsTheKeyIsHeld() {
+        tap("option"); advance(0.1)
+        press(1, "delete"); advance(0.6)
+        XCTAssertEqual(log.last, "repeat ⌥delete")
+        engine.ended(1)
+        log = []
+        tap("delete")
+        XCTAssertEqual(log, ["down delete", "up delete"])
+    }
+
+    func testAModifierTappedBeforeTheRepeatsBeginIsNotForThem() {
+        press(1, "delete"); advance(0.28)
+        press(2, "option"); advance(0.1)
+        engine.ended(2); advance(0.3)
+        XCTAssertEqual(log.last, "repeat delete")
+        XCTAssertFalse(log.contains("repeat ⌥delete"))
+    }
+
+    func testAKeyChosenWithFnStaysThatKeyWhileItRepeats() {
+        press(1, "function"); advance(0.1)
+        press(2, "delete"); advance(0.6)
+        XCTAssertEqual(log.last, "repeat forwardDelete")
+        engine.ended(1); advance(0.1)
+        XCTAssertEqual(log.last, "repeat forwardDelete")
+        engine.ended(2)
+        XCTAssertEqual(log.last, "up forwardDelete")
+    }
+
     func testCancelledTouchesTypeNothingAndLetGo() {
         press(1, "a")
         engine.cancelAll()

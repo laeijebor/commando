@@ -318,7 +318,15 @@ final class KeyboardEngine {
             let down = KeyEvent(code: code.rawValue, down: true, modifiers: flags)
             event = down
             send(down)
-            again = { [weak self] in self?.send(KeyEvent(code: code.rawValue, down: true, modifiers: flags, isRepeat: true)) }
+            // Repeats follow the modifiers being held. One tapped for this key stays, as does fn, which
+            // chose the key; one tapped meanwhile is for the next key.
+            let kept = flags.intersection(modifiers.latched.union(.function))
+            again = { [weak self] in
+                guard let self else { return }
+                modifiers.use()
+                let current = modifiers.active.subtracting(modifiers.latched.union(.function)).union(kept)
+                send(KeyEvent(code: code.rawValue, down: true, modifiers: current, isRepeat: true))
+            }
         case let .action(action):
             perform(action)
             if [.volumeUp, .volumeDown, .brightnessUp, .brightnessDown].contains(action) { again = { [weak self] in self?.perform(action) } }
