@@ -46,7 +46,10 @@ export function SettingsScreen(): React.JSX.Element {
   const { themeName, setThemeName } = useThemeContext()
   const hosts = useHostsStore((state) => state.hosts)
   const terminal = useHydratedTerminalPrefs()
-  const { hostId } = useLocalSearchParams<{ hostId?: string }>()
+  // Opened as a tab, the route has no host of its own; the one in use is remembered.
+  const { hostId: routeHostId } = useLocalSearchParams<{ hostId?: string }>()
+  const selectedHostId = useHostsStore((state) => state.selectedHostId)
+  const hostId = routeHostId ?? selectedHostId
 
   const host = useMemo(
     () => hosts.find((candidate) => candidate.id === hostId) ?? hosts[0],
