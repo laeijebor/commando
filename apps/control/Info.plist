@@ -21,5 +21,11 @@
 			</dict>
 		</dict>
 	</dict>
+	<!-- One window: a Mac takes one viewer at a time. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 </dict>
 </plist>
