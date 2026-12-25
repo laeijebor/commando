@@ -32,6 +32,7 @@ final class WindowStager {
 
     /// The set of staged or oversized windows changed.
     var onChange: (() -> Void)?
+    var onNotice: ((Notice) -> Void)?
 
     private let keeper: JournalKeeper
     private var journal: SessionJournal { keeper.journal }
@@ -56,6 +57,8 @@ final class WindowStager {
     private var notes = WindowNotes()
     /// Apps whose windows are being dragged about.
     private var movedIn: Set<pid_t> = []
+    /// When the viewer last heard that a window is in Split View.
+    private var toldAboutSplitView: [CGWindowID: Date] = [:]
     private let options: HostOptions
 
     init(options: HostOptions) {
@@ -183,6 +186,14 @@ final class WindowStager {
             staged[window.id]?.isAway = false
             if isHere { left(window.id, at: window.frame) }
             if !isHere || reason == .fill { move(window.id) { await self.settle(window.id) } }
+            return
+        }
+
+        // To have it fill the display is worth ending Split View for; coming to the front is not.
+        if reason != .fill, WindowServer.isInSplitView(window.id) {
+            guard SplitView.shouldTell(wasAsked: reason == .asked, lastTold: toldAboutSplitView[window.id], now: Date()) else { return }
+            toldAboutSplitView[window.id] = Date()
+            onNotice?(SplitView.notice(app: NSRunningApplication(processIdentifier: access.pid)?.localizedName))
             return
         }
 

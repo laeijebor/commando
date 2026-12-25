@@ -1,3 +1,4 @@
+import CommandoControlProtocol
 import CoreGraphics
 import Foundation
 
@@ -231,6 +232,32 @@ struct StagedSummary: Equatable, Sendable {
     var pid: pid_t
     var frame: CGRect
     var origin: WindowOrigin
+}
+
+/// Two windows sharing a full screen Space. Taking one out ends that, and nothing can bring the
+/// pair back.
+enum SplitView {
+    /// The windows of every full screen Space with more than one, from the WindowServer's list of
+    /// Spaces per display.
+    static func pairs(in displays: [[String: Any]]) -> [Set<CGWindowID>] {
+        displays.flatMap { $0["Spaces"] as? [[String: Any]] ?? [] }.compactMap { space in
+            let tiles = (space["TileLayoutManager"] as? [String: Any])?["TileSpaces"] as? [[String: Any]] ?? []
+            let windows = Set(tiles.compactMap { ($0["TileWindowID"] ?? $0["fs_wid"]) as? CGWindowID })
+            return windows.count > 1 ? windows : nil
+        }
+    }
+
+    /// Once per window when it comes to the front by itself. The viewer picking it gets an answer
+    /// each time, but not a second one for the same tap.
+    static func shouldTell(wasAsked: Bool, lastTold: Date?, now: Date) -> Bool {
+        guard let lastTold else { return true }
+        return wasAsked && now.timeIntervalSince(lastTold) > 3
+    }
+
+    /// Mirroring goes by this name in the viewer's menu.
+    static func notice(app: String?) -> Notice {
+        Notice(level: .info, code: "window.splitView", message: "\(app ?? "This window") is in Split View on your Mac, so it stays there. To see it, set Show to “The Mac's display” in the menu.")
+    }
 }
 
 enum StagingRules {

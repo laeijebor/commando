@@ -138,6 +138,31 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertNil(StagingRules.tabSibling(pid: 8, frame: frame, listed: [2], staged: [first]))
     }
 
+    // MARK: Split View
+
+    private func space(_ windows: [CGWindowID], type: Int = 4) -> [String: Any] {
+        ["id64": 295, "type": type, "TileLayoutManager": ["TileSpaces": windows.map { ["TileWindowID": NSNumber(value: $0), "fs_wid": NSNumber(value: $0), "TileType": "Primary"] }]]
+    }
+
+    func testOnlyWindowsThatShareASpaceAreInSplitView() {
+        let displays: [[String: Any]] = [
+            ["Display Identifier": "A", "Spaces": [["id64": 1, "type": 0], space([32096])]],
+            ["Display Identifier": "B", "Spaces": [space([10, 11])]],
+        ]
+        XCTAssertEqual(SplitView.pairs(in: displays), [[10, 11]])
+        XCTAssertEqual(SplitView.pairs(in: []), [])
+        XCTAssertEqual(SplitView.pairs(in: [["Spaces": "something else"]]), [], "a macOS that says it differently")
+    }
+
+    func testSplitViewIsMentionedOncePerWindowUnlessTheViewerAsks() {
+        let now = Date()
+        XCTAssertTrue(SplitView.shouldTell(wasAsked: false, lastTold: nil, now: now))
+        XCTAssertFalse(SplitView.shouldTell(wasAsked: false, lastTold: now.addingTimeInterval(-600), now: now))
+        XCTAssertTrue(SplitView.shouldTell(wasAsked: true, lastTold: now.addingTimeInterval(-600), now: now))
+        XCTAssertFalse(SplitView.shouldTell(wasAsked: true, lastTold: now.addingTimeInterval(-0.3), now: now), "raising it said so already")
+        XCTAssertEqual(SplitView.notice(app: "Notes").message, "Notes is in Split View on your Mac, so it stays there. To see it, set Show to “The Mac's display” in the menu.")
+    }
+
     // MARK: Areas
 
     func testUsableAreaTakesInsetsFromTheScreen() {

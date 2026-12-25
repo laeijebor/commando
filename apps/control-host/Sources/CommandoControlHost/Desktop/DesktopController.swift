@@ -42,6 +42,7 @@ final class DesktopController: DesktopControlling {
         AppAccess.setTimeout()
 
         stager.onChange = { [weak self] in self?.catalog.changed() }
+        stager.onNotice = { [weak self] in self?.send(.notice($0)) }
         catalog.onChange = { [weak self] in self?.send(.apps($0)) }
         catalog.onFirstLook = { [weak self] windows in self?.stager.noteMinimized(windows.filter(\.minimized).map(\.id)) }
         catalog.isOversized = { [weak self] in self?.stager.isOversized($0) ?? false }

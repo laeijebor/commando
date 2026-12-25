@@ -205,6 +205,15 @@ enum WindowServer {
     private static let connection = PrivateSymbols.find("CGSMainConnectionID", as: (@convention(c) () -> Int32).self)
     private static let spaces = PrivateSymbols.find("CGSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
 
+    private static let managedSpaces = PrivateSymbols.find("CGSCopyManagedDisplaySpaces", as: (@convention(c) (Int32) -> Unmanaged<CFArray>?).self)
+
+    /// Whether the window shares a full screen Space with another one. False when this macOS does
+    /// not say.
+    static func isInSplitView(_ id: CGWindowID) -> Bool {
+        guard let connection, let list = managedSpaces?(connection())?.takeRetainedValue() as? [[String: Any]] else { return false }
+        return SplitView.pairs(in: list).contains { $0.contains(id) }
+    }
+
     /// Also answers for minimized windows, which the window lists for the screen leave out.
     static func owner(of id: CGWindowID) -> pid_t? {
         var number = UnsafeRawPointer(bitPattern: UInt(id))
