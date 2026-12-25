@@ -57,6 +57,15 @@ final class CurtainTests: XCTestCase {
         XCTAssertEqual(Press(.leftMouseDown, click)?.sender, 4242)
     }
 
+    func testOnlyTheRestorationOpensItWhileTheMacIsPutBack() {
+        for isWanted in [true, false] {
+            for isLocked in [true, false] { XCTAssertEqual(Curtain.move(isWanted: isWanted, isLocked: isLocked, isRestoring: true), .stay) }
+        }
+        XCTAssertEqual(Curtain.move(isWanted: true, isLocked: false, isRestoring: false), .close)
+        XCTAssertEqual(Curtain.move(isWanted: true, isLocked: true, isRestoring: false), .open)
+        XCTAssertEqual(Curtain.move(isWanted: false, isLocked: false, isRestoring: false), .open)
+    }
+
     func testTheTextOnlyPromisesWhatWorks() {
         XCTAssertTrue(CurtainWindow.hint(isKeyboardTaken: false).contains("Esc"))
         XCTAssertFalse(CurtainWindow.hint(isKeyboardTaken: true).contains("Esc"))

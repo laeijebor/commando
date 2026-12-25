@@ -500,11 +500,13 @@ final class HostSession {
     }
 
     private func updateCurtain(_ isWanted: Bool) {
-        // The lock screen gives nothing away, and macOS lets nobody else hear the keyboard there.
-        guard isWanted, !isLocked, restoration == nil else {
+        switch Curtain.move(isWanted: isWanted, isLocked: isLocked, isRestoring: restoration != nil) {
+        case .stay: return
+        case .open:
             curtainObstacle = nil
             if curtain.isClosed { curtain.open() }
             return
+        case .close: break
         }
         let obstacle = curtain.close(streamed: streamed?.id, virtual: virtualDisplay?.id, deviceName: deviceName)
         // Every step tries again, but the viewer only needs to hear it once.

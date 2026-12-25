@@ -12,6 +12,16 @@ import Carbon.HIToolbox
 @MainActor
 final class Curtain {
     enum Obstacle { case cannotListen, displayRefused }
+    enum Move { case close, open, stay }
+
+    /// What the curtain should do in these circumstances.
+    nonisolated static func move(isWanted: Bool, isLocked: Bool, isRestoring: Bool) -> Move {
+        // Whatever else happens then, it only opens when `Restoration` says so: once the Mac is
+        // locked, if it is to be locked.
+        if isRestoring { return .stay }
+        // The lock screen gives nothing away, and macOS lets nobody else hear the keyboard there.
+        return isWanted && !isLocked ? .close : .open
+    }
 
     private(set) var isClosed = false
     private let listener: TakeBackListener
