@@ -233,7 +233,11 @@ final class WindowStager {
         guard let window = staged[id],
               let frame = await window.access.run({ _ in permit.isValid ? WindowMover.leaveFullScreen(window.node) : nil }),
               restoring.isValid, var origin = staged[id]?.origin else { return }
+        let display = origin.display
         origin = WindowOrigin.of(frame: frame, fullScreen: origin.fullScreen, minimized: origin.minimized, displays: Displays.all, streamed: virtualUUID, home: journal.home)
+        // Out of full screen it can land on the streamed display, which took over the corner that
+        // frames are counted from. It did not open there.
+        if origin.display == nil { origin.display = display }
         staged[id]?.origin = origin
         staged[id]?.natural = frame.size
         keeper.update { journal in

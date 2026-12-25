@@ -222,6 +222,19 @@ struct RestingPlace: Codable, Equatable, Sendable {
         return places.contains { DesktopGeometry.isClose(CGRect(origin: $0, size: now.size), now, tolerance: Self.tolerance) }
     }
 
+    /// Whether macOS took the window back to the display it came from when this one went away. It
+    /// remembers the position there, but the window keeps the size it has.
+    func isBack(now: CGRect, at origin: WindowOrigin, displays: [DisplayPlace]) -> Bool {
+        guard let home = displays.first(where: { $0.uuid == origin.display }) else { return false }
+        let position = CGPoint(x: home.bounds.minX + origin.frame.minX, y: home.bounds.minY + origin.frame.minY)
+        // Pushed back into sight if it is larger now.
+        let inside = CGPoint(
+            x: max(home.usable.minX, min(position.x, home.usable.maxX - frame.width)),
+            y: max(home.usable.minY, min(position.y, home.usable.maxY - frame.height))
+        )
+        return [position, inside].contains { DesktopGeometry.isClose(CGRect(origin: $0, size: frame.size), now, tolerance: Self.tolerance) }
+    }
+
     /// A window that filled the area had no room to be anywhere else, and ends up in the middle.
     private static func share(_ offset: Double, of room: Double) -> Double { room > 0 ? offset / room : 0.5 }
 }

@@ -219,6 +219,9 @@ final class WindowPolicyTests: XCTestCase {
         window.left = [RestingPlace(CGRect(x: 3024, y: 30, width: 1000, height: 670), on: phone)]
         XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .putBack(Placement(rule: .exact(origin.frame), canResize: true)))
         XCTAssertEqual(window.next(now: CGRect(x: 400, y: 300, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "dragged since")
+        // After a real crash macOS 26 took windows back to where they came from, in the phone's size.
+        XCTAssertEqual(window.next(now: CGRect(x: 300, y: 200, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .putBack(Placement(rule: .exact(origin.frame), canResize: true)))
+        XCTAssertEqual(window.next(now: CGRect(x: 340, y: 200, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone)
         XCTAssertEqual(window.next(now: origin.frame, canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "it already is back")
         window.origin.display = "external"
         XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .wait)

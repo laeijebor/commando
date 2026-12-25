@@ -14,7 +14,9 @@ struct SessionJournal: Codable, Equatable {
         /// it was moved at all.
         var left: [RestingPlace] = []
 
-        func isUntouched(now: CGRect, displays: [DisplayPlace]) -> Bool { left.contains { $0.isUntouched(now: now, displays: displays) } }
+        func isUntouched(now: CGRect, displays: [DisplayPlace]) -> Bool {
+            left.contains { $0.isUntouched(now: now, displays: displays) || $0.isBack(now: now, at: origin, displays: displays) }
+        }
 
         enum Next: Equatable, Sendable {
             case putBack(Placement)
