@@ -37,6 +37,12 @@ protocol DesktopControlling: AnyObject {
     func suspend()
     /// A viewer (re)attached: send the full state again, icons included.
     func resume()
-    /// Put every window, the Dock and anything else changed back. Safe to call twice.
+    /// Notes where every window is. Call right before a virtual display is made: once it is the main
+    /// one, macOS may already have moved them.
+    func noteWindows() async
+    /// The session is over: let go of all input and show the Dock again, without waiting for
+    /// anything. `stop()` follows, maybe seconds later, and nothing starts again in between.
+    func prepareToStop()
+    /// Put every window and anything else changed back. Safe to call twice.
     func stop() async
 }

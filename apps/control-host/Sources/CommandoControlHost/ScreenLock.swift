@@ -17,4 +17,11 @@ enum ScreenLock {
         typealias LockScreen = @convention(c) () -> Int32
         return unsafeBitCast(symbol, to: LockScreen.self)() == 0
     }
+
+    /// Returns once the lock screen is there, which takes a moment, or cannot be expected any more.
+    static func lockAndWait() async {
+        guard lock() else { return Log.note("macOS did not lock the screen") }
+        for _ in 0..<50 where !isLocked { try? await Task.sleep(for: .milliseconds(50)) }
+        if !isLocked { Log.note("the screen did not lock") }
+    }
 }

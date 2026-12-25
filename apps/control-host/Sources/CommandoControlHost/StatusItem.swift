@@ -1,6 +1,6 @@
 import AppKit
 
-/// Shows in the menu bar for as long as the Mac is under remote control, so whoever sits in front
+/// Shows in the menu bar for as long as the Mac is under remote control or not back to how it was, so whoever sits in front
 /// of it can see that and stop it.
 @MainActor
 final class StatusItem: NSObject {
@@ -22,9 +22,16 @@ final class StatusItem: NSObject {
         item.menu = menu
     }
 
-    func update(deviceName: String, isWaiting: Bool) {
-        title.title = isWaiting ? "Waiting for \(deviceName) to come back" : "\(deviceName) is controlling this Mac"
-        disconnect.title = isWaiting ? "End Now" : "Disconnect"
+    enum State { case controlling, waiting, restoring }
+
+    func update(deviceName: String, state: State) {
+        title.title = switch state {
+        case .controlling: "\(deviceName) is controlling this Mac"
+        case .waiting: "Waiting for \(deviceName) to come back"
+        case .restoring: "Putting this Mac back"
+        }
+        disconnect.title = state == .controlling ? "Disconnect" : "End Now"
+        disconnect.isHidden = state == .restoring
         item.button?.toolTip = title.title
     }
 

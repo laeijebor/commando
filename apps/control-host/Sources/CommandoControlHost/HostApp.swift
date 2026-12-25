@@ -104,10 +104,10 @@ final class HostApp: NSObject, NSApplicationDelegate {
     }
 
     private func sessionChanged() {
-        if let session, !session.isRestoring {
+        if let session {
             let item = statusItem ?? StatusItem { [weak self] in self?.session?.endOnMac() }
             statusItem = item
-            item.update(deviceName: session.deviceName, isWaiting: session.isWaiting)
+            item.update(deviceName: session.deviceName, state: session.isRestoring ? .restoring : session.isWaiting ? .waiting : .controlling)
         } else {
             statusItem?.remove()
             statusItem = nil
@@ -153,8 +153,8 @@ final class HostApp: NSObject, NSApplicationDelegate {
         guard !isQuitting else { return }
         isQuitting = true
         Log.note("quitting")
-        // An app that hangs must not keep the helper, and with it a logout, waiting for ever.
-        // What it leaves behind is journaled and put back at the next launch.
+        // An app that hangs must not keep the helper, and with it a logout, waiting for ever. By
+        // then only windows can be left (see `Restoration`), and the next launch puts those back.
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(1) }
         Task {
             await session?.end()

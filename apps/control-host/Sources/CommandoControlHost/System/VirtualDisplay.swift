@@ -12,6 +12,7 @@ final class VirtualDisplay {
     /// Make it the Mac's main display, so new windows, alerts and Spotlight open on it.
     private let isMain: Bool
     private var claim = MainDisplayClaim()
+    private var isLeaving = false
     private let display: CGVirtualDisplay
     /// Where the other displays were, to put them back before this one goes.
     private var originalOrigins: [CGDirectDisplayID: CGPoint] = [:]
@@ -48,6 +49,8 @@ final class VirtualDisplay {
         // It comes up at 1x; the Retina mode of the same size appears a moment later.
         guard let mode = await Self.wait(for: { Self.retinaMode(of: self.id, geometry) }) else { throw Failure.noRetinaMode }
         for _ in 0..<3 {
+            // It would take the main display's place again.
+            guard !isLeaving else { return }
             guard arrange(mode) else { continue }
             if await Self.wait(upTo: 1, for: { self.isShowing(geometry) && self.hasPlace ? true : nil }) != nil { break }
         }
@@ -64,6 +67,7 @@ final class VirtualDisplay {
 
     /// Puts the other displays back where they were. Call before letting go of this object.
     func restoreArrangement() {
+        isLeaving = true
         guard isMain, let main = originalOrigins.first(where: { $0.value == .zero })?.key, CGDisplayIsOnline(main) != 0 else { return }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }

@@ -288,6 +288,7 @@ final class HostSession {
             await stopCapture()
             guard await Log.timed("encoder", { await prepareStream(of: streamed, plan.video) }) else { return }
         }
+        guard restoration == nil else { return }
         if isLive, let socket, socket !== streamingSocket, let format {
             streamingSocket = socket
             Self.send(.display(format), on: socket)
@@ -299,6 +300,7 @@ final class HostSession {
         let isStreaming = plan.streams && isLive
         if isStreaming, capture == nil { await Log.timed("capture") { await startCapture(streamed) } }
         if !isStreaming { await stopCapture() }
+        guard restoration == nil else { return }
         let hasSound = plan.audio && isLive
         if hasSound, audio == nil { await startAudio(streamed) }
         if !hasSound { await stopAudio() }
@@ -313,14 +315,17 @@ final class HostSession {
                 if let virtualDisplay {
                     try await virtualDisplay.resize(to: geometry, refreshRate: refreshRate)
                 } else {
-                    virtualDisplay = try await VirtualDisplay(
+                    await desktop?.noteWindows()
+                    guard restoration == nil else { return }
+                    let display = try await VirtualDisplay(
                         geometry: geometry, refreshRate: refreshRate, serial: UInt32(options.port), isMain: !options.isSandboxed,
                         onLost: { [weak self] in self?.virtualDisplayLost() }
                     )
+                    // The session ended meanwhile, and may not have waited for this.
+                    guard restoration == nil else { return display.restoreArrangement() }
+                    virtualDisplay = display
                     // Otherwise it stays on a display the viewer does not see.
-                    if let id = virtualDisplay?.id, !options.isSandboxed {
-                        CGDisplayMoveCursorToPoint(id, CGPoint(x: geometry.width / 2, y: geometry.height / 2))
-                    }
+                    if !options.isSandboxed { CGDisplayMoveCursorToPoint(display.id, CGPoint(x: geometry.width / 2, y: geometry.height / 2)) }
                 }
                 if virtualDisplay?.isRefusedMain == true {
                     notify(.info, "display.notMain", "macOS kept another display as the main one, so some windows may open there.")
@@ -331,6 +336,7 @@ final class HostSession {
                 notify(.warning, "display.fallback", "macOS did not accept a display of this size, so you see the Mac's own display.")
             }
         }
+        guard restoration == nil else { return }
         let current = next ?? {
             let id = mirrored(plan)
             return StreamedDisplay(id: id, mode: .mirror, bounds: CGDisplayBounds(id))
@@ -342,6 +348,7 @@ final class HostSession {
         cursor.update(bounds: current.bounds)
         if current.mode == .mirror, let leaving = virtualDisplay {
             await desktop?.finishSwitching()
+            guard restoration == nil else { return }
             leaving.restoreArrangement()
             virtualDisplay = nil
             // Its removal shifts the coordinates of the displays that stay.
@@ -436,6 +443,8 @@ final class HostSession {
         self.capture = capture
         do {
             try await capture.start()
+            // Stopped before it had really started.
+            guard self.capture === capture else { return await capture.stop() }
             captureFailures = 0
         } catch { captureStopped(error, identity) }
     }
@@ -469,7 +478,10 @@ final class HostSession {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.audio = nil } }
         })
         self.audio = audio
-        do { try await audio?.start(display: display.id) } catch {
+        do {
+            try await audio?.start(display: display.id)
+            if self.audio !== audio { await audio?.stop() }
+        } catch {
             self.audio = nil
             Log.note("audio failed: \(error)")
             notify(.warning, "audio.failed", "The Mac's sound cannot be captured right now.")
@@ -567,22 +579,31 @@ final class HostSession {
         viewportSettles?.cancel()
         permissions.isWanted = false
         let isLocking = settings.lockOnEnd && desktop != nil && !options.isSandboxed
+        let steps = Restoration(
+            letGo: { [self] in
+                desktop?.prepareToStop()
+                cursor.stop()
+                pipeline.detach()
+            },
+            lock: isLocking ? ScreenLock.lockAndWait : nil,
+            openCurtain: { [self] in if curtain.isClosed { curtain.open() } },
+            unmute: { [self] in mute.restore() },
+            settle: { [self] in await worker?.value },
+            stopStreams: { [self] in
+                await stopCapture()
+                await stopAudio()
+            },
+            putWindowsBack: { [self] in await Log.timed("putting the desktop back") { await desktop?.stop() } },
+            removeDisplay: { [self] in
+                virtualDisplay?.restoreArrangement()
+                virtualDisplay = nil
+            }
+        )
         restoration = Task {
-            await waitsFor?.value
-            // Let a display change finish, or it would be undone halfway.
-            await worker?.value
-            pipeline.detach()
-            cursor.stop()
-            await stopCapture()
-            await stopAudio()
-            await Log.timed("putting the desktop back") { await desktop?.stop() }
+            // Until the session before this one is done there is nothing of this one to put back.
+            if let waitsFor { await Restoration.limited(to: 30, "the session before") { await waitsFor.value } }
+            await steps.run()
             desktop = nil
-            virtualDisplay?.restoreArrangement()
-            virtualDisplay = nil
-            // Lock before the displays light up and the sound comes back.
-            if isLocking { ScreenLock.lock() }
-            if curtain.isClosed { curtain.open() }
-            mute.restore()
             power.release()
             timer?.invalidate()
             for (center, token) in observers { center.removeObserver(token) }
