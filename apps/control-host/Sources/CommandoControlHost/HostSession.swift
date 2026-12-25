@@ -316,7 +316,7 @@ final class HostSession {
                         CGDisplayMoveCursorToPoint(id, CGPoint(x: geometry.width / 2, y: geometry.height / 2))
                     }
                 }
-                if virtualDisplay?.isInPlace == false {
+                if virtualDisplay?.isRefusedMain == true {
                     notify(.info, "display.notMain", "macOS kept another display as the main one, so some windows may open there.")
                 }
                 next = virtualDisplay.map { StreamedDisplay(id: $0.id, mode: .fit, bounds: CGDisplayBounds($0.id)) }

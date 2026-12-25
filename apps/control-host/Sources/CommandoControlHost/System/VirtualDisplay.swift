@@ -11,6 +11,7 @@ final class VirtualDisplay {
     let id: CGDirectDisplayID
     /// Make it the Mac's main display, so new windows, alerts and Spotlight open on it.
     private let isMain: Bool
+    private var claim = MainDisplayClaim()
     private let display: CGVirtualDisplay
     /// Where the other displays were, to put them back before this one goes.
     private var originalOrigins: [CGDirectDisplayID: CGPoint] = [:]
@@ -47,14 +48,19 @@ final class VirtualDisplay {
         // It comes up at 1x; the Retina mode of the same size appears a moment later.
         guard let mode = await Self.wait(for: { Self.retinaMode(of: self.id, geometry) }) else { throw Failure.noRetinaMode }
         for _ in 0..<3 {
-            if arrange(mode), await Self.wait(upTo: 1, for: { self.isShowing(geometry) && self.isInPlace ? true : nil }) != nil { return }
+            guard arrange(mode) else { continue }
+            if await Self.wait(upTo: 1, for: { self.isShowing(geometry) && self.hasPlace ? true : nil }) != nil { break }
         }
+        claim.tried(succeeded: hasPlace, among: Self.others(than: id))
         // Usable even when macOS insists on another main display.
         guard isShowing(geometry) else { throw Failure.noRetinaMode }
     }
 
-    /// Whether it is the main display, if it should be.
-    var isInPlace: Bool { !isMain || CGMainDisplayID() == id }
+    private var hasPlace: Bool { !isMain || CGMainDisplayID() == id }
+    /// macOS insists on another main display.
+    var isRefusedMain: Bool { claim.isRefused }
+    /// Whether it is the main display, if it should be, or there is no use in trying again.
+    var isInPlace: Bool { claim.isSettled(hasPlace: hasPlace, among: Self.others(than: id)) }
 
     /// Puts the other displays back where they were. Call before letting go of this object.
     func restoreArrangement() {
@@ -117,5 +123,21 @@ final class VirtualDisplay {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return nil
+    }
+}
+
+/// Keeps count of whether macOS let the virtual display be the main one. When it does not, asking
+/// again only makes sense once other displays are there: every attempt interrupts the stream.
+struct MainDisplayClaim: Equatable {
+    private var refusedAmong: Set<CGDirectDisplayID>?
+
+    var isRefused: Bool { refusedAmong != nil }
+
+    mutating func tried(succeeded: Bool, among others: [CGDirectDisplayID]) {
+        refusedAmong = succeeded ? nil : Set(others)
+    }
+
+    func isSettled(hasPlace: Bool, among others: [CGDirectDisplayID]) -> Bool {
+        hasPlace || refusedAmong == Set(others)
     }
 }
