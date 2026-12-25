@@ -220,7 +220,11 @@ final class HostSession {
         // Before the virtual display exists, so it can remember which display was the main one.
         Log.note("setting up")
         let desktop = DesktopController(options: options)
-        desktop.onMessage = { [weak self] in self?.send($0) }
+        desktop.onMessage = { [weak self] message in
+            // Moving to a password field must not wait for the next tick to be known.
+            if case .focus = message { self?.refreshState() }
+            self?.send(message)
+        }
         self.desktop = desktop
         replan()
     }
