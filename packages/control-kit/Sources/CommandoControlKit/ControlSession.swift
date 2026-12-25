@@ -82,6 +82,8 @@ public final class ControlSession: ObservableObject {
     private let policy = ReconnectPolicy()
     private var socket: ControlSocket?
     private var viewport: Viewport?
+    /// The one the Mac knows about.
+    private var sharedViewport: Viewport?
     private var isOpen = false
     private var saidHello = false
     private var attempt = 0
@@ -155,9 +157,17 @@ public final class ControlSession: ObservableObject {
 
     /// The part of the screen that shows the Mac, in points. Safe to call on every layout.
     public func setViewport(_ viewport: Viewport) {
-        guard viewport.width > 0, viewport.height > 0, viewport != self.viewport else { return }
+        guard viewport.width > 0, viewport.height > 0 else { return }
         self.viewport = viewport
-        if acceptsInput { send(.viewport(viewport)) } else { sayHello() }
+        if acceptsInput { shareViewport() } else { sayHello() }
+    }
+
+    /// iOS lays the app out in every orientation for the app switcher once it is in the background.
+    /// The Mac must not follow, so changes wait for the app to come back.
+    private func shareViewport() {
+        guard !isInBackground, let viewport, viewport != sharedViewport else { return }
+        sharedViewport = viewport
+        send(.viewport(viewport))
     }
 
     /// Sent as given; nothing is added. Dropped while there is no connection, because late input
@@ -268,6 +278,7 @@ public final class ControlSession: ObservableObject {
     private func sayHello() {
         guard isOpen, !saidHello, let viewport else { return }
         saidHello = true
+        sharedViewport = viewport
         send(.hello(ClientHello(
             deviceName: UIDevice.current.name, deviceModel: Self.deviceModel, codecs: Self.codecs,
             viewport: viewport, settings: effectiveSettings)))
@@ -425,6 +436,7 @@ public final class ControlSession: ObservableObject {
         }
         on(UIApplication.didEnterBackgroundNotification) { $0.enteredBackground() }
         on(UIApplication.willEnterForegroundNotification) { $0.enteringForeground() }
+        on(UIApplication.didBecomeActiveNotification) { if $0.acceptsInput { $0.shareViewport() } }
         on(UIApplication.willResignActiveNotification) { session in
             // Keys and buttons released outside the app are never reported to it.
             session.send(.releaseAll)

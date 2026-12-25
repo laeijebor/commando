@@ -166,12 +166,18 @@ final class SessionTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         try await eventually("the pause") { host.received.contains { if case .settings(let value) = $0 { value.paused } else { false } } }
         XCTAssertFalse(session.settings.paused, "The user's own settings stay as they are")
+        // iOS lays the app out for its snapshots now; the Mac's display must not follow.
+        session.setViewport(Viewport(width: 320, height: 480, scale: 3))
+        session.setViewport(viewport)
         let paused = host.lastSequence
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         try await eventually("new frames") { host.lastSequence != paused && host.lastSequence > 5 }
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertGreaterThan(session.video.takeStatistics(over: 1).framesPerSecond, 0)
         XCTAssertEqual(session.phase, .live)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(host.received.contains { if case .viewport = $0 { true } else { false } })
     }
 
     // MARK: Endings
