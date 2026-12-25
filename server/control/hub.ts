@@ -25,8 +25,8 @@ const BACKLOG_LOW_BYTES = 1024 * 1024
 const START_TIMEOUT_MS = 12_000
 const HEARTBEAT_MS = 2_500
 const MISSED_HEARTBEATS = 3
-/** An idle helper quits at once; one with a session first puts every window back. */
-const QUIT_TIMEOUT_MS = 8_000
+/** An idle helper quits at once; one with a session first puts every window back, for which it gives itself 10 s. */
+const QUIT_TIMEOUT_MS = 12_000
 /** What a helper run straight from its build folder reports; it isn't the installed app, so it can't be outdated. */
 const DEVELOPMENT_VERSION = 'dev'
 const NOT_A_MAC = 'Remote control needs Commando to run on a Mac'
