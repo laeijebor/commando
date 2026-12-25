@@ -657,7 +657,7 @@ All routes are owner-authenticated, take JSON bodies of at most 16 KiB, and live
 | `GET /api/push/devices` | List registered devices |
 | `PUT /api/push/devices/:id` | Register or update a device (the id is client-chosen, up to 64 characters of `A-Za-z0-9._-`) |
 | `DELETE /api/push/devices/:id` | Remove a device |
-| `POST /api/push/devices/:id/test` | Send a test notification to one device, ignoring its rules |
+| `POST /api/push/devices/:id/test` | Send a test notification to one device, ignoring its rules. The answer has `ok`, and `reason` when it was rejected |
 
 A registration body carries the Expo token, a display name, the platform, and the notification rules:
 

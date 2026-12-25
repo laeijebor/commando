@@ -136,6 +136,10 @@ describe('push API', () => {
     expect(await response.json()).toMatchObject({ ok: true, deviceId: 'phone-1', accepted: 1 })
     expect(sendTest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'phone-1' }))
 
+    sendTest.mockResolvedValueOnce({ accepted: 0, rejected: 1, unregisteredTokens: [], reason: 'no push key' })
+    const rejected = await fetch(`${baseUrl}/api/push/devices/phone-1/test`, { method: 'POST' })
+    expect(await rejected.json()).toMatchObject({ ok: false, rejected: 1, reason: 'no push key' })
+
     const missing = await fetch(`${baseUrl}/api/push/devices/phone-2/test`, { method: 'POST' })
     expect(missing.status).toBe(404)
 

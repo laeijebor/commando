@@ -256,6 +256,7 @@ export const usePushStore = create<PushStoreState>((set, get) => ({
       const payload = await response.json().catch(() => ({})) as {
         ok?: boolean
         accepted?: number
+        reason?: string
         error?: string
       }
       if (!response.ok) {
@@ -263,7 +264,12 @@ export const usePushStore = create<PushStoreState>((set, get) => ({
       }
       return payload.ok
         ? { ok: true, message: `Expo accepted ${payload.accepted ?? 1} message(s)` }
-        : { ok: false, message: 'Expo rejected the test notification' }
+        : {
+            ok: false,
+            message: payload.reason
+              ? `The test notification was not sent. ${payload.reason}`
+              : 'Expo rejected the test notification',
+          }
     } catch (error) {
       return {
         ok: false,

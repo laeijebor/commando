@@ -97,7 +97,12 @@ describe('expo push sender', () => {
 
     const outcome = await sender.send([message(), message({ to: stale })])
 
-    expect(outcome).toEqual({ accepted: 1, rejected: 1, unregisteredTokens: [stale] })
+    expect(outcome).toEqual({
+      accepted: 1,
+      rejected: 1,
+      unregisteredTokens: [stale],
+      reason: 'DeviceNotRegistered: not registered',
+    })
     expect(onDeviceNotRegistered).toHaveBeenCalledExactlyOnceWith(stale)
   })
 
@@ -109,7 +114,38 @@ describe('expo push sender', () => {
 
     const outcome = await sender.send([message(), message({ to: 'ExponentPushToken[bbbbbbbbbbbbbbbbbbbbbb]' })])
 
-    expect(outcome).toEqual({ accepted: 1, rejected: 1, unregisteredTokens: [] })
+    expect(outcome).toMatchObject({ accepted: 1, rejected: 1, unregisteredTokens: [] })
+  })
+
+  it('says why Expo rejected a notification, logging a repeated reason once and never a token', async () => {
+    const reply = (ticket: unknown) => new Response(JSON.stringify({ data: [ticket] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+    const noKey = {
+      status: 'error',
+      message: 'Could not find APNs credentials for com.example.app.',
+      details: { error: 'InvalidCredentials' },
+    }
+    const stale = {
+      status: 'error',
+      message: '"ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]" is not a registered push notification recipient',
+      details: { error: 'DeviceNotRegistered' },
+    }
+    const replies = [noKey, noKey, stale, { status: 'ok', id: 'ticket' }, stale]
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(reply(replies.shift())))
+    const warn = vi.fn()
+    const sender = new ExpoPushSender({ fetch: fetchMock as unknown as typeof fetch, logger: { warn } })
+
+    const reasons: (string | undefined)[] = []
+    for (let index = 0; index < 5; index += 1) reasons.push((await sender.send([message()])).reason)
+
+    const missingKey = 'InvalidCredentials: Could not find APNs credentials for com.example.app.'
+    const notRegistered = 'DeviceNotRegistered: "ExponentPushToken[…]" is not a registered push notification recipient'
+    expect(reasons).toEqual([missingKey, missingKey, notRegistered, undefined, notRegistered])
+    expect(warn.mock.calls.map(([line]) => line as string)).toEqual(
+      [missingKey, notRegistered, notRegistered].map((reason) => `[commando] Expo push rejected a notification: ${reason}`),
+    )
   })
 
   it('logs and survives transport failures, HTTP errors and junk responses', async () => {

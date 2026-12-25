@@ -111,6 +111,7 @@ export class PushApi {
           deviceId: device.id,
           accepted: outcome.accepted,
           rejected: outcome.rejected,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
         })
         return true
       }
