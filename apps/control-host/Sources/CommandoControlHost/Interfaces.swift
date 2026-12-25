@@ -15,6 +15,7 @@ struct HostOptions: Equatable, Sendable {
     /// Development and tests: touch only these processes' windows, send input to them instead of
     /// the whole Mac, and leave the main display, Dock, volume and curtain alone.
     var sandboxPIDs: Set<pid_t>?
+    var isSandboxed: Bool { sandboxPIDs != nil }
 }
 
 /// Everything a session does to the Mac apart from streaming it: input, windows, apps, focus and
