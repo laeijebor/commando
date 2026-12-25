@@ -64,40 +64,58 @@ final class DesktopController: DesktopControlling {
     /// Whether an earlier session still has something to put back.
     static func needsRecovery(options: HostOptions) -> Bool { WindowStager.hasLeftovers(options: options) }
 
+    /// Whether windows are still on their way back, or will be without anybody's help: an attempt
+    /// is under way or planned, or waits for the Mac to be unlocked. False once the attempts are
+    /// used up; what is left then waits for its display, or for the next launch.
+    static var owesWindows: Bool { attempts > 0 }
+    /// Counted before the work begins, so there is no moment in between that looks idle.
+    private static var attempts = 0
+
     /// Puts back whatever a helper that crashed mid-session left moved. Call once at launch,
     /// before the first session.
     static func recover(options: HostOptions) async {
+        attempts += 1
+        defer { attempts -= 1 }
         AppAccess.setTimeout()
         await WindowStager.putBackLeftovers(options: options)
-        if needsRecovery(options: options) { retryLeftovers(options: options) }
+        retryLeftovers(options: options)
     }
+
+    private static func isLeftToDo(options: HostOptions) -> Bool { needsRecovery(options: options) || WindowStager.isWaitingForUnlock }
 
     private static var retries: Task<Void, Never>?
     private static var watches: [NSObjectProtocol] = []
+    /// Seconds before each attempt. Shorter in tests.
+    static var pauses: [Double] = [3, 10, 30]
 
     /// Windows of apps that were hanging, for a while. Windows whose display is unplugged or shut
     /// whenever a display comes or goes, and those that could not move behind the lock screen once
-    /// it is gone.
+    /// it is gone. Does nothing if nothing is left.
     private static func retryLeftovers(options: HostOptions) {
+        guard isLeftToDo(options: options) else { return }
         if watches.isEmpty {
             watches = [
                 NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-                    MainActor.assumeIsolated { if needsRecovery(options: options) { retryLeftovers(options: options) } }
+                    MainActor.assumeIsolated { retryLeftovers(options: options) }
                 },
+                // Another chance for an app that hung for too long.
                 DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
-                    Task { @MainActor in
-                        await WindowStager.putBackWaiting(options: options)
-                        if needsRecovery(options: options) { retryLeftovers(options: options) }
-                    }
+                    MainActor.assumeIsolated { if !owesWindows { retryLeftovers(options: options) } }
                 },
             ]
         }
         retries?.cancel()
+        attempts += 1
         retries = Task {
-            for delay in [3, 10, 30] {
-                try? await Task.sleep(for: .seconds(delay))
-                guard !Task.isCancelled, needsRecovery(options: options) else { return }
+            defer { attempts -= 1 }
+            for pause in pauses {
+                try? await Task.sleep(for: .seconds(pause))
+                // Nothing moves behind the lock screen, so that would be a wasted attempt.
+                while ScreenLock.isLocked, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
+                guard !Task.isCancelled else { return }
+                await WindowStager.putBackWaiting(options: options)
                 await WindowStager.putBackLeftovers(options: options)
+                guard isLeftToDo(options: options) else { return }
             }
         }
     }
@@ -217,14 +235,16 @@ final class DesktopController: DesktopControlling {
         await transition?.value
         await stager.stop()
         letGo()
-        if Self.needsRecovery(options: options) { Self.retryLeftovers(options: options) }
+        Self.retryLeftovers(options: options)
     }
 
     /// Puts back windows that macOS itself moved because the main display changed. Call each time
     /// the virtual display is gone: after `stop`, and after a switch from `fit` to `mirror`.
     func putBackStrays() async {
+        Self.attempts += 1
+        defer { Self.attempts -= 1 }
         await stager.putBackStrays()
-        if Self.needsRecovery(options: options) || WindowStager.isWaitingForUnlock { Self.retryLeftovers(options: options) }
+        Self.retryLeftovers(options: options)
     }
 
     private func letGo() {

@@ -47,4 +47,52 @@ final class EndingTests: XCTestCase {
         stager.stopStaging()
         XCTAssertFalse(stager.isStaging)
     }
+
+    /// A process without windows stands for an app that does not answer.
+    private func recoverFromAHangingApp() async throws -> Process {
+        try XCTSkipIf(ScreenLock.isLocked)
+        let app = Process()
+        app.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        app.arguments = ["20"]
+        try app.run()
+        let started = try XCTUnwrap(ProcessInfoReader.startTime(of: app.processIdentifier))
+        let origin = WindowOrigin(display: "builtIn", frame: CGRect(x: 1, y: 2, width: 3, height: 4))
+        SessionJournal(windows: [.init(id: 7, pid: app.processIdentifier, started: started, origin: origin)]).save(to: url)
+        XCTAssertFalse(DesktopController.owesWindows)
+        await DesktopController.recover(options: HostOptions(port: options.port, tokenFile: "", sandboxPIDs: [app.processIdentifier]))
+        return app
+    }
+
+    private func owes(for seconds: Double) async -> Bool {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            guard DesktopController.owesWindows else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    func testWindowsAreOwedUntilTheAttemptsAreUsedUp() async throws {
+        DesktopController.pauses = [0.1, 0.2]
+        defer { DesktopController.pauses = [3, 10, 30] }
+        let app = try await recoverFromAHangingApp()
+        defer { app.terminate() }
+        let isOwedAllAlong = await owes(for: 0.28)
+        XCTAssertTrue(isOwedAllAlong, "also while an attempt has the journal")
+        let isOwedForGood = await owes(for: 5)
+        XCTAssertFalse(isOwedForGood)
+        XCTAssertTrue(DesktopController.needsRecovery(options: options), "for the next launch")
+    }
+
+    func testNothingIsOwedOnceTheAppIsGone() async throws {
+        DesktopController.pauses = [0.1, 60]
+        defer { DesktopController.pauses = [3, 10, 30] }
+        let app = try await recoverFromAHangingApp()
+        XCTAssertTrue(DesktopController.owesWindows)
+        app.terminate()
+        app.waitUntilExit()
+        let isOwedForGood = await owes(for: 5)
+        XCTAssertFalse(isOwedForGood, "without waiting for the next attempt")
+        XCTAssertFalse(DesktopController.needsRecovery(options: options))
+    }
 }
