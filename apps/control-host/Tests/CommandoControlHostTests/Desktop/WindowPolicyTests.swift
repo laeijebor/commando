@@ -266,6 +266,24 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertEqual(window.next(now: now, canResize: true, displays: [mac], home: "builtIn"), .wait)
     }
 
+    /// Seen after a helper was killed: back at its old corner, but cut off at the edge of the display.
+    func testAWindowCutOffAtTheBottomGoesBack() {
+        let origin = WindowOrigin(display: "builtIn", frame: CGRect(x: 40, y: 1456, width: 620, height: 468))
+        let streamed = DisplayPlace(uuid: "virtual", bounds: CGRect(x: 3024, y: 0, width: 1004, height: 682), usable: CGRect(x: 3024, y: 30, width: 1004, height: 652))
+        var window = SessionJournal.Window(id: 59097, pid: 42, started: 1, origin: origin)
+        window.left = [RestingPlace(streamed.usable, on: streamed)]
+        func next(_ height: Double, x: Double = 40, on display: DisplayPlace) -> SessionJournal.Window.Next {
+            window.next(now: CGRect(x: x, y: 1456, width: 1004, height: height), canResize: true, displays: [display], home: "builtIn")
+        }
+        let back = SessionJournal.Window.Next.putBack(Placement(rule: .exact(origin.frame), canResize: true))
+        XCTAssertEqual(next(508, on: mac), back)
+        XCTAssertEqual(next(560, on: mac), back, "its app does not make it any smaller")
+        XCTAssertEqual(next(400, on: mac), .leaveAlone, "made smaller since")
+        XCTAssertEqual(next(508, x: 90, on: mac), .leaveAlone, "dragged since")
+        let withDock = DisplayPlace(uuid: "builtIn", bounds: mac.bounds, usable: CGRect(x: 0, y: 65, width: 3024, height: 1800))
+        XCTAssertEqual(next(409, on: withDock), back, "cut off at the Dock")
+    }
+
     // MARK: Journal
 
     func testJournalRoundTripAndIdentity() throws {

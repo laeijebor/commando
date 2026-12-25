@@ -226,16 +226,20 @@ struct RestingPlace: Codable, Equatable, Sendable {
     }
 
     /// Whether macOS took the window back to the display it came from when this one went away. It
-    /// remembers the position there, but the window keeps the size it has.
+    /// remembers the position there, but the window keeps the size it has. If it is too tall for
+    /// that position now, it was seen both pushed up and cut off at the bottom.
     func isBack(now: CGRect, at origin: WindowOrigin, displays: [DisplayPlace]) -> Bool {
         guard let home = displays.first(where: { $0.uuid == origin.display }) else { return false }
         let position = CGPoint(x: home.bounds.minX + origin.frame.minX, y: home.bounds.minY + origin.frame.minY)
-        // Pushed back into sight if it is larger now.
         let inside = CGPoint(
             x: max(home.usable.minX, min(position.x, home.usable.maxX - frame.width)),
             y: max(home.usable.minY, min(position.y, home.usable.maxY - frame.height))
         )
-        return [position, inside].contains { DesktopGeometry.isClose(CGRect(origin: $0, size: frame.size), now, tolerance: Self.tolerance) }
+        // Down to the Dock or to the edge of the display, or less if the window cannot be that small.
+        let cut = CGRect(origin: position, size: CGSize(width: frame.width, height: max(min(now.height, frame.height), min(frame.height, home.usable.maxY - position.y))))
+        return [CGRect(origin: position, size: frame.size), CGRect(origin: inside, size: frame.size), cut].contains {
+            DesktopGeometry.isClose($0, now, tolerance: Self.tolerance)
+        }
     }
 
     /// A window that filled the area had no room to be anywhere else, and ends up in the middle.
