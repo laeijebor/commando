@@ -121,6 +121,10 @@ enum WindowMover {
         }
         guard permit.isValid else { return false }
         if origin.fullScreen { enterFullScreen(window) }
-        return true
+        // Behind the lock screen an app may accept everything and do nothing.
+        guard ScreenLock.isLocked else { return true }
+        if origin.fullScreen || origin.minimized { return window.bool(origin.fullScreen ? "AXFullScreen" : kAXMinimizedAttribute) }
+        guard case .exact(let target) = placement.rule, placement.canResize else { return true }
+        return window.frame.map { DesktopGeometry.isClose($0, target, tolerance: 4) } ?? false
     }
 }

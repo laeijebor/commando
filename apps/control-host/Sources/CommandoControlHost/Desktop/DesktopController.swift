@@ -18,6 +18,9 @@ final class DesktopController: DesktopControlling {
     private var settings = StreamSettings()
     private var isRunning = false
     private var isSuspended = false
+    /// The session is over; only `stop` is still to come.
+    private var isEnding = false
+    private var stopping: Task<Void, Never>?
     private var accesses: [pid_t: AppAccess] = [:]
     private var observers: [NSObjectProtocol] = []
     private var poll: Timer?
@@ -69,15 +72,20 @@ final class DesktopController: DesktopControlling {
     }
 
     private static var retries: Task<Void, Never>?
-    private static var displayWatch: NSObjectProtocol?
+    private static var watches: [NSObjectProtocol] = []
 
-    /// Windows of apps that were hanging, for a while, and windows whose display is unplugged or
-    /// shut, whenever a display comes or goes.
+    /// Windows of apps that were hanging, for a while. Windows whose display is unplugged or shut
+    /// whenever a display comes or goes, and those that could not move behind the lock screen once
+    /// it is gone.
     private static func retryLeftovers(options: HostOptions) {
-        if displayWatch == nil {
-            displayWatch = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+        if watches.isEmpty {
+            let retry: @Sendable (Notification) -> Void = { _ in
                 MainActor.assumeIsolated { if needsRecovery(options: options) { retryLeftovers(options: options) } }
             }
+            watches = [
+                NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: retry),
+                DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: retry),
+            ]
         }
         retries?.cancel()
         retries = Task {
@@ -96,7 +104,7 @@ final class DesktopController: DesktopControlling {
     func noteWindows() async { await stager.noteWindows() }
 
     func start(display: StreamedDisplay, settings: StreamSettings) {
-        guard !isRunning else { return }
+        guard !isRunning, !isEnding else { return }
         isRunning = true
         isSuspended = false
         self.display = display
@@ -116,6 +124,7 @@ final class DesktopController: DesktopControlling {
     private var hidesDock: Bool { display.mode == .fit && options.sandboxPIDs == nil }
 
     func update(display: StreamedDisplay) {
+        guard !isEnding else { return }
         let old = self.display
         self.display = display
         planner.bounds = display.bounds
@@ -135,9 +144,9 @@ final class DesktopController: DesktopControlling {
                 if pendingTransitions == 0 { transition = nil }
             }
             await earlier?.value
-            guard isRunning else { return }
+            guard isRunning, !isEnding else { return }
             await stager.stop()
-            guard isRunning else { return }
+            guard isRunning, !isEnding else { return }
             stager.start(display: self.display, fillWindows: settings.fillWindows, hideDock: hidesDock)
             for access in accesses.values where isFront(access) { stageFront(of: access) }
         }
@@ -160,17 +169,33 @@ final class DesktopController: DesktopControlling {
     }
 
     func resume() {
-        guard isRunning else { return }
+        guard isRunning, !isEnding else { return }
         isSuspended = false
         sentFocus = nil
         catalog.resend()
         checkFocus()
     }
 
-    func stop() async {
-        guard isRunning else { return }
-        isRunning = false
+    /// The part of `stop` that must not wait for anything: lets go of all input, takes no more, and
+    /// shows the Dock again. Call it the moment the session ends; `stop` still has to follow.
+    func prepareToStop() {
+        isEnding = true
+        isSuspended = true
         releaseAll()
+        stager.stopStaging()
+    }
+
+    func stop() async {
+        prepareToStop()
+        let task = stopping ?? Task { await finish() }
+        stopping = task
+        await task.value
+    }
+
+    private func finish() async {
+        // It may have ended before it began.
+        guard isRunning else { stager.close(); return }
+        isRunning = false
         poll?.invalidate()
         poll = nil
         for observer in observers {
@@ -198,7 +223,7 @@ final class DesktopController: DesktopControlling {
     // MARK: Messages
 
     func handle(_ message: ClientMessage) {
-        guard isRunning else { return }
+        guard isRunning, !isEnding else { return }
         switch message {
         case .pointer(let event): poster.post(planner.pointer(event))
         case .scroll(let event): poster.post(planner.scroll(event))

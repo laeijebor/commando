@@ -307,14 +307,20 @@ final class WindowStager {
         keeper.update { $0.windows.removeAll { $0.id == id } }
     }
 
+    /// Brings no more windows over and shows the Dock again. Windows that are here stay until `stop`.
+    func stopStaging() {
+        isActive = false
+        staging.revoke()
+        restoreDock()
+    }
+
     /// `HostSession` removes the display after 20 seconds, whether `stop` has returned or not.
     private static let patience: TimeInterval = 14
 
     /// Everything back as it was, apart from what hanging apps still owe. Those are not touched any
     /// more once this returns.
     func stop() async {
-        isActive = false
-        staging.revoke()
+        stopStaging()
         let deadline = Date(timeIntervalSinceNow: Self.patience)
         let order = staged.keys.sorted()
         // Several windows can move at once, but macOS animates one full screen change at a time.
@@ -332,7 +338,6 @@ final class WindowStager {
             await finish(within: min(6, remaining)) { await task.value }
         }
         restoring.revoke()
-        restoreDock()
         staged = [:]
         moves = [:]
         released = nil
@@ -383,7 +388,8 @@ final class WindowStager {
     /// only windows whose app was hanging or whose display is away.
     /// A session that starts meanwhile takes over.
     static func putBackLeftovers(options: HostOptions) async {
-        guard hasLeftovers(options: options) else { return }
+        // Behind the lock screen windows do not move. `DesktopController` tries again after it.
+        guard hasLeftovers(options: options), !ScreenLock.isLocked else { return }
         let keeper = JournalKeeper(SessionJournal.url(port: options.port))
         defer { keeper.close() }
         let journal = keeper.journal, permit = keeper.permit
