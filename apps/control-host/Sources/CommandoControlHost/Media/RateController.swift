@@ -84,6 +84,12 @@ struct RateController: Equatable {
         return frames.count < maxFrames && Double(bytesInFlight) < maxBytes
     }
 
+    /// The viewer has not answered for a while, so more data would only queue up.
+    func isBlocked(at now: TimeInterval) -> Bool {
+        guard let oldest = frames.first else { return false }
+        return now - oldest.sentAt > 0.5 + (base.value ?? 0)
+    }
+
     mutating func sent(sequence: UInt32, bytes: Int, at now: TimeInterval) {
         // An idle stretch says nothing about how much of the bitrate gets used.
         if frames.isEmpty, now - raisedAt > 1 { raisedAt = now - 0.25; sentSinceRaise = 0 }

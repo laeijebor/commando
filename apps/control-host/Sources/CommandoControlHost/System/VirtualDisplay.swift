@@ -1,0 +1,118 @@
+import AppKit
+import CommandoControlProtocol
+import VirtualDisplayBridge
+
+/// A Retina display that only exists for the viewer. It goes away with this object, and with the
+/// process if that dies first.
+@MainActor
+final class VirtualDisplay {
+    enum Failure: Error { case refused, noRetinaMode }
+
+    let id: CGDirectDisplayID
+    /// Make it the Mac's main display, so new windows, alerts and Spotlight open on it.
+    private let isMain: Bool
+    private let display: CGVirtualDisplay
+    /// Where the other displays were, to put them back before this one goes.
+    private var originalOrigins: [CGDirectDisplayID: CGPoint] = [:]
+
+    /// - Parameter serial: macOS remembers arrangement and wallpaper per serial number, so it has
+    ///   to be the same every time, but different for two helpers running side by side.
+    init(geometry: DisplayGeometry, refreshRate: Int, serial: UInt32, isMain: Bool, onLost: @escaping @MainActor () -> Void) async throws {
+        self.isMain = isMain
+        originalOrigins = Self.others(than: kCGNullDirectDisplay).reduce(into: [:]) { $0[$1] = CGDisplayBounds($1).origin }
+        let descriptor = CGVirtualDisplayDescriptor()
+        descriptor.queue = .main
+        descriptor.name = "Commando Control"
+        descriptor.vendorID = 0x434D
+        descriptor.productID = 0x4343
+        descriptor.serialNum = serial
+        // Fixed for the life of the display, so leave room for every size it may be resized to.
+        descriptor.maxPixelsWide = UInt32(DisplayGeometry.maximumPixels)
+        descriptor.maxPixelsHigh = UInt32(DisplayGeometry.maximumPixels)
+        // About 220 pixels per inch, like Apple's own Retina displays.
+        descriptor.sizeInMillimeters = CGSize(width: Double(geometry.pixelWidth) / 8.7, height: Double(geometry.pixelHeight) / 8.7)
+        descriptor.terminationHandler = { _, _ in MainActor.assumeIsolated { onLost() } }
+        guard let display = CGVirtualDisplay(descriptor: descriptor), display.displayID != kCGNullDirectDisplay else { throw Failure.refused }
+        self.display = display
+        id = display.displayID
+        try await resize(to: geometry, refreshRate: refreshRate)
+    }
+
+    /// Changes the size in place: windows and the display's identity survive.
+    func resize(to geometry: DisplayGeometry, refreshRate: Int) async throws {
+        let settings = CGVirtualDisplaySettings()
+        settings.hiDPI = 1
+        settings.modes = [CGVirtualDisplayMode(width: UInt32(geometry.width), height: UInt32(geometry.height), refreshRate: Double(refreshRate))]
+        guard display.apply(settings) else { throw Failure.refused }
+        // It comes up at 1x; the Retina mode of the same size appears a moment later.
+        guard let mode = await Self.wait(for: { Self.retinaMode(of: self.id, geometry) }) else { throw Failure.noRetinaMode }
+        for _ in 0..<3 {
+            if arrange(mode), await Self.wait(upTo: 1, for: { self.isShowing(geometry) ? true : nil }) != nil { return }
+        }
+        throw Failure.noRetinaMode
+    }
+
+    /// Puts the other displays back where they were. Call before letting go of this object.
+    func restoreArrangement() {
+        guard isMain, let main = originalOrigins.first(where: { $0.value == .zero })?.key, CGDisplayIsOnline(main) != 0 else { return }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        let online = Set(Self.others(than: id))
+        for (other, origin) in originalOrigins where online.contains(other) {
+            CGConfigureDisplayOrigin(config, other, Int32(origin.x), Int32(origin.y))
+        }
+        let right = online.map { CGDisplayBounds($0).width + (originalOrigins[$0]?.x ?? 0) }.max() ?? 0
+        CGConfigureDisplayOrigin(config, id, Int32(right), 0)
+        CGCompleteDisplayConfiguration(config, .forAppOnly)
+    }
+
+    private func isShowing(_ geometry: DisplayGeometry) -> Bool {
+        guard let mode = CGDisplayCopyDisplayMode(id) else { return false }
+        return mode.pixelWidth == geometry.pixelWidth && mode.pixelHeight == geometry.pixelHeight
+            && CGDisplayBounds(id).size == CGSize(width: geometry.width, height: geometry.height)
+            && (!isMain || CGMainDisplayID() == id)
+    }
+
+    /// `.forAppOnly` makes macOS undo all of this by itself when the helper dies.
+    private func arrange(_ mode: CGDisplayMode) -> Bool {
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return false }
+        CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
+        // macOS may decide to mirror a display it has not seen before.
+        CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
+        let others = Self.others(than: id).map { ($0, CGDisplayBounds($0)) }
+        if isMain {
+            // The main display is the one at the origin. The others keep their arrangement, to its right.
+            CGConfigureDisplayOrigin(config, id, 0, 0)
+            let left = others.map(\.1.minX).min() ?? 0
+            for (other, bounds) in others {
+                CGConfigureDisplayOrigin(config, other, Int32(bounds.minX - left) + Int32(mode.width), Int32(bounds.minY))
+            }
+        } else {
+            CGConfigureDisplayOrigin(config, id, Int32(others.map(\.1.maxX).max() ?? 0), 0)
+        }
+        return CGCompleteDisplayConfiguration(config, .forAppOnly) == .success
+    }
+
+    /// Displays that take part in the arrangement; hardware mirrors follow the one they mirror.
+    static func others(than id: CGDirectDisplayID) -> [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).filter { $0 != id && CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }
+    }
+
+    private static func retinaMode(of id: CGDirectDisplayID, _ geometry: DisplayGeometry) -> CGDisplayMode? {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
+        return modes.first { $0.width == geometry.width && $0.height == geometry.height && $0.pixelWidth == geometry.pixelWidth }
+    }
+
+    private static func wait<Value>(upTo seconds: Double = 3, for value: () -> Value?) async -> Value? {
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline {
+            if let value = value() { return value }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+}

@@ -27,6 +27,9 @@ protocol DesktopControlling: AnyObject {
     func start(display: StreamedDisplay, settings: StreamSettings)
     /// The streamed display changed size, position or identity; staged windows follow it.
     func update(display: StreamedDisplay)
+    /// After a switch from `fit` to `mirror`: returns once the windows have left the virtual display,
+    /// which must exist until then.
+    func finishSwitching() async
     func update(settings: StreamSettings)
     /// Input, app, window, action, clipboard and unlock messages. Others are ignored.
     func handle(_ message: ClientMessage)

@@ -1,0 +1,568 @@
+import AppKit
+import Carbon.HIToolbox
+import CommandoControlProtocol
+@preconcurrency import ScreenCaptureKit
+import SystemConfiguration
+
+/// One stretch of remote control, from the first viewer's hello until the Mac is put back. Viewers
+/// may drop, come back or be replaced meanwhile; the Mac stays set up as long as one is expected.
+///
+/// Messages only record what is wanted. A single worker then brings the Mac there step by step, so
+/// a display that takes half a second to change never runs into the next change.
+@MainActor
+final class HostSession {
+    private(set) var deviceName: String
+    /// The Mac is back to how it was; the session is over.
+    var onEnded: (() -> Void)?
+    var onChange: (() -> Void)?
+    /// The Mac must not be touched before this is done.
+    var waitsFor: Task<Void, Never>?
+
+    private let options: HostOptions
+    private let permissions: PermissionMonitor
+    private var machine = SessionMachine()
+    private var socket: MessageSocket?
+    private let lastHeard = Clock()
+    private var timer: Timer?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+
+    private var codecs: [VideoCodec] = []
+    private var viewport = Viewport(width: 0, height: 0, scale: 1)
+    private var settings = StreamSettings()
+    private var viewportSettles: Task<Void, Never>?
+
+    private var wanted: SessionPlan?
+    private var applied: SessionPlan?
+    private var hasWork = false
+    private var worker: Task<Void, Never>?
+    private var restoration: Task<Void, Never>?
+
+    private var desktop: DesktopControlling?
+    private var virtualDisplay: VirtualDisplay?
+    private var streamed: StreamedDisplay?
+    /// What the viewer was told about the stream; nil until the encoder is set up for it.
+    private var format: DisplayState?
+    /// The socket that got the current state and receives packets.
+    private weak var streamingSocket: MessageSocket?
+    private let pipeline: VideoPipeline
+    private var capture: ScreenCapture?
+    private var audio: AudioStream?
+    private var captureFailures = 0
+
+    private let cursor: CursorTracker
+    private let power = PowerAssertions()
+    private let curtain = Curtain()
+    private let mute: OutputMute
+    private var isLocked = ScreenLock.isLocked
+    private var sentState: HostState?
+
+    init(options: HostOptions, permissions: PermissionMonitor, deviceName: String, printsStats: Bool) {
+        self.options = options
+        self.permissions = permissions
+        self.deviceName = deviceName
+        pipeline = VideoPipeline(printsStats: printsStats)
+        cursor = CursorTracker(isSandboxed: options.isSandboxed)
+        mute = OutputMute(port: options.port)
+        cursor.onChange = { [weak self] in self?.send(.cursor($0)) }
+
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.everySecond() } }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        observe(DistributedNotificationCenter.default(), "com.apple.screenIsLocked") { $0.lockChanged(true) }
+        observe(DistributedNotificationCenter.default(), "com.apple.screenIsUnlocked") { $0.lockChanged(false) }
+        observe(.default, NSApplication.didChangeScreenParametersNotification.rawValue) { $0.screensChanged() }
+    }
+
+    private func observe(_ center: NotificationCenter, _ name: String, _ action: @escaping @MainActor (HostSession) -> Void) {
+        let token = center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { action(self) } }
+        }
+        observers.append((center, token))
+    }
+
+    /// Waiting for a viewer that dropped.
+    var isWaiting: Bool { if case .grace = machine.phase { true } else { false } }
+    /// Over, but the Mac is not back to how it was yet.
+    var isRestoring: Bool { restoration != nil }
+    private var isLive: Bool { machine.phase == .live }
+
+    // MARK: - Viewers
+
+    func attach(_ socket: MessageSocket, deviceName: String) {
+        run(.attached)
+        self.socket = socket
+        self.deviceName = deviceName
+        lastHeard.touch()
+        socket.onText = { [weak self, weak socket, pipeline, lastHeard] text in
+            guard let socket, let message = try? ControlCodec.decode(ClientMessage.self, from: text) else { return }
+            lastHeard.touch()
+            switch message {
+            // Timing matters for these two, so they do not wait for the main thread.
+            case .ack(let ack): pipeline.acknowledge(ack)
+            case .ping(let time): Self.send(.pong(time), on: socket)
+            default: DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(message, from: socket) } }
+            }
+        }
+        socket.onClose = { [weak self, weak socket] code in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let socket, socket === self.socket else { return }
+                    self.socket = nil
+                    self.run(.dropped(code))
+                }
+            }
+        }
+        socket.start()
+        onChange?()
+    }
+
+    /// Someone at the Mac wants the viewer gone.
+    func endOnMac() { run(.endedOnMac) }
+
+    /// The helper is quitting. Returns once the Mac is back to how it was.
+    func end() async {
+        run(.bye)
+        if machine.phase != .ended { run(.endedOnMac) }
+        await restoration?.value
+    }
+
+    /// Returns once the Mac is back to how it was, if this session is on its way out.
+    func finished() async { await restoration?.value }
+
+    private func receive(_ message: ClientMessage, from sender: MessageSocket) {
+        guard sender === socket else { return }
+        switch message {
+        case .hello(let hello):
+            codecs = hello.codecs
+            viewport = hello.viewport
+            settings = hello.settings
+            deviceName = hello.deviceName
+            run(.hello)
+        case .bye: run(.bye)
+        default:
+            // Everything else only makes sense from a viewer that introduced itself.
+            guard isLive else { return }
+            switch message {
+            case .viewport(let viewport): viewportChanged(viewport)
+            case .settings(let settings):
+                self.settings = settings
+                desktop?.update(settings: settings)
+                replan()
+            case .keyframe: pipeline.requestKeyframe()
+            case .pointer(let event):
+                cursor.viewerMoved(to: CGPoint(x: event.x, y: event.y))
+                desktop?.handle(message)
+            default: desktop?.handle(message)
+            }
+        }
+    }
+
+    private func viewportChanged(_ viewport: Viewport) {
+        guard viewport != self.viewport else { return }
+        self.viewport = viewport
+        // Folding or rotating sends a burst of sizes, and each new display takes a moment.
+        viewportSettles?.cancel()
+        viewportSettles = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { replan() }
+        }
+    }
+
+    private func run(_ event: SessionMachine.Event) {
+        let effects = machine.handle(event, now: VideoPipeline.now)
+        for effect in effects {
+            switch effect {
+            case .close(let code):
+                socket?.close(code)
+                socket = nil
+            case .begin: begin()
+            case .resume:
+                // Even the same socket gets the display and a keyframe again after a second hello.
+                streamingSocket = nil
+                desktop?.update(settings: settings)
+                desktop?.resume()
+                greet()
+                replan()
+            case .suspend:
+                desktop?.suspend()
+                cursor.stop()
+                pipeline.detach()
+                work()
+            case .restore: restore()
+            }
+        }
+        if !effects.isEmpty { onChange?() }
+    }
+
+    private func begin() {
+        greet()
+        guard let waitsFor else { return setUp() }
+        Task {
+            await waitsFor.value
+            self.waitsFor = nil
+            if restoration == nil { setUp() }
+        }
+    }
+
+    private func setUp() {
+        power.hold()
+        // Counts as user activity, which a test must not fake.
+        if !options.isSandboxed { power.wakeDisplay() }
+        // Before the virtual display exists, so it can remember which display was the main one.
+        let desktop = DesktopController(options: options)
+        desktop.onMessage = { [weak self] in self?.send($0) }
+        self.desktop = desktop
+        replan()
+    }
+
+    private func greet() {
+        send(.hello(HostHello(
+            hostName: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ProcessInfo.processInfo.hostName,
+            systemVersion: Self.systemVersion, permissions: permissions.current, displays: physicalDisplays()
+        )))
+        sentState = nil
+        refreshState()
+        if !permissions.current.screenRecording {
+            notify(.error, "permission.screen", "Allow Screen Recording for Commando Control Host in System Settings on the Mac to see its screen.")
+        }
+        if !permissions.current.accessibility {
+            notify(.warning, "permission.accessibility", "Allow Accessibility for Commando Control Host in System Settings on the Mac to control it.")
+        }
+    }
+
+    // MARK: - Bringing the Mac to the plan
+
+    private func replan() {
+        guard desktop != nil else { return }
+        wanted = SessionPlan(viewport: viewport, settings: settings, codecs: codecs, sandboxed: options.isSandboxed)
+        work()
+    }
+
+    private func work() {
+        hasWork = true
+        guard worker == nil else { return }
+        worker = Task {
+            while hasWork, restoration == nil {
+                hasWork = false
+                await step()
+            }
+            worker = nil
+        }
+    }
+
+    private func step() async {
+        guard let plan = wanted else { return }
+        let changes = plan.changes(from: applied)
+        applied = plan
+
+        // A resize can move the origin of a virtual display, a physical one can be unplugged.
+        if changes.contains(.display) || !isDisplayCurrent(plan.display) {
+            await stopCapture()
+            await moveDisplay(to: plan.display)
+            format = nil
+        }
+        guard restoration == nil, let streamed else { return }
+        if changes.contains(.format) { format = nil }
+        if changes.contains(.bitrate) { pipeline.setMaxBitrate(plan.video.maxBitrate) }
+
+        if format == nil {
+            await stopCapture()
+            guard await prepareStream(of: streamed, plan.video) else { return }
+        }
+        if isLive, let socket, socket !== streamingSocket, let format {
+            streamingSocket = socket
+            Self.send(.display(format), on: socket)
+            cursor.start(on: streamed.bounds)
+            audio?.restart()
+            pipeline.attach(socket)
+        }
+
+        let isStreaming = plan.streams && isLive
+        if isStreaming, capture == nil { await startCapture(streamed) }
+        if !isStreaming { await stopCapture() }
+        let hasSound = plan.audio && isLive
+        if hasSound, audio == nil { await startAudio(streamed) }
+        if !hasSound { await stopAudio() }
+
+        if changes.contains(.mute) { updateMute(plan.muteMac) }
+        if changes.contains(.curtain) { updateCurtain(plan.curtain) }
+        refreshState()
+    }
+
+    private func moveDisplay(to plan: SessionPlan.Display) async {
+        var next: StreamedDisplay?
+        if case .fit(let geometry, let refreshRate) = plan {
+            do {
+                if let virtualDisplay {
+                    try await virtualDisplay.resize(to: geometry, refreshRate: refreshRate)
+                } else {
+                    virtualDisplay = try await VirtualDisplay(
+                        geometry: geometry, refreshRate: refreshRate, serial: UInt32(options.port), isMain: !options.isSandboxed,
+                        onLost: { [weak self] in self?.virtualDisplayLost() }
+                    )
+                    // Otherwise it stays on a display the viewer does not see.
+                    if let id = virtualDisplay?.id, !options.isSandboxed {
+                        CGDisplayMoveCursorToPoint(id, CGPoint(x: geometry.width / 2, y: geometry.height / 2))
+                    }
+                }
+                next = virtualDisplay.map { StreamedDisplay(id: $0.id, mode: .fit, bounds: CGDisplayBounds($0.id)) }
+            } catch {
+                notify(.warning, "display.fallback", "macOS did not accept a display of this size, so you see the Mac's own display.")
+            }
+        }
+        let current = next ?? {
+            let id = mirrored(plan)
+            return StreamedDisplay(id: id, mode: .mirror, bounds: CGDisplayBounds(id))
+        }()
+        let isFirst = streamed == nil
+        streamed = current
+        if isFirst { desktop?.start(display: current, settings: settings) } else { desktop?.update(display: current) }
+        if !isLive { desktop?.suspend() }
+        cursor.update(bounds: current.bounds)
+        if current.mode == .mirror, let leaving = virtualDisplay {
+            await desktop?.finishSwitching()
+            leaving.restoreArrangement()
+            virtualDisplay = nil
+            // Its removal shifts the coordinates of the displays that stay.
+            try? await Task.sleep(for: .milliseconds(300))
+            hasWork = true
+        }
+        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+    }
+
+    /// The physical display to show; the main one if the chosen one is gone.
+    private func mirrored(_ plan: SessionPlan.Display) -> CGDirectDisplayID {
+        if case .mirror(let id?) = plan, CGDisplayIsOnline(id) != 0 { return id }
+        let main = CGMainDisplayID()
+        guard main == virtualDisplay?.id else { return main }
+        return VirtualDisplay.others(than: main).first ?? main
+    }
+
+    private func isDisplayCurrent(_ plan: SessionPlan.Display) -> Bool {
+        guard let streamed else { return false }
+        if streamed.mode == .mirror, streamed.id != mirrored(plan) { return false }
+        guard streamed.bounds == CGDisplayBounds(streamed.id) else { return false }
+        guard streamed.mode == .mirror, let format else { return true }
+        let size = Self.encodedSize(of: streamed, codecs: codecs)
+        return size.width == format.pixelWidth && size.height == format.pixelHeight
+    }
+
+    private func screensChanged() {
+        // While nobody watches there is no hurry, and a viewer that returns triggers this check too.
+        if streamed != nil { work() }
+        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+    }
+
+    private func virtualDisplayLost() {
+        guard restoration == nil, virtualDisplay != nil else { return }
+        virtualDisplay = nil
+        applied = nil
+        work()
+    }
+
+    // MARK: - Streaming
+
+    private func prepareStream(of display: StreamedDisplay, _ video: SessionPlan.Video) async -> Bool {
+        let size = Self.encodedSize(of: display, codecs: video.codecs)
+        let epoch = machine.nextEpoch()
+        do {
+            let codec = try await pipeline.configure(VideoPipeline.Format(
+                epoch: epoch, width: size.width, height: size.height, codecs: video.codecs, maxFps: video.maxFps, maxBitrate: video.maxBitrate
+            ))
+            let state = DisplayState(
+                mode: display.mode, width: display.bounds.width, height: display.bounds.height,
+                pixelWidth: size.width, pixelHeight: size.height, codec: codec, epoch: epoch
+            )
+            format = state
+            // A viewer that is already attached; others hear it when they attach.
+            if let streamingSocket, streamingSocket === socket { Self.send(.display(state), on: streamingSocket) }
+            return true
+        } catch {
+            notify(.error, "stream.failed", "This Mac could not start its video encoder.")
+            socket?.close(ControlProtocol.CloseCode.hostFailed, reason: "No video encoder")
+            return false
+        }
+    }
+
+    private func startCapture(_ display: StreamedDisplay) async {
+        guard let format, let video = applied?.video, permissions.current.screenRecording else { return }
+        let identity = Clock()
+        let capture = ScreenCapture(
+            display: display.id, width: format.pixelWidth, height: format.pixelHeight, fps: video.maxFps, queue: pipeline.queue,
+            onPicture: { [pipeline] in pipeline.submit($0, time: $1) },
+            onStop: { [weak self] error in DispatchQueue.main.async { MainActor.assumeIsolated { self?.captureStopped(error, identity) } } }
+        )
+        captureIdentity = identity
+        self.capture = capture
+        do {
+            try await capture.start()
+            captureFailures = 0
+        } catch { captureStopped(error, identity) }
+    }
+
+    /// Tells a capture that just failed from one that has been replaced since.
+    private var captureIdentity: Clock?
+
+    private func captureStopped(_ error: Error, _ identity: Clock) {
+        guard identity === captureIdentity, capture != nil else { return }
+        capture = nil
+        // "Stop sharing" in the menu bar.
+        if (error as? SCStreamError)?.code == .userStopped { return endOnMac() }
+        captureFailures += 1
+        if captureFailures == 3 { notify(.warning, "capture.failed", "The Mac's screen cannot be captured right now. Trying again.") }
+        Task {
+            try? await Task.sleep(for: .seconds(min(captureFailures, 5)))
+            work()
+        }
+    }
+
+    private func stopCapture() async {
+        guard let stopping = capture else { return }
+        capture = nil
+        await stopping.stop()
+    }
+
+    private func startAudio(_ display: StreamedDisplay) async {
+        guard permissions.current.screenRecording else { return }
+        let audio = AudioStream(pipeline: pipeline, onStop: { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.audio = nil } }
+        })
+        self.audio = audio
+        do { try await audio?.start(display: display.id) } catch {
+            self.audio = nil
+            notify(.warning, "audio.failed", "The Mac's sound cannot be captured right now.")
+        }
+    }
+
+    private func stopAudio() async {
+        guard let stopping = audio else { return }
+        audio = nil
+        await stopping.stop()
+    }
+
+    private func updateMute(_ isWanted: Bool) {
+        guard isWanted else { return mute.restore() }
+        if !mute.mute() { notify(.info, "audio.mute", "The Mac's current sound output has no mute, so it keeps playing there too.") }
+    }
+
+    private func updateCurtain(_ isWanted: Bool) {
+        guard isWanted else { if curtain.isClosed { curtain.open() }; return }
+        if !curtain.close(except: virtualDisplay?.id) { notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.") }
+    }
+
+    // MARK: - State
+
+    private func everySecond() {
+        run(.tick)
+        guard restoration == nil else { return }
+        if isLive, lastHeard.age > 30 {
+            // iOS suspends an app without closing its socket. A live viewer pings every second.
+            socket?.close(1001)
+            socket = nil
+            run(.dropped(nil))
+        }
+        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+        refreshState()
+    }
+
+    private func lockChanged(_ isLocked: Bool) {
+        self.isLocked = isLocked
+        refreshState()
+    }
+
+    func permissionsChanged() {
+        refreshState()
+        work()
+    }
+
+    private func refreshState() {
+        permissions.isWanted = isLive
+        guard isLive else { return }
+        let state = HostState(
+            locked: isLocked, secureInput: IsSecureEventInputEnabled(), curtain: curtain.isClosed,
+            macMuted: mute.isMuted, permissions: permissions.current
+        )
+        guard state != sentState else { return }
+        sentState = state
+        send(.state(state))
+    }
+
+    private func send(_ message: HostMessage) {
+        guard isLive, let socket else { return }
+        Self.send(message, on: socket)
+    }
+
+    nonisolated private static func send(_ message: HostMessage, on socket: MessageSocket) {
+        guard let text = try? ControlCodec.encode(message) else { return }
+        socket.send(text)
+    }
+
+    private func notify(_ level: Notice.Level, _ code: String, _ message: String) {
+        send(.notice(Notice(level: level, code: code, message: message)))
+    }
+
+    // MARK: - Restoring
+
+    private func restore() {
+        guard restoration == nil else { return }
+        viewportSettles?.cancel()
+        permissions.isWanted = false
+        let isLocking = settings.lockOnEnd && desktop != nil && !options.isSandboxed
+        restoration = Task {
+            await waitsFor?.value
+            // Let a display change finish, or it would be undone halfway.
+            await worker?.value
+            pipeline.detach()
+            cursor.stop()
+            await stopCapture()
+            await stopAudio()
+            await desktop?.stop()
+            desktop = nil
+            virtualDisplay?.restoreArrangement()
+            virtualDisplay = nil
+            // Lock before the displays light up and the sound comes back.
+            if isLocking { ScreenLock.lock() }
+            if curtain.isClosed { curtain.open() }
+            mute.restore()
+            power.release()
+            timer?.invalidate()
+            for (center, token) in observers { center.removeObserver(token) }
+            onEnded?()
+        }
+    }
+
+    // MARK: - Facts about the Mac
+
+    private static let systemVersion: String = {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(version.majorVersion).\(version.minorVersion)" + (version.patchVersion > 0 ? ".\(version.patchVersion)" : "")
+    }()
+
+    private func physicalDisplays() -> [DisplayInfo] {
+        let main = CGMainDisplayID()
+        return VirtualDisplay.others(than: virtualDisplay?.id ?? kCGNullDirectDisplay).map { id in
+            let name = NSScreen.screens.first { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == id }?.localizedName
+            let bounds = CGDisplayBounds(id)
+            return DisplayInfo(id: id, name: name ?? "Display", width: bounds.width, height: bounds.height, isMain: id == main)
+        }
+    }
+
+    /// The display's own pixels, scaled down when a phone could not use or decode that many.
+    private static func encodedSize(of display: StreamedDisplay, codecs: [VideoCodec]) -> (width: Int, height: Int) {
+        let mode = CGDisplayCopyDisplayMode(display.id)
+        let width = Double(mode?.pixelWidth ?? Int(display.bounds.width)), height = Double(mode?.pixelHeight ?? Int(display.bounds.height))
+        let limit = codecs.first == .hevc ? (display.mode == .fit ? DisplayGeometry.maximumPixels : 3840) : 4096
+        let scale = min(1, limit / max(width, height, 1))
+        func even(_ value: Double) -> Int { max(2, Int((value * scale / 2).rounded()) * 2) }
+        return (even(width), even(height))
+    }
+}
+
+/// The time something last happened, readable from any thread.
+final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var at = VideoPipeline.now
+    func touch() { lock.withLock { at = VideoPipeline.now } }
+    var age: TimeInterval { lock.withLock { VideoPipeline.now - at } }
+}
