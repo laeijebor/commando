@@ -105,7 +105,7 @@ final class ControlChrome {
             guard let row = layout.keyRow else { return frame }
             return CGRect(x: frame.minX, y: row.maxY, width: frame.width, height: max(0, frame.maxY - row.maxY))
         }
-        place(trackpad, showsTrackpad ? pad : nil, below: layout)
+        place(trackpad, showsTrackpad ? pad : layout.trackpadAbove, below: layout)
     }
 
     /// Shows a view in its frame, or fades it out. In a flat layout without a panel everything
@@ -143,7 +143,7 @@ final class ControlChrome {
         dock.accessibilityElementsHidden = !shown
         handle.isHidden = layout.handle == nil
         if let frame = layout.handle { handle.frame = frame }
-        handle.accessibilityLabel = visible ? "Hide controls" : "Show controls"
+        handle.opens = !visible
     }
 
     // MARK: - State

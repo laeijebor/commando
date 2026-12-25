@@ -2,8 +2,8 @@
 import Combine
 import UIKit
 
-/// The strip beside the camera: which Mac and window this is, how well it is going, and the way
-/// out. Only there on screens with a strip to spare; elsewhere the menu says the same.
+/// The strip beside the camera, lying or upright: which Mac and window this is, how well it is
+/// going, and the way out. Only there on screens with a strip to spare; elsewhere the menu says the same.
 @MainActor
 final class SessionBar: UIView {
     var onClose: () -> Void = {}
@@ -77,6 +77,21 @@ final class SessionBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let isUpright = bounds.height > bounds.width
+        detail.isHidden = isUpright
+        name.textAlignment = isUpright ? .center : .natural
+        name.font = ControlFont.text(isUpright ? 13 : 17, .semibold)
+        readout.isUpright = isUpright
+        if isUpright {
+            // The menu stays by the camera and the way out furthest from it, as when lying.
+            let x = bounds.midX - 24
+            menu.frame = CGRect(x: x, y: 8, width: 48, height: 48)
+            transfer.frame = CGRect(x: x, y: 60, width: 48, height: 48)
+            close.frame = CGRect(x: x, y: bounds.height - 64, width: 48, height: 48)
+            name.frame = CGRect(x: 6, y: bounds.midY - 28, width: bounds.width - 12, height: 18)
+            readout.frame = CGRect(x: 6, y: bounds.midY - 8, width: bounds.width - 12, height: 64)
+            return
+        }
         let height: CGFloat = 48
         let y = (bounds.height - height) / 2 + 2
         // Clear of the display's round corner.
@@ -98,6 +113,14 @@ final class SessionBar: UIView {
 final class LatencyView: UIView {
     var theme = ControlTheme.commando { didSet { update() } }
     var frameRate: Double = 0 { didSet { if frameRate != oldValue { update() } } }
+    /// Trace under the numbers instead of before them.
+    var isUpright = false {
+        didSet {
+            guard isUpright != oldValue else { return }
+            for label in [value, rate] { label.textAlignment = isUpright ? .center : .right }
+            setNeedsLayout()
+        }
+    }
 
     private static let count = 20
     private var samples: [TimeInterval] = []
@@ -147,10 +170,13 @@ final class LatencyView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let textWidth: CGFloat = 50
-        value.frame = CGRect(x: bounds.width - textWidth, y: bounds.midY - 17, width: textWidth, height: 17)
-        rate.frame = CGRect(x: bounds.width - textWidth, y: bounds.midY + 1, width: textWidth, height: 14)
-        let area = CGRect(x: 0, y: bounds.midY - 13, width: bounds.width - textWidth - 6, height: 26)
+        let textWidth: CGFloat = isUpright ? bounds.width : 50
+        let top = isUpright ? 0 : bounds.midY - 17
+        value.frame = CGRect(x: bounds.width - textWidth, y: top, width: textWidth, height: 17)
+        rate.frame = CGRect(x: bounds.width - textWidth, y: top + 18, width: textWidth, height: 14)
+        let area = isUpright
+            ? CGRect(x: 6, y: 40, width: bounds.width - 12, height: 22)
+            : CGRect(x: 0, y: bounds.midY - 13, width: bounds.width - textWidth - 6, height: 26)
         let pitch = area.width / CGFloat(Self.count)
         CATransaction.begin()
         CATransaction.setDisableActions(true)

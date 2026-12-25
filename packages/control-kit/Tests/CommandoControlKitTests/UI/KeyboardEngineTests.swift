@@ -182,6 +182,34 @@ final class KeyboardEngineTests: XCTestCase {
         XCTAssertFalse(engine.isSliding)
     }
 
+    func testTwoFingersSlidingTogetherScrollAndTypeNothing() {
+        press(1, "g"); advance(0.01)
+        press(2, "k")
+        for step in 1...10 {
+            advance(0.02)
+            for (finger, id) in [(1, "g"), (2, "k")] {
+                engine.moved(finger, to: CGPoint(x: center(id).x, y: center(id).y + CGFloat(step) * 8))
+            }
+        }
+        XCTAssertEqual(log, ["scroll began"])
+        engine.ended(2); engine.ended(1)
+        XCTAssertEqual(log, ["scroll began", "scroll ended"])
+        XCTAssertEqual(moved, .zero)
+        XCTAssertFalse(engine.isSliding)
+    }
+
+    func testFingersLandingTogetherTypeInTheOrderTheyLanded() {
+        press(1, "h"); advance(0.01)
+        press(2, "i"); advance(0.05)
+        engine.ended(2); engine.ended(1)
+        XCTAssertEqual(log, ["down h", "down i", "up i", "up h"])
+        log = []
+        press(1, "h"); advance(0.01)
+        press(2, "i"); advance(0.3)
+        XCTAssertEqual(log.prefix(2), ["down h", "down i"])
+        engine.ended(1); engine.ended(2)
+    }
+
     // MARK: - Modifiers
 
     func testHoldingAModifierWhileTyping() {

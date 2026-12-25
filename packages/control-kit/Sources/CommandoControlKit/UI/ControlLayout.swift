@@ -54,7 +54,8 @@ struct ControlLayout: Equatable {
 
     var posture: Posture
     var display: CGRect
-    /// The free strip beside the camera, when there is one worth using.
+    /// The free strip beside the camera, when there is one worth using. On its side the camera has
+    /// a column of its own, and the strip runs down it.
     var sessionBar: CGRect?
     var dock: CGRect
     /// The dock lies over the picture and hides itself, instead of having its own space.
@@ -65,6 +66,8 @@ struct ControlLayout: Equatable {
     /// Escape, modifiers and arrows, above the trackpad and the iOS keyboard.
     var keyRow: CGRect?
     var panel: CGRect?
+    /// Where a page is taller than a keyboard should be, a trackpad fills the rest above it.
+    var trackpadAbove: CGRect?
     /// The keyboard in `panel`. The trackpad gets the same space, so switching never resizes the Mac.
     var keyboard: KeyboardStyle
     /// Menus open here.
@@ -89,7 +92,7 @@ struct ControlLayout: Equatable {
         )
         // The home indicator is hidden, so keys may use part of its space.
         let controlsBottom = size.height - max(6, safe.bottom - 14)
-        let strip = Self.strip(beside: environment.occlusions, width: size.width, height: safe.top)
+        let strip = Self.strip(in: environment)
         sessionBar = strip
         hinge = nil
         handle = nil
@@ -101,7 +104,7 @@ struct ControlLayout: Equatable {
             hinge = CGRect(x: 0, y: division.crease.maxY, width: size.width, height: division.frame.maxY - division.crease.maxY)
             let area = CGRect(x: content.minX, y: division.frame.maxY, width: content.width, height: max(0, controlsBottom - division.frame.maxY))
             let stack = Self.controls(in: area, environment: environment, wantsShortcuts: true)
-            (dock, shortcuts, keyRow, panel, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.keyboard)
+            (dock, shortcuts, keyRow, panel, trackpadAbove, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.trackpadAbove, stack.keyboard)
             dockFloats = false
             sheet = CGRect(x: 0, y: dock.maxY, width: size.width, height: size.height - dock.maxY)
             return
@@ -112,11 +115,11 @@ struct ControlLayout: Equatable {
             hinge = division.frame
             let left = CGRect(x: content.minX, y: content.minY, width: max(0, division.frame.minX - content.minX), height: content.height)
             let right = CGRect(x: division.frame.maxX, y: safe.top, width: max(0, content.maxX - division.frame.maxX), height: max(0, controlsBottom - safe.top))
-            // The strip beside the camera only fits its own page.
+            // Only where it fits on one page.
             sessionBar = strip.flatMap { $0.maxX <= division.frame.minX || $0.minX >= division.frame.maxX ? $0 : nil }
             display = left
             let stack = Self.controls(in: right, environment: environment, wantsShortcuts: true)
-            (dock, shortcuts, keyRow, panel, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.keyboard)
+            (dock, shortcuts, keyRow, panel, trackpadAbove, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.trackpadAbove, stack.keyboard)
             dockFloats = false
             sheet = CGRect(x: right.minX, y: dock.maxY, width: right.width, height: size.height - dock.maxY)
             return
@@ -133,8 +136,8 @@ struct ControlLayout: Equatable {
             let dockWidth = min(content.width - 16, 620)
             dock = CGRect(x: content.midX - dockWidth / 2, y: display.maxY - Self.dockHeight - 8, width: dockWidth, height: Self.dockHeight)
             dockFloats = true
-            handle = CGRect(x: content.midX - 60, y: size.height - handleHeight, width: 120, height: handleHeight)
-            (shortcuts, keyRow, panel) = (nil, nil, nil)
+            handle = CGRect(x: bounds.midX - 60, y: size.height - handleHeight, width: 120, height: handleHeight)
+            (shortcuts, keyRow, panel, trackpadAbove) = (nil, nil, nil, nil)
             keyboard = Self.keyboardStyle(width: content.width, height: size.height)
             return
         }
@@ -151,7 +154,7 @@ struct ControlLayout: Equatable {
             area = CGRect(x: content.minX, y: controlsBottom - height, width: content.width, height: height)
         }
         let stack = Self.controls(in: area, environment: environment, wantsShortcuts: roomy)
-        (dock, shortcuts, keyRow, panel, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.keyboard)
+        (dock, shortcuts, keyRow, panel, trackpadAbove, keyboard) = (stack.dock, stack.shortcuts, stack.keyRow, stack.panel, stack.trackpadAbove, stack.keyboard)
         dockFloats = false
         display = CGRect(x: content.minX, y: content.minY, width: content.width, height: max(1, dock.minY - content.minY))
         if sheet.minY > bounds.maxY { sheet.origin.y = bounds.maxY }
@@ -164,6 +167,7 @@ struct ControlLayout: Equatable {
         var shortcuts: CGRect?
         var keyRow: CGRect?
         var panel: CGRect?
+        var trackpadAbove: CGRect?
         var keyboard: KeyboardStyle
     }
 
@@ -185,8 +189,14 @@ struct ControlLayout: Equatable {
         }
         let shortcuts = wantsShortcuts ? take(shortcutsHeight) : nil
         let keyRow = environment.panel == .trackpad ? CGRect(x: area.minX, y: y, width: area.width, height: keyRowHeight) : nil
-        let panel = CGRect(x: area.minX, y: y, width: area.width, height: max(0, area.maxY - y))
-        return Stack(dock: dock, shortcuts: shortcuts, keyRow: keyRow, panel: panel, keyboard: style)
+        var panel = CGRect(x: area.minX, y: y, width: area.width, height: max(0, area.maxY - y))
+        var trackpadAbove: CGRect?
+        let spare = panel.height - comfortableHeight(style, width: panel.width)
+        if environment.panel == .keyboard, spare >= 150 {
+            trackpadAbove = CGRect(x: panel.minX, y: panel.minY, width: panel.width, height: spare)
+            panel = CGRect(x: panel.minX, y: panel.minY + spare, width: panel.width, height: panel.height - spare)
+        }
+        return Stack(dock: dock, shortcuts: shortcuts, keyRow: keyRow, panel: panel, trackpadAbove: trackpadAbove, keyboard: style)
     }
 
     static func keyboardStyle(width: CGFloat, height: CGFloat) -> KeyboardStyle {
@@ -194,30 +204,51 @@ struct ControlLayout: Equatable {
         width >= fullKeyboardWidth ? .full(functionRow: height >= 480) : .compact
     }
 
-    /// Keys about as tall as they are wide, but never more than the Mac's picture can spare.
-    static func keyboardHeight(_ style: KeyboardStyle, width: CGFloat, screenHeight: CGFloat) -> CGFloat {
+    /// Keys about as tall as they are wide.
+    private static func comfortableHeight(_ style: KeyboardStyle, width: CGFloat) -> CGFloat {
         switch style {
         case let .full(functionRow):
             let row = min(max(width / 14.5 * 1.08, 36), 64)
-            let height = 5 * row + 5 * keyGap + (functionRow ? functionRowHeight + keyGap : 0)
-            return min(height, max(screenHeight * 0.44, 5 * 36 + 5 * keyGap))
+            return 5 * row + 5 * keyGap + (functionRow ? functionRowHeight + keyGap : 0)
         case .compact:
-            return min(4 * 48 + 38 + 6 * keyGap, screenHeight * 0.44)
+            return 4 * 48 + 38 + 6 * keyGap
         }
     }
 
-    /// The widest part of the top safe area that no cut-out covers. Beside a centred camera the
-    /// two ears are too narrow to be useful, and without a camera there is nothing to work around.
-    private static func strip(beside occlusions: [CGRect], width: CGFloat, height: CGFloat) -> CGRect? {
-        let covered = occlusions.filter { $0.minY < height && $0.maxY > 0 }.sorted { $0.minX < $1.minX }
-        guard height >= 40, !covered.isEmpty else { return nil }
-        var best: ClosedRange<CGFloat> = 0...0
-        var x: CGFloat = 0
-        for rect in covered + [CGRect(x: width, y: 0, width: 0, height: 0)] {
-            if rect.minX - x > best.upperBound - best.lowerBound { best = x...rect.minX }
-            x = max(x, rect.maxX)
+    /// Never more than the Mac's picture can spare.
+    static func keyboardHeight(_ style: KeyboardStyle, width: CGFloat, screenHeight: CGFloat) -> CGFloat {
+        let least = style == .compact ? 0 : 5 * 36 + 5 * keyGap
+        return min(comfortableHeight(style, width: width), max(screenHeight * 0.44, least))
+    }
+
+    /// The longest part of the camera's side of the safe area that the camera leaves free. Beside a
+    /// centred camera the two ears are too short to be useful, and without a camera there is
+    /// nothing to work around.
+    private static func strip(in environment: Environment) -> CGRect? {
+        let size = environment.size, safe = environment.safeArea
+        let sides = [
+            CGRect(x: 0, y: 0, width: size.width, height: safe.top),
+            CGRect(x: 0, y: 0, width: safe.left, height: size.height),
+            CGRect(x: size.width - safe.right, y: 0, width: safe.right, height: size.height),
+        ]
+        return sides.lazy.compactMap { free(in: $0, beside: environment.occlusions) }.first
+    }
+
+    private static func free(in side: CGRect, beside occlusions: [CGRect]) -> CGRect? {
+        let lies = side.width > side.height
+        let covered = occlusions.filter { $0.intersects(side) }
+            .map { lies ? ($0.minX, $0.maxX) : ($0.minY, $0.maxY) }.sorted { $0.0 < $1.0 }
+        guard min(side.width, side.height) >= 40, !covered.isEmpty else { return nil }
+        let end = lies ? side.maxX : side.maxY
+        var best = (from: CGFloat(0), to: CGFloat(0))
+        var position: CGFloat = 0
+        for (from, to) in covered + [(end, end)] {
+            if from - position > best.to - best.from { best = (position, from) }
+            position = max(position, to)
         }
-        let free = best.upperBound - best.lowerBound
-        return free >= 260 ? CGRect(x: best.lowerBound, y: 0, width: free, height: height) : nil
+        guard best.to - best.from >= 260 else { return nil }
+        return lies
+            ? CGRect(x: best.from, y: side.minY, width: best.to - best.from, height: side.height)
+            : CGRect(x: side.minX, y: best.from, width: side.width, height: best.to - best.from)
     }
 }

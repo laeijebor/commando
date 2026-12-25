@@ -30,6 +30,7 @@ final class ControlLayoutTests: XCTestCase {
         let panel = try XCTUnwrap(layout.panel)
         XCTAssertEqual(panel.width, 669)
         XCTAssertGreaterThan(panel.height, 340)
+        XCTAssertNil(layout.trackpadAbove)
         XCTAssertLessThanOrEqual(panel.maxY, 951 - 20)
         for control in [layout.dock, layout.shortcuts, layout.panel].compactMap({ $0 }) {
             XCTAssertFalse(control.intersects(laptopFold.frame), "\(control) is on the fold")
@@ -82,6 +83,25 @@ final class ControlLayoutTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(layout.display.minX, 82)
         XCTAssertEqual(layout.keyboard, .compact)
+        // A page is much taller than ten keys across want to be.
+        let trackpad = try XCTUnwrap(layout.trackpadAbove), panel = try XCTUnwrap(layout.panel)
+        XCTAssertEqual(trackpad.maxY, panel.minY)
+        XCTAssertGreaterThanOrEqual(trackpad.height, 150)
+        XCTAssertLessThan(panel.height, 300)
+    }
+
+    /// Measured on the iPhone Duo in the landscape UI, iOS 27.2.
+    func testDuoOnItsSideRunsTheSessionBarDownTheCameraColumn() {
+        let column = CGRect(x: 867, y: 0, width: 84, height: 124)
+        for division in [nil, bookFold] {
+            let layout = ControlLayout(.init(
+                size: CGSize(width: 951, height: 669), safeArea: .init(bottom: 34, right: 84), division: division,
+                occlusions: [column], panel: division == nil ? .hidden : .keyboard
+            ))
+            XCTAssertEqual(layout.sessionBar, CGRect(x: 867, y: 124, width: 84, height: 545))
+            XCTAssertEqual(layout.display, CGRect(x: 0, y: 0, width: division == nil ? 867 : 455.5, height: 635))
+            XCTAssertLessThanOrEqual(layout.dock.maxX, 867)
+        }
     }
 
     func testOrdinaryPhoneHasNoCameraStripAndACompactKeyboard() throws {

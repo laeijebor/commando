@@ -6,13 +6,14 @@ import UIKit
 @MainActor
 final class ControlRootView: UIView {
     var onLayout: (ControlLayout.Environment) -> Void = { _ in }
-    /// This screen folds, whether or not it is bent now.
-    private(set) var hasHinge = false
+    /// This screen folds, whether or not it is bent now; nil before the first layout.
+    private(set) var hasHinge: Bool?
 
     override func layoutSubviews() {
         super.layoutSubviews()
         var environment = ControlLayout.Environment(size: bounds.size)
         environment.safeArea = ControlLayout.Insets(top: safeAreaInsets.top, left: safeAreaInsets.left, bottom: safeAreaInsets.bottom, right: safeAreaInsets.right)
+        var hasHinge = false
         #if compiler(>=6.3)
         if #available(iOS 27.1, *) {
             let divisions = reservedRegions(kind: .division, options: .includeInactive)
@@ -23,6 +24,7 @@ final class ControlRootView: UIView {
             environment.occlusions = reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame)
         }
         #endif
+        self.hasHinge = hasHinge
         onLayout(environment)
     }
 }
@@ -57,17 +59,25 @@ final class HingeView: UIView {
     }
 }
 
-/// The small grip that brings the hidden bar back.
+/// Brings the hidden bar back and puts it away. A chevron, because a bar would read as a second
+/// home indicator.
 @MainActor
 final class DockHandle: UIControl {
-    private let grip = UIView()
+    private let chevron = UIImageView()
+
+    var opens = true {
+        didSet {
+            accessibilityLabel = opens ? "Show controls" : "Hide controls"
+            chevron.transform = opens ? .identity : CGAffineTransform(scaleX: 1, y: -1)
+        }
+    }
 
     init(theme: ControlTheme) {
         super.init(frame: .zero)
-        grip.backgroundColor = theme.textSoft.withAlphaComponent(0.55)
-        grip.layer.cornerRadius = 2.5
-        grip.isUserInteractionEnabled = false
-        addSubview(grip)
+        chevron.image = UIImage(systemName: "chevron.compact.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium))
+        chevron.tintColor = theme.textSoft
+        chevron.contentMode = .center
+        addSubview(chevron)
         isAccessibilityElement = true
         accessibilityLabel = "Show controls"
         accessibilityTraits = .button
@@ -78,7 +88,9 @@ final class DockHandle: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        grip.frame = CGRect(x: bounds.midX - 26, y: bounds.midY - 2.5, width: 52, height: 5)
+        // Above the middle, where the home indicator is not.
+        chevron.bounds = CGRect(x: 0, y: 0, width: 60, height: 14)
+        chevron.center = CGPoint(x: bounds.midX, y: min(bounds.midY, 11))
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -40, dy: -4).contains(point) }

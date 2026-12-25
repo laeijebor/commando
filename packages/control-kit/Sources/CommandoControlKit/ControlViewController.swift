@@ -33,7 +33,7 @@ public final class ControlViewController: UIViewController {
 
     private var environment: ControlLayout.Environment?
     private var layout: ControlLayout?
-    private var hasHinge = false
+    private var hasHinge: Bool?
     /// The panel on a flat phone, where the Mac may have the whole screen.
     private var flatPanel = ControlPanel.hidden
     private var hardwareKeyboardAttached = false
@@ -70,13 +70,13 @@ public final class ControlViewController: UIViewController {
 
     /// The Duo's inner screen keeps its status bar: iOS puts it in the corner around the camera and
     /// reports that corner, which the Mac must stay clear of, only while the bar is there.
-    public override var prefersStatusBarHidden: Bool { !((viewIfLoaded as? ControlRootView)?.hasHinge ?? false) }
+    public override var prefersStatusBarHidden: Bool { hasHinge == false }
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     public override var prefersHomeIndicatorAutoHidden: Bool { true }
     /// Drags from the edges reach the Mac first; the second one is for iOS. The bottom edge matters
-    /// only with keys near it, and iOS cannot hide the home indicator while it is deferred.
+    /// only with keys near it; iOS cannot hide the home indicator while any edge is deferred.
     public override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
-        layout?.panel == nil ? [.top, .left, .right] : .all
+        layout?.panel == nil ? [] : .all
     }
     public override var canBecomeFirstResponder: Bool { true }
 
@@ -111,7 +111,7 @@ public final class ControlViewController: UIViewController {
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
-        start()
+        scheduleViewport()
         showDock()
     }
 
@@ -284,8 +284,8 @@ public final class ControlViewController: UIViewController {
         environment = next
         let target = ControlLayout(next)
         let old = layout
-        if hasHinge != (view as? ControlRootView)?.hasHinge {
-            hasHinge = (view as? ControlRootView)?.hasHinge ?? false
+        if let found = (view as? ControlRootView)?.hasHinge, found != hasHinge {
+            hasHinge = found
             setNeedsStatusBarAppearanceUpdate()
         }
         guard target != old else { return }
@@ -323,16 +323,18 @@ public final class ControlViewController: UIViewController {
         if new == .flat { showDock() }
     }
 
-    /// Resizing the Mac's display takes it a moment, so it is told once things have settled.
+    /// Resizing the Mac's display takes it a moment, so it is told once things have settled. That
+    /// goes for the first size too: around the Duo's camera it changes as the status bar appears.
     private func scheduleViewport() {
-        guard hasStarted else {
-            if view.window != nil { DispatchQueue.main.async { [weak self] in self?.start() } }
-            return
-        }
         viewportTimer?.cancel()
-        let item = DispatchWorkItem { [weak self] in self?.sendViewport() }
+        guard hasStarted || view.window != nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if hasStarted { sendViewport() } else { start() }
+        }
         viewportTimer = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+        let isWaitingForCamera = hasHinge == true && environment?.occlusions.isEmpty != false
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hasStarted ? 0.4 : isWaitingForCamera ? 0.6 : 0.05), execute: item)
     }
 
     private func sendViewport() {

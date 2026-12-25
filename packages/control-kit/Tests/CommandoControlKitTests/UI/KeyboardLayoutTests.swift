@@ -71,6 +71,17 @@ final class KeyboardLayoutTests: XCTestCase {
         }
     }
 
+    func testSlimRowKeepsWhatATrackpadCannotDo() {
+        for width in [393.0, 669, 1024] {
+            let row = KeyboardLayout.row(withEditing: true, in: CGRect(x: 0, y: 0, width: width, height: 42))
+            XCTAssertTrue(codes(row).isSuperset(of: [.escape, .tab, .shift, .control, .option, .command, .left, .right, .up, .down, .delete, .return]))
+            XCTAssertGreaterThanOrEqual(row.first!.frame.minX, 0)
+            XCTAssertLessThanOrEqual(row.last!.frame.maxX, width)
+            for (left, right) in zip(row, row.dropFirst()) { XCTAssertGreaterThan(right.frame.minX, left.frame.maxX) }
+        }
+        XCTAssertFalse(codes(KeyboardLayout.row(withEditing: false, in: CGRect(x: 0, y: 0, width: 393, height: 42))).contains(.delete))
+    }
+
     func testCharactersMapToKeys() throws {
         XCTAssertEqual(MacKeyMap.key(for: "c")?.key, .c)
         XCTAssertEqual(MacKeyMap.key(for: "C")?.modifiers, .shift)

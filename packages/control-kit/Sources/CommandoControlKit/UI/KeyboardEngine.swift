@@ -8,7 +8,7 @@ import CommandoControlProtocol
 ///
 /// A character is typed when the finger lifts, when the next finger lands (so two thumbs can
 /// overlap), or when it rests long enough to repeat. Until then the touch may still turn out to
-/// be a slide, and a slide never types. Free of UIKit so the rules can be tested with a fake clock.
+/// be a slide, and a slide never types. Two fingers that land and slide together scroll. Free of UIKit so the rules can be tested with a fake clock.
 final class KeyboardEngine {
     typealias TouchID = Int
     enum Feedback { case press, slide }
@@ -48,6 +48,8 @@ final class KeyboardEngine {
         /// While typing fast, fingers land sloppily: ask for more.
         static let typingPause: TimeInterval = 0.3
         static let typingFactor: CGFloat = 1.6
+        /// Fingers landing this close together may be about to scroll.
+        static let together: TimeInterval = 0.04
         static let secondFingerTap: TimeInterval = 0.3
         static let scrollStart: CGFloat = 6
     }
@@ -110,7 +112,7 @@ final class KeyboardEngine {
             return
         }
         // The next finger settles what the previous one was doing: typing.
-        commitPending()
+        if !mayScroll(with: key, at: time) { commitPending() }
         guard let key else { return }
         feedback(.press)
         switch key.action {
@@ -136,7 +138,7 @@ final class KeyboardEngine {
 
         switch touch.role {
         case .pending:
-            guard isSlide(touch, at: time), !othersTyping(than: id) else { return }
+            guard isSlide(touch, at: time), !othersTyping(than: id) else { return slideTogether(id, at: time) }
             touch.cancelTimer()
             touches[id]?.role = .pointer
             isSliding = true
@@ -160,6 +162,7 @@ final class KeyboardEngine {
     }
 
     func ended(_ id: TouchID) {
+        if case .pending = touches[id]?.role { commitPending(before: id) }
         guard let touch = remove(id) else { return }
         switch touch.role {
         case .pending:
@@ -243,6 +246,35 @@ final class KeyboardEngine {
         }
     }
 
+    /// Whether a finger landing now on `key` and the one before it may still turn out to scroll.
+    private func mayScroll(with key: KeySpec?, at time: TimeInterval) -> Bool {
+        switch key?.action {
+        case .none, .modifier, .layer: return false
+        default: break
+        }
+        let pending = order.filter { if case .pending = touches[$0]?.role { true } else { false } }
+        guard pending.count == 1, let other = touches[pending[0]] else { return false }
+        return time - other.began <= Tuning.together
+    }
+
+    /// Two undecided fingers that both went somewhere are scrolling.
+    private func slideTogether(_ id: TouchID, at time: TimeInterval) {
+        let pair = order.filter { if case .pending = touches[$0]?.role { true } else { false } }
+        guard pair.count == 2, pair.contains(id),
+              pair.allSatisfy({ id in
+                  guard let touch = touches[id], time - touch.began >= Tuning.flickDuration else { return false }
+                  let factor = time - lastTyped < Tuning.typingPause ? Tuning.typingFactor : 1
+                  return hypot(touch.last.x - touch.start.x, touch.last.y - touch.start.y) >= Tuning.wobble * factor
+              }) else { return }
+        for finger in pair { touches[finger]?.cancelTimer() }
+        touches[pair[0]]?.role = .pointer
+        touches[pair[1]]?.role = .second(scrolling: true)
+        isSliding = true
+        feedback(.slide)
+        scroll(.zero, .began)
+        onChange()
+    }
+
     private func startScrollIfMoving() {
         guard let second = secondFinger, let touch = touches[second],
               hypot(touch.last.x - touch.start.x, touch.last.y - touch.start.y) >= Tuning.scrollStart else { return }
@@ -258,12 +290,14 @@ final class KeyboardEngine {
             touches[id]?.cancelTimer = schedule(0.08) { [weak self] in self?.held(id) }
             return
         }
+        commitPending(before: id)
         commit(touch, id: id)
         onChange()
     }
 
-    private func commitPending() {
-        for id in order {
+    /// Types what is undecided, in the order the fingers landed.
+    private func commitPending(before end: TouchID? = nil) {
+        for id in order.prefix(while: { $0 != end }) {
             guard let touch = touches[id], case .pending = touch.role else { continue }
             commit(touch, id: id)
         }
