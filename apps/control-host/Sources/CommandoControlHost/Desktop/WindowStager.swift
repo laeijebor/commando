@@ -59,10 +59,8 @@ final class WindowStager {
     private var movedIn: Set<pid_t> = []
     /// When the viewer last heard that a window is in Split View.
     private var toldAboutSplitView: [CGWindowID: Date] = [:]
-    private let options: HostOptions
 
     init(options: HostOptions) {
-        self.options = options
         keeper = JournalKeeper(SessionJournal.url(port: options.port))
         keeper.update { $0.home = Displays.mainUUID }
     }
@@ -71,21 +69,42 @@ final class WindowStager {
 
     // MARK: Session
 
+    /// How long the notes may hold up the start of a session. An app that takes longer has its
+    /// windows looked at when they are brought over.
+    private static let noting: TimeInterval = 1.5
+
     /// Call before the display to stream exists.
-    func noteWindows() async {
+    func noteWindows(of apps: [AppAccess]) async {
         // A panel that has just been woken takes a moment to be there.
         for _ in 0..<10 where Displays.all.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
         if virtualUUID == nil, let main = Displays.mainUUID { keeper.update { $0.home = main } }
-        let windows = WindowServer.everyWindow().filter { options.sandboxPIDs?.contains($0.pid) ?? true }
         let displays = Displays.all
-        notes = WindowNotes(windows, displays: displays, home: journal.home)
+        var isLate = false
+        notes = WindowNotes()
+        await finish(within: Self.noting) {
+            let looks = apps.map { access in
+                Task {
+                    for look in [AppAccess.listedWindows, AppAccess.windows] {
+                        guard let windows = await access.run({ look($0)() }), !isLate else { return }
+                        for window in windows { self.note(window, of: access.pid, displays) }
+                    }
+                }
+            }
+            for look in looks { await look.value }
+        }
+        isLate = true
+    }
+
+    private func note(_ window: WindowSnapshot, of pid: pid_t, _ displays: [DisplayPlace]) {
+        notes.add(window.id, pid: pid, origin: WindowOrigin.of(
+            frame: window.frame, fullScreen: window.fullScreen, minimized: window.minimized, displays: displays, streamed: nil, home: journal.home
+        ))
         // These are not where they belong right now.
-        for window in windows {
-            guard let owed = journal.windows.first(where: { $0.id == window.id && $0.pid == window.pid }),
-                  owed.isUntouched(now: window.frame, displays: displays) else { continue }
+        if let known = staged[window.id] {
+            notes.correct(window.id, to: known.origin)
+        } else if let owed = journal.windows.first(where: { $0.id == window.id && $0.pid == pid }), owed.isUntouched(now: window.frame, displays: displays) {
             notes.correct(window.id, to: owed.origin)
         }
-        for (id, window) in staged { notes.correct(id, to: window.origin) }
     }
 
     func start(display: StreamedDisplay, fillWindows: Bool, hideDock: Bool) {
@@ -201,7 +220,7 @@ final class WindowStager {
         let isMinimized = window.minimized || minimizedBefore.contains(window.id)
         let displays = Displays.all
         let origin = StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
-            ?? notes.origin(of: window.id, pid: access.pid, fullScreen: window.fullScreen, minimized: isMinimized)
+            ?? notes.origin(of: window.id, pid: access.pid, fullScreen: window.fullScreen)
             ?? journal.origin(of: window.id, pid: access.pid, started: started, now: window.frame, displays: displays)
             ?? WindowOrigin.of(
                 frame: window.frame, fullScreen: window.fullScreen, minimized: isMinimized,

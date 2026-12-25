@@ -102,7 +102,11 @@ final class DesktopController: DesktopControlling {
 
     /// Remembers where every window is, to put it back there later. Call right before the virtual
     /// display is created.
-    func noteWindows() async { await stager.noteWindows() }
+    func noteWindows() async {
+        guard !isEnding else { return }
+        watchApps()
+        await stager.noteWindows(of: Array(accesses.values))
+    }
 
     func start(display: StreamedDisplay, settings: StreamSettings) {
         guard !isRunning, !isEnding else { return }
@@ -195,7 +199,7 @@ final class DesktopController: DesktopControlling {
 
     private func finish() async {
         // It may have ended before it began.
-        guard isRunning else { stager.close(); return }
+        guard isRunning else { return letGo() }
         isRunning = false
         poll?.invalidate()
         poll = nil
@@ -208,10 +212,14 @@ final class DesktopController: DesktopControlling {
         catalog.stop()
         await transition?.value
         await stager.stop()
+        letGo()
+        if Self.needsRecovery(options: options) { Self.retryLeftovers(options: options) }
+    }
+
+    private func letGo() {
         for access in accesses.values { access.invalidate() }
         accesses = [:]
         stager.close()
-        if Self.needsRecovery(options: options) { Self.retryLeftovers(options: options) }
     }
 
     private func send(_ message: HostMessage) {

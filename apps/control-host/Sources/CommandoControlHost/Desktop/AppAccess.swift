@@ -145,6 +145,10 @@ final class AppAccess: @unchecked Sendable {
         return (window, Set(app.nodes(kAXWindowsAttribute).compactMap(\.windowID)))
     }
 
+    /// The windows the app lists itself, which leaves out those on other Spaces. Quicker than
+    /// `windows()`.
+    func listedWindows() -> [WindowSnapshot] { app.nodes(kAXWindowsAttribute).compactMap(snapshot).filter { $0.kind != .ignored } }
+
     /// Every window of the app that a person would call one, on any Space.
     func windows() -> [WindowSnapshot] {
         var nodes = app.nodes(kAXWindowsAttribute)
@@ -201,6 +205,8 @@ final class AppAccess: @unchecked Sendable {
     }
 }
 
+/// Never ask it where a window is: with Stage Manager on it answers with the thumbnail at the edge
+/// of the screen. Accessibility knows the real frame.
 enum WindowServer {
     private static let connection = PrivateSymbols.find("CGSMainConnectionID", as: (@convention(c) () -> Int32).self)
     private static let spaces = PrivateSymbols.find("CGSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
@@ -219,18 +225,6 @@ enum WindowServer {
         var number = UnsafeRawPointer(bitPattern: UInt(id))
         guard let ids = CFArrayCreate(nil, &number, 1, nil), let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]] else { return nil }
         return list.first?[kCGWindowOwnerPID as String] as? pid_t
-    }
-
-    /// Every ordinary window of other processes, on any Space or minimized, without asking its app.
-    /// The frames are those Accessibility gives.
-    static func everyWindow() -> [ListedWindow] {
-        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.compactMap { window in
-            guard window[kCGWindowLayer as String] as? Int == 0, let id = window[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return ListedWindow(id: id, pid: pid, frame: frame)
-        }
     }
 
     /// Windows of a process that are on some Space, showing or not. Closed windows an app keeps

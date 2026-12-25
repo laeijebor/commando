@@ -138,45 +138,32 @@ struct WindowOrigin: Codable, Equatable, Sendable {
     var restoreStage: Int { fullScreen ? 2 : minimized ? 1 : 0 }
 }
 
-/// A window as the WindowServer lists it.
-struct ListedWindow: Equatable, Sendable {
-    var id: CGWindowID
-    var pid: pid_t
-    var frame: CGRect
-}
-
 /// Where windows were just before the streamed display appeared. It becomes the main display, and
 /// macOS moves windows of its own accord when that happens.
 struct WindowNotes: Equatable, Sendable {
     private struct Note: Equatable, Sendable {
         var pid: pid_t
         var origin: WindowOrigin
-        /// Also right about full screen and minimized, which the WindowServer does not tell.
-        var isComplete = false
+        var isCorrected = false
     }
     private var notes: [CGWindowID: Note] = [:]
 
-    init() {}
-
-    init(_ windows: [ListedWindow], displays: [DisplayPlace], home: String?) {
-        for window in windows {
-            let origin = WindowOrigin.of(frame: window.frame, fullScreen: false, minimized: false, displays: displays, streamed: nil, home: home)
-            notes[window.id] = Note(pid: window.pid, origin: origin)
-        }
-    }
-
-    func origin(of id: CGWindowID, pid: pid_t, fullScreen: Bool, minimized: Bool) -> WindowOrigin? {
-        guard let note = notes[id], note.pid == pid else { return nil }
-        if note.isComplete { return note.origin }
-        return WindowOrigin(display: note.origin.display, frame: note.origin.frame, fullScreen: fullScreen, minimized: minimized)
-    }
+    mutating func add(_ id: CGWindowID, pid: pid_t, origin: WindowOrigin) { notes[id] = Note(pid: pid, origin: origin) }
 
     /// For a window that is not where it belongs while the notes are taken.
     mutating func correct(_ id: CGWindowID, to origin: WindowOrigin) {
         guard let note = notes[id] else { return }
-        notes[id] = Note(pid: note.pid, origin: origin, isComplete: true)
+        notes[id] = Note(pid: note.pid, origin: origin, isCorrected: true)
     }
+
     mutating func forget(_ id: CGWindowID) { notes[id] = nil }
+
+    /// Nil for a window that was not there, or went into or out of full screen since: its frame then
+    /// was a different kind of frame.
+    func origin(of id: CGWindowID, pid: pid_t, fullScreen: Bool) -> WindowOrigin? {
+        guard let note = notes[id], note.pid == pid, note.isCorrected || note.origin.fullScreen == fullScreen else { return nil }
+        return note.origin
+    }
 }
 
 /// A place the helper gave a window, to tell later whether anybody has touched it since. The frame

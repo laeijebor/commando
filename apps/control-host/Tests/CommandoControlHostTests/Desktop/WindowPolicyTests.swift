@@ -101,25 +101,25 @@ final class WindowPolicyTests: XCTestCase {
 
     func testNotesTakenBeforeTheDisplayAppearedDecide() {
         let before = [places(mainMoved: false)[1]]
-        var notes = WindowNotes([ListedWindow(id: 1, pid: 9, frame: CGRect(x: 100, y: 50, width: 600, height: 400))], displays: before, home: "builtIn")
+        let real = WindowOrigin.of(frame: CGRect(x: 100, y: 50, width: 600, height: 400), fullScreen: false, minimized: true, displays: before, streamed: nil, home: "builtIn")
+        var notes = WindowNotes()
+        notes.add(1, pid: 9, origin: real)
         // By now the virtual display is the main one, and macOS moved the window onto it.
-        let origin = notes.origin(of: 1, pid: 9, fullScreen: false, minimized: true)
-        XCTAssertEqual(origin, WindowOrigin(display: "builtIn", frame: CGRect(x: 100, y: 50, width: 600, height: 400), minimized: true))
+        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false), WindowOrigin(display: "builtIn", frame: CGRect(x: 100, y: 50, width: 600, height: 400), minimized: true))
         XCTAssertEqual(
-            origin?.wayBack(displays: places(mainMoved: true), home: "builtIn", streamed: "virtual", canResize: true),
+            notes.origin(of: 1, pid: 9, fullScreen: false)?.wayBack(displays: places(mainMoved: true), home: "builtIn", streamed: "virtual", canResize: true),
             .home(Placement(rule: .exact(CGRect(x: -1412, y: 50, width: 600, height: 400)), canResize: true))
         )
-        XCTAssertNil(notes.origin(of: 1, pid: 8, fullScreen: false, minimized: false), "another process got the same id")
-        XCTAssertNil(notes.origin(of: 2, pid: 9, fullScreen: false, minimized: false), "it opened later")
+        XCTAssertNil(notes.origin(of: 1, pid: 8, fullScreen: false), "another process got the same id")
+        XCTAssertNil(notes.origin(of: 2, pid: 9, fullScreen: false), "it opened later")
+        XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: true), "it went full screen since")
 
-        // It was filling the Mac's own display when the viewer switched back to a virtual one.
-        let real = WindowOrigin(display: "builtIn", frame: CGRect(x: 7, y: 60, width: 300, height: 200))
-        notes.correct(1, to: real)
-        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false), real)
-        notes.correct(1, to: WindowOrigin(display: "builtIn", frame: .zero, fullScreen: true))
-        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false)?.fullScreen, true, "it was before the session staged it")
+        // It was staged already when the viewer switched back to a virtual display.
+        let owed = WindowOrigin(display: "builtIn", frame: CGRect(x: 7, y: 60, width: 300, height: 200), fullScreen: true)
+        notes.correct(1, to: owed)
+        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false), owed)
         notes.forget(1)
-        XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false))
+        XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: false))
     }
 
     func testRestoreOrder() {
@@ -221,6 +221,8 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertEqual(window.next(now: CGRect(x: 400, y: 300, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "dragged since")
         // After a real crash macOS 26 took windows back to where they came from, in the phone's size.
         XCTAssertEqual(window.next(now: CGRect(x: 300, y: 200, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .putBack(Placement(rule: .exact(origin.frame), canResize: true)))
+        // What the WindowServer says about a window in Stage Manager's strip.
+        XCTAssertEqual(window.next(now: CGRect(x: -144, y: 906, width: 128, height: 97), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone)
         XCTAssertEqual(window.next(now: CGRect(x: 340, y: 200, width: 1000, height: 670), canResize: true, displays: [mac], home: "builtIn"), .leaveAlone)
         XCTAssertEqual(window.next(now: origin.frame, canResize: true, displays: [mac], home: "builtIn"), .leaveAlone, "it already is back")
         window.origin.display = "external"
