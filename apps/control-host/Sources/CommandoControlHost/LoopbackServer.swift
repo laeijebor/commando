@@ -1,3 +1,4 @@
+#if DEVELOPMENT
 import Foundation
 import Network
 
@@ -26,3 +27,4 @@ final class LoopbackServer {
         listener.start(queue: .main)
     }
 }
+#endif

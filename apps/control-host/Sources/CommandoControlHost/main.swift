@@ -1,6 +1,7 @@
 import AppKit
 
 private func fail(_ message: String, _ status: Int32) -> Never {
+    Log.note(message)
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(status)
 }
@@ -16,6 +17,9 @@ do {
     // Without a daemon to talk to there is nothing to do, unless an earlier launch named one.
     let isComplete = !given.options.tokenFile.isEmpty || given.loopbackPort != nil
     guard let usable = isComplete ? given : Arguments.remembered() else { fail("Usage: --port <port> --token-file <path>", 64) }
+    #if !DEVELOPMENT
+    try usable.requireDaemonToken()
+    #endif
     arguments = usable
     if isComplete { arguments.remember() }
 } catch {

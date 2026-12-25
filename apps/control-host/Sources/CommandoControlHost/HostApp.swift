@@ -11,7 +11,9 @@ final class HostApp: NSObject, NSApplicationDelegate {
     private let lock: InstanceLock
     private let permissions = PermissionMonitor()
     private let link: ControlLink
+    #if DEVELOPMENT
     private var loopback: LoopbackServer?
+    #endif
     private var session: HostSession?
     private var statusItem: StatusItem?
     private var signals: [DispatchSourceSignal] = []
@@ -40,12 +42,14 @@ final class HostApp: NSObject, NSApplicationDelegate {
         permissions.onNeedsRelaunch = { [weak self] in self?.relaunch() }
 
         if let port = arguments.loopbackPort {
+            #if DEVELOPMENT
             do {
                 loopback = try LoopbackServer(port: port) { [weak self] in self?.open($0, deviceName: "Loopback") }
             } catch {
                 Log.print("Cannot listen on port \(port): \(error)")
                 exit(1)
             }
+            #endif
         } else {
             link.onCommand = { [weak self] in self?.handle($0) }
             reportStatus()

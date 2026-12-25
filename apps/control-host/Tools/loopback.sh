@@ -15,7 +15,7 @@ package="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")"
 scratch="${CONTROL_HOST_BUILD_DIR:-$package/.build}"
 
 if [ -z "${LOOPBACK_NO_BUILD:-}" ]; then
-  swift build --package-path "$package" --scratch-path "$scratch" -c release
+  swift build --package-path "$package" --scratch-path "$scratch" -c release -Xswiftc -DDEVELOPMENT
 fi
 bin="$(swift build --package-path "$package" --scratch-path "$scratch" -c release --show-bin-path)"
 

@@ -16,7 +16,10 @@ let package = Package(
                 "VirtualDisplayBridge",
                 .product(name: "CommandoControlProtocol", package: "control-kit"),
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            // Adds --sandbox and --loopback, and lets the helper serve any daemon. The app that gets
+            // installed must have none of it, because other programs could borrow its permissions.
+            // For an optimized development build: swift build -c release -Xswiftc -DDEVELOPMENT
+            swiftSettings: [.swiftLanguageMode(.v5), .define("DEVELOPMENT", .when(configuration: .debug))]
         ),
         // Development only, never part of the app: see Tools/loopback.sh.
         .executableTarget(name: "ControlDemo", path: "Tools/ControlDemo", swiftSettings: [.swiftLanguageMode(.v5)]),

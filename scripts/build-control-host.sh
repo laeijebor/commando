@@ -46,6 +46,12 @@ identity="${COMMANDO_CODESIGN_IDENTITY:-$(pick_identity)}"
 swift build "${build_args[@]}" --product CommandoControlHost
 bin_path="$(swift build "${build_args[@]}" --show-bin-path)"
 
+# Its loopback server only exists in development builds, which would do as any program says.
+if grep -q 'Serving ws://' "$bin_path/CommandoControlHost"; then
+    printf 'This is a development build of the helper; it must not be signed and installed\n' >&2
+    exit 1
+fi
+
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$bin_path/CommandoControlHost" "$contents/MacOS/CommandoControlHost"

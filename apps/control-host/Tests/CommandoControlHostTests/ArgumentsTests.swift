@@ -27,6 +27,15 @@ final class ArgumentsTests: XCTestCase {
         XCTAssertEqual(parsed.options.port, 4501)
     }
 
+    /// The installed app checks this before it does anything; development builds serve any daemon.
+    func testKnowsTheDaemonsTokenFile() throws {
+        XCTAssertEqual(Arguments.daemonTokenFile, NSHomeDirectory() + "/.commando/agent-hook-token")
+        XCTAssertNoThrow(try Arguments.parse(["--token-file", Arguments.daemonTokenFile]).requireDaemonToken())
+        for other in ["", "/tmp/token", Arguments.daemonTokenFile + "2", "/tmp/../" + Arguments.daemonTokenFile] {
+            XCTAssertThrowsError(try Arguments(options: HostOptions(tokenFile: other)).requireDaemonToken(), other)
+        }
+    }
+
     func testRemembersOnlyRealLaunches() throws {
         let name = "control-host-tests-\(getpid())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
