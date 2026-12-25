@@ -53,7 +53,7 @@ final class HostSession {
     private let cursor: CursorTracker
     private let power = PowerAssertions()
     private lazy var curtain = Curtain { [weak self] in
-        Log.note("Esc at the Mac")
+        Log.note("taken back at the Mac")
         self?.endOnMac()
     }
     private var curtainObstacle: Curtain.Obstacle?
@@ -500,8 +500,7 @@ final class HostSession {
     }
 
     private func updateCurtain(_ isWanted: Bool) {
-        // The lock screen gives nothing away, and nobody at the Mac could press Esc there: macOS
-        // hides the keyboard from everyone else while a password is being typed.
+        // The lock screen gives nothing away, and macOS lets nobody else hear the keyboard there.
         guard isWanted, !isLocked, restoration == nil else {
             curtainObstacle = nil
             if curtain.isClosed { curtain.open() }
@@ -511,7 +510,7 @@ final class HostSession {
         // Every step tries again, but the viewer only needs to hear it once.
         if obstacle != curtainObstacle {
             switch obstacle {
-            case .cannotHearEscape:
+            case .cannotListen:
                 notify(.warning, "curtain.failed", "The Mac's displays stay on: without the Accessibility permission, someone at the Mac could not end the session.")
             case .displayRefused: notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.")
             case nil: break

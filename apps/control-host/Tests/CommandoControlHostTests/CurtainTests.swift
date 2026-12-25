@@ -3,40 +3,64 @@ import XCTest
 @testable import CommandoControlHost
 
 final class CurtainTests: XCTestCase {
-    private func escape(sender: Int64 = 0, isRepeat: Bool = false) -> EscapePresses.Key { .init(code: 53, sender: sender, isRepeat: isRepeat) }
+    private typealias Press = TakeBackPresses.Press
 
     func testThreePressesWithinTwoSeconds() {
-        var presses = EscapePresses()
-        XCTAssertFalse(presses.isThird(escape(), at: 10))
-        XCTAssertFalse(presses.isThird(escape(), at: 10.8))
-        XCTAssertTrue(presses.isThird(escape(), at: 11.9))
-        XCTAssertFalse(presses.isThird(escape(), at: 12), "starts over")
+        for kind in [Press.Kind.escape, .click] {
+            var presses = TakeBackPresses()
+            XCTAssertFalse(presses.isThird(Press(kind: kind), at: 10))
+            XCTAssertFalse(presses.isThird(Press(kind: kind), at: 10.8))
+            XCTAssertTrue(presses.isThird(Press(kind: kind), at: 11.9))
+            XCTAssertFalse(presses.isThird(Press(kind: kind), at: 12), "starts over")
+        }
     }
 
     func testSlowPressesDoNotCount() {
-        var presses = EscapePresses()
-        for time in stride(from: 0.0, to: 20, by: 1.1) { XCTAssertFalse(presses.isThird(escape(), at: time)) }
+        var presses = TakeBackPresses()
+        for time in stride(from: 0.0, to: 20, by: 1.1) { XCTAssertFalse(presses.isThird(Press(kind: .click), at: time)) }
     }
 
     func testAnotherKeyStartsOver() {
-        var presses = EscapePresses()
-        _ = presses.isThird(escape(), at: 0)
-        _ = presses.isThird(escape(), at: 0.1)
-        XCTAssertFalse(presses.isThird(.init(code: 0, sender: 0, isRepeat: false), at: 0.2))
-        XCTAssertFalse(presses.isThird(escape(), at: 0.3))
+        var presses = TakeBackPresses()
+        _ = presses.isThird(Press(kind: .escape), at: 0)
+        _ = presses.isThird(Press(kind: .escape), at: 0.1)
+        XCTAssertFalse(presses.isThird(Press(kind: .otherKey), at: 0.2))
+        XCTAssertFalse(presses.isThird(Press(kind: .escape), at: 0.3))
     }
 
-    func testTheViewersKeysAndAHeldKeyAreIgnored() {
-        var presses = EscapePresses()
+    func testTheViewersInputAndAHeldKeyAreIgnored() {
+        var presses = TakeBackPresses()
         for tick in 0..<10 {
-            XCTAssertFalse(presses.isThird(escape(sender: 4242), at: Double(tick) / 10))
-            XCTAssertFalse(presses.isThird(escape(isRepeat: true), at: Double(tick) / 10))
+            XCTAssertFalse(presses.isThird(Press(kind: .escape, sender: 4242), at: Double(tick) / 10))
+            XCTAssertFalse(presses.isThird(Press(kind: .click, sender: 4242), at: Double(tick) / 10))
+            XCTAssertFalse(presses.isThird(Press(kind: .escape, isRepeat: true), at: Double(tick) / 10))
         }
-        _ = presses.isThird(escape(), at: 1)
-        _ = presses.isThird(escape(), at: 1.1)
+        _ = presses.isThird(Press(kind: .escape), at: 1)
+        _ = presses.isThird(Press(kind: .escape), at: 1.1)
         // The viewer types something else in between.
-        XCTAssertFalse(presses.isThird(.init(code: 0, sender: 4242, isRepeat: false), at: 1.2))
-        XCTAssertTrue(presses.isThird(escape(), at: 1.3))
+        XCTAssertFalse(presses.isThird(Press(kind: .otherKey, sender: 4242), at: 1.2))
+        XCTAssertTrue(presses.isThird(Press(kind: .escape), at: 1.3))
+    }
+
+    /// Made here and never posted, so they carry no sender, like those of a keyboard.
+    func testReadsEvents() throws {
+        let escape = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+        XCTAssertEqual(Press(.keyDown, escape)?.kind, .escape)
+        escape.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        XCTAssertEqual(Press(.keyDown, escape)?.isRepeat, true)
+        let letter = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
+        XCTAssertEqual(Press(.keyDown, letter)?.kind, .otherKey)
+        let click = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left))
+        XCTAssertEqual(Press(.leftMouseDown, click)?.kind, .click)
+        XCTAssertNil(Press(.tapDisabledByTimeout, click))
+        click.setIntegerValueField(.eventSourceUnixProcessID, value: 4242)
+        XCTAssertEqual(Press(.leftMouseDown, click)?.sender, 4242)
+    }
+
+    func testTheTextOnlyPromisesWhatWorks() {
+        XCTAssertTrue(CurtainWindow.hint(isKeyboardTaken: false).contains("Esc"))
+        XCTAssertFalse(CurtainWindow.hint(isKeyboardTaken: true).contains("Esc"))
+        XCTAssertTrue(CurtainWindow.hint(isKeyboardTaken: true).hasPrefix("Click three times"))
     }
 
     func testEveryDisplayIsBlackButTheViewersPictureIsNot() {

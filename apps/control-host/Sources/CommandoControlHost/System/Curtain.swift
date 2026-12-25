@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// Blacks out the Mac's own displays while the viewer works.
 ///
@@ -6,25 +7,25 @@ import AppKit
 /// a physical one that is being streamed, because the viewer would see the window too; that one
 /// only goes dark, which changes what the panel shows and not what is captured.
 ///
-/// The way out is Esc on the Mac's keyboard, so without a way to hear it nothing is blacked out.
+/// The way out is `TakeBackListener`, so without it nothing is blacked out.
 /// macOS undoes all of this when the process ends.
 @MainActor
 final class Curtain {
-    enum Obstacle { case cannotHearEscape, displayRefused }
+    enum Obstacle { case cannotListen, displayRefused }
 
     private(set) var isClosed = false
-    private let escape: EscapeKey
+    private let listener: TakeBackListener
     private var covers: [CGDirectDisplayID: CurtainWindow] = [:]
     private var darkened: Set<CGDirectDisplayID> = []
 
-    /// `onEscape`: someone at the Mac wants it back.
-    init(onEscape: @escaping () -> Void) { escape = EscapeKey(onThree: onEscape) }
+    /// `onTakeBack`: someone at the Mac wants it back.
+    init(onTakeBack: @escaping () -> Void) { listener = TakeBackListener(onThree: onTakeBack) }
 
     /// Returns what kept it from closing. Also call it again now and then, and when displays change:
     /// macOS resets the panels when they wake or are plugged in.
     @discardableResult
     func close(streamed: CGDirectDisplayID?, virtual: CGDirectDisplayID?, deviceName: String) -> Obstacle? {
-        guard escape.listen() else { open(); return .cannotHearEscape }
+        guard listener.listen() else { open(); return .cannotListen }
         let plan = CurtainPlan(displays: Self.physicalDisplays(except: virtual), streamed: streamed)
         guard darken(plan.darkened) else { open(); return .displayRefused }
         for (id, cover) in covers where !plan.covered.contains(id) {
@@ -34,7 +35,7 @@ final class Curtain {
         for id in plan.covered {
             let cover = covers[id] ?? CurtainWindow()
             covers[id] = cover
-            cover.show(on: CGDisplayBounds(id), deviceName: deviceName)
+            cover.show(on: CGDisplayBounds(id), deviceName: deviceName, isKeyboardTaken: IsSecureEventInputEnabled())
         }
         isClosed = true
         return nil
@@ -42,7 +43,7 @@ final class Curtain {
 
     func open() {
         isClosed = false
-        escape.stop()
+        listener.stop()
         for cover in covers.values { cover.close() }
         covers = [:]
         _ = darken([])
@@ -87,7 +88,7 @@ struct CurtainPlan: Equatable {
 /// The black window. It takes clicks, so nobody works blindly on what is behind it, but never focus.
 final class CurtainWindow: NSPanel {
     private let heading = NSTextField(labelWithString: "")
-    private let hint = NSTextField(labelWithString: "Press Esc three times to end this and use the Mac yourself.")
+    private let hint = NSTextField(labelWithString: "")
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -116,14 +117,20 @@ final class CurtainWindow: NSPanel {
         contentView = content
     }
 
+    /// Esc does not get through while an app keeps the keyboard to itself.
+    nonisolated static func hint(isKeyboardTaken: Bool) -> String {
+        "\(isKeyboardTaken ? "Click" : "Press Esc or click") three times to end this and use the Mac yourself."
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     /// AppKit would keep it below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     /// `bounds` count from the top left of the main display, as CoreGraphics does.
-    func show(on bounds: CGRect, deviceName: String) {
+    func show(on bounds: CGRect, deviceName: String, isKeyboardTaken: Bool) {
         heading.stringValue = "\(deviceName) is controlling this Mac"
+        hint.stringValue = Self.hint(isKeyboardTaken: isKeyboardTaken)
         let height = CGDisplayBounds(CGMainDisplayID()).height
         setFrame(NSRect(x: bounds.minX, y: height - bounds.maxY, width: bounds.width, height: bounds.height), display: true)
         orderFrontRegardless()
