@@ -126,7 +126,7 @@ function Explanation({ title, body, onBack, children }: {
   const theme = useTheme()
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.bg }]}>
-      <Pressable accessibilityRole="button" hitSlop={8} onPress={onBack} style={styles.back}>
+      <Pressable accessibilityLabel="Back" accessibilityRole="button" hitSlop={8} onPress={onBack} style={styles.back}>
         <Feather color={theme.accent} name="chevron-left" size={20} />
         <Text style={[styles.backLabel, { color: theme.accent }]}>Back</Text>
       </Pressable>
