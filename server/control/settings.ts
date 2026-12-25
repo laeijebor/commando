@@ -7,19 +7,17 @@ export function defaultControlSettingsPath(port: number): string {
   return process.env.COMMANDO_CONTROL_SETTINGS_PATH ?? join(homedir(), '.commando', `control-${port}.json`)
 }
 
-/** Settings > Remote control, per daemon port. On until the user turns it off. */
+/** Settings > Remote control, per daemon port. Off until the owner turns it on. */
 export class ControlSettingsStore {
-  private settings: ControlSettings = { enabled: true }
+  private settings: ControlSettings = { enabled: false }
 
   constructor(private readonly path: string) {
     try {
       const saved = JSON.parse(readFileSync(path, 'utf8')) as Partial<ControlSettings> | null
-      this.settings = { enabled: saved?.enabled !== false }
+      this.settings = { enabled: saved?.enabled === true }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      // The file exists only because the user changed the setting, so an unreadable one must not switch control back on.
       console.error(`[control] could not read ${path}; remote control stays off until it is turned on in Settings`, error)
-      this.settings = { enabled: false }
     }
   }
 

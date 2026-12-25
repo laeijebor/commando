@@ -54,10 +54,10 @@ describe('status and settings', () => {
   it('reports status, changes the setting, asks for permissions and disconnects', async () => {
     const { call, json, hub } = await setup()
     expect(await (await call('status')).json()).toMatchObject({ supported: true, enabled: true })
-    expect(await (await json('settings', 'PATCH', { enabled: false })).json()).toMatchObject({ enabled: false })
-    expect(hub.setEnabled).toHaveBeenCalledWith(false)
     expect((await json('permissions', 'POST', { kind: 'accessibility' })).status).toBe(200)
     expect(hub.requestPermission).toHaveBeenCalledWith('accessibility')
+    expect(await (await json('settings', 'PATCH', { enabled: false })).json()).toMatchObject({ enabled: false })
+    expect(hub.setEnabled).toHaveBeenCalledWith(false)
     expect((await json('disconnect', 'POST', {})).status).toBe(200)
     expect(hub.disconnect).toHaveBeenCalledOnce()
   })
@@ -77,6 +77,8 @@ describe('status and settings', () => {
     const device = await setup({ owner: false })
     expect((await device.json('settings', 'PATCH', { enabled: true })).status).toBe(403)
     expect(device.hub.setEnabled).not.toHaveBeenCalled()
+    expect((await device.json('permissions', 'POST', { kind: 'accessibility' })).status).toBe(403)
+    expect(device.hub.requestPermission).not.toHaveBeenCalled()
     expect((await device.json('disconnect', 'POST', {})).status).toBe(200)
     const page = await setup({ trusted: false })
     for (const [path, method] of [['settings', 'PATCH'], ['permissions', 'POST'], ['disconnect', 'POST'], ['files?name=a', 'POST']]) {
@@ -195,7 +197,9 @@ describe('files', () => {
   })
 
   it('goes quiet while remote control is off', async () => {
-    const { call, upload, downloads } = await setup({ enabled: false })
+    const { call, json, hub, upload, downloads } = await setup({ enabled: false })
+    expect((await json('permissions', 'POST', { kind: 'accessibility' })).status).toBe(403)
+    expect(hub.requestPermission).not.toHaveBeenCalled()
     await writeFile(join(downloads, 'a.txt'), 'a')
     expect((await call('files')).status).toBe(403)
     expect((await call('files/a.txt')).status).toBe(403)

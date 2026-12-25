@@ -36,6 +36,8 @@ type Close = { code: number; reason: string }
 type Helper = { socket: WebSocket; version: string; pid: number; permissions: ControlPermissions; busy: boolean; stopping: boolean }
 type Session = {
   id: string
+  /** Which phone app holds it, kept across that app's own reconnects. */
+  client: string | undefined
   viewer: WebSocket
   /** The helper's socket for this session, once it has dialled in. */
   helper?: WebSocket
@@ -134,7 +136,7 @@ export class ControlHub {
   async upgrade(request: IncomingMessage, socket: Duplex, head: Buffer, url: URL): Promise<boolean> {
     if (url.pathname === CONTROL_VIEWER_PATH) {
       if (!(await this.options.authorize(request, url))) { this.options.reject(socket, 401, 'Unauthorized'); return true }
-      this.server.handleUpgrade(request, socket, head, (viewer) => this.connectViewer(viewer, request))
+      this.server.handleUpgrade(request, socket, head, (viewer) => this.connectViewer(viewer, request, url))
       return true
     }
     if (url.pathname === CONTROL_HELPER_PATH) {
@@ -156,12 +158,16 @@ export class ControlHub {
 
   // ---- The phone ----
 
-  private connectViewer(viewer: WebSocket, request: IncomingMessage): void {
+  private connectViewer(viewer: WebSocket, request: IncomingMessage, url: URL): void {
     viewer.on('error', () => { /* a close event follows */ })
     const { app, settings } = this.options
+    const client = url.searchParams.get('client') ?? undefined
+    // A phone that reconnects by itself must not push out the one that took over meanwhile; its user can still choose to.
+    const resumesElsewhere = url.searchParams.get('resume') === '1' && this.session !== undefined && this.session.client !== client
     const refusal: Close | undefined = !this.supported ? { code: CONTROL_CLOSE.helperUnavailable, reason: NOT_A_MAC }
       : !settings.enabled ? { code: CONTROL_CLOSE.disabled, reason: 'Remote control is turned off on the Mac' }
       : !this.helper && !app.installed() ? { code: CONTROL_CLOSE.helperUnavailable, reason: NOT_INSTALLED }
+      : resumesElsewhere ? { code: CONTROL_CLOSE.takenOver, reason: 'Another device took over' }
       : undefined
     if (refusal) { closeSocket(viewer, refusal); return }
 
@@ -169,7 +175,7 @@ export class ControlHub {
     if (this.session) this.end(this.session, { code: CONTROL_CLOSE.takenOver, reason: 'Another device took over' })
     this.retireOutdatedHelper()
     const session: Session = {
-      id: randomUUID(), viewer, queue: [], deviceName: this.options.deviceName(request), startedAt: Date.now(), ended: false,
+      id: randomUUID(), client, viewer, queue: [], deviceName: this.options.deviceName(request), startedAt: Date.now(), ended: false,
       deadline: setTimeout(() => this.startTimedOut(session), this.startTimeoutMs),
       heartbeat: this.watch(viewer, request.socket),
     }

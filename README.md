@@ -80,7 +80,7 @@ Run `install` from the main checkout: the agent and the Rebuild icon point at it
 
 ### Remote control
 
-Use this Mac from the Commando app on an iPhone or iPad: tap **Control this Mac**. While the phone is connected the Mac gets a display shaped like the phone, and everything is put back when it leaves. **Settings → Remote control** turns it off, shows who is connected, and asks macOS for the two permissions it needs (Screen Recording and Accessibility).
+Use this Mac from the Commando app on an iPhone or iPad: tap **Control this Mac**. While the phone is connected the Mac gets a display shaped like the phone, and everything is put back when it leaves. It is off until you turn it on in **Settings → Remote control** on the Mac, which also shows who is connected and asks macOS for the two permissions it needs (Screen Recording and Accessibility).
 
 ```mermaid
 flowchart LR

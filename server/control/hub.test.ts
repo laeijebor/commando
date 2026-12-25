@@ -87,6 +87,7 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
   const pairing = new PairingRegistry(join(directory, 'paired.json'))
   const pairingAuth = new PairingRequestAuth(pairing)
   const settings = new ControlSettingsStore(join(directory, 'control.json'))
+  settings.update({ enabled: true })
   const helpers: FakeHelper[] = []
   const state = { installed: options.installed ?? true, version: '1' as string | null }
   const signals: Array<[number, string]> = []
@@ -206,6 +207,27 @@ describe('pairing a phone with the helper', () => {
     expect(host.received).toEqual([])
     expect(launch).not.toHaveBeenCalled()
     expect(hub.status().session).not.toBeNull()
+  })
+
+  it('lets a phone take back its own session, but not one another device has taken over', async () => {
+    const { helper, viewer } = await live()
+    const phone = (query: string) => viewer(OWNER, `/ws/control?${query}`)
+    const first = await phone('client=iphone').open()
+    await helper.session(1)
+    const again = await phone('client=iphone&resume=1').open()
+    expect((await first.closed).code).toBe(4409)
+    await helper.session(2)
+    const tablet = await phone('client=ipad').open()
+    expect((await again.closed).code).toBe(4409)
+    const host = await helper.session(3)
+    expect(await phone('client=iphone&resume=1').closed).toEqual({ code: 4409, reason: 'Another device took over' })
+    tablet.socket.send('still here')
+    expect((await host.message(0)).data.toString()).toBe('still here')
+    // Nobody holds it any more, so there is nothing to ask.
+    tablet.socket.close(1000)
+    await host.closed
+    await phone('client=iphone&resume=1').open()
+    await helper.session(4)
   })
 
   it('passes close codes on in both directions', async () => {

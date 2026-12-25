@@ -45,6 +45,9 @@ export class ControlApi {
         const { kind } = await readJson(request)
         const permission = PERMISSIONS.find((entry) => entry === kind)
         if (!permission) throw new DeviceLockError(400, `kind must be ${PERMISSIONS.join(' or ')}`)
+        // It starts the helper and puts a prompt on the Mac's screen.
+        if (!(await this.options.ownerAuthorized(request, url))) throw new DeviceLockError(403, 'Allow this in Commando on the Mac')
+        if (!hub.status().enabled) throw new DeviceLockError(403, 'Remote control is turned off on the Mac')
         await hub.requestPermission(permission).catch((error: Error) => { throw new DeviceLockError(503, error.message) })
       } else if (path === CONTROL_ROUTES.disconnect && request.method === 'POST') {
         hub.disconnect()

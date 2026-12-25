@@ -56,13 +56,13 @@ it('finds the installed app and its build number', async () => {
   expect(app.installedVersion()).toBe('20261225.134501')
 })
 
-it('remembers the setting, on by default, and stays off when the file cannot be read', async () => {
+it('remembers the setting, off until it is turned on, and stays off when the file cannot be read', async () => {
   const path = join(await folder(), 'state', 'control-4410.json')
-  expect(new ControlSettingsStore(path).enabled).toBe(true)
-  new ControlSettingsStore(path).update({ enabled: false })
   expect(new ControlSettingsStore(path).enabled).toBe(false)
   new ControlSettingsStore(path).update({ enabled: true })
   expect(new ControlSettingsStore(path).enabled).toBe(true)
+  new ControlSettingsStore(path).update({ enabled: false })
+  expect(new ControlSettingsStore(path).enabled).toBe(false)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   await writeFile(path, '{"enab')
   expect(new ControlSettingsStore(path).enabled).toBe(false)
