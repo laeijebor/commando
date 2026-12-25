@@ -3722,8 +3722,9 @@ describe('chat asides', () => {
 })
 
 // A daemon update useDaemon applies directly (transitions starved) lands behind one still waiting as a
-// transition, so every App render rebuilds the chats. Effects that set state on every commit then kept
-// App rendering without end; with a chat streaming beside a tile that ended in React error #185.
+// transition. React replays both on every App render, which used to rebuild the chats each time. Effects
+// that set state on every commit then kept App rendering without end; with a chat streaming beside a
+// tile that ended in React error #185. App now merges chats once, as messages arrive.
 it('settles when a direct daemon update lands behind a waiting transition with a tile open', async () => {
   await renderAppWithSnapshot()
   const session = { paneId: pane.id, provider: 'claude' as const, cwd: '/work', status: 'running' as const, hostPid: 1, hostVersion: 1 }
