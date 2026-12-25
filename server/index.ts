@@ -169,6 +169,11 @@ import { DeviceLockRegistry, defaultDeviceLockStatePath, deviceLockClaimsByPane 
 import { DeviceDiscovery, DeviceWallApi, deviceLockAlerts } from './device-wall.js'
 import { SwitchableLockStore } from './device-lock-store.js'
 import { DeviceFarmController, defaultDeviceFarmSettingsPath } from './device-farm.js'
+import { ControlApi } from './control/api.js'
+import { ControlFiles } from './control/files.js'
+import { ControlHelperApp } from './control/helper-app.js'
+import { ControlHub } from './control/hub.js'
+import { ControlSettingsStore, defaultControlSettingsPath } from './control/settings.js'
 import { SimLeaseApi, SimLeaseRegistry, SimPoolRegistry, defaultSimPoolStatePath, defaultSimLeaseStatePath } from './sim-leases.js'
 import { SimLiveService, simLiveUdid } from './sim-live.js'
 import { SimLogsService, simLogsUdid } from './sim-logs.js'
@@ -185,7 +190,7 @@ import { ChatReplyEmbeds } from './chat-reply-embeds.js'
 import { ChatStashStore, defaultChatStashPath, handleChatStashApi } from './chat-stash.js'
 import { asideSessionIds, isMainChatKey, PersistedAsideSessions } from './chat-main-key.js'
 import { AGENT_HOST_WS_PATH, hostTakesProfileSwitch, isChatProvider, isChatVideoId } from '../shared/agent-chat.js'
-import { loadOrCreateAgentHookToken } from './agent-hook-token.js'
+import { configuredAgentHookTokenPath, loadOrCreateAgentHookToken } from './agent-hook-token.js'
 import { AgentStatusHookApi } from './agent-status-api.js'
 import { SessionBriefApi } from './session-brief-api.js'
 import { BoardChangeNotifications, BoardTileTitles } from './boards-publish.js'
@@ -949,6 +954,27 @@ async function main(): Promise<void> {
   const pairingApi = new PairingApi(pairing, requestIsOwnerAuthorized, () => pairingAddresses(port, networkAccess.listeners), (request, url) => (
     requestHasValidToken(request, url, digest) || (typeof request.headers.origin === 'string' && networkAccess.trustedOrigins.includes(request.headers.origin))
   ))
+
+  const controlHub = new ControlHub({
+    app: new ControlHelperApp({ port, tokenFile: configuredAgentHookTokenPath() }),
+    settings: new ControlSettingsStore(defaultControlSettingsPath(port)),
+    authorize: requestIsAuthorized,
+    authorizeHelper: (request, url) => !isLoopbackAddress(request.socket.remoteAddress) ? 'forbidden'
+      : requestHasValidToken(request, url, companionTokenDigest) ? 'ok' : 'unauthorized',
+    deviceName: (request) => {
+      const id = pairingAuth.deviceId(request)
+      return id ? pairing.list().find((device) => device.id === id)?.deviceName : undefined
+    },
+    reject: rejectUpgrade,
+  })
+  const controlApi = new ControlApi({
+    hub: controlHub,
+    files: new ControlFiles(),
+    ownerAuthorized: requestIsOwnerAuthorized,
+    // Browsers name the page behind every change they send; native apps, which hold their own credentials, name none.
+    trustedMutation: (request, url) => requestSuppliesBearer(request, url) || request.headers.origin === undefined ||
+      networkAccess.trustedOrigins.includes(request.headers.origin),
+  })
 
   const broadcast = (message: ServerMessage): void => {
     for (const client of clients) send(client, message)
@@ -3757,6 +3783,7 @@ async function main(): Promise<void> {
         if (await simWallApi.handle(request, response, url)) return
         if (await deviceWallApi.handle(request, response, url)) return
         if (await deviceFarm.handle(request, response, url)) return
+        if (await controlApi.handle(request, response, url)) return
         if (/^\/api\/(?:cloud-tasks|cloud-providers|cloud-operations|cloud)(?:\/|$)/.test(url.pathname)) {
           if (!cloudTasks) {
             writeJson(response, 503, { code: 'cloud_storage_unavailable', error: 'Cloud task storage is unavailable. Saved history has not been reset.' })
@@ -3864,6 +3891,7 @@ async function main(): Promise<void> {
           sessionIdeApi.upgrade(request, socket, head, url, ideId)
           return
         }
+        if (url && await controlHub.upgrade(request, socket, head, url)) return
         const liveUdid = url ? simLiveUdid(url.pathname) : null
         const logsUdid = url ? simLogsUdid(url.pathname) : null
         const webTileId = url ? webTilePathId(url.pathname) : null
@@ -4024,6 +4052,7 @@ async function main(): Promise<void> {
     // Agent hosts keep their turns running and reconnect to the next daemon.
     for (const socket of agentHostWebSocketServer.clients) socket.terminate()
     companion?.close()
+    controlHub.close()
     boardChanges.stop()
     claudePlanUsage.stop()
     boardThumbWorker.stop()

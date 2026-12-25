@@ -30,7 +30,7 @@ export type ControlStatus = {
   enabled: boolean
   /** `version` is the running helper's, or the installed one's while it is not running. */
   helper: { installed: boolean; running: boolean; version: string | null }
-  /** What macOS allows the helper to do; null until it has run and reported. */
+  /** What macOS allows the helper to do; null while it is not running. */
   permissions: ControlPermissions | null
   /** The phone controlling this Mac now. `startedAt` is in milliseconds since 1970. */
   session: { deviceName: string; startedAt: number } | null
