@@ -131,8 +131,12 @@ export class ControlFiles {
         'X-Content-Type-Options': 'nosniff',
       })
       // No further than the announced length, in case something is still adding to the file.
-      if (info.size === 0) response.end()
-      else await pipeline(handle.createReadStream({ end: info.size - 1, autoClose: false }), response)
+      if (info.size === 0) { response.end(); return }
+      const file = handle.createReadStream({ end: info.size - 1, autoClose: false })
+      await pipeline(file, response, { end: false })
+      // A file cut short meanwhile ends early without an error: only closing tells the phone to stop waiting for the rest.
+      if (file.bytesRead < info.size) response.destroy()
+      else response.end()
     } finally {
       await handle.close()
     }
