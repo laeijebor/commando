@@ -27,7 +27,6 @@ final class DesktopController: DesktopControlling {
     private var pendingTransitions = 0
     private var focusCheck: Task<Void, Never>?
     private var sentFocus: FocusState?
-    private static var sessions = 0
 
     /// Create it while the Mac's own main display still is the main one: windows that open during
     /// the session go there at the end.
@@ -77,14 +76,14 @@ final class DesktopController: DesktopControlling {
     private static func retryLeftovers(options: HostOptions) {
         if displayWatch == nil {
             displayWatch = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { if sessions == 0, needsRecovery(options: options) { retryLeftovers(options: options) } }
+                MainActor.assumeIsolated { if needsRecovery(options: options) { retryLeftovers(options: options) } }
             }
         }
         retries?.cancel()
         retries = Task {
             for delay in [3, 10, 30] {
                 try? await Task.sleep(for: .seconds(delay))
-                guard !Task.isCancelled, sessions == 0, needsRecovery(options: options) else { return }
+                guard !Task.isCancelled, needsRecovery(options: options) else { return }
                 await WindowStager.putBackLeftovers(options: options)
             }
         }
@@ -96,7 +95,6 @@ final class DesktopController: DesktopControlling {
         guard !isRunning else { return }
         isRunning = true
         isSuspended = false
-        Self.sessions += 1
         self.display = display
         self.settings = settings
         isTrusted = AXIsProcessTrusted()
@@ -182,7 +180,7 @@ final class DesktopController: DesktopControlling {
         await stager.stop()
         for access in accesses.values { access.invalidate() }
         accesses = [:]
-        Self.sessions -= 1
+        stager.close()
         if Self.needsRecovery(options: options) { Self.retryLeftovers(options: options) }
     }
 

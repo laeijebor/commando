@@ -61,6 +61,12 @@ final class AppAccess: @unchecked Sendable {
         }
     }
 
+    /// Asks the main actor something from inside `run`. The main thread never waits for an app's
+    /// queue, or this would lock up both.
+    static func onMain<Result>(_ question: @MainActor () -> Result) -> Result {
+        DispatchQueue.main.sync { MainActor.assumeIsolated(question) }
+    }
+
     private var answers: Bool {
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(app.element, kAXRoleAttribute as CFString, &value)

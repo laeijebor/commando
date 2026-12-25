@@ -45,6 +45,45 @@ struct SessionJournal: Codable, Equatable {
     }
 }
 
+/// Whether work that waits its turn at a slow app may still go ahead when the app gets to it.
+final class Permit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isRevoked = false
+
+    var isValid: Bool { lock.withLock { !isRevoked } }
+    func revoke() { lock.withLock { isRevoked = true } }
+}
+
+/// A journal in use. Each file has one keeper at a time: a new one takes it over, and whatever the
+/// one before is still busy with can neither change it nor move windows any more.
+@MainActor
+final class JournalKeeper {
+    private struct Holder { weak var keeper: JournalKeeper? }
+    private static var holders: [URL: Holder] = [:]
+
+    let permit = Permit()
+    private(set) var journal: SessionJournal
+    private let url: URL
+
+    init(_ url: URL) {
+        self.url = url
+        Self.holders[url]?.keeper?.close()
+        journal = SessionJournal.load(from: url)
+        Self.holders[url] = Holder(keeper: self)
+    }
+
+    static func isKept(_ url: URL) -> Bool { holders[url]?.keeper?.permit.isValid ?? false }
+
+    func update(_ change: (inout SessionJournal) -> Void) {
+        guard permit.isValid else { return }
+        let old = journal
+        change(&journal)
+        if journal != old { journal.save(to: url) }
+    }
+
+    func close() { permit.revoke() }
+}
+
 enum ProcessInfoReader {
     /// Seconds since 1970, or nil when there is no such process.
     static func startTime(of pid: pid_t) -> Double? {
