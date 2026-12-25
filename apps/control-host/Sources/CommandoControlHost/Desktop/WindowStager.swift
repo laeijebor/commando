@@ -563,30 +563,30 @@ final class WindowStager {
     private static func putBack(_ notes: WindowNotes, options: HostOptions, gone: String?, keeper current: JournalKeeper?) async {
         guard !notes.isEmpty else { return }
         guard !ScreenLock.isLocked else { waiting = notes; return }
-        let turn = Permit()
+        let url = SessionJournal.url(port: options.port)
+        guard current != nil || !JournalKeeper.isKept(url) else { return }
+        let keeper = current ?? JournalKeeper(url)
+        // A session that starts now takes the journal over, and the windows with it.
+        let permit = Permit(needing: keeper.permit)
         await finish(within: 5) {
             await displaysSettle(without: gone)
             var seen: [CGWindowID: CGRect] = [:]
             // The second look is for apps that were too busy to answer the first time.
             for pause in [0, 800] {
                 try? await Task.sleep(for: .milliseconds(pause))
-                let url = SessionJournal.url(port: options.port)
-                guard turn.isValid, current != nil || !JournalKeeper.isKept(url) else { return }
-                let keeper = current ?? JournalKeeper(url)
-                // A session that starts now takes the journal over, and the windows with it.
-                let permit = Permit(needing: turn, keeper.permit)
+                guard permit.isValid else { return }
                 let (strays, frames) = await strays(from: notes, owed: Set(keeper.journal.windows.map(\.id)), seen: seen)
                 seen = frames
-                if permit.isValid, !strays.isEmpty {
-                    Log.note("putting back \(strays.count) windows that macOS moved")
-                    // From here on they are like any window the session moved, also after a crash.
-                    keeper.update { journal in strays.forEach { journal.record($0) } }
-                    await putBack(whatIsIn: keeper, only: Set(strays.map(\.id)), options: options, permit: permit)
-                }
-                if current == nil { keeper.close() }
+                guard permit.isValid, !strays.isEmpty else { continue }
+                Log.note("putting back \(strays.count) windows that macOS moved")
+                // From here on they are like any window the session moved, also after a crash.
+                keeper.update { journal in strays.forEach { journal.record($0) } }
+                await putBack(whatIsIn: keeper, only: Set(strays.map(\.id)), options: options, permit: permit)
             }
         }
-        turn.revoke()
+        permit.revoke()
+        // Also when an app took too long: what is left needs the journal free to get another try.
+        if current == nil { keeper.close() }
     }
 
     private static func displaysSettle(without gone: String?) async {
