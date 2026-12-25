@@ -165,7 +165,9 @@ struct WindowNotes: Equatable, Sendable {
 
     /// Where a window belongs that is somewhere else now. Nil for one that is in its place, was not
     /// noted, or has nothing to do with places because it is full screen or its display is away.
-    func stray(_ window: WindowSnapshot, pid: pid_t, displays: [DisplayPlace]) -> WindowOrigin? {
+    /// Nil too if it was somewhere else when it was `seen` a moment ago: then a person is moving it.
+    func stray(_ window: WindowSnapshot, pid: pid_t, displays: [DisplayPlace], seen: CGRect? = nil) -> WindowOrigin? {
+        if let seen, !DesktopGeometry.isClose(seen, window.frame, tolerance: 4) { return nil }
         guard let note = notes[window.id], note.pid == pid, !note.origin.fullScreen, !window.fullScreen,
               case .home(let placement) = note.origin.wayBack(displays: displays, home: nil, streamed: nil, canResize: window.canResize),
               case .exact = placement.rule, !DesktopGeometry.isClose(placement.target(natural: window.frame.size), window.frame, tolerance: 4) else { return nil }

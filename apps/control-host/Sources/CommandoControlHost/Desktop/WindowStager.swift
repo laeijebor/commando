@@ -566,13 +566,15 @@ final class WindowStager {
         let turn = Permit()
         await finish(within: 5) {
             await displaysSettle(without: gone)
-            // Apps follow in their own time, so there is a second look.
+            var seen: [CGWindowID: CGRect] = [:]
+            // The second look is for apps that were too busy to answer the first time.
             for pause in [0, 800] {
                 try? await Task.sleep(for: .milliseconds(pause))
                 let url = SessionJournal.url(port: options.port)
                 guard turn.isValid, current != nil || !JournalKeeper.isKept(url) else { return }
                 let keeper = current ?? JournalKeeper(url)
-                let strays = await strays(from: notes, owed: Set(keeper.journal.windows.map(\.id)))
+                let (strays, frames) = await strays(from: notes, owed: Set(keeper.journal.windows.map(\.id)), seen: seen)
+                seen = frames
                 if turn.isValid, !strays.isEmpty {
                     Log.note("putting back \(strays.count) windows that macOS moved")
                     // From here on they are like any window the session moved, also after a crash.
@@ -595,16 +597,19 @@ final class WindowStager {
         }
     }
 
-    private static func strays(from notes: WindowNotes, owed: Set<CGWindowID>) async -> [SessionJournal.Window] {
+    /// With the frames of all windows it saw, for the next look.
+    private static func strays(from notes: WindowNotes, owed: Set<CGWindowID>, seen: [CGWindowID: CGRect]) async -> ([SessionJournal.Window], frames: [CGWindowID: CGRect]) {
         let displays = Displays.all
-        guard let first = displays.first else { return [] }
+        guard let first = displays.first else { return ([], [:]) }
         var found: [SessionJournal.Window] = []
+        var frames: [CGWindowID: CGRect] = [:]
         await finish(within: 1.5) {
             let looks = notes.pids.map { pid in
                 Task {
                     guard let started = ProcessInfoReader.startTime(of: pid), let windows = await AppAccess(pid: pid).run({ $0.windows() }) else { return }
                     for window in windows where !owed.contains(window.id) {
-                        guard let origin = notes.stray(window, pid: pid, displays: displays) else { continue }
+                        frames[window.id] = window.frame
+                        guard let origin = notes.stray(window, pid: pid, displays: displays, seen: seen[window.id]) else { continue }
                         let place = RestingPlace(window.frame, among: displays) ?? RestingPlace(window.frame, on: first)
                         found.append(.init(id: window.id, pid: pid, started: started, origin: origin, left: [place]))
                     }
@@ -612,6 +617,6 @@ final class WindowStager {
             }
             for look in looks { await look.value }
         }
-        return found
+        return (found, frames)
     }
 }

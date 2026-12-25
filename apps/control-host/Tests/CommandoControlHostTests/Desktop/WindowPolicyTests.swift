@@ -150,6 +150,11 @@ final class WindowPolicyTests: XCTestCase {
         // Minimizing it was the user's decision, not macOS's.
         XCTAssertEqual(notes.stray(snapshot(4, frame.offsetBy(dx: 80, dy: 0), minimized: true), pid: 9, displays: displays)?.minimized, true)
 
+        // The second look, when nobody follows moves any more.
+        let moved = frame.offsetBy(dx: 80, dy: 0)
+        XCTAssertEqual(notes.stray(snapshot(2, moved), pid: 9, displays: displays, seen: moved.offsetBy(dx: 1, dy: 0)), origin)
+        XCTAssertNil(notes.stray(snapshot(2, moved), pid: 9, displays: displays, seen: frame), "dragged since the first look")
+
         // The user dragged it elsewhere during the session.
         notes.forget(5)
         XCTAssertNil(notes.stray(snapshot(5, frame.offsetBy(dx: 80, dy: 0)), pid: 9, displays: displays))
