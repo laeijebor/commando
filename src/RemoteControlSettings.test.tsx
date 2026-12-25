@@ -30,11 +30,11 @@ describe('Remote control settings', () => {
     const api = setup(status())
     expect(await screen.findByText('Running · version 20261225.1')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Remote control' })).toHaveTextContent('open Commando on the phone and tap Control this Mac')
-    expect(row('Screen Recording').getByRole('status')).toHaveTextContent('Allowed: shows the Mac on the phone')
+    expect(row('Screen Recording').getByRole('status')).toHaveTextContent(/^Allowed$/)
     expect(screen.queryByRole('button', { name: 'Allow Screen Recording' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Allow Accessibility' }))
     expect(api.requestPermission).toHaveBeenCalledWith('accessibility')
-    await waitFor(() => expect(row('Accessibility').getByRole('status')).toHaveTextContent('Allowed: lets the phone type'))
+    await waitFor(() => expect(row('Accessibility').getByRole('status')).toHaveTextContent(/^Allowed$/))
   })
 
   it('shows who is connected and disconnects them', async () => {
@@ -42,7 +42,7 @@ describe('Remote control settings', () => {
     expect(await screen.findByText(/^Leo’s Duo, since .*2/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(api.disconnect).toHaveBeenCalledOnce()
-    await waitFor(() => expect(row('Connected device').getByRole('status')).toHaveTextContent('None'))
+    await waitFor(() => expect(row('Connected device').getByRole('status')).toHaveTextContent('No phone connected'))
   })
 
   it('turns off and hides what no longer applies', async () => {
@@ -56,7 +56,7 @@ describe('Remote control settings', () => {
   it('covers a helper that is idle, missing or impossible', async () => {
     setup(status({ helper: { installed: true, running: false, version: '1' }, permissions: null }))
     expect(await screen.findByText('Installed. It starts when a phone connects.')).toBeInTheDocument()
-    expect(row('Accessibility').getByRole('status')).toHaveTextContent('Not checked yet')
+    expect(row('Accessibility').getByRole('status')).toHaveTextContent('Not checked yet. Needed to type, click and move windows from the phone.')
     expect(screen.getByRole('button', { name: 'Allow Accessibility' })).toBeEnabled()
     cleanup()
     setup(status({ helper: { installed: false, running: false, version: null }, permissions: null }))

@@ -74,12 +74,36 @@ npm run desktop:release -- stop      # quit the app and disable the daemon (also
 npm run desktop:release -- start     # enable the daemon again and open the app
 ```
 
+Both also build and install the helper app behind [remote control](#remote-control) when its source has changed. If only that build fails, the release still goes ahead and you get a notification.
+
 Run `install` from the main checkout: the agent and the Rebuild icon point at it. The daemon runs the server code straight from that checkout, so server changes on `main` take effect at the next daemon restart (normally a rebuild), while UI changes need the rebuild.
+
+### Remote control
+
+Use this Mac from the Commando app on an iPhone or iPad: tap **Control this Mac**. While the phone is connected the Mac gets a display shaped like the phone, and everything is put back when it leaves. **Settings → Remote control** turns it off, shows who is connected, and asks macOS for the two permissions it needs (Screen Recording and Accessibility).
+
+```mermaid
+flowchart LR
+  phone["Phone (packages/control-kit)"] -- "/ws/control" --> hub["Daemon (server/control)"]
+  helper["Commando Control Host.app (apps/control-host)"] -- "/control-host/ws" --> hub
+  phone -- "/api/control/files" --> downloads["Downloads folder"]
+```
+
+The daemon opens the helper when a phone connects and passes everything between the two without reading it. The helper is a separate app in `~/.commando/apps`, so macOS grants the permissions to it and not to Node. A desktop release installs it; otherwise run `npm run control-host:install`. One phone at a time: a second one takes over.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `COMMANDO_CONTROL_HOST_APP` | `~/.commando/apps/Commando Control Host.app` | The helper to open. A plain executable is run directly, for development. |
+| `COMMANDO_CONTROL_SETTINGS_PATH` | `~/.commando/control-<port>.json` | Where the on/off setting is kept. |
 
 ## Commands
 
 ```bash
 npm run hooks:install
+npm run control-host:build
+npm run control-host:install
+npm run control-host:test
+npm run control-kit:test
 npm run island:build
 npm run island:test
 npm run island:install

@@ -4,8 +4,8 @@ import type { ControlPermissionKind, ControlStatus } from '../shared/control'
 import type { RemoteControlApi } from './remoteControlApi'
 
 const PERMISSIONS: { kind: ControlPermissionKind; label: string; purpose: string }[] = [
-  { kind: 'screenRecording', label: 'Screen Recording', purpose: 'shows the Mac on the phone' },
-  { kind: 'accessibility', label: 'Accessibility', purpose: 'lets the phone type, click and move windows' },
+  { kind: 'screenRecording', label: 'Screen Recording', purpose: 'to show the Mac on the phone' },
+  { kind: 'accessibility', label: 'Accessibility', purpose: 'to type, click and move windows from the phone' },
 ]
 
 function helperText({ installed, running, version }: ControlStatus['helper']): string {
@@ -15,8 +15,8 @@ function helperText({ installed, running, version }: ControlStatus['helper']): s
 }
 
 function permissionText(granted: boolean | undefined, purpose: string): string {
-  if (granted) return `Allowed: ${purpose}`
-  return `${granted === false ? 'Not allowed yet' : 'Not checked yet'}: ${purpose}`
+  if (granted) return 'Allowed'
+  return `${granted === false ? 'Not allowed yet' : 'Not checked yet'}. Needed ${purpose}.`
 }
 
 /** Settings > Remote control: using this Mac from a phone. */
@@ -64,7 +64,7 @@ export function RemoteControlSection({ api }: { api: RemoteControlApi }) {
               <strong>Connected device</strong>
               <span className="settings-profile-status" role="status">{status.session
                 ? `${status.session.deviceName}, since ${new Date(status.session.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                : 'None'}</span>
+                : 'No phone connected'}</span>
             </div>
             {status.session ? <div className="settings-profile-controls">
               <button type="button" className="settings-button" disabled={busy} onClick={() => void act(api.disconnect)}><Unplug aria-hidden="true" />Disconnect</button>
