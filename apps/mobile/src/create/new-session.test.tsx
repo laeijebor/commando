@@ -162,7 +162,7 @@ it.each(['old-host', 'wrong-provider', 'api-error'])('preserves and opens the cr
 
 it.each([
   ['Claude chat', 'claude-chat', 'Accept edits', { permissionMode: 'acceptEdits' }],
-  ['Codex chat', 'codex-chat', 'Read only', { permissionMode: 'plan' }],
+  ['Codex chat', 'codex-chat', 'Plan mode', { permissionMode: 'plan' }],
   ['Muse chat', 'muse-chat', 'Full access (--yolo)', { permissionMode: 'bypassPermissions', fullAccess: true }],
 ])('creates %s with the permission picked from its pill', async (label, provider, modeLabel, permission) => {
   await openScreen()
@@ -275,7 +275,7 @@ it('starts with what the repository last used, ahead of the last session anywher
   await openScreen()
   expect(screen.getByLabelText('Directory').props.value).toBe('/code/app')
   expect(screen.getByRole('radio', { name: 'Codex chat' }).props.accessibilityState.checked).toBe(true)
-  expect(screen.getByRole('button', { name: 'Permissions: Read only' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Permissions: Plan mode' })).toBeTruthy()
 })
 
 it('sends uploaded images with a chat’s opening prompt', async () => {
