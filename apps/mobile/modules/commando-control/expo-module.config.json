@@ -1,0 +1,11 @@
+{
+  "platforms": ["apple"],
+  "apple": {
+    "modules": ["CommandoControlModule"],
+    "swiftModuleName": "CommandoControl",
+    "podspecPath": [
+      "ios/CommandoControl.podspec",
+      "../../../../packages/control-kit/CommandoControlKit.podspec"
+    ]
+  }
+}
