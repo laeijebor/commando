@@ -3,6 +3,7 @@
 //
 //   ControlProbe ws://127.0.0.1:4501/ [--seconds 8] [--viewport 669x455@3] [--resize 951x669@3]
 //                [--drop 4] [--fps 60] [--bitrate 20000000] [--audio] [--h264] [--mirror]
+//                [--do 2:pause,3:resume,4:mirror,6:fit,8:larger,9:keyframe,10:30fps]
 //                [--save frame.png] [--header "Authorization: Bearer …"] [--leave]
 import AVFoundation
 import CommandoControlProtocol
@@ -217,6 +218,25 @@ if let after = option("--drop").flatMap({ Double($0) }) {
         log("dropping the connection")
         probe.socket.cancel()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { log("connecting again"); probe.connect() }
+    }
+}
+for step in option("--do")?.split(separator: ",") ?? [] {
+    let parts = step.split(separator: ":")
+    guard parts.count == 2, let at = Double(parts[0]) else { fatalError("Expected SECONDS:ACTION, got \(step)") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+        probe.report()
+        log("-> \(parts[1])")
+        switch parts[1] {
+        case "keyframe": return probe.send(.keyframe)
+        case "pause": probe.settings.paused = true
+        case "resume": probe.settings.paused = false
+        case "mirror": probe.settings.mode = .mirror
+        case "fit": probe.settings.mode = .fit
+        case "audio": probe.settings.audio.toggle()
+        case let fps where fps.hasSuffix("fps"): probe.settings.maxFps = Int(fps.dropLast(3)) ?? 60
+        case let size: probe.settings.textSize = TextSize(rawValue: String(size)) ?? .standard
+        }
+        probe.send(.settings(probe.settings))
     }
 }
 DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {

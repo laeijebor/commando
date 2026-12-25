@@ -6,6 +6,8 @@ import AVFoundation
 final class Strip: NSView {
     var isMoving = CommandLine.arguments.contains("--move")
     private var frameNumber = 0
+    /// Also scrolled when started with `--scroll`: text in motion is the hardest thing to send.
+    weak var scroller: NSScrollView?
 
     override func viewDidMoveToWindow() {
         guard window != nil else { return }
@@ -17,6 +19,9 @@ final class Strip: NSView {
         guard isMoving else { return }
         frameNumber += 1
         needsDisplay = true
+        guard let scroller, let text = scroller.documentView else { return }
+        let range = max(text.bounds.height - scroller.contentSize.height, 1)
+        text.scroll(NSPoint(x: 0, y: CGFloat(frameNumber * 8).truncatingRemainder(dividingBy: range)))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -53,6 +58,7 @@ final class Demo: NSObject, NSApplicationDelegate {
         let paragraph = "The quick brown fox jumps over the lazy dog. Sharp text at rest is what a remote screen is judged by. "
         (text.documentView as? NSTextView)?.string = (1...200).map { "\($0). " + String(repeating: paragraph, count: 2) }.joined(separator: "\n")
 
+        if CommandLine.arguments.contains("--scroll") { strip.scroller = text }
         let stack = NSStackView(views: [strip, field, counter, text])
         stack.orientation = .vertical
         stack.spacing = 10

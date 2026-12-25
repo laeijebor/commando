@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Serves the helper's session socket on ws://127.0.0.1:<port>/ without a daemon, for developing
 # viewers. It controls nothing but a small demo app that it starts, on a virtual display beside
-# the real ones. Stops everything on Ctrl-C, or after LOOPBACK_SECONDS.
+# the real ones. Stops everything on Ctrl-C, or after LOOPBACK_SECONDS. LOOPBACK_NO_BUILD=1 runs
+# the last build as it is.
 #
-#   apps/control-host/Tools/loopback.sh [port] [demo options: --move --tone]
+#   apps/control-host/Tools/loopback.sh [port] [demo options: --move --scroll --tone]
 #
 # `kill -USR1 <demo pid>` starts and stops the movement in the demo app.
 set -euo pipefail
@@ -13,7 +14,9 @@ shift || true
 package="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")"
 scratch="${CONTROL_HOST_BUILD_DIR:-$package/.build}"
 
-swift build --package-path "$package" --scratch-path "$scratch" -c release
+if [ -z "${LOOPBACK_NO_BUILD:-}" ]; then
+  swift build --package-path "$package" --scratch-path "$scratch" -c release
+fi
 bin="$(swift build --package-path "$package" --scratch-path "$scratch" -c release --show-bin-path)"
 
 # A bundle gives the demo a name, an icon slot and a bundle id, like any app.
