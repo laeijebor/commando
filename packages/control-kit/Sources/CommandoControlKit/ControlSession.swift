@@ -72,7 +72,7 @@ public final class ControlSession: ObservableObject {
     /// that the old picture is not squeezed into the new shape.
     @Published var shownDisplay: DisplayState?
     let video = VideoPipeline(surface: VideoSurface())
-    private let audio = AudioPlayer()
+    let audio = AudioPlayer()
 
     #if DEBUG
     /// Previews and tests: messages go here instead of to a Mac, and no connection is made.

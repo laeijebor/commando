@@ -18,28 +18,20 @@ final class AudioPlayer: @unchecked Sendable {
     private var previousSession: (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
     private var resetObserver: NSObjectProtocol?
 
-    /// Packets are AAC-LC, 48 kHz stereo, 1024 frames (see `MediaPacket`).
-    private static let framesPerPacket: AVAudioFrameCount = 1024
-    private static let maximumPacketSize = 8192
+    /// Packets handed to the speaker since the start, for diagnostics.
+    private var playedPackets = 0
+    var packetsPlayed: Int { queue.sync { playedPackets } }
 
     private struct Output {
         let engine = AVAudioEngine()
         let node = AVAudioPlayerNode()
-        let compressed: AVAudioFormat
-        let pcm: AVAudioFormat
-        let converter: AVAudioConverter
+        let decoder: AudioDecoder
 
         init?() {
-            var description = AudioStreamBasicDescription(
-                mSampleRate: 48_000, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: AudioFormatFlags(MPEG4ObjectID.AAC_LC.rawValue),
-                mBytesPerPacket: 0, mFramesPerPacket: AudioPlayer.framesPerPacket, mBytesPerFrame: 0, mChannelsPerFrame: 2, mBitsPerChannel: 0, mReserved: 0)
-            guard let compressed = AVAudioFormat(streamDescription: &description),
-                  let pcm = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2),
-                  let converter = AVAudioConverter(from: compressed, to: pcm) else { return nil }
-            converter.primeMethod = .none
-            self.compressed = compressed; self.pcm = pcm; self.converter = converter
+            guard let decoder = AudioDecoder() else { return nil }
+            self.decoder = decoder
             engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: pcm)
+            engine.connect(node, to: engine.mainMixerNode, format: decoder.pcm)
         }
     }
 
@@ -66,7 +58,7 @@ final class AudioPlayer: @unchecked Sendable {
 
     func receive(_ packet: MediaPacket) {
         queue.async { [self] in
-            guard enabled, ensureRunning(), let output, let sound = decode(packet.payload, with: output) else { return }
+            guard enabled, ensureRunning(), let output, let sound = output.decoder.decode(packet.payload) else { return }
             let step = jitter.arrived()
             guard step != .drop else { return }
             let generation = generation
@@ -79,7 +71,9 @@ final class AudioPlayer: @unchecked Sendable {
     }
 
     private func played(_ generation: Int) {
-        guard generation == self.generation, jitter.played() else { return }
+        guard generation == self.generation else { return }
+        playedPackets += 1
+        guard jitter.played() else { return }
         output?.node.pause()
     }
 
@@ -125,25 +119,46 @@ final class AudioPlayer: @unchecked Sendable {
         try? session.setPreferredIOBufferDuration(0) // Back to the system's choice.
         try? session.setCategory(previous.category, mode: previous.mode, options: previous.options)
     }
+}
 
-    private func decode(_ payload: Data, with output: Output) -> AVAudioPCMBuffer? {
+/// One AAC-LC packet in, 1024 frames of sound out: 48 kHz stereo, as `MediaPacket` promises.
+struct AudioDecoder {
+    let pcm: AVAudioFormat
+    private let aac: AVAudioFormat
+    private let converter: AVAudioConverter
+
+    private static let framesPerPacket: AVAudioFrameCount = 1024
+    private static let maximumPacketSize = 8192
+
+    init?() {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: 48_000, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: AudioFormatFlags(MPEG4ObjectID.AAC_LC.rawValue),
+            mBytesPerPacket: 0, mFramesPerPacket: Self.framesPerPacket, mBytesPerFrame: 0, mChannelsPerFrame: 2, mBitsPerChannel: 0, mReserved: 0)
+        guard let aac = AVAudioFormat(streamDescription: &description),
+              let pcm = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2),
+              let converter = AVAudioConverter(from: aac, to: pcm) else { return nil }
+        converter.primeMethod = .none
+        self.aac = aac; self.pcm = pcm; self.converter = converter
+    }
+
+    /// Nil for damaged packets, and for the first one, which only fills the decoder.
+    func decode(_ payload: Data) -> AVAudioPCMBuffer? {
         guard !payload.isEmpty, payload.count <= Self.maximumPacketSize,
-              let sound = AVAudioPCMBuffer(pcmFormat: output.pcm, frameCapacity: Self.framesPerPacket) else { return nil }
-        let input = AVAudioCompressedBuffer(format: output.compressed, packetCapacity: 1, maximumPacketSize: Self.maximumPacketSize)
+              let sound = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: Self.framesPerPacket) else { return nil }
+        let input = AVAudioCompressedBuffer(format: aac, packetCapacity: 1, maximumPacketSize: Self.maximumPacketSize)
         payload.withUnsafeBytes { input.data.copyMemory(from: $0.baseAddress!, byteCount: payload.count) }
         input.byteLength = UInt32(payload.count)
         input.packetCount = 1
         input.packetDescriptions?.pointee = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(payload.count))
         var given = false
         var error: NSError?
-        let status = output.converter.convert(to: sound, error: &error) { _, status in
+        let status = converter.convert(to: sound, error: &error) { _, status in
             if given { status.pointee = .noDataNow; return nil }
             given = true
             status.pointee = .haveData
             return input
         }
-        guard status != .error, sound.frameLength > 0 else { return nil }
-        return sound
+        return status != .error && sound.frameLength > 0 ? sound : nil
     }
 }
 #endif

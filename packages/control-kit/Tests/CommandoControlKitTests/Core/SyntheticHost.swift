@@ -299,8 +299,9 @@ final class PatternEncoder {
     }
 }
 
-/// A 440 Hz tone as the AAC packets the real host sends.
+/// A 440 Hz tone as the AAC packets the real host sends, too quiet to hear when a test plays it.
 final class ToneEncoder {
+    static let amplitude: Float = 0.001
     private let pcm = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private let aac: AVAudioFormat
     private let converter: AVAudioConverter
@@ -330,7 +331,7 @@ final class ToneEncoder {
             buffer.frameLength = 1024
             for index in 0..<1024 {
                 phase += 2 * .pi * 440 / 48_000
-                for channel in 0..<2 { buffer.floatChannelData![channel][index] = Float(sin(phase) * 0.2) }
+                for channel in 0..<2 { buffer.floatChannelData![channel][index] = Float(sin(phase)) * Self.amplitude }
             }
             status.pointee = .haveData
             return buffer
