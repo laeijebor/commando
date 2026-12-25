@@ -112,6 +112,9 @@ only. Bundle id `com.commando.companion`.
   push registration and a test notification; the five themes; and the terminal
   defaults ("Fit pane to phone" and the font size) a newly opened pane starts
   from.
+- **Remote control** — **Control this Mac** in the header of the sessions screen
+  shows the Mac's screen full size and sends touches, typing and a trackpad to it;
+  see below.
 - **iPad** — the three-column cockpit of screen 10; see below.
 - **Activity** is the one tab that is not built: it is a real route that names
   what will fill it (a cross-session worklog feed), so the tab bar matches the
@@ -147,6 +150,37 @@ renders the phone list or the cockpit, and `/pane/[paneId]` and
 the screen is wide. A notification deep link therefore lands in the cockpit with
 its pane focused and its question in the HUD column, and on an iPhone it still
 opens the full-screen pane or answer screen.
+
+## Remote control
+
+**Control this Mac** sits in the sessions header (phone, unfolded Duo and iPad) and in
+Settings, where the row also says whether the Mac is ready. Both open
+`/(host)/[hostId]/control`. That screen asks `GET /api/control/status` first and
+explains what is missing (turned off, helper not installed, no screen permission, an
+older daemon); it keeps checking, so fixing it on the Mac continues on the phone. When
+another device is connected it asks before taking over.
+
+The interface itself is native: `packages/control-kit`, a Swift package that the standalone
+app in `apps/control` uses too. `modules/commando-control` is the local Expo module
+around it.
+
+- `expo-module.config.json` lists two podspecs, the module's and
+  `packages/control-kit/CommandoControlKit.podspec`. Autolinking adds both to the generated
+  Podfile, so `expo prebuild --clean` needs no config plugin, and a change to the
+  kit changes the native fingerprint that continuous delivery compares.
+  `.fingerprintignore` leaves the kit's tests and README out of it.
+- Mounting `<ControlView>` presents the kit's controller over the whole app; unmounting it
+  ends the session. The session lives in the native view, so re-renders, rotation and
+  folding leave it alone. `CommandoControlView.swift` says why it is presented and
+  not embedded.
+- The route is a hidden tab and stays mounted, so the view is only rendered while the
+  route has focus.
+- It signs in like the live socket: a token host sends its bearer token, a session host its
+  cookie. The module takes that cookie from the system cookie jar, which
+  survives a restart of the app.
+- `ControlView` is null in a build without the module, and the screen asks for an update.
+- The demo host opens the interface over the kit's stand-in Mac in debug builds
+  (`hasControlPreview`); a release build has no preview and says so.
 
 ## The terminal page
 

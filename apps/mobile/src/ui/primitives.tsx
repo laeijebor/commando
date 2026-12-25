@@ -137,7 +137,7 @@ export function Pill({
   const [background, color] = pillColors(theme, tone)
   return (
     <View style={[styles.pill, { backgroundColor: background }]}>
-      <Text style={[styles.pillText, { color }]}>{label}</Text>
+      <Text numberOfLines={1} style={[styles.pillText, { color }]}>{label}</Text>
     </View>
   )
 }

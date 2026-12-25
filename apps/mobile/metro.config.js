@@ -27,6 +27,7 @@ config.resolver.extraNodeModules = {
   ...config.resolver.extraNodeModules,
   '@commando/session-identity': path.join(repoRoot, 'shared', 'session-identity.ts'),
   '@commando/pairing': path.join(repoRoot, 'shared', 'pairing.ts'),
+  '@commando/control': path.join(repoRoot, 'shared', 'control.ts'),
   '@commando/protocol': path.join(repoRoot, 'shared', 'protocol.ts'),
   '@commando/tmux-create': path.join(repoRoot, 'shared', 'tmux-create.ts'),
   '@commando/cursor-cloud-agents': path.join(repoRoot, 'shared', 'cursor-cloud-agents.ts'),

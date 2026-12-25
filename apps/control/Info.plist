@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Only what INFOPLIST_KEY_* build settings cannot express; Xcode merges this into the generated file. -->
+<plist version="1.0">
+<dict>
+	<!-- The daemon speaks http over Tailscale, whose WireGuard tunnel encrypts it. 100.x addresses
+	     need the arbitrary-load setting; the ts.net exception covers MagicDNS names. As in
+	     apps/mobile, NSAllowsLocalNetworking must stay out: it would switch arbitrary loads off. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<!-- One window: a Mac takes one viewer at a time. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+</dict>
+</plist>

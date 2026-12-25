@@ -1,0 +1,368 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		C0A740100000000000000012 /* CommandoControlKit in Frameworks */ = {isa = PBXBuildFile; productRef = C0A740100000000000000011 /* CommandoControlKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C0A740100000000000000013 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C0A740100000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C0A740100000000000000008;
+			remoteInfo = CommandoControl;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		C0A740100000000000000006 /* CommandoControl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CommandoControl.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0A740100000000000000007 /* CommandoControlTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CommandoControlTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0A74010000000000000001E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		C0A740100000000000000004 /* CommandoControl */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CommandoControl;
+			sourceTree = "<group>";
+		};
+		C0A740100000000000000005 /* CommandoControlTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CommandoControlTests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C0A74010000000000000000B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C0A740100000000000000012 /* CommandoControlKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0A74010000000000000000E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		C0A740100000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				C0A74010000000000000001E /* Info.plist */,
+				C0A740100000000000000004 /* CommandoControl */,
+				C0A740100000000000000005 /* CommandoControlTests */,
+				C0A740100000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C0A740100000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C0A740100000000000000006 /* CommandoControl.app */,
+				C0A740100000000000000007 /* CommandoControlTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C0A740100000000000000008 /* CommandoControl */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0A740100000000000000016 /* Build configuration list for PBXNativeTarget "CommandoControl" */;
+			buildPhases = (
+				C0A74010000000000000000A /* Sources */,
+				C0A74010000000000000000B /* Frameworks */,
+				C0A74010000000000000000C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C0A740100000000000000004 /* CommandoControl */,
+			);
+			name = CommandoControl;
+			packageProductDependencies = (
+				C0A740100000000000000011 /* CommandoControlKit */,
+			);
+			productName = CommandoControl;
+			productReference = C0A740100000000000000006 /* CommandoControl.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C0A740100000000000000009 /* CommandoControlTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0A740100000000000000017 /* Build configuration list for PBXNativeTarget "CommandoControlTests" */;
+			buildPhases = (
+				C0A74010000000000000000D /* Sources */,
+				C0A74010000000000000000E /* Frameworks */,
+				C0A74010000000000000000F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C0A740100000000000000014 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				C0A740100000000000000005 /* CommandoControlTests */,
+			);
+			name = CommandoControlTests;
+			productName = CommandoControlTests;
+			productReference = C0A740100000000000000007 /* CommandoControlTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		C0A740100000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					C0A740100000000000000009 = {
+						TestTargetID = C0A740100000000000000008;
+					};
+				};
+			};
+			buildConfigurationList = C0A740100000000000000015 /* Build configuration list for PBXProject "CommandoControl" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = C0A740100000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				C0A740100000000000000010 /* XCLocalSwiftPackageReference "../../packages/control-kit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = C0A740100000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C0A740100000000000000008 /* CommandoControl */,
+				C0A740100000000000000009 /* CommandoControlTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C0A74010000000000000000C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0A74010000000000000000F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C0A74010000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0A74010000000000000000D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C0A740100000000000000014 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C0A740100000000000000008 /* CommandoControl */;
+			targetProxy = C0A740100000000000000013 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		C0A740100000000000000018 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		C0A740100000000000000019 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		C0A74010000000000000001A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = XNPVWSU7AH;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Commando Control";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Commando Control uses the camera to scan the pairing code shown on your Mac.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlocks your Mac with the password you saved on this device.";
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.commando.control;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C0A74010000000000000001B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = XNPVWSU7AH;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Commando Control";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Commando Control uses the camera to scan the pairing code shown on your Mac.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlocks your Mac with the password you saved on this device.";
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.commando.control;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C0A74010000000000000001C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = XNPVWSU7AH;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.commando.control.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CommandoControl.app/CommandoControl";
+			};
+			name = Debug;
+		};
+		C0A74010000000000000001D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = XNPVWSU7AH;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.commando.control.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CommandoControl.app/CommandoControl";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C0A740100000000000000015 /* Build configuration list for PBXProject "CommandoControl" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0A740100000000000000018 /* Debug */,
+				C0A740100000000000000019 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C0A740100000000000000016 /* Build configuration list for PBXNativeTarget "CommandoControl" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0A74010000000000000001A /* Debug */,
+				C0A74010000000000000001B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C0A740100000000000000017 /* Build configuration list for PBXNativeTarget "CommandoControlTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0A74010000000000000001C /* Debug */,
+				C0A74010000000000000001D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		C0A740100000000000000010 /* XCLocalSwiftPackageReference "../../packages/control-kit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../packages/control-kit";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		C0A740100000000000000011 /* CommandoControlKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CommandoControlKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = C0A740100000000000000001 /* Project object */;
+}

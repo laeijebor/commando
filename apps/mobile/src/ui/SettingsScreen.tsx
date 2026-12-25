@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useLocalSearchParams } from 'expo-router'
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
 import {
   Pressable,
   ScrollView,
@@ -13,8 +13,12 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
 
+import { describeAvailability, fetchControlAvailability } from '../control/status'
 import { useDaemonConnection } from '../daemon/useDaemonConnection'
+import { usePollingQuery } from '../daemon/usePollingQuery'
+import { isDemoHost } from '../demo/flags'
 import { useHostsStore } from '../hosts/store'
+import type { Host } from '../hosts/types'
 import {
   TERMINAL_FONT_SIZES,
   useHydratedTerminalPrefs,
@@ -30,7 +34,7 @@ import {
   type PushRules,
 } from '../notifications'
 import { THEMES, THEME_NAMES, useTheme, useThemeContext } from '../theme'
-import { Button, Card, Meta, ScreenTitle, SectionHeader, Segmented, withAlpha } from './primitives'
+import { Button, Card, Meta, Pill, ScreenTitle, SectionHeader, Segmented, withAlpha } from './primitives'
 
 /**
  * Screen 09. The notification rows write through to the local preference and
@@ -42,7 +46,10 @@ export function SettingsScreen(): React.JSX.Element {
   const { themeName, setThemeName } = useThemeContext()
   const hosts = useHostsStore((state) => state.hosts)
   const terminal = useHydratedTerminalPrefs()
-  const { hostId } = useLocalSearchParams<{ hostId?: string }>()
+  // Opened as a tab, the route has no host of its own; the one in use is remembered.
+  const { hostId: routeHostId } = useLocalSearchParams<{ hostId?: string }>()
+  const selectedHostId = useHostsStore((state) => state.selectedHostId)
+  const hostId = routeHostId ?? selectedHostId
 
   const host = useMemo(
     () => hosts.find((candidate) => candidate.id === hostId) ?? hosts[0],
@@ -75,6 +82,13 @@ export function SettingsScreen(): React.JSX.Element {
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, { backgroundColor: theme.bg }]}>
       <ScreenTitle title="Settings" />
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        {host && !isDemoHost(host) ? (
+          <>
+            <SectionHeader label="Remote control" note={host.name} />
+            <Card><ControlRow host={host} key={host.id} /></Card>
+          </>
+        ) : null}
+
         <SectionHeader label="Notify me when" note={host?.name} />
         <Card>
           <ToggleRow
@@ -264,6 +278,36 @@ export function SettingsScreen(): React.JSX.Element {
         </Card>
       </ScrollView>
     </SafeAreaView>
+  )
+}
+
+/** Whether this Mac can be controlled right now; tapping goes there, where a problem is explained in full. */
+function ControlRow({ host }: { host: Host }): React.JSX.Element {
+  const theme = useTheme()
+  const router = useRouter()
+  const { data, error } = usePollingQuery(`control:${host.id}`, () => fetchControlAvailability(host), useIsFocused())
+  // An answer from before the connection dropped says nothing about now.
+  const summary = error || !data ? null : describeAvailability(data)
+  return (
+    <Pressable
+      accessibilityLabel={`Control this Mac. ${summary?.label ?? (error ? 'Not reachable' : 'Checking')}`}
+      accessibilityRole="button"
+      onPress={() => {
+        void Haptics.selectionAsync()
+        router.push({ pathname: '/(host)/[hostId]/control', params: { hostId: host.id } })
+      }}
+      style={styles.row}
+    >
+      <Feather color={theme.accent} name="monitor" size={18} />
+      <View style={styles.rowText}>
+        <Text style={[styles.label, { color: theme.text }]}>Control this Mac</Text>
+        <Text style={[styles.hint, { color: theme.muted }]}>
+          {summary?.body ?? (error ? 'The Mac did not answer. Check that it is awake and Tailscale is on.' : 'Checking the Mac…')}
+        </Text>
+      </View>
+      {summary ? <Pill label={summary.label} tone={summary.tone} /> : null}
+      <Feather color={theme.textDim} name="chevron-right" size={18} />
+    </Pressable>
   )
 }
 
