@@ -33,7 +33,17 @@ const NOT_A_MAC = 'Remote control needs Commando to run on a Mac'
 const NOT_INSTALLED = 'The remote control app is not installed on this Mac. Update Commando there to install it.'
 
 type Close = { code: number; reason: string }
-type Helper = { socket: WebSocket; version: string; pid: number; permissions: ControlPermissions; busy: boolean; stopping: boolean }
+type Helper = {
+  socket: WebSocket
+  version: string
+  pid: number
+  permissions: ControlPermissions
+  /** It has a session, or windows it still has to put back. */
+  busy: boolean
+  stopping: boolean
+  /** Started only to put windows back; no phone has used it. */
+  recovering?: boolean
+}
 type Session = {
   id: string
   /** Which phone app holds it, kept across that app's own reconnects. */
@@ -92,7 +102,7 @@ export class ControlHub {
 
   status(): ControlStatus {
     // Settings and the release script ask after an update, which makes it the moment to notice one.
-    this.retireOutdatedHelper()
+    this.stopIdleHelper()
     const { app, settings } = this.options
     return {
       supported: this.supported,
@@ -107,7 +117,9 @@ export class ControlHub {
     this.options.settings.update({ enabled })
     if (enabled) return
     this.leave({ code: CONTROL_CLOSE.disabled, reason: 'Remote control was turned off on the Mac' })
-    if (this.helper) void this.stop(this.helper)
+    // One that only waits to put windows back has no phone, and nothing would do that after it.
+    if (this.helper?.recovering) this.stopIdleHelper()
+    else if (this.helper) void this.stop(this.helper)
   }
 
   /** Ends the session from the Mac; the helper puts everything back at once. */
@@ -175,7 +187,7 @@ export class ControlHub {
 
     // The helper keeps its display for whoever comes next, so the new phone continues where the old one was.
     if (this.session) this.end(this.session, { code: CONTROL_CLOSE.takenOver, reason: 'Another device took over' })
-    this.retireOutdatedHelper()
+    this.stopIdleHelper()
     const session: Session = {
       id: randomUUID(), client, viewer, queue: [], deviceName: this.options.deviceName(request), startedAt: Date.now(), ended: false,
       deadline: setTimeout(() => this.startTimedOut(session), this.startTimeoutMs),
@@ -246,7 +258,7 @@ export class ControlHub {
         this.helper?.socket.terminate()
         helper = this.helper = { socket, stopping: false, ...status }
       }
-      this.retireOutdatedHelper()
+      this.stopIdleHelper()
       if (!helper.stopping) this.helperArrived?.(helper)
     })
     socket.on('close', () => { if (helper) this.lost(helper) })
@@ -257,12 +269,12 @@ export class ControlHub {
     this.helper = undefined
     // It went away between `open` and dialling in: start it again within the same deadline.
     if (!helper.stopping && this.session && !this.session.helper) void this.open(this.session)
-    else if (helper.busy) void this.recover(helper)
+    else if (helper.busy && !helper.recovering) void this.recover(helper)
   }
 
   /**
    * A helper that is gone in the middle of a session left windows where the phone had them, and only
-   * a new one puts them back, first thing. That one reports no session, so this happens once.
+   * a new one puts them back, first thing. Only once: whatever ended the first may end this one too.
    */
   private async recover(helper: Helper): Promise<void> {
     // The next daemon takes over from here; waiting would only hold up this one's exit.
@@ -271,7 +283,9 @@ export class ControlHub {
     if (!await this.exited(helper) || this.closed || this.helper) return
     try {
       const fresh = await this.readyHelper()
-      if (!this.options.settings.enabled && !this.session) await this.stop(fresh)
+      if (this.session) return
+      fresh.recovering = true
+      this.stopIdleHelper()
     } catch (error) {
       this.log(`the helper could not be started to put windows back: ${(error as Error).message}`)
     }
@@ -287,6 +301,7 @@ export class ControlHub {
     }
     clearTimeout(session.deadline)
     session.helper = helper
+    if (this.helper) this.helper.recovering = false
     helper.on('message', (data, binary) => { if (!session.ended) forward(helper, session.viewer, data as Buffer, binary) })
     helper.on('close', (code, reason) => this.end(session, code === 1006
       ? { code: CONTROL_CLOSE.helperFailed, reason: 'Remote control stopped unexpectedly on the Mac' } : { code, reason: reason.toString() }))
@@ -320,10 +335,15 @@ export class ControlHub {
     }
   }
 
-  /** After an update the old helper keeps running; the next session should get the new one. */
-  private retireOutdatedHelper(): void {
+  /**
+   * After an update the old helper keeps running; the next session should get the new one. And one
+   * that was started to put windows back has nothing left to do while remote control is off. A busy
+   * helper is left alone: windows may have to wait until someone unlocks the Mac.
+   */
+  private stopIdleHelper(): void {
     const helper = this.helper
     if (!helper || helper.busy || this.session) return
+    if (helper.recovering && !this.options.settings.enabled) { void this.stop(helper); return }
     const installed = this.options.app.installedVersion()
     if (installed !== null && installed !== helper.version && helper.version !== DEVELOPMENT_VERSION) void this.stop(helper)
   }
@@ -381,7 +401,7 @@ export class ControlHub {
     this.log(`${session.deviceName ?? 'phone'} left after ${Math.round((Date.now() - session.startedAt) / 1000)} s (${code}${reason ? ` ${reason}` : ''})`)
     if (viewerClose) closeSocket(session.viewer, viewerClose)
     if (session.helper && helperClose) closeSocket(session.helper, helperClose)
-    this.retireOutdatedHelper()
+    this.stopIdleHelper()
   }
 
   private log(message: string): void {

@@ -81,6 +81,8 @@ function connect(port: number, path: string, token?: string): Peer {
 
 async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'startTimeoutMs' | 'heartbeatMs' | 'quitTimeoutMs'>> & {
   installed?: boolean; launch?: () => Promise<void>; dials?: boolean; quits?: boolean; helperVersion?: string
+  /** A launched helper finds windows to put back. */
+  owes?: boolean
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'commando-control-hub-'))
   cleanup.push(() => rm(directory, { recursive: true, force: true }))
@@ -95,13 +97,13 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
   const checks: number[] = []
   const connections = new Set<Socket>()
   let port = 0
-  const startHelper = async (version = options.helperVersion ?? state.version ?? '1') => {
+  const startHelper = async (version = options.helperVersion ?? state.version ?? '1', owes = false) => {
     const helper = new FakeHelper(await connect(port, '/control-host/ws', HOOK).open(), port, { pid: 1000 + helpers.length, version, dials: options.dials ?? true, quits: options.quits ?? true })
     helpers.push(helper)
-    helper.status()
+    helper.status({ session: owes })
     return helper
   }
-  const launch = vi.fn(options.launch ?? (async () => { await startHelper() }))
+  const launch = vi.fn(options.launch ?? (async () => { await startHelper(undefined, options.owes) }))
   const hub = new ControlHub({
     app: { installed: () => state.installed, installedVersion: () => state.installed ? state.version : null, launch },
     settings,
@@ -340,6 +342,43 @@ describe('when the helper is not there', () => {
     await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
     expect(daemon.signals[0]).toEqual([1000, 'SIGTERM'])
     expect(await daemon.helpers[1].command(0)).toEqual({ type: 'quit' })
+  })
+
+  it('lets the new one wait for the unlock while control is off, and quits it once windows are back', async () => {
+    const daemon = await live({ quits: false, owes: true })
+    await busy(daemon)
+    daemon.hub.setEnabled(false)
+    await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
+    // Longer than a helper gets to quit.
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(daemon.helpers[1].commands).toEqual([])
+    daemon.helpers[1].status()
+    expect(await daemon.helpers[1].command(0)).toEqual({ type: 'quit' })
+    expect(daemon.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not quit the new one either when control is turned off while it waits', async () => {
+    const daemon = await live({ quits: false, owes: true })
+    await busy(daemon)
+    daemon.helper.crash()
+    await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
+    await vi.waitFor(() => expect(daemon.hub.status().helper.running).toBe(true))
+    daemon.hub.setEnabled(false)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(daemon.signals).toEqual([])
+    daemon.helpers[1].status()
+    expect(await daemon.helpers[1].command(0)).toEqual({ type: 'quit' })
+  })
+
+  it('starts only one new helper, also when that one goes away with windows left', async () => {
+    const daemon = await live({ owes: true })
+    await busy(daemon)
+    daemon.helper.crash()
+    await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
+    await vi.waitFor(() => expect(daemon.hub.status().helper.running).toBe(true))
+    daemon.helpers[1].crash()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(daemon.launch).toHaveBeenCalledTimes(1)
   })
 
   it('leaves the Mac alone when the daemon itself is stopping', async () => {
