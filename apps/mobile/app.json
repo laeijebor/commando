@@ -3,7 +3,7 @@
     "name": "Commando",
     "slug": "commando-companion",
     "scheme": "commando",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -32,7 +32,12 @@
     "plugins": [
       "./plugins/with-scene-lifecycle",
       "expo-router",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Unlocks your Mac with the password you saved on this device."
+        }
+      ],
       "expo-notifications",
       [
         "expo-camera",

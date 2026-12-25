@@ -7,6 +7,7 @@ import * as Haptics from 'expo-haptics'
 
 import { buildAgentRows, pendingRequest, type AgentRow } from '../agents/selectors'
 import { useChatStore } from '../chat/store'
+import { ControlButton } from '../control/ControlButton'
 import type { HostDaemonState } from '../daemon/state'
 import { useDaemonConnection } from '../daemon/useDaemonConnection'
 import { useHostsStore } from '../hosts/store'
@@ -290,6 +291,7 @@ function CockpitStatusRow({
           {state.updatedAt ? ` · ${relativeTime(state.updatedAt) || 'now'}` : ''}
         </Text>
       ) : null}
+      {host ? <ControlButton hostId={host.id} /> : null}
     </View>
   )
 }

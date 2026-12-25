@@ -35,6 +35,9 @@
       "@commando/pairing": [
         "../../shared/pairing.ts"
       ],
+      "@commando/control": [
+        "../../shared/control.ts"
+      ],
       "@commando/guide-types": [
         "../../shared/guide-types.ts"
       ],
@@ -99,6 +102,7 @@
     "../../shared/chat-timeline.ts",
     "../../shared/chat-composer.ts",
     "../../shared/pairing.ts",
+    "../../shared/control.ts",
     "../../shared/pr-quick-look.ts",
     "../../shared/pr-merge.ts",
     "../../shared/pr-conversation.ts",

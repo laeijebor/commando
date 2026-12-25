@@ -1,0 +1,36 @@
+import type { ComponentType } from 'react'
+import type { ColorValue } from 'react-native'
+import { requireNativeView, requireOptionalNativeModule } from 'expo'
+
+/** `ControlPhase` in packages/control-kit, as the native view reports it. */
+export type ControlPhaseEvent = {
+  phase: 'idle' | 'connecting' | 'reconnecting' | 'live' | 'failed' | 'ended'
+  /** Which attempt is under way, for `reconnecting`. */
+  attempt?: number
+  /** Why, for `failed`. */
+  reason?: 'disabled' | 'unauthorized' | 'hostUnavailable' | 'takenOver' | 'endedOnMac' | 'unreachable'
+}
+
+export type ControlViewProps = {
+  /** The daemon's origin. Together with `headers` it identifies the session: changing either starts a new one. */
+  baseUrl: string
+  headers: Record<string, string>
+  /** Shown until the Mac tells its own name. */
+  hostName: string
+  accentColor: ColorValue
+  surfaceColor: ColorValue
+  /** The user closed the session. The owner unmounts the view, which removes the screen. */
+  onClose: () => void
+  onPhase?: (event: { nativeEvent: ControlPhaseEvent }) => void
+}
+
+/** False in an app built without the module, such as an older development client running this JavaScript. */
+export const isControlAvailable = requireOptionalNativeModule('CommandoControl') !== null
+
+/**
+ * Covers the whole screen with the remote-control interface for as long as it is mounted.
+ * Null without the native module, so nothing asks React Native for a view it does not have.
+ */
+export const ControlView: ComponentType<ControlViewProps> | null = isControlAvailable
+  ? requireNativeView<ControlViewProps>('CommandoControl')
+  : null

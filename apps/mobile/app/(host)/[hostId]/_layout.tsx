@@ -66,6 +66,7 @@ export default function HostTabsLayout(): React.JSX.Element {
       <Tabs.Screen name="guide/[tileId]" options={{ href: null }} />
       <Tabs.Screen name="pr/[number]" options={{ href: null }} />
       <Tabs.Screen name="answer/[paneId]/[interactionId]" options={{ href: null }} />
+      <Tabs.Screen name="control" options={{ href: null }} />
       <Tabs.Screen name="index" options={{ href: null }} />
     </Tabs>
   )

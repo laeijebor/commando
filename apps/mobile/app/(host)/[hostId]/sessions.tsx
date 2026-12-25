@@ -7,6 +7,7 @@ import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
 
 import { pendingRequest, type AgentRow } from '../../../src/agents/selectors'
+import { ControlButton } from '../../../src/control/ControlButton'
 import { useDaemonConnection } from '../../../src/daemon/useDaemonConnection'
 import { useHostsStore } from '../../../src/hosts/store'
 import { WideCockpit } from '../../../src/layout/WideCockpit'
@@ -91,7 +92,10 @@ export default function SessionsScreen(): React.JSX.Element {
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, { backgroundColor: theme.bg }]}>
       <View style={[styles.header, { backgroundColor: theme.bg }]}><ScreenTitle
         title="Chats"
-        trailing={<Pressable accessibilityRole="button" accessibilityLabel="Show hosts" hitSlop={8} style={styles.hostButton} onPress={() => { useHostsStore.getState().rememberHost(null); router.replace('/') }}><Pill label={host?.name ?? 'host'} tone="mute" /></Pressable>}
+        trailing={<View style={styles.headerActions}>
+          <ControlButton hostId={hostId ?? ''} label="Control" />
+          <Pressable accessibilityRole="button" accessibilityLabel="Show hosts" hitSlop={8} style={styles.hostButton} onPress={() => { useHostsStore.getState().rememberHost(null); router.replace('/') }}><Pill label={host?.name ?? 'host'} tone="mute" /></Pressable>
+        </View>}
       /></View>
         <SessionsPanel active={focused} refreshing={refreshing} onRefresh={() => {
           if (!hostId) return
@@ -121,7 +125,8 @@ export default function SessionsScreen(): React.JSX.Element {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   header: { zIndex: 2 },
-  hostButton: { minHeight: 44, justifyContent: 'center' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
+  hostButton: { minHeight: 44, justifyContent: 'center', flexShrink: 1 },
   fab: {
     position: 'absolute',
     right: 20,
