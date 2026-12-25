@@ -70,7 +70,7 @@ public final class ControlSession: ObservableObject {
 
     /// The display whose picture is on screen. It trails `display` while the Mac changes format, so
     /// that the old picture is not squeezed into the new shape.
-    @Published private(set) var shownDisplay: DisplayState?
+    @Published var shownDisplay: DisplayState?
     let video = VideoPipeline(surface: VideoSurface())
     private let audio = AudioPlayer()
 

@@ -26,6 +26,8 @@ final class VideoPipeline: @unchecked Sendable {
     /// Never held while calling into VideoToolbox, which may wait for a callback that needs it.
     private let lock = NSLock()
     private var decoder: VideoDecoder?
+    /// After damaged data a decoder can refuse even the next keyframe, so that one gets a new one.
+    private var decoderFailed = false
     private var gate = EpochGate()
     /// Bumped when queued work becomes stale, so late pictures from an old decoder are dropped.
     private var generation = 0
@@ -79,7 +81,7 @@ final class VideoPipeline: @unchecked Sendable {
         if let config = packet.config {
             guard let sets = MediaPacket.unpackParameterSets(config), let codec = VideoFormat.codec(ofParameterSets: sets),
                   let format = VideoFormat.description(codec: codec, parameterSets: sets) else { return false }
-            let current = locked { decoder?.format }
+            let current = locked { decoderFailed ? nil : decoder?.format }
             if !CMFormatDescriptionEqual(current, otherFormatDescription: format) {
                 replaceDecoder(with: VideoDecoder(format: format)) {}
             }
@@ -100,7 +102,7 @@ final class VideoPipeline: @unchecked Sendable {
         let (current, first) = locked { () -> (Bool, Bool) in
             guard generation == self.generation else { return (false, false) }
             inFlight -= 1
-            guard image != nil else { return (true, false) }
+            guard image != nil else { decoderFailed = true; return (true, false) }
             frames += 1
             decodeTime += CACurrentMediaTime() - started
             defer { shownEpoch = epoch }
@@ -131,7 +133,7 @@ final class VideoPipeline: @unchecked Sendable {
     private func replaceDecoder(with next: VideoDecoder?, also change: () -> Void) {
         // The old one is released after the lock: tearing it down can wait for its last callback.
         let old = locked { () -> VideoDecoder? in
-            defer { decoder = next; generation += 1; inFlight = 0; change() }
+            defer { decoder = next; decoderFailed = false; generation += 1; inFlight = 0; change() }
             return decoder
         }
         _ = old
