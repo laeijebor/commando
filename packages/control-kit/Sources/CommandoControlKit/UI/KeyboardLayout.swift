@@ -71,6 +71,28 @@ enum KeyboardLayout {
         }
     }
 
+    /// The slim row above the trackpad and the iOS keyboard. The iOS keyboard has its own delete
+    /// and return, so there only the keys it lacks remain.
+    static func row(withEditing: Bool, in bounds: CGRect) -> [PlacedKey] {
+        guard bounds.width > 0 else { return [] }
+        func modifier(_ key: MacKey, _ symbol: String, _ label: String) -> KeySpec {
+            small(symbol, .modifier(key), "", symbol, width: 1.1, label: label)
+        }
+        var keys = [
+            small("escape", .key(.escape), "esc", nil, width: 1.3, label: "Escape"),
+            small("tab", .key(.tab), "tab", nil, width: 1.2, label: "Tab"),
+            modifier(.shift, "shift", "Shift"), modifier(.control, "control", "Control"),
+            modifier(.option, "option", "Option"), modifier(.command, "command", "Command"),
+            arrow(.left), arrow(.up), arrow(.down), arrow(.right),
+        ]
+        if withEditing {
+            keys.append(small("delete", .key(.delete), "", "delete.left", width: 1.2, label: "Delete"))
+            keys.append(small("return", .key(.return), "", "return", width: 1.2, label: "Return"))
+        }
+        let area = bounds.insetBy(dx: ControlLayout.keyGap / 2, dy: 0)
+        return place([keys], units: keys.reduce(0) { $0 + $1.width }, topRow: nil, arrows: false, in: area, gap: ControlLayout.keyGap)
+    }
+
     // MARK: - Placement
 
     private static func place(_ rows: [[KeySpec]], units: CGFloat, topRow: CGFloat?, arrows: Bool, in area: CGRect, gap: CGFloat) -> [PlacedKey] {
