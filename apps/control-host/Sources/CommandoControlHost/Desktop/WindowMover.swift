@@ -95,6 +95,15 @@ enum WindowMover {
     /// Returns false when the window is still there but could not be put back, or not all the way
     /// before the permit ran out.
     static func restore(_ window: AXNode, to placement: Placement, origin: WindowOrigin, app: AXNode, permit: Permit) -> Bool {
+        let isDone = tryToRestore(window, to: placement, origin: origin, app: app, permit: permit)
+        return counts(isDone, isLocked: ScreenLock.isLocked)
+    }
+
+    /// Behind the lock screen apps say yes and do nothing, whatever kind of window it is. It is
+    /// tried again once the Mac is unlocked, which changes nothing for a window that did move.
+    static func counts(_ isDone: Bool, isLocked: Bool) -> Bool { isDone && !isLocked }
+
+    private static func tryToRestore(_ window: AXNode, to placement: Placement, origin: WindowOrigin, app: AXNode, permit: Permit) -> Bool {
         guard permit.isValid else { return false }
         let isFullScreen = window.bool("AXFullScreen")
         // The session ended before it was brought over, and its ordinary frame is not known.
@@ -121,10 +130,6 @@ enum WindowMover {
         }
         guard permit.isValid else { return false }
         if origin.fullScreen { enterFullScreen(window) }
-        // Behind the lock screen an app may accept everything and do nothing.
-        guard ScreenLock.isLocked else { return true }
-        if origin.fullScreen || origin.minimized { return window.bool(origin.fullScreen ? "AXFullScreen" : kAXMinimizedAttribute) }
-        guard case .exact(let target) = placement.rule, placement.canResize else { return true }
-        return window.frame.map { DesktopGeometry.isClose($0, target, tolerance: 4) } ?? false
+        return true
     }
 }

@@ -79,4 +79,16 @@ final class SessionJournalTests: XCTestCase {
         let placement = Placement(rule: .exact(.zero), canResize: true)
         XCTAssertFalse(WindowMover.restore(gone, to: placement, origin: window.origin, app: gone, permit: permit))
     }
+
+    func testNothingCountsAsPutBackBehindTheLockScreen() {
+        XCTAssertTrue(WindowMover.counts(true, isLocked: false))
+        XCTAssertFalse(WindowMover.counts(true, isLocked: true), "tried again after unlocking")
+        XCTAssertFalse(WindowMover.counts(false, isLocked: false))
+
+        // If it did move, it still counts as untouched, and is only told to go where it is.
+        let mac = DisplayPlace(uuid: "builtIn", bounds: CGRect(x: 0, y: 0, width: 1512, height: 982), usable: CGRect(x: 0, y: 40, width: 1512, height: 942))
+        var owed = window
+        owed.left = [RestingPlace(CGRect(x: 1, y: 2, width: 3, height: 4), on: mac)]
+        XCTAssertEqual(owed.next(now: CGRect(x: 1, y: 2, width: 3, height: 4), canResize: true, displays: [mac], home: "builtIn"), .putBack(Placement(rule: .exact(CGRect(x: 1, y: 2, width: 3, height: 4)), canResize: true)))
+    }
 }
