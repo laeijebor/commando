@@ -15,6 +15,7 @@
       "supportsTablet": true,
       "requireFullScreen": false,
       "infoPlist": {
+        "UIViewControllerBasedStatusBarAppearance": true,
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
           "NSExceptionDomains": {
