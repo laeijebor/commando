@@ -4,6 +4,8 @@ import { AskBriefsSection } from './AskBriefsSettings'
 import type { AskBriefsApi } from './askBriefsApi'
 import { SessionNamingSection } from './SessionNamingSettings'
 import { DeviceFarmSection, type DeviceFarmApi } from './DeviceFarmSettings'
+import { RemoteControlSection } from './RemoteControlSettings'
+import type { RemoteControlApi } from './remoteControlApi'
 import type { SessionNamingApi } from './sessionNamingApi'
 import { Bot, LogIn, Plus, RefreshCw } from 'lucide-react'
 import { CLAUDE_PROFILE_NAME, type AgentProfilesResponse, type ClaudeLoginStatus, type ClaudeProfileSettings } from '../shared/agent-profiles'
@@ -107,7 +109,7 @@ function CommanderSection({ commander, profiles, busy, run }: {
 }
 
 /** Settings: Claude profiles to label, default, hide, log in and add; other agents read-only; Commander's profile. */
-export function SettingsView({ api, onOpenPane, commander, naming, askBriefs, deviceFarm }: {
+export function SettingsView({ api, onOpenPane, commander, naming, askBriefs, deviceFarm, remoteControl }: {
   api: AgentProfilesApi
   onOpenPane: (paneId: string) => void
   commander?: CommanderProfileSetting
@@ -116,6 +118,8 @@ export function SettingsView({ api, onOpenPane, commander, naming, askBriefs, de
   askBriefs?: { api: AskBriefsApi; loadModels: () => Promise<ModelCatalogs> }
   /** Settings → Device farm: where Commando's device locks run. */
   deviceFarm?: DeviceFarmApi
+  /** Settings → Remote control: using this Mac from a phone. */
+  remoteControl?: RemoteControlApi
 }) {
   const [data, setData] = useState<AgentProfilesResponse>()
   const [loading, setLoading] = useState(false)
@@ -211,6 +215,8 @@ export function SettingsView({ api, onOpenPane, commander, naming, askBriefs, de
 
     {naming ? <SessionNamingSection api={naming.api} loadModels={naming.loadModels} profiles={data?.claude ?? []} /> : null}
     {askBriefs ? <AskBriefsSection api={askBriefs.api} loadModels={askBriefs.loadModels} profiles={data?.claude ?? []} /> : null}
+
+    {remoteControl ? <RemoteControlSection api={remoteControl} /> : null}
 
     {deviceFarm ? <DeviceFarmSection api={deviceFarm} /> : null}
 
