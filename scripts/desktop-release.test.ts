@@ -48,6 +48,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 printf 'install helper from %s\\n' "\${root##*/}" >>"$TEST_CALLS"
 [[ ! -f "$root/apps/control-host/broken" ]] || { echo 'error: does not compile' >&2; exit 1; }
+[[ ! -f "$root/apps/control-host/stuck" ]] || { echo $$ >"$HOME/stuck.pid"; sleep 300; }
 mkdir -p "$HOME/.commando/apps/Commando Control Host.app" "$root/apps/control-host/.build" "$root/dist/Commando Control Host.app"
 cp "$root/apps/control-host/main.swift" "$HOME/.commando/apps/Commando Control Host.app/"
 `)
@@ -62,10 +63,10 @@ cp "$root/apps/control-host/main.swift" "$HOME/.commando/apps/Commando Control H
     await git('commit', '-q', '-m', 'change')
     return git('rev-parse', 'HEAD')
   }
-  const rebuild = async () => {
+  const rebuild = async (env: Record<string, string> = {}) => {
     await writeFile(calls, '')
     const { stdout } = await run('bash', [join(root, 'scripts/desktop-release.sh'), 'rebuild'], {
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home, TMPDIR: directory, TEST_CALLS: calls, COMMANDO_DESKTOP_INSTALL_DIR: join(directory, 'Applications') },
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home, TMPDIR: directory, TEST_CALLS: calls, COMMANDO_DESKTOP_INSTALL_DIR: join(directory, 'Applications'), ...env },
     })
     return { stdout, calls: (await readFile(calls, 'utf8')).trim().split('\n') }
   }
@@ -111,6 +112,16 @@ describe('desktop-release.sh rebuild and the remote control app', () => {
     expect(await stamp()).toBeUndefined()
     expect(await exists(app)).toBe(false)
     expect((await rebuild()).calls).toContain(`install helper from ${broken}`)
+  }, 60_000)
+
+  it('gives up on a helper build that never ends, and leaves nothing of it running', async () => {
+    const { commit, rebuild, stamp, home } = await checkout()
+    await commit({ 'apps/desktop/a': '1', 'apps/control-host/main.swift': 'one', 'apps/control-host/stuck': '' })
+    const stuck = await rebuild({ COMMANDO_CONTROL_HOST_BUILD_SECONDS: '3' })
+    expect(stuck.calls.at(-1)).toMatch(/^notify Commando is updated, but its remote control app is not\./)
+    expect(await stamp()).toBeUndefined()
+    const group = (await readFile(join(home, 'stuck.pid'), 'utf8')).trim()
+    expect((await run('ps', ['-A', '-o', 'pgid='])).stdout.split('\n').map((line) => line.trim())).not.toContain(group)
   }, 60_000)
 
   it('skips a release from before remote control existed', async () => {

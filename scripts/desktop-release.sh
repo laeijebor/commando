@@ -184,6 +184,20 @@ install_app() {
     log "Installed $app"
 }
 
+# Runs a command and everything it starts, but not for ever: ends them after the given seconds.
+with_time_limit() {
+    /usr/bin/perl -e '
+        my $seconds = shift;
+        my $pid = fork() // exit 1;
+        if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127 }
+        $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 2; kill "KILL", -$pid; waitpid $pid, 0; exit 124 };
+        $SIG{$_} = sub { kill "TERM", -$pid; exit 130 } for "INT", "TERM";
+        alarm $seconds;
+        waitpid $pid, 0;
+        exit($? & 127 ? 1 : $? >> 8);
+    ' "$@"
+}
+
 # Builds and installs the helper app behind remote control when its source changed.
 # Commando works without it, so a failure is reported and tried again by the next
 # rebuild; it never undoes a release that is already running.
@@ -194,7 +208,8 @@ update_control_host() {
         apps/control-host packages/control-kit scripts/build-control-host.sh scripts/install-control-host.sh)"
     [[ -d "$control_host_app" && "$(cat "$control_host_commit_file" 2>/dev/null)" == "$source_commit" ]] && return 0
     log "Building the remote control app"
-    if bash "$installer"; then
+    # The release lock is held here, and signing can wait for a password nobody is there to type.
+    if with_time_limit "${COMMANDO_CONTROL_HOST_BUILD_SECONDS:-900}" bash "$installer" 9>&-; then
         printf '%s\n' "$source_commit" >"$control_host_commit_file"
         log "Installed $control_host_app"
         # Asking for the status makes the daemon notice the new version and quit an idle old helper
