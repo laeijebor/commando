@@ -2,51 +2,44 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
 import Feather from '@expo/vector-icons/Feather'
 import * as Haptics from 'expo-haptics'
-import {
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native'
+import { StyleSheet, Text, TextInput, View } from 'react-native'
 
-import { MAX_CHAT_IMAGES } from '@commando/agent-chat'
-import type { ChatLaunchProvider, ChatPermissionMode, ClaudeProfile, GitRepoInfo, ModelCatalogs, TmuxCreatedTarget } from '@commando/tmux-create'
+import { MAX_CHAT_IMAGES, type ChatEffort } from '@commando/agent-chat'
+import { EFFORT_LABELS } from '@commando/chat-composer'
+import type { CursorCloudEnvironmentsResponse } from '@commando/cursor-cloud-agents'
+import type { ChatLaunchProvider, ChatPermissionMode, ClaudeProfile, GitRepoInfo, ModelCatalogs, StartWith, TmuxCreatedTarget } from '@commando/tmux-create'
 import {
+  agentOptions,
   chatPermissionModes,
   chatProfileConfigDir,
-  claudeProfileLabel,
+  CURSOR_CLOUD_PERMISSION_MODES,
   isChatLaunchProvider,
   modelCatalogFor,
   modelCatalogKey,
   modelChoices,
   modelProvider,
   requireSessionAgentLaunch,
+  takesImages,
+  takesPrompt,
   TmuxAgentLaunchCompatibilityError,
+  usesClaudeProfile,
 } from '@commando/tmux-create'
 
 import { AttachmentStrip, pickFromSheet, useAttachmentUploads } from '../../../src/chat/attachments'
 import { pastedImage, useClipboardImage, type ClipboardImageData } from '../../../src/chat/clipboard'
-import { IconButton, Pill, showSheet } from '../../../src/chat/ComposerParts'
+import { IconButton } from '../../../src/chat/ComposerParts'
 import { PasteImageBar } from '../../../src/chat/PasteImageBar'
-import { dismissSessionCreation, fetchClaudeProfiles, fetchModelCatalogs, fetchRepoInfo, startSessionCreation } from '../../../src/daemon/paneApi'
+import { dismissSessionCreation, fetchClaudeProfiles, fetchCursorCloudEnvironments, fetchModelCatalogs, fetchRepoInfo, startSessionCreation, suggestSessionName } from '../../../src/daemon/paneApi'
 import { whenSessionCreated } from '../../../src/daemon/sessionCreations'
 import { useDaemonConnection } from '../../../src/daemon/useDaemonConnection'
 import {
-  AGENT_CHOICES,
-  DEFAULT_AGENT_CHOICE,
+  DEFAULT_START_WITH,
   baseLabel,
   buildSessionRequest,
   defaultPermission,
   effectiveBranch,
   previewWorktreePath,
   repoOptions,
-  takesImages,
-  usesClaudeProfile,
-  type AgentChoice,
   type RepoOption,
 } from '../../../src/create/model'
 import {
@@ -64,10 +57,18 @@ import { toggleMutedSession, usePushStore } from '../../../src/notifications'
 import { useTheme } from '../../../src/theme'
 import { CreateSheet } from '../../../src/ui/CreateSheet'
 import { FormError, RowGroup, TextRow, ToggleRow, ValueRow } from '../../../src/ui/formPrimitives'
-import { Meta, SectionHeader } from '../../../src/ui/primitives'
+import { PickerSheet, type PickerGroup } from '../../../src/ui/PickerSheet'
+import { Meta, SectionHeader, Segmented } from '../../../src/ui/primitives'
 import { routeParams } from '../../../src/layout/routeParams'
 
 const REPO_PROBE_DEBOUNCE_MS = 200
+
+const CURSOR_RUNTIMES = [
+  { value: 'local', label: 'This Mac' },
+  { value: 'cloud', label: 'Cursor cloud' },
+] as const
+
+type PickerKind = 'repository' | 'agent' | 'model' | 'effort' | 'environment' | 'permissions'
 
 /**
  * Screen 07. A single creation request starts the selected CLI in the new
@@ -90,7 +91,8 @@ export default function NewSessionScreen(): React.JSX.Element {
   const [directoryHistory, setDirectoryHistory] = useState<string[]>([])
   const [historyLoaded, setHistoryLoaded] = useState(false)
   const [prepareByRepo, setPrepareByRepo] = useState<Record<string, string>>({})
-  const [repoPickerOpen, setRepoPickerOpen] = useState(false)
+  /** Kept after closing, so the sheet slides away with its rows. */
+  const [picker, setPicker] = useState<{ kind: PickerKind; open: boolean }>({ kind: 'agent', open: false })
   const [repo, setRepo] = useState<GitRepoInfo | null>(null)
   const [worktreeEnabled, setWorktreeEnabled] = useState(true)
   const [branchEdit, setBranchEdit] = useState<string | null>(null)
@@ -99,27 +101,33 @@ export default function NewSessionScreen(): React.JSX.Element {
   const [prepareEnabled, setPrepareEnabled] = useState(true)
   /** How sessions were last started here and anywhere; null until read from the device. */
   const [launchStore, setLaunchStore] = useState<LaunchStore | null>(null)
-  const [agent, setAgent] = useState<AgentChoice>(DEFAULT_AGENT_CHOICE)
+  const [agent, setAgent] = useState<StartWith>(DEFAULT_START_WITH)
   const [permissions, setPermissions] = useState<Partial<Record<ChatLaunchProvider, ChatPermissionMode>>>({})
   // The Claude profiles the daemon offers; the remembered one, else the default (as in Settings).
   const [profiles, setProfiles] = useState<ClaudeProfile[] | null>(null)
+  const [profilesFailed, setProfilesFailed] = useState(false)
   const [profilePick, setProfilePick] = useState<string | undefined>(undefined)
   const [catalogs, setCatalogs] = useState<ModelCatalogs | null>(null)
   /** A model picked here, for the catalog it was picked from. */
   const [modelPick, setModelPick] = useState<{ key: string; value: string } | null>(null)
+  const [effortPick, setEffortPick] = useState<ChatEffort | undefined>(undefined)
   const [fastPick, setFastPick] = useState(false)
+  const [cursorRuntime, setCursorRuntime] = useState<'local' | 'cloud'>('local')
+  const [environments, setEnvironments] = useState<CursorCloudEnvironmentsResponse | null>(null)
+  const [environmentRefresh, setEnvironmentRefresh] = useState(0)
+  /** An environment picked here (or the repository's default, as no name), for the repository it was picked in. */
+  const [environmentPick, setEnvironmentPick] = useState<{ repoKey: string | undefined; name: string | undefined } | null>(null)
   const [prompt, setPrompt] = useState('')
   const [notify, setNotify] = useState(true)
   const [busy, setBusy] = useState(false)
+  /** Set while a model names the session: Skip stops the wait, Cancel drops the request. */
+  const [naming, setNaming] = useState<{ skip: () => void; cancel: () => void } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attachError, setAttachError] = useState<string | null>(null)
   const uploads = useAttachmentUploads(host, setAttachError)
   const probeVersion = useRef(0)
   const createdTarget = useRef<TmuxCreatedTarget | null>(null)
   const attachButton = useRef<View>(null)
-  const modelRef = useRef<View>(null)
-  const permissionRef = useRef<View>(null)
-  const profileRef = useRef<View>(null)
 
   const repos = useMemo(
     () => repoOptions(state.snapshot, directoryHistory),
@@ -135,7 +143,12 @@ export default function NewSessionScreen(): React.JSX.Element {
   const repoKey = repo?.mainRoot ?? (directory.trim() || undefined)
   const launch = useMemo(() => (launchStore ? resolveLaunch(launchStore, repoKey) : {}), [launchStore, repoKey])
   const chat = isChatLaunchProvider(agent) ? agent : null
-  const permissionMode = chat ? defaultPermission(chat, permissions[chat]) : 'default'
+  const github = repo?.github
+  const cursorCloud = agent === 'cursor-chat' && cursorRuntime === 'cloud' && Boolean(github)
+  const permissionOptions = cursorCloud ? CURSOR_CLOUD_PERMISSION_MODES : chat ? chatPermissionModes(chat) : []
+  const localPermission = chat ? defaultPermission(chat, permissions[chat]) : 'default'
+  // Cursor's cloud either plans or runs unattended.
+  const permissionMode = cursorCloud && localPermission !== 'plan' ? 'bypassPermissions' : localPermission
   const configDir = usesClaudeProfile(agent)
     ? (profiles?.length ? chatProfileConfigDir(profilePick, profiles) : profilePick)
     : undefined
@@ -151,11 +164,31 @@ export default function NewSessionScreen(): React.JSX.Element {
     : models
   const selectedModel = shownModels.find((model) => model.value === wantedModel)?.value ?? models[0]?.value ?? 'default'
   const selectedModelOption = shownModels.find((model) => model.value === selectedModel)
-  // Only chats take fast mode, on a model that offers it.
-  const fastAvailable = Boolean(chat && selectedModelOption?.supportsFast)
+  // Only chats take an effort level and fast mode, on a model that offers them.
+  const chatModel = chat ? selectedModelOption : undefined
+  const efforts = chatModel?.efforts ?? []
+  const effort = effortPick && efforts.includes(effortPick) ? effortPick : undefined
+  const fastAvailable = Boolean(chatModel?.supportsFast)
   const fast = fastAvailable && fastPick
   const imagesAccepted = takesImages(agent)
-  const promptAccepted = agent !== 'shell' && agent !== 'opencode'
+  const promptAccepted = takesPrompt(agent)
+  const promptGiven = promptAccepted && (prompt.trim() !== '' || (imagesAccepted && uploads.attachments.length > 0))
+  // With a prompt the name may be left out: the session (and its branch) is named from it.
+  const autoName = !name.trim() && promptGiven
+
+  const environmentsKnown = environments?.login === 'ok' && !environments.error
+  const environmentPicked = environmentPick?.repoKey === repoKey ? environmentPick : null
+  const wantedEnvironment = environmentPicked ? environmentPicked.name : launch.cursorEnvironment
+  // A remembered environment must still serve this repository; one picked here may be any.
+  const environment = environmentsKnown
+    ? environments.environments.find((option) => option.name === wantedEnvironment
+      && (environmentPicked || option.repoUrls.some((url) => url.toLowerCase() === github?.repoUrl.toLowerCase())))?.name
+    : wantedEnvironment
+  const environmentPending = Boolean(cursorCloud && environment && !environmentsKnown)
+
+  const agentRows = agentOptions(profiles)
+  const agentRow = agentRows.find((option) => option.provider === agent && (!option.configDir || option.configDir === configDir))
+    ?? agentRows.find((option) => option.provider === agent)
 
   useEffect(() => {
     void loadDirectoryHistory()
@@ -189,12 +222,14 @@ export default function NewSessionScreen(): React.JSX.Element {
     if (!launchStore) return
     if (launchApplied.current && !(repoKey && launchStore[repoKey])) return
     launchApplied.current = true
-    setAgent(launch.startWith ?? DEFAULT_AGENT_CHOICE)
+    setAgent(launch.startWith ?? DEFAULT_START_WITH)
     setPermissions(launch.permissions ?? {})
-    setProfilePick(launch.configDir)
+    setProfilePick((launch.startWith === 'gpt-chat' ? launch.gptConfigDir : undefined) ?? launch.configDir)
     setFastPick(launch.fast ?? false)
-    // A model picked for one repository is not a choice for the next.
+    setCursorRuntime(launch.cursorRuntime ?? 'local')
+    // A model or effort picked for one repository is not a choice for the next.
     setModelPick(null)
+    setEffortPick(undefined)
     // Only a new repository (or the first read) re-applies what was remembered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchStore === null, repoKey])
@@ -213,15 +248,35 @@ export default function NewSessionScreen(): React.JSX.Element {
     if (!host || !focused) return
     let cancelled = false
     fetchClaudeProfiles(host)
-      .then((found) => { if (!cancelled) setProfiles(found) })
-      // An older daemon has no list; it then starts the chat with its own default.
-      .catch(() => { if (!cancelled) setProfiles((current) => current ?? []) })
+      .then((found) => {
+        if (cancelled) return
+        setProfiles(found)
+        setProfilesFailed(false)
+      })
+      // Without a list the chat starts on the remembered profile, else the daemon's default.
+      .catch((cause: unknown) => {
+        console.warn('Loading the Claude profiles failed', cause)
+        if (!cancelled) setProfilesFailed(true)
+      })
     fetchModelCatalogs(host)
       .then((found) => { if (!cancelled) setCatalogs(found) })
       // Without lists the picker offers the provider's default model.
       .catch(() => { if (!cancelled) setCatalogs((current) => current ?? {}) })
     return () => { cancelled = true }
   }, [host, focused])
+
+  useEffect(() => {
+    if (!host || !focused || !cursorCloud) return
+    let cancelled = false
+    setEnvironments(null)
+    fetchCursorCloudEnvironments(host, environmentRefresh > 0)
+      .catch((cause: unknown): CursorCloudEnvironmentsResponse => {
+        console.warn('Loading the Cursor cloud environments failed', cause)
+        return { login: 'ok', environments: [], error: 'Unable to load environments.' }
+      })
+      .then((found) => { if (!cancelled) setEnvironments(found) })
+    return () => { cancelled = true }
+  }, [host, focused, cursorCloud, environmentRefresh])
 
   // Only the daemon can say whether a directory is a checkout, so the worktree
   // block stays hidden until `GET /api/git/repo` says it is.
@@ -253,7 +308,6 @@ export default function NewSessionScreen(): React.JSX.Element {
   const chooseRepo = useCallback((option: RepoOption) => {
     setDirectory(option.root)
     setPathEdit(null)
-    setRepoPickerOpen(false)
   }, [])
 
   /** After a create the screen is ready for the next session; it stays mounted as a hidden tab. */
@@ -268,6 +322,8 @@ export default function NewSessionScreen(): React.JSX.Element {
     setWorktreeEnabled(true)
     setPrepareEnabled(true)
     setModelPick(null)
+    setEffortPick(undefined)
+    setEnvironmentPick(null)
     setError(null)
     setBusy(false)
   }, [uploads.setAttachments])
@@ -309,28 +365,106 @@ export default function NewSessionScreen(): React.JSX.Element {
     uploads.add([image])
   }
 
-  const pickModel = async () => {
-    const index = await showSheet(modelRef.current, 'Model', shownModels.map((model) => model.displayName), shownModels.findIndex((model) => model.value === selectedModel))
-    const model = index === null ? undefined : shownModels[index]
-    if (model && catalogKey) setModelPick({ key: catalogKey, value: model.value })
+  const openPicker = (kind: PickerKind) => (busy ? undefined : () => setPicker({ kind, open: true }))
+  const pickerGroups = (): PickerGroup[] => {
+    switch (picker.kind) {
+      case 'repository':
+        return [{ rows: repos.map((option) => ({
+          key: option.root,
+          label: option.name,
+          detail: option.root,
+          mono: true,
+          ...(option.branch ? { tag: `⎇ ${option.branch}` } : option.fromHistory ? { tag: 'recent' } : {}),
+          selected: option.root === directory,
+          onPick: () => chooseRepo(option),
+        })) }]
+      case 'agent':
+        return (['Chat', 'Terminal', 'Other'] as const).map((group) => ({
+          label: group,
+          rows: agentRows.filter((option) => option.group === group).map((option) => ({
+            key: `${option.provider}@${option.configDir ?? ''}`,
+            label: option.label,
+            ...(option.tag ? { tag: option.tag } : {}),
+            selected: option === agentRow,
+            onPick: () => {
+              setAgent(option.provider)
+              if (option.configDir) setProfilePick(option.configDir)
+              setEffortPick(undefined)
+            },
+          })),
+        }))
+      case 'model':
+        return [{ rows: shownModels.map((model) => ({
+          key: model.value,
+          label: model.displayName,
+          ...(model.description ? { detail: model.description } : {}),
+          selected: model.value === selectedModel,
+          onPick: () => {
+            if (catalogKey) setModelPick({ key: catalogKey, value: model.value })
+            setEffortPick(undefined)
+          },
+        })) }]
+      case 'effort':
+        return [{ rows: [undefined, ...efforts].map((level) => ({
+          key: level ?? 'default',
+          label: level ? EFFORT_LABELS[level] : 'Default',
+          selected: level === effort,
+          onPick: () => setEffortPick(level),
+        })) }]
+      case 'permissions':
+        return [{ rows: permissionOptions.map((mode) => ({
+          key: mode.value,
+          label: mode.label,
+          selected: mode.value === permissionMode,
+          onPick: () => { if (chat) setPermissions((current) => ({ ...current, [chat]: mode.value })) },
+        })) }]
+      case 'environment': {
+        const serves = (urls: readonly string[]) => urls.some((url) => url.toLowerCase() === github?.repoUrl.toLowerCase())
+        const sorted = [...environments?.environments ?? []].sort((a, b) => a.name.localeCompare(b.name))
+        const row = (label: string, value: string | undefined, key: string) => ({ key, label, selected: environment === value, onPick: () => setEnvironmentPick({ repoKey, name: value }) })
+        return [
+          { rows: [row('Cursor default for this repo', undefined, 'default')] },
+          { label: 'For this repository', rows: sorted.filter((option) => serves(option.repoUrls)).map((option) => row(option.name, option.name, option.id)) },
+          { label: 'Other environments', rows: sorted.filter((option) => !serves(option.repoUrls)).map((option) => row(option.name, option.name, option.id)) },
+        ]
+      }
+    }
+  }
+  const environmentProblem = environments?.login === 'required'
+    ? 'Log in to Cursor from a Cursor chat to see environments.'
+    : environments?.error
+  const pickerNote = picker.kind === 'agent' && profilesFailed && !profiles
+    ? 'The Claude profiles could not be loaded, so Claude starts on the one last used, or the default.'
+    : picker.kind === 'model' && !listKnown ? 'The full list appears after the first chat with this agent.'
+      : picker.kind === 'environment' ? environmentProblem ?? (environments ? undefined : 'Loading environments…')
+        : undefined
+
+  /** The name to ask for, null once cancelled. An empty one leaves it to the prompt's first words. */
+  const nameFromPrompt = async (): Promise<string | null> => {
+    if (!host) return ''
+    const controller = new AbortController()
+    let cancelled = false
+    setNaming({ skip: () => controller.abort(), cancel: () => { cancelled = true; controller.abort() } })
+    try {
+      const suggested = await suggestSessionName(host, {
+        prompt,
+        ...(imagesAccepted && uploads.refs.length ? { images: uploads.refs } : {}),
+        ...(chatProvider ? { chat: {
+          provider: chatProvider,
+          ...(chatProvider === 'claude' && configDir ? { configDir } : {}),
+          ...(selectedModel !== 'default' ? { model: selectedModel } : {}),
+        } } : {}),
+      }, controller.signal)
+      return cancelled ? null : suggested ?? ''
+    } catch (cause) {
+      if (!controller.signal.aborted) console.warn('Naming the session failed', cause)
+      return cancelled ? null : ''
+    } finally {
+      setNaming(null)
+    }
   }
 
-  const permissionOptions = chat ? chatPermissionModes(chat) : []
-  const pickPermission = async () => {
-    if (!chat) return
-    const index = await showSheet(permissionRef.current, 'Permissions', permissionOptions.map((mode) => mode.label), permissionOptions.findIndex((mode) => mode.value === permissionMode))
-    const mode = index === null ? undefined : permissionOptions[index]
-    if (mode) setPermissions((current) => ({ ...current, [chat]: mode.value }))
-  }
-
-  const profileOptions = usesClaudeProfile(agent) && profiles && profiles.length > 1 ? profiles : []
-  const pickProfile = async () => {
-    const index = await showSheet(profileRef.current, 'Claude profile', profileOptions.map(claudeProfileLabel), profileOptions.findIndex((profile) => profile.configDir === configDir))
-    const profile = index === null ? undefined : profileOptions[index]
-    if (profile) setProfilePick(profile.configDir)
-  }
-
-  const submit = useCallback(async () => {
+  const submit = async () => {
     if (!host) return
     if (createdTarget.current) {
       openPane(createdTarget.current.paneId)
@@ -339,11 +473,18 @@ export default function NewSessionScreen(): React.JSX.Element {
     setBusy(true)
     setError(null)
     try {
+      const requestedName = autoName ? await nameFromPrompt() : name
+      if (requestedName === null) {
+        setBusy(false)
+        return
+      }
       const request = buildSessionRequest(
         {
-          name, directory, worktreeEnabled, branch, worktreePath, prepareCommand, prepareEnabled, agent,
+          name: requestedName, autoName, directory, worktreeEnabled, branch, worktreePath, prepareCommand, prepareEnabled, agent,
           prompt: promptAccepted ? prompt : '',
           permissionMode, configDir, model: selectedModel, fast,
+          ...(effort ? { effort } : {}),
+          ...(cursorCloud && github ? { cursorCloud: { repoUrl: github.repoUrl, ref: github.ref, ...(environment ? { environment } : {}) } } : {}),
           images: imagesAccepted ? uploads.refs : [],
         },
         repo,
@@ -356,7 +497,9 @@ export default function NewSessionScreen(): React.JSX.Element {
         setLaunchStore(await rememberLaunch(repoKey, {
           startWith: agent,
           ...(chat ? { permissions: { [chat]: permissionMode } } : {}),
-          ...(configDir ? { configDir } : {}),
+          ...(agent === 'cursor-chat' && github ? { cursorRuntime } : {}),
+          ...(cursorCloud ? { cursorEnvironment: environment } : {}),
+          ...(configDir ? { [agent === 'gpt-chat' ? 'gptConfigDir' : 'configDir']: configDir } : {}),
           ...(catalogKey && modelPick?.key === catalogKey ? { models: { [catalogKey]: selectedModel } } : {}),
           ...(fastAvailable ? { fast: fastPick } : {}),
         }))
@@ -395,55 +538,112 @@ export default function NewSessionScreen(): React.JSX.Element {
       setError(compatibilityError ? detail : createdTarget.current ? `Session ${createdTarget.current.sessionName} was created, but preferences could not be saved: ${detail}` : detail)
       setBusy(false)
     }
-  }, [
-    agent,
-    branch,
-    catalogKey,
-    chat,
-    configDir,
-    directory,
-    fast,
-    fastAvailable,
-    fastPick,
-    host,
-    imagesAccepted,
-    modelPick,
-    name,
-    notify,
-    openPane,
-    prepareCommand,
-    prepareEnabled,
-    prompt,
-    promptAccepted,
-    permissionMode,
-    repo,
-    repoKey,
-    resetForm,
-    router,
-    selectedModel,
-    uploads.refs,
-    worktreeEnabled,
-    worktreePath,
-  ])
+  }
+
+  const ready = createdTarget.current || ((name.trim() || autoName) && !environmentPending)
 
   return (
     <CreateSheet
-      action={createdTarget.current ? 'Open session' : 'Create'}
-      actionEnabled={(Boolean(createdTarget.current) || name.trim().length > 0) && !busy && !uploads.uploading}
-      busy={busy}
-      onAction={() => void submit()}
-      onCancel={() => router.back()}
+      action={naming ? 'Skip' : createdTarget.current ? 'Open session' : 'Create'}
+      actionEnabled={Boolean(naming || (ready && !busy && !uploads.uploading))}
+      busy={busy && !naming}
+      onAction={naming ? naming.skip : () => void submit()}
+      onCancel={() => {
+        naming?.cancel()
+        router.back()
+      }}
       subtitle={host ? `on ${host.name}` : undefined}
       title="New session"
     >
       {error ? <FormError message={error} /> : null}
 
+      {naming ? <Meta>Naming the session from your prompt… Skip to use its first words.</Meta> : null}
+
       <RowGroup>
-        <TextRow label="Name" onChangeText={setName} placeholder="companion-app" value={name} />
+        <TextRow label="Name" onChangeText={setName} placeholder={promptGiven ? 'Named from the prompt' : promptAccepted ? 'Optional with a prompt' : 'companion-app'} value={name} />
+      </RowGroup>
+
+      {promptAccepted ? (
+        <View style={[styles.promptField, { backgroundColor: theme.surfaceRaised, borderColor: theme.border }]}>
+          {uploads.attachments.length ? (
+            <AttachmentStrip
+              attachments={uploads.attachments}
+              onRemove={(attachment) => {
+                setAttachError(null)
+                uploads.remove(attachment.key)
+              }}
+              style={styles.attachments}
+            />
+          ) : null}
+          {clipboardImage.available ? (
+            <PasteImageBar onDismiss={clipboardImage.dismiss} onError={setAttachError} onImage={pasteImage} />
+          ) : null}
+          <TextInput
+            accessibilityLabel="Opening prompt"
+            multiline
+            onChangeText={setPrompt}
+            onFocus={clipboardImage.recheck}
+            placeholder={imagesAccepted ? 'Describe the task, or attach a screenshot…' : 'Describe the task…'}
+            placeholderTextColor={theme.textDim}
+            style={[styles.promptInput, { color: theme.text }]}
+            value={prompt}
+          />
+          {imagesAccepted ? (
+            <View style={styles.promptBar}>
+              <IconButton disabled={busy} icon="paperclip" label="Attach images" onPress={() => void attach()} ref={attachButton} />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      {attachError ? (
+        <View style={styles.attachError}>
+          <Feather color={theme.red} name="alert-circle" size={13} />
+          <Text accessibilityLiveRegion="polite" style={[styles.attachErrorText, { color: theme.red }]}>{attachError}</Text>
+        </View>
+      ) : null}
+      {uploads.attachments.length && !imagesAccepted ? (
+        <Meta>Only chats are sent images; pick a chat to include them.</Meta>
+      ) : null}
+
+      <SectionHeader label="Start with" />
+      <RowGroup>
+        <ValueRow label="Agent" onPress={openPicker('agent')} value={agentRow ? [agentRow.label, agentRow.tag].filter(Boolean).join(' · ') : 'Choose'} />
+        {chatProvider ? (
+          <ValueRow
+            label="Model"
+            onPress={shownModels.length > 1 ? openPicker('model') : undefined}
+            value={selectedModel === 'default' ? 'Default model' : selectedModelOption?.displayName ?? selectedModel}
+          />
+        ) : null}
+        {efforts.length ? <ValueRow label="Effort" onPress={openPicker('effort')} value={effort ? EFFORT_LABELS[effort] : 'Default'} /> : null}
+        {fastAvailable ? <ToggleRow hint="Faster replies, higher usage" label="Fast mode" onChange={setFastPick} value={fast} /> : null}
+        {chat ? (
+          <ValueRow label="Permissions" onPress={openPicker('permissions')} value={permissionOptions.find((mode) => mode.value === permissionMode)?.label ?? permissionMode} />
+        ) : null}
+        {cursorCloud ? (
+          <ValueRow label="Environment" onPress={openPicker('environment')} value={environment ? `${environment}${environmentPending ? ' · checking' : ''}` : 'Cursor default'} />
+        ) : null}
+      </RowGroup>
+      {agent === 'cursor-chat' && github ? <Segmented onChange={setCursorRuntime} options={CURSOR_RUNTIMES} value={cursorRuntime} /> : null}
+      {cursorCloud && environmentProblem ? (
+        <Meta>{environmentProblem} <Text accessibilityRole="button" onPress={() => setEnvironmentRefresh((count) => count + 1)} style={{ color: theme.accent }}>Try again</Text></Meta>
+      ) : null}
+      {cursorCloud && github ? (
+        <Meta>
+          {environment ? `Repos and starting branches come from ${environment}.` : `${github.repoUrl.replace('https://github.com/', '')} · from ${github.ref}.`}
+          {!environment && (!github.pushed || github.ahead > 0 || github.behind > 0) ? ` Cursor's cloud starts from ${github.remote}/${github.ref}; local commits that aren't pushed won't be there.` : ''}
+        </Meta>
+      ) : null}
+      {agent === 'none' ? <Meta>Just the tmux session: nothing starts in it.</Meta> : null}
+      {agent === 'shell' ? <Meta>The session opens an interactive shell and nothing is run in it.</Meta> : null}
+      {agent === 'opencode' ? <Meta>OpenCode starts without an opening prompt.</Meta> : null}
+
+      <SectionHeader label="Workspace" />
+      <RowGroup>
         <ValueRow
           hint={selectedRepo ? selectedRepo.root : undefined}
           label="Repository"
-          onPress={repos.length ? () => setRepoPickerOpen(true) : undefined}
+          onPress={repos.length ? openPicker('repository') : undefined}
           value={selectedRepo?.name ?? (repos.length ? 'Choose' : 'None known')}
         />
         <TextRow
@@ -458,7 +658,7 @@ export default function NewSessionScreen(): React.JSX.Element {
         />
       </RowGroup>
 
-      {isRepo ? (
+      {isRepo && !cursorCloud ? (
         <>
           <SectionHeader label="Worktree" />
           <RowGroup>
@@ -474,7 +674,7 @@ export default function NewSessionScreen(): React.JSX.Element {
                   label="Branch"
                   mono
                   onChangeText={setBranchEdit}
-                  placeholder="feat/companion-app"
+                  placeholder={autoName ? 'Named after the session' : 'feat/companion-app'}
                   value={branch}
                 />
                 <TextRow
@@ -506,102 +706,6 @@ export default function NewSessionScreen(): React.JSX.Element {
         <Meta>{directory} is not a git checkout, so no worktree can be created.</Meta>
       ) : null}
 
-      <SectionHeader label="Start with" />
-      <View style={styles.agentChoices}>
-        {AGENT_CHOICES.map((choice) => (
-          <Pressable
-            accessibilityRole="radio"
-            accessibilityState={{ checked: agent === choice.value, disabled: busy }}
-            disabled={busy}
-            key={choice.value}
-            onPress={() => setAgent(choice.value)}
-            style={[styles.agentChoice, {
-              backgroundColor: agent === choice.value ? theme.surfaceSoft : theme.surfaceRaised,
-              borderColor: agent === choice.value ? theme.accent : theme.border,
-            }]}
-          >
-            <Text style={{ color: agent === choice.value ? theme.text : theme.muted }}>{choice.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-      {!promptAccepted ? (
-        <Meta>{agent === 'shell' ? 'The session opens an interactive shell and nothing is run in it.' : 'OpenCode starts without an opening prompt.'}</Meta>
-      ) : (
-        <View style={[styles.promptField, { backgroundColor: theme.surfaceRaised, borderColor: theme.border }]}>
-          {uploads.attachments.length ? (
-            <AttachmentStrip
-              attachments={uploads.attachments}
-              onRemove={(attachment) => {
-                setAttachError(null)
-                uploads.remove(attachment.key)
-              }}
-              style={styles.attachments}
-            />
-          ) : null}
-          {clipboardImage.available ? (
-            <PasteImageBar onDismiss={clipboardImage.dismiss} onError={setAttachError} onImage={pasteImage} />
-          ) : null}
-          <TextInput
-            accessibilityLabel="Opening prompt"
-            multiline
-            onChangeText={setPrompt}
-            onFocus={clipboardImage.recheck}
-            placeholder={imagesAccepted ? 'Describe the task, or attach a screenshot…' : 'Describe the task…'}
-            placeholderTextColor={theme.textDim}
-            style={[styles.promptInput, { color: theme.text }]}
-            value={prompt}
-          />
-          {imagesAccepted || chatProvider || profileOptions.length ? (
-            <View style={styles.promptBar}>
-              {imagesAccepted ? <IconButton disabled={busy} icon="paperclip" label="Attach images" onPress={() => void attach()} ref={attachButton} /> : null}
-              <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills}>
-                {profileOptions.length ? (
-                  <Pill
-                    a11y="Profile"
-                    disabled={busy}
-                    label={claudeProfileLabel(profileOptions.find((profile) => profile.configDir === configDir) ?? profileOptions[0]!)}
-                    onPress={() => void pickProfile()}
-                    ref={profileRef}
-                  />
-                ) : null}
-                {chatProvider ? (
-                  <Pill
-                    a11y="Model"
-                    disabled={busy || shownModels.length < 2}
-                    label={selectedModel === 'default' ? 'Default model' : selectedModelOption?.displayName ?? selectedModel}
-                    onPress={() => void pickModel()}
-                    ref={modelRef}
-                  />
-                ) : null}
-                {fastAvailable ? (
-                  <Pill a11y="Fast mode" disabled={busy} label={fast ? '⚡ Fast' : 'Fast off'} on={fast} onPress={() => setFastPick(!fast)} />
-                ) : null}
-                {chat ? (
-                  <Pill
-                    a11y="Permissions"
-                    disabled={busy}
-                    label={permissionOptions.find((mode) => mode.value === permissionMode)?.label ?? permissionMode}
-                    onPress={() => void pickPermission()}
-                    ref={permissionRef}
-                  />
-                ) : null}
-              </ScrollView>
-            </View>
-          ) : null}
-        </View>
-      )}
-      {attachError ? (
-        <View style={styles.attachError}>
-          <Feather color={theme.red} name="alert-circle" size={13} />
-          <Text accessibilityLiveRegion="polite" style={[styles.attachErrorText, { color: theme.red }]}>{attachError}</Text>
-        </View>
-      ) : null}
-      {uploads.attachments.length && !imagesAccepted ? (
-        <Meta>Only chats are sent images; pick a chat to include them.</Meta>
-      ) : null}
-
-      {agent === 'cursor' ? <Meta>Starts the Cursor CLI agent in the terminal pane.</Meta> : null}
-
       <RowGroup>
         <ToggleRow
           label="Notify me when it needs input or finishes"
@@ -615,91 +719,23 @@ export default function NewSessionScreen(): React.JSX.Element {
         model, fast mode, permissions and profile) are remembered on this device.
       </Text>
 
-      <Modal
-        animationType="slide"
-        onRequestClose={() => setRepoPickerOpen(false)}
-        transparent
-        visible={repoPickerOpen}
-      >
-        <Pressable
-          accessibilityLabel="Dismiss"
-          onPress={() => setRepoPickerOpen(false)}
-          style={styles.backdrop}
-        />
-        <View style={[styles.picker, { backgroundColor: theme.surface, borderColor: theme.borderMid }]}>
-          <View style={[styles.pickerGrab, { backgroundColor: theme.borderStrong }]} />
-          <Text style={[styles.pickerTitle, { color: theme.text }]}>Repository</Text>
-          <ScrollView contentContainerStyle={styles.pickerBody}>
-            {repos.map((option) => (
-              <Pressable
-                accessibilityRole="button"
-                key={option.root}
-                onPress={() => chooseRepo(option)}
-                style={[
-                  styles.pickerRow,
-                  {
-                    backgroundColor: theme.surfaceRaised,
-                    borderColor: option.root === directory ? theme.accent : theme.border,
-                  },
-                ]}
-              >
-                <View style={styles.pickerText}>
-                  <Text style={[styles.pickerName, { color: theme.text }]}>{option.name}</Text>
-                  <Text numberOfLines={1} style={[styles.pickerPath, { color: theme.muted }]}>
-                    {option.root}
-                  </Text>
-                </View>
-                {option.branch ? (
-                  <Text style={[styles.pickerBranch, { color: theme.muted }]}>⎇ {option.branch}</Text>
-                ) : option.fromHistory ? (
-                  <Text style={[styles.pickerBranch, { color: theme.textDim }]}>recent</Text>
-                ) : null}
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      </Modal>
+      <PickerSheet
+        groups={pickerGroups()}
+        note={pickerNote}
+        onClose={() => setPicker((current) => ({ ...current, open: false }))}
+        title={`${picker.kind[0]!.toUpperCase()}${picker.kind.slice(1)}`}
+        visible={picker.open}
+      />
     </CreateSheet>
   )
 }
 
 const styles = StyleSheet.create({
-  agentChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  agentChoice: { minHeight: 44, flexBasis: '30%', flexGrow: 1, alignItems: 'center', borderRadius: 10, borderWidth: 1, padding: 10 },
   promptField: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
   promptInput: { fontSize: 14, lineHeight: 20, minHeight: 92, textAlignVertical: 'top' },
   attachments: { paddingTop: 4 },
   promptBar: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: -6 },
-  pills: { alignItems: 'center', gap: 6, paddingRight: 4 },
   attachError: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   attachErrorText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
   footnote: { fontSize: 12, lineHeight: 18 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)' },
-  picker: {
-    maxHeight: '70%',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderWidth: 1,
-    borderBottomWidth: 0,
-    paddingTop: 8,
-    paddingBottom: 28,
-    paddingHorizontal: 16,
-    gap: 10,
-  },
-  pickerGrab: { width: 36, height: 5, borderRadius: 3, alignSelf: 'center' },
-  pickerTitle: { fontSize: 18, fontWeight: '800' },
-  pickerBody: { gap: 8, paddingBottom: 12 },
-  pickerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  pickerText: { flex: 1, gap: 2 },
-  pickerName: { fontSize: 15, fontWeight: '600' },
-  pickerPath: { fontSize: 12, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
-  pickerBranch: { fontSize: 12 },
 })

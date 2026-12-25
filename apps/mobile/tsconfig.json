@@ -20,6 +20,12 @@
       "@commando/tmux-create": [
         "../../shared/tmux-create.ts"
       ],
+      "@commando/cursor-cloud-agents": [
+        "../../shared/cursor-cloud-agents.ts"
+      ],
+      "@commando/session-naming": [
+        "../../shared/session-naming.ts"
+      ],
       "@commando/agent-chat": [
         "../../shared/agent-chat.ts"
       ],
