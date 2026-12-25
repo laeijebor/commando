@@ -9,8 +9,9 @@ final class EventPoster {
     private let sandbox: Set<pid_t>?
     private let source: CGEventSource?
     private var clickNumber: Int64 = 0
-    /// Sandbox only: the process that gets the rest of a drag, and typing.
-    private var target: pid_t?
+    /// Sandbox only: the window under the pointer. It keeps the rest of a drag, and its process
+    /// gets what is typed.
+    private var target: (pid: pid_t, window: Int64, origin: CGPoint)?
     private var dragging = false
 
     init(sandbox: Set<pid_t>?) {
@@ -72,7 +73,7 @@ final class EventPoster {
         event.setIntegerValueField(.mouseEventDeltaX, value: Int64(delta.dx.rounded()))
         event.setIntegerValueField(.mouseEventDeltaY, value: Int64(delta.dy.rounded()))
         if sandbox != nil {
-            if !dragging { aim(event, at: point) }
+            aim(event, at: point, again: !dragging)
             dragging = kind == .down || kind == .drag
         }
         send(event)
@@ -95,7 +96,7 @@ final class EventPoster {
         }
         event.setIntegerValueField(.scrollWheelEventScrollPhase, value: gesture)
         event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
-        if sandbox != nil { aim(event, at: point) }
+        if sandbox != nil { aim(event, at: point, again: true) }
         send(event)
     }
 
@@ -137,22 +138,33 @@ final class EventPoster {
 
     private func send(_ event: CGEvent) {
         guard let sandbox else { event.post(tap: .cghidEventTap); return }
-        guard let pid = target ?? sandbox.sorted().first else { return }
+        guard let pid = target?.pid ?? sandbox.sorted().first else { return }
         event.postToPid(pid)
     }
 
-    /// An event for a single process skips the WindowServer, which normally says which window is
-    /// under the pointer, so that is filled in here.
-    private func aim(_ event: CGEvent, at point: CGPoint) {
-        guard let sandbox, let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+    /// The number of the event's window, which AppKit goes by.
+    private static let windowNumber = CGEventField(rawValue: 51)!
+    private static let setWindowLocation = PrivateSymbols.find("CGEventSetWindowLocation", as: (@convention(c) (CGEvent, CGPoint) -> Void).self)
+
+    /// An event for a single process skips the WindowServer, which normally adds the window it is
+    /// for and where in that window it is, so that is done here.
+    private func aim(_ event: CGEvent, at point: CGPoint, again: Bool) {
+        if again, let found = window(at: point) { target = found }
+        guard let target else { return }
+        for field in [Self.windowNumber, .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] {
+            event.setIntegerValueField(field, value: target.window)
+        }
+        Self.setWindowLocation?(event, CGPoint(x: point.x - target.origin.x, y: point.y - target.origin.y))
+    }
+
+    private func window(at point: CGPoint) -> (pid: pid_t, window: Int64, origin: CGPoint)? {
+        guard let sandbox, let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         for window in windows {
             guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, sandbox.contains(pid),
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   bounds.contains(point), let number = window[kCGWindowNumber as String] as? Int64 else { continue }
-            target = pid
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
-            return
+            return (pid, number, bounds.origin)
         }
+        return nil
     }
 }

@@ -1,4 +1,4 @@
-import CoreGraphics
+import ApplicationServices
 import Foundation
 
 /// Moves windows through Accessibility and checks what came of it. Runs on the app's queue, where
@@ -79,13 +79,36 @@ enum WindowMover {
         return last ?? window.frame
     }
 
+    /// macOS reports success but does nothing while a window has only just changed displays, so
+    /// this keeps asking.
+    @discardableResult
+    static func minimize(_ window: AXNode, patience: TimeInterval) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: patience)
+        while !window.bool(kAXMinimizedAttribute) {
+            guard Date() < deadline, window.set(kAXMinimizedAttribute, true) else { return false }
+            for _ in 0..<6 where !window.bool(kAXMinimizedAttribute) { usleep(80_000) }
+        }
+        return true
+    }
+
     /// Returns false when the window is still there but could not be put back.
     static func restore(_ window: AXNode, to placement: Placement, origin: WindowOrigin, app: AXNode) -> Bool {
-        if window.bool("AXFullScreen") { _ = leaveFullScreen(window) }
-        guard place(window, placement, natural: origin.frame.size, app: app) != nil else { return window.isGone }
-        let isMinimized = window.bool("AXMinimized")
-        if isMinimized != origin.minimized { window.set("AXMinimized", origin.minimized) }
-        if isMinimized, !origin.minimized {
+        let isFullScreen = window.bool("AXFullScreen")
+        if isFullScreen { _ = leaveFullScreen(window) }
+        guard var frame = place(window, placement, natural: origin.frame.size, app: app) else { return window.isGone }
+        if isFullScreen {
+            // The end of the animation can still move it (see `WindowStager.keepInPlace`).
+            for _ in 0..<12 {
+                usleep(250_000)
+                guard let now = window.frame, !DesktopGeometry.isClose(now, frame) else { continue }
+                frame = place(window, placement, natural: origin.frame.size, app: app) ?? now
+            }
+        }
+        let isMinimized = window.bool(kAXMinimizedAttribute)
+        if origin.minimized {
+            minimize(window, patience: 3)
+        } else if isMinimized {
+            window.set(kAXMinimizedAttribute, false)
             // Some apps ignore a new frame while minimized.
             _ = place(window, placement, natural: origin.frame.size, app: app)
         }

@@ -353,7 +353,7 @@ final class DesktopController: DesktopControlling {
             case .activate: await activate(window, of: access)
             case .fill: stager.stage(window, listed: [window.id], of: access, because: .fill)
             case .restore: _ = await stager.release(window.id)
-            case .minimize: _ = await access.run { _ in window.node.set(kAXMinimizedAttribute, true) }
+            case .minimize: await stager.minimize(window, of: access)
             case .close: _ = await access.run { _ in window.node.node(kAXCloseButtonAttribute)?.perform(kAXPressAction) }
             }
             catalog.changed(access.pid)
@@ -365,8 +365,7 @@ final class DesktopController: DesktopControlling {
             guard let front, let window = await front.run({ $0.frontWindow() })?.window else { return nil }
             return (front, window)
         }
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
-              let pid = list.first?[kCGWindowOwnerPID as String] as? pid_t, let access = accesses[pid],
+        guard let pid = WindowServer.owner(of: id), let access = accesses[pid],
               let window = await access.run({ $0.window(id) }) else { return nil }
         return (access, window)
     }

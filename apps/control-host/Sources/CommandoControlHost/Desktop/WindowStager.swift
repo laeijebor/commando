@@ -153,6 +153,20 @@ final class WindowStager {
         move(window.id) {
             if isFullScreen { await self.leaveFullScreen(window.id) }
             await self.settle(window.id)
+            if isFullScreen { self.keepInPlace(window.id) }
+        }
+    }
+
+    /// An app that has just left full screen gives the window its old frame once the animation is
+    /// over, seconds after it said it was done.
+    private func keepInPlace(_ id: CGWindowID) {
+        Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard isActive, let window = staged[id] else { return }
+                guard let frame = await window.access.run({ _ in window.node.frame }) else { continue }
+                if DesktopGeometry.overlap(frame, display.bounds) == 0 { move(id) { await self.settle(id) } }
+            }
         }
     }
 
@@ -207,6 +221,22 @@ final class WindowStager {
         await move(id) { await self.putBack(id) }.value
         onChange?()
         return true
+    }
+
+    /// A virtual display that is not the main one has no Dock to minimize into, and there macOS
+    /// ignores the request. The window then minimizes from where it came from.
+    func minimize(_ window: WindowSnapshot, of access: AppAccess) async {
+        let isStaged = staged[window.id] != nil
+        guard await access.run({ _ in WindowMover.minimize(window.node, patience: isStaged ? 0.6 : 2) }) == false, let known = staged[window.id],
+              let placement = known.origin.placement(displays: Displays.all, home: journal.home, streamed: displayUUID, canResize: known.canResize) else { return }
+        await move(window.id) {
+            let frame = await access.run { access in
+                let frame = WindowMover.place(window.node, placement, natural: known.origin.frame.size, app: access.app)
+                WindowMover.minimize(window.node, patience: 1.2)
+                return frame
+            }
+            if let frame { self.staged[window.id]?.frame = frame }
+        }.value
     }
 
     private func putBack(_ id: CGWindowID) async {

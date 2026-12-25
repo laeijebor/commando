@@ -191,6 +191,13 @@ enum WindowServer {
     private static let connection = PrivateSymbols.find("CGSMainConnectionID", as: (@convention(c) () -> Int32).self)
     private static let spaces = PrivateSymbols.find("CGSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
 
+    /// Also answers for minimized windows, which the window lists for the screen leave out.
+    static func owner(of id: CGWindowID) -> pid_t? {
+        var number = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let ids = CFArrayCreate(nil, &number, 1, nil), let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]] else { return nil }
+        return list.first?[kCGWindowOwnerPID as String] as? pid_t
+    }
+
     /// Windows of a process that are on some Space, showing or not. Closed windows an app keeps
     /// around and the background tabs of a tab group are on none.
     static func windowsOnSpaces(pid: pid_t) -> Set<CGWindowID> {
