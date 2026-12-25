@@ -91,6 +91,10 @@ final class DesktopController: DesktopControlling {
 
     // MARK: Session
 
+    /// Remembers where every window is, to put it back there later. Call right before the virtual
+    /// display is created.
+    func noteWindows() async { await stager.noteWindows() }
+
     func start(display: StreamedDisplay, settings: StreamSettings) {
         guard !isRunning else { return }
         isRunning = true

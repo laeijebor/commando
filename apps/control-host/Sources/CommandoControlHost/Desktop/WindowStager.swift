@@ -53,8 +53,11 @@ final class WindowStager {
     /// The window the viewer sent away. It stays there until something else comes to the front.
     private var released: CGWindowID?
     private var minimizedBefore: Set<CGWindowID> = []
+    private var notes = WindowNotes()
+    private let options: HostOptions
 
     init(options: HostOptions) {
+        self.options = options
         keeper = JournalKeeper(SessionJournal.url(port: options.port))
         keeper.update { $0.home = Displays.mainUUID }
     }
@@ -62,6 +65,16 @@ final class WindowStager {
     var isStaging: Bool { isActive && display.mode == .fit }
 
     // MARK: Session
+
+    /// Call before the display to stream exists.
+    func noteWindows() async {
+        // A panel that has just been woken takes a moment to be there.
+        for _ in 0..<10 where Displays.all.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+        if virtualUUID == nil, let main = Displays.mainUUID { keeper.update { $0.home = main } }
+        let windows = WindowServer.everyWindow().filter { options.sandboxPIDs?.contains($0.pid) ?? true }
+        notes = WindowNotes(windows, displays: Displays.all, home: journal.home)
+        for (id, window) in staged { notes.correct(id, to: window.origin) }
+    }
 
     func start(display: StreamedDisplay, fillWindows: Bool, hideDock: Bool) {
         isActive = true
@@ -164,11 +177,13 @@ final class WindowStager {
         }
 
         guard let started = ProcessInfoReader.startTime(of: access.pid) else { return }
+        let isMinimized = window.minimized || minimizedBefore.contains(window.id)
         let origin = journal.origin(of: window.id, pid: access.pid, started: started)
             ?? StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
+            ?? notes.origin(of: window.id, pid: access.pid, fullScreen: window.fullScreen, minimized: isMinimized)
             ?? WindowOrigin.of(
-                frame: window.frame, fullScreen: window.fullScreen,
-                minimized: window.minimized || minimizedBefore.contains(window.id), displays: Displays.all, streamed: virtualUUID, home: journal.home
+                frame: window.frame, fullScreen: window.fullScreen, minimized: isMinimized,
+                displays: Displays.all, streamed: virtualUUID, home: journal.home
             )
         staged[window.id] = Staged(
             access: access, node: window.node, kind: window.kind, canResize: window.canResize, origin: origin,
@@ -285,6 +300,8 @@ final class WindowStager {
         guard let way, permit.isValid else { return }
         staged[id] = nil
         moves[id] = nil
+        // If it is brought over again, it is from where it is then.
+        notes.forget(id)
         // So does a window that still has to go back to a display that is away.
         guard case .home = way else { return }
         keeper.update { $0.windows.removeAll { $0.id == id } }

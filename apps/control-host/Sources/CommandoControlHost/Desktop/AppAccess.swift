@@ -208,6 +208,18 @@ enum WindowServer {
         return list.first?[kCGWindowOwnerPID as String] as? pid_t
     }
 
+    /// Every ordinary window of other processes, on any Space or minimized, without asking its app.
+    /// The frames are those Accessibility gives.
+    static func everyWindow() -> [ListedWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { window in
+            guard window[kCGWindowLayer as String] as? Int == 0, let id = window[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return ListedWindow(id: id, pid: pid, frame: frame)
+        }
+    }
+
     /// Windows of a process that are on some Space, showing or not. Closed windows an app keeps
     /// around and the background tabs of a tab group are on none.
     static func windowsOnSpaces(pid: pid_t) -> Set<CGWindowID> {

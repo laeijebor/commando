@@ -99,6 +99,27 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertEqual(early, WindowOrigin(display: "builtIn", frame: CGRect(x: 10, y: 40, width: 600, height: 400)))
     }
 
+    func testNotesTakenBeforeTheDisplayAppearedDecide() {
+        let before = [places(mainMoved: false)[1]]
+        var notes = WindowNotes([ListedWindow(id: 1, pid: 9, frame: CGRect(x: 100, y: 50, width: 600, height: 400))], displays: before, home: "builtIn")
+        // By now the virtual display is the main one, and macOS moved the window onto it.
+        let origin = notes.origin(of: 1, pid: 9, fullScreen: false, minimized: true)
+        XCTAssertEqual(origin, WindowOrigin(display: "builtIn", frame: CGRect(x: 100, y: 50, width: 600, height: 400), minimized: true))
+        XCTAssertEqual(
+            origin?.wayBack(displays: places(mainMoved: true), home: "builtIn", streamed: "virtual", canResize: true),
+            .home(Placement(rule: .exact(CGRect(x: -1412, y: 50, width: 600, height: 400)), canResize: true))
+        )
+        XCTAssertNil(notes.origin(of: 1, pid: 8, fullScreen: false, minimized: false), "another process got the same id")
+        XCTAssertNil(notes.origin(of: 2, pid: 9, fullScreen: false, minimized: false), "it opened later")
+
+        // It was filling the Mac's own display when the viewer switched back to a virtual one.
+        let real = WindowOrigin(display: "builtIn", frame: CGRect(x: 7, y: 60, width: 300, height: 200))
+        notes.correct(1, to: real)
+        XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false), real)
+        notes.forget(1)
+        XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: false, minimized: false))
+    }
+
     func testRestoreOrder() {
         let plain = WindowOrigin(display: nil, frame: .zero)
         let minimized = WindowOrigin(display: nil, frame: .zero, minimized: true)

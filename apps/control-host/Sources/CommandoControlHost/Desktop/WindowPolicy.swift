@@ -131,6 +131,38 @@ struct WindowOrigin: Codable, Equatable, Sendable {
     var restoreStage: Int { fullScreen ? 2 : minimized ? 1 : 0 }
 }
 
+/// A window as the WindowServer lists it.
+struct ListedWindow: Equatable, Sendable {
+    var id: CGWindowID
+    var pid: pid_t
+    var frame: CGRect
+}
+
+/// Where windows were just before the streamed display appeared. It becomes the main display, and
+/// macOS moves windows of its own accord when that happens.
+struct WindowNotes: Equatable, Sendable {
+    private struct Note: Equatable, Sendable { var pid: pid_t; var origin: WindowOrigin }
+    private var notes: [CGWindowID: Note] = [:]
+
+    init() {}
+
+    init(_ windows: [ListedWindow], displays: [DisplayPlace], home: String?) {
+        for window in windows {
+            let origin = WindowOrigin.of(frame: window.frame, fullScreen: false, minimized: false, displays: displays, streamed: nil, home: home)
+            notes[window.id] = Note(pid: window.pid, origin: origin)
+        }
+    }
+
+    func origin(of id: CGWindowID, pid: pid_t, fullScreen: Bool, minimized: Bool) -> WindowOrigin? {
+        guard let note = notes[id], note.pid == pid else { return nil }
+        return WindowOrigin(display: note.origin.display, frame: note.origin.frame, fullScreen: fullScreen, minimized: minimized)
+    }
+
+    /// For a window that is not where it belongs while the notes are taken.
+    mutating func correct(_ id: CGWindowID, to origin: WindowOrigin) { notes[id]?.origin = origin }
+    mutating func forget(_ id: CGWindowID) { notes[id] = nil }
+}
+
 /// What staging needs to know about a window already on the display.
 struct StagedSummary: Equatable, Sendable {
     var id: CGWindowID
