@@ -26,8 +26,22 @@ final class ControlLinkTests: XCTestCase {
         for _ in 0..<500 where !isDone() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    /// `LoopbackServer` ends the process when its port is taken, as by the same test in another checkout.
+    private func freePort() throws -> Int {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let result = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(descriptor, $0, length) == 0 ? getsockname(descriptor, $0, &length) : -1 }
+        }
+        guard result == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EADDRINUSE) }
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+
     func testTheDaemonHearsThatTheSessionIsOverBeforeTheHelperGoes() async throws {
-        let port = 4493, daemon = Daemon()
+        let port = try freePort(), daemon = Daemon()
         let server = try LoopbackServer(port: port) { daemon.accept($0) }
         let token = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try "token".write(to: token, atomically: true, encoding: .utf8)
