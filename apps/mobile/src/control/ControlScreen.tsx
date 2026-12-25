@@ -4,14 +4,14 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { useIsFocused, useRouter } from 'expo-router'
 import Feather from '@expo/vector-icons/Feather'
 
-import { ControlView } from '../../modules/commando-control'
+import { ControlView, type ControlTheme } from '../../modules/commando-control'
 import { isDemoHost } from '../demo/flags'
 import { usePollingQuery } from '../daemon/usePollingQuery'
 import { reportTokenRejected, socketAuthHeaders } from '../hosts/access'
 import { useHostsStore } from '../hosts/store'
 import type { Host } from '../hosts/types'
 import { useRouteParams } from '../layout/routeParams'
-import { useTheme } from '../theme'
+import { useTheme, type Theme } from '../theme'
 import { Button } from '../ui/primitives'
 import { describeAvailability, fetchControlAvailability } from './status'
 
@@ -72,7 +72,6 @@ function LiveControl({ host, onLeave, view: NativeControl }: {
     return (
       <Blank>
         <NativeControl
-          accentColor={theme.accent}
           baseUrl={host.baseUrl}
           headers={socketAuthHeaders(host, cookie)}
           hostName={host.name}
@@ -80,7 +79,7 @@ function LiveControl({ host, onLeave, view: NativeControl }: {
           onPhase={({ nativeEvent }) => {
             if (nativeEvent.reason === 'unauthorized') reportTokenRejected(host)
           }}
-          surfaceColor={theme.bg}
+          theme={controlTheme(theme)}
         />
       </Blank>
     )
@@ -92,6 +91,25 @@ function LiveControl({ host, onLeave, view: NativeControl }: {
       {availability.kind === 'in-use' ? <Button label="Take over" onPress={() => setStarted(true)} variant="primary" /> : null}
     </Explanation>
   )
+}
+
+/** The chosen theme in the native screen's terms, so its keyboard and bars match the app. */
+function controlTheme(theme: Theme): ControlTheme {
+  return {
+    background: theme.bg,
+    deck: theme.surface,
+    key: theme.surfaceHover,
+    keyQuiet: theme.surfaceSoft,
+    border: theme.borderMid,
+    text: theme.text,
+    textSoft: theme.textSoft,
+    muted: theme.muted,
+    accent: theme.accent,
+    accentInk: theme.accentInk,
+    good: theme.green,
+    warning: theme.amber,
+    bad: theme.red,
+  }
 }
 
 function Blank({ children }: { children?: React.ReactNode }): React.JSX.Element {

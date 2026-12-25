@@ -20,22 +20,22 @@ public final class CommandoControlView: ExpoView {
   var baseURL: URL?
   var headers: [String: String] = [:]
   var hostName: String?
-  var accentColor: UIColor?
-  var surfaceColor: UIColor?
+  var theme = ControlTheme.commando
 
   private var controller: ControlViewController?
+  /// What JavaScript asked for when `controller` was made.
+  private var endpoint: ControlEndpoint?
   private var phaseObserver: AnyCancellable?
 
   func propsChanged() {
     guard let baseURL else { return }
-    let endpoint = ControlEndpoint(baseURL: baseURL, headers: headers)
-    if let controller, controller.session.endpoint != endpoint {
-      close(controller)
+    let wanted = ControlEndpoint(baseURL: baseURL, headers: headers)
+    if wanted != endpoint {
+      close()
+      open(wanted)
     }
-    let controller = self.controller ?? open(endpoint)
-    controller.title = hostName
-    controller.view.tintColor = accentColor
-    controller.view.backgroundColor = surfaceColor
+    controller?.title = hostName
+    if let controller, controller.theme != theme { controller.theme = theme }
     presentIfNeeded()
   }
 
@@ -48,13 +48,11 @@ public final class CommandoControlView: ExpoView {
   /// that React unmounted this view.
   public override func didMoveToSuperview() {
     super.didMoveToSuperview()
-    if superview == nil, let controller {
-      close(controller)
-    }
+    if superview == nil { close() }
   }
 
-  private func open(_ endpoint: ControlEndpoint) -> ControlViewController {
-    let controller = ControlViewController(session: ControlSession(endpoint: endpoint))
+  private func open(_ endpoint: ControlEndpoint) {
+    let controller = ControlViewController(session: ControlSession(endpoint: endpoint.withSessionCookie()))
     controller.modalPresentationStyle = .fullScreen
     controller.modalTransitionStyle = .crossDissolve
     controller.overrideUserInterfaceStyle = .dark
@@ -64,7 +62,7 @@ public final class CommandoControlView: ExpoView {
       self?.onPhase(phase.event)
     }
     self.controller = controller
-    return controller
+    self.endpoint = endpoint
   }
 
   private func presentIfNeeded() {
@@ -72,7 +70,7 @@ public final class CommandoControlView: ExpoView {
     var presenter = root
     while let presented = presenter.presentedViewController {
       if presented.isBeingDismissed, let transition = presented.transitionCoordinator {
-        // A sheet is on its way out; presenting now would be dropped with it.
+        // A sheet is on its way out; anything presented on it now would leave with it.
         transition.animate(alongsideTransition: nil) { [weak self] _ in self?.presentIfNeeded() }
         return
       }
@@ -81,11 +79,27 @@ public final class CommandoControlView: ExpoView {
     presenter.present(controller, animated: true)
   }
 
-  private func close(_ controller: ControlViewController) {
+  private func close() {
+    guard let controller else { return }
     phaseObserver = nil
     self.controller = nil
+    endpoint = nil
     controller.session.disconnect()
     controller.presentingViewController?.dismiss(animated: true)
+  }
+}
+
+private extension ControlEndpoint {
+  /// React Native's fetch keeps the daemon's session cookie in the shared jar and renews it
+  /// there. JavaScript only ever sees the one from a sign-in during this launch, and the kit
+  /// uses no jar, so without a token the current cookie is added here.
+  func withSessionCookie() -> ControlEndpoint {
+    guard headers["Authorization"] == nil,
+      let cookies = HTTPCookieStorage.shared.cookies(for: baseURL), !cookies.isEmpty
+    else { return self }
+    var endpoint = self
+    endpoint.headers.merge(HTTPCookie.requestHeaderFields(with: cookies)) { _, current in current }
+    return endpoint
   }
 }
 

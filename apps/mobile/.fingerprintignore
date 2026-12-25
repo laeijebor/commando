@@ -1,0 +1,6 @@
+# The control kit is hashed as a whole because its podspec sits at its root. These parts are
+# not in the app, so changing them must not ask for a new build.
+**/packages/control-kit/.build/**/*
+**/packages/control-kit/Tests/**/*
+**/packages/control-kit/Package.swift
+**/packages/control-kit/README.md

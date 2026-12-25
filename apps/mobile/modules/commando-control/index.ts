@@ -1,5 +1,4 @@
 import type { ComponentType } from 'react'
-import type { ColorValue } from 'react-native'
 import { requireNativeView, requireOptionalNativeModule } from 'expo'
 
 /** `ControlPhase` in packages/control-kit, as the native view reports it. */
@@ -11,14 +10,19 @@ export type ControlPhaseEvent = {
   reason?: 'disabled' | 'unauthorized' | 'hostUnavailable' | 'takenOver' | 'endedOnMac' | 'unreachable'
 }
 
+/** `ControlTheme` in packages/control-kit. */
+export type ControlTheme = Record<
+  'background' | 'deck' | 'key' | 'keyQuiet' | 'border' | 'text' | 'textSoft' | 'muted' | 'accent' | 'accentInk' | 'good' | 'warning' | 'bad',
+  string
+>
+
 export type ControlViewProps = {
   /** The daemon's origin. Together with `headers` it identifies the session: changing either starts a new one. */
   baseUrl: string
   headers: Record<string, string>
   /** Shown until the Mac tells its own name. */
   hostName: string
-  accentColor: ColorValue
-  surfaceColor: ColorValue
+  theme: ControlTheme
   /** The user closed the session. The owner unmounts the view, which removes the screen. */
   onClose: () => void
   onPhase?: (event: { nativeEvent: ControlPhaseEvent }) => void
