@@ -46,6 +46,9 @@ current_link="$releases_dir/current"
 previous_link="$releases_dir/previous"
 # The commit whose apps/desktop the installed app was built from.
 app_commit_file="$state_dir/desktop-app.commit"
+# Remote control's helper app: the same for apps/control-host and packages/control-kit.
+control_host_app="${COMMANDO_CONTROL_HOST_APP_DIR:-$HOME/.commando/apps}/Commando Control Host.app"
+control_host_commit_file="$state_dir/control-host.commit"
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 log() { printf '[desktop-release] %s\n' "$*"; }
@@ -179,6 +182,31 @@ install_app() {
     "$lsregister" -f "$app" >/dev/null 2>&1 || true
     printf '%s\n' "$1" >"$app_commit_file"
     log "Installed $app"
+}
+
+# Builds and installs the helper app behind remote control when its source changed.
+# Commando works without it, so a failure is reported and tried again by the next
+# rebuild; it never undoes a release that is already running.
+update_control_host() {
+    local commit="$1" installer="$release_dir/scripts/install-control-host.sh" source_commit
+    [[ -f "$installer" ]] || return 0
+    source_commit="$(git -C "$root" log -1 --format=%H "$commit" -- \
+        apps/control-host packages/control-kit scripts/build-control-host.sh scripts/install-control-host.sh)"
+    [[ -d "$control_host_app" && "$(cat "$control_host_commit_file" 2>/dev/null)" == "$source_commit" ]] && return 0
+    log "Building the remote control app"
+    if bash "$installer"; then
+        printf '%s\n' "$source_commit" >"$control_host_commit_file"
+        log "Installed $control_host_app"
+        # Asking for the status makes the daemon notice the new version and quit an idle old helper
+        # (server/control/hub.ts); one that is in use is replaced when its session ends.
+        printf 'Authorization: Bearer %s' "$COMMANDO_TOKEN" |
+            curl -s --max-time 5 -o /dev/null -H @- "http://127.0.0.1:$port/api/control/status" || true
+    else
+        log "The remote control app could not be built; Commando itself is up to date"
+        notify "Commando is updated, but its remote control app is not. Log: $rebuild_log"
+    fi
+    # As for the desktop app: large, and only needed for this build.
+    rm -rf "$release_dir/apps/control-host/.build" "$release_dir/packages/control-kit/.build"
 }
 
 # The commit a rebuild installs: local main, which agents integrate finished work into.
@@ -478,6 +506,8 @@ rebuild() {
     [[ -z "$new_app" ]] || install_app "$app_commit"
     [[ -n "$(app_pid)" ]] || open "$app"
     notify "Running ${revision%% *}"
+    # `||` also keeps set -e from ending a release that is already up.
+    update_control_host "$commit" || log "The remote control app was not updated"
     collect_releases
     log "Done"
 }
