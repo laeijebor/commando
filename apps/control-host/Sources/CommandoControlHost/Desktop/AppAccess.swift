@@ -13,15 +13,15 @@ struct WindowSnapshot: Sendable {
     var fullScreen: Bool
 }
 
-enum AppEvent: Sendable {
+enum AppEvent: Equatable, Sendable {
     /// Watching works from here on; whatever happened before went unnoticed.
     case ready
     /// Another window of the app came to its front, or a new one opened.
     case frontWindow
     /// Windows opened, closed, were renamed or minimized.
     case windows
-    /// A window was moved or resized, by whomever.
-    case moved
+    /// This window was moved or resized, by whomever.
+    case moved(AXNode)
     /// Typing goes somewhere else, or the caret moved.
     case focus
 }
@@ -85,11 +85,13 @@ final class AppAccess: @unchecked Sendable {
         kAXWindowMiniaturizedNotification: .windows,
         kAXTitleChangedNotification: .windows,
         kAXUIElementDestroyedNotification: .windows,
-        kAXWindowMovedNotification: .moved,
-        kAXWindowResizedNotification: .moved,
         kAXFocusedUIElementChangedNotification: .focus,
         kAXSelectedTextChangedNotification: .focus,
     ]
+
+    private static let moves = [kAXWindowMovedNotification, kAXWindowResizedNotification]
+
+    private static func event(_ name: String, _ node: AXNode) -> AppEvent? { moves.contains(name) ? .moved(node) : notifications[name] }
 
     @MainActor
     func watch() { queue.async { self.startObserving(retries: 6, delay: 0.2) } }
@@ -97,15 +99,15 @@ final class AppAccess: @unchecked Sendable {
     private func startObserving(retries: Int, delay: TimeInterval) {
         guard observer == nil else { return }
         var created: AXObserver?
-        let callback: AXObserverCallback = { _, _, name, context in
-            guard let context, let event = AppAccess.notifications[name as String] else { return }
+        let callback: AXObserverCallback = { _, element, name, context in
+            guard let context, let event = AppAccess.event(name as String, AXNode(element: element)) else { return }
             let access = Unmanaged<AppAccess>.fromOpaque(context).takeUnretainedValue()
             // The observer's source is on the main run loop.
             MainActor.assumeIsolated { access.onEvent?(access, event) }
         }
         if AXObserverCreate(pid, callback, &created) == .success, let created {
             let context = Unmanaged.passUnretained(self).toOpaque()
-            let results = Self.notifications.keys
+            let results = (Array(Self.notifications.keys) + Self.moves)
                 .filter { $0 != kAXUIElementDestroyedNotification }
                 .map { AXObserverAddNotification(created, app.element, $0 as CFString, context) }
             if results.contains(.success) {

@@ -55,12 +55,19 @@ final class WindowStager {
     private var released: CGWindowID?
     private var minimizedBefore: Set<CGWindowID> = []
     private var notes = WindowNotes()
-    /// Apps whose windows are being dragged about.
-    private var movedIn: Set<pid_t> = []
+    /// Windows that moved, with the last time they did, until they are looked at.
+    private var moved: [pid_t: [AXNode: Date]] = [:]
+    /// Until then windows may be moving because displays changed, not because anybody moved them.
+    private var quietUntil = Date.distantPast
+    private static let unrest: TimeInterval = 4
+    /// The virtual display that windows were on last.
+    private var lastVirtualUUID: String?
+    private let options: HostOptions
     /// When the viewer last heard that a window is in Split View.
     private var toldAboutSplitView: [CGWindowID: Date] = [:]
 
     init(options: HostOptions) {
+        self.options = options
         keeper = JournalKeeper(SessionJournal.url(port: options.port))
         keeper.update { $0.home = Displays.mainUUID }
     }
@@ -80,8 +87,11 @@ final class WindowStager {
         if virtualUUID == nil, let main = Displays.mainUUID { keeper.update { $0.home = main } }
         let displays = Displays.all
         var isLate = false
-        notes = WindowNotes()
-        await finish(within: Self.noting) {
+        quietUntil = .distantFuture
+        // From a session that ended while the Mac was locked. Nobody can have moved anything since.
+        if let waiting = Self.waiting { notes = waiting }
+        Self.waiting = nil
+        await Self.finish(within: Self.noting) {
             let looks = apps.map { access in
                 Task {
                     for look in [AppAccess.listedWindows, AppAccess.windows] {
@@ -101,9 +111,9 @@ final class WindowStager {
         ))
         // These are not where they belong right now.
         if let known = staged[window.id] {
-            notes.correct(window.id, to: known.origin)
+            notes.correct(window.id, pid: pid, to: known.origin)
         } else if let owed = journal.windows.first(where: { $0.id == window.id && $0.pid == pid }), owed.isUntouched(now: window.frame, displays: displays) {
-            notes.correct(window.id, to: owed.origin)
+            notes.correct(window.id, pid: pid, to: owed.origin)
         }
     }
 
@@ -111,6 +121,7 @@ final class WindowStager {
         isActive = true
         staging = Permit()
         restoring = Permit()
+        quietUntil = Date(timeIntervalSinceNow: Self.unrest)
         self.fillWindows = fillWindows
         adopt(display)
         if hideDock { self.hideDock() }
@@ -119,12 +130,14 @@ final class WindowStager {
     private func adopt(_ display: StreamedDisplay) {
         self.display = display
         virtualUUID = display.mode == .fit ? Displays.uuid(of: display.id) : nil
+        lastVirtualUUID = virtualUUID ?? lastVirtualUUID
         // The virtual display already was the main one when this object was made.
         if virtualUUID != nil, journal.home == virtualUUID { keeper.update { $0.home = Displays.all.first { $0.uuid != virtualUUID }?.uuid } }
         usable = Displays.usableArea(of: display.id, bounds: display.bounds)
     }
 
     func update(display: StreamedDisplay) {
+        quietUntil = Date(timeIntervalSinceNow: Self.unrest)
         let changed = display != self.display
         adopt(display)
         if changed { layOutAgain() }
@@ -135,6 +148,8 @@ final class WindowStager {
         self.fillWindows = fillWindows
         layOutAgain()
     }
+
+    func displaysChanged() { quietUntil = max(quietUntil, Date(timeIntervalSinceNow: Self.unrest)) }
 
     /// NSScreen learns about display changes after CoreGraphics does, and the menu bar and Dock
     /// can change on their own.
@@ -293,18 +308,26 @@ final class WindowStager {
 
     /// The viewer may drag windows about on the display. They still go back at the end, also when
     /// that end is a crash. Dragged to one of the Mac's own displays, they are somebody else's.
-    func windowsMoved(in access: AppAccess) {
-        guard isActive, !movedIn.contains(access.pid), staged.values.contains(where: { $0.access === access }) else { return }
-        movedIn.insert(access.pid)
+    /// And a window that somebody at the Mac moves meanwhile stays where they put it.
+    func windowMoved(_ window: AXNode, in access: AppAccess) {
+        guard isActive else { return }
+        let isLookedAtSoon = moved[access.pid] != nil
+        moved[access.pid, default: [:]][window] = Date()
+        guard !isLookedAtSoon else { return }
         Task {
             // Dragging reports every step.
             try? await Task.sleep(for: .milliseconds(500))
-            movedIn.remove(access.pid)
-            for (id, window) in staged where window.access === access && !window.isAway {
-                guard let frame = await access.run({ _ in window.node.frame }), isActive, let known = staged[id], !known.isAway else { continue }
-                guard DesktopGeometry.overlap(frame, display.bounds) > 0, !DesktopGeometry.isClose(frame, known.frame) else { continue }
-                staged[id]?.frame = frame
-                left(id, at: frame)
+            let moves = moved.removeValue(forKey: access.pid) ?? [:]
+            let windows = await access.run { access in moves.keys.compactMap(access.snapshot) } ?? []
+            for window in windows {
+                guard isActive else { return }
+                if let known = staged[window.id] {
+                    guard !known.isAway, DesktopGeometry.overlap(window.frame, display.bounds) > 0, !DesktopGeometry.isClose(window.frame, known.frame) else { continue }
+                    staged[window.id]?.frame = window.frame
+                    left(window.id, at: window.frame)
+                } else if moves[window.node] ?? .distantPast > quietUntil, notes.stray(window, pid: access.pid, displays: Displays.all) != nil {
+                    notes.forget(window.id)
+                }
             }
         }
     }
@@ -376,13 +399,12 @@ final class WindowStager {
         guard let result, permit.isValid else { return }
         staged[id] = nil
         moves[id] = nil
-        // If it is brought over again, it is from where it is then.
-        notes.forget(id)
         // So does a window that still has to go back to a display that is away.
         guard case .home = result.way else {
             if let frame = result.frame { left(id, at: frame) }
             return
         }
+        notes.correct(id, pid: window.access.pid, to: window.origin)
         keeper.update { $0.windows.removeAll { $0.id == id } }
     }
 
@@ -404,7 +426,7 @@ final class WindowStager {
         let order = staged.keys.sorted()
         // Several windows can move at once, but macOS animates one full screen change at a time.
         let slow = order.filter { staged[$0]?.origin.restoreStage == 2 }
-        await finish(within: 5) {
+        await Self.finish(within: 5) {
             for stage in [0, 1] {
                 let tasks = order.filter { self.staged[$0]?.origin.restoreStage == stage }.map(self.queuePuttingBack)
                 for task in tasks { await task.value }
@@ -414,7 +436,7 @@ final class WindowStager {
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { break }
             let task = queuePuttingBack(id)
-            await finish(within: min(6, remaining)) { await task.value }
+            await Self.finish(within: min(6, remaining)) { await task.value }
         }
         restoring.revoke()
         staged = [:]
@@ -427,7 +449,7 @@ final class WindowStager {
     /// The session is over: the journal is free for the next one, or for what is left to put back.
     func close() { keeper.close() }
 
-    private func finish(within seconds: Double, _ work: @escaping @MainActor () async -> Void) async {
+    private static func finish(within seconds: Double, _ work: @escaping @MainActor () async -> Void) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             var isDone = false
             @MainActor func end() {
@@ -471,13 +493,19 @@ final class WindowStager {
         // Behind the lock screen windows do not move. `DesktopController` tries again after it.
         guard hasLeftovers(options: options), !ScreenLock.isLocked else { return }
         let keeper = JournalKeeper(SessionJournal.url(port: options.port))
-        defer { keeper.close() }
-        let journal = keeper.journal, permit = keeper.permit
-        if journal.showDock {
+        await putBack(whatIsIn: keeper, options: options, permit: keeper.permit)
+        keeper.close()
+    }
+
+    /// Everything in the journal, or `only` some windows while a session is using it.
+    private static func putBack(whatIsIn keeper: JournalKeeper, only: Set<CGWindowID>? = nil, options: HostOptions, permit: Permit) async {
+        let journal = keeper.journal
+        let chosen = journal.windows.filter { only?.contains($0.id) ?? true }
+        if only == nil, journal.showDock {
             if options.sandboxPIDs == nil { DockControl.setHidesAutomatically(false) }
             keeper.update { $0.showDock = false }
         }
-        let windows = journal.windows.filter {
+        let windows = chosen.filter {
             (options.sandboxPIDs?.contains($0.pid) ?? true) && ProcessInfoReader.startTime(of: $0.pid) == $0.started
         }
         var remaining: [SessionJournal.Window] = []
@@ -505,7 +533,85 @@ final class WindowStager {
             }
             remaining += waiting ?? group
         }
-        let ids = Set(remaining.map(\.id))
-        keeper.update { $0.windows.removeAll { !ids.contains($0.id) } }
+        let done = Set(chosen.map(\.id)).subtracting(remaining.map(\.id))
+        keeper.update { $0.windows.removeAll { done.contains($0.id) } }
+    }
+
+    // MARK: Windows macOS moved
+
+    /// Notes of a session that ended behind the lock screen, for when it is gone.
+    private static var waiting: WindowNotes?
+    static var isWaitingForUnlock: Bool { waiting != nil }
+
+    /// Windows this session never touched can have moved all the same: macOS rearranges them when
+    /// the main display changes, and again when it changes back. Call once the virtual display is
+    /// gone, whether the session goes on or is over.
+    func putBackStrays() async {
+        let notes = notes
+        self.notes = WindowNotes()
+        await Self.putBack(notes, options: options, gone: lastVirtualUUID, keeper: keeper.permit.isValid ? keeper : nil)
+    }
+
+    /// The Mac was unlocked. A session that is running by now has moved windows of its own.
+    static func putBackWaiting(options: HostOptions) async {
+        guard let notes = waiting, !ScreenLock.isLocked else { return }
+        waiting = nil
+        guard !JournalKeeper.isKept(SessionJournal.url(port: options.port)) else { return }
+        await putBack(notes, options: options, gone: nil, keeper: nil)
+    }
+
+    private static func putBack(_ notes: WindowNotes, options: HostOptions, gone: String?, keeper current: JournalKeeper?) async {
+        guard !notes.isEmpty else { return }
+        guard !ScreenLock.isLocked else { waiting = notes; return }
+        let turn = Permit()
+        await finish(within: 5) {
+            await displaysSettle(without: gone)
+            // Apps follow in their own time, so there is a second look.
+            for pause in [0, 800] {
+                try? await Task.sleep(for: .milliseconds(pause))
+                let url = SessionJournal.url(port: options.port)
+                guard turn.isValid, current != nil || !JournalKeeper.isKept(url) else { return }
+                let keeper = current ?? JournalKeeper(url)
+                let strays = await strays(from: notes, owed: Set(keeper.journal.windows.map(\.id)))
+                if turn.isValid, !strays.isEmpty {
+                    Log.note("putting back \(strays.count) windows that macOS moved")
+                    // From here on they are like any window the session moved, also after a crash.
+                    keeper.update { journal in strays.forEach { journal.record($0) } }
+                    await putBack(whatIsIn: keeper, only: Set(strays.map(\.id)), options: options, permit: turn)
+                }
+                if current == nil { keeper.close() }
+            }
+        }
+        turn.revoke()
+    }
+
+    private static func displaysSettle(without gone: String?) async {
+        var last = Displays.all, still = 0
+        for _ in 0..<25 where still < 4 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let now = Displays.all
+            still = now == last && !now.contains { $0.uuid == gone } ? still + 1 : 0
+            last = now
+        }
+    }
+
+    private static func strays(from notes: WindowNotes, owed: Set<CGWindowID>) async -> [SessionJournal.Window] {
+        let displays = Displays.all
+        guard let first = displays.first else { return [] }
+        var found: [SessionJournal.Window] = []
+        await finish(within: 1.5) {
+            let looks = notes.pids.map { pid in
+                Task {
+                    guard let started = ProcessInfoReader.startTime(of: pid), let windows = await AppAccess(pid: pid).run({ $0.windows() }) else { return }
+                    for window in windows where !owed.contains(window.id) {
+                        guard let origin = notes.stray(window, pid: pid, displays: displays) else { continue }
+                        let place = RestingPlace(window.frame, among: displays) ?? RestingPlace(window.frame, on: first)
+                        found.append(.init(id: window.id, pid: pid, started: started, origin: origin, left: [place]))
+                    }
+                }
+            }
+            for look in looks { await look.value }
+        }
+        return found
     }
 }

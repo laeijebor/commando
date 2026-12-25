@@ -80,12 +80,16 @@ final class DesktopController: DesktopControlling {
     /// it is gone.
     private static func retryLeftovers(options: HostOptions) {
         if watches.isEmpty {
-            let retry: @Sendable (Notification) -> Void = { _ in
-                MainActor.assumeIsolated { if needsRecovery(options: options) { retryLeftovers(options: options) } }
-            }
             watches = [
-                NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: retry),
-                DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: retry),
+                NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated { if needsRecovery(options: options) { retryLeftovers(options: options) } }
+                },
+                DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+                    Task { @MainActor in
+                        await WindowStager.putBackWaiting(options: options)
+                        if needsRecovery(options: options) { retryLeftovers(options: options) }
+                    }
+                },
             ]
         }
         retries?.cancel()
@@ -216,6 +220,13 @@ final class DesktopController: DesktopControlling {
         if Self.needsRecovery(options: options) { Self.retryLeftovers(options: options) }
     }
 
+    /// Puts back windows that macOS itself moved because the main display changed. Call each time
+    /// the virtual display is gone: after `stop`, and after a switch from `fit` to `mirror`.
+    func putBackStrays() async {
+        await stager.putBackStrays()
+        if Self.needsRecovery(options: options) || WindowStager.isWaitingForUnlock { Self.retryLeftovers(options: options) }
+    }
+
     private func letGo() {
         for access in accesses.values { access.invalidate() }
         accesses = [:]
@@ -297,6 +308,7 @@ final class DesktopController: DesktopControlling {
     }
 
     private func screensChanged() {
+        stager.displaysChanged()
         guard transition == nil else { return }
         stager.screensChanged()
     }
@@ -348,7 +360,7 @@ final class DesktopController: DesktopControlling {
             stageFront(of: access)
             checkFocus()
         case .windows: catalog.changed(access.pid)
-        case .moved: stager.windowsMoved(in: access)
+        case .moved(let window): stager.windowMoved(window, in: access)
         case .focus: if isFront(access) { checkFocus() }
         }
     }

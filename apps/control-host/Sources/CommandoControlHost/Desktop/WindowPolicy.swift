@@ -148,15 +148,31 @@ struct WindowNotes: Equatable, Sendable {
     }
     private var notes: [CGWindowID: Note] = [:]
 
-    mutating func add(_ id: CGWindowID, pid: pid_t, origin: WindowOrigin) { notes[id] = Note(pid: pid, origin: origin) }
+    var isEmpty: Bool { notes.isEmpty }
+    var pids: Set<pid_t> { Set(notes.values.map(\.pid)) }
 
-    /// For a window that is not where it belongs while the notes are taken.
-    mutating func correct(_ id: CGWindowID, to origin: WindowOrigin) {
-        guard let note = notes[id] else { return }
-        notes[id] = Note(pid: note.pid, origin: origin, isCorrected: true)
+    /// A note that is still there is from before an earlier switch, and nobody has moved the window
+    /// since, so it is the better one.
+    mutating func add(_ id: CGWindowID, pid: pid_t, origin: WindowOrigin) {
+        if notes[id]?.pid != pid { notes[id] = Note(pid: pid, origin: origin) }
     }
 
+    /// For a window the session itself has moved, or put back.
+    mutating func correct(_ id: CGWindowID, pid: pid_t, to origin: WindowOrigin) { notes[id] = Note(pid: pid, origin: origin, isCorrected: true) }
+
+    /// Somebody has moved the window: where it was is of no interest any more.
     mutating func forget(_ id: CGWindowID) { notes[id] = nil }
+
+    /// Where a window belongs that is somewhere else now. Nil for one that is in its place, was not
+    /// noted, or has nothing to do with places because it is full screen or its display is away.
+    func stray(_ window: WindowSnapshot, pid: pid_t, displays: [DisplayPlace]) -> WindowOrigin? {
+        guard let note = notes[window.id], note.pid == pid, !note.origin.fullScreen, !window.fullScreen,
+              case .home(let placement) = note.origin.wayBack(displays: displays, home: nil, streamed: nil, canResize: window.canResize),
+              case .exact = placement.rule, !DesktopGeometry.isClose(placement.target(natural: window.frame.size), window.frame, tolerance: 4) else { return nil }
+        var origin = note.origin
+        origin.minimized = window.minimized
+        return origin
+    }
 
     /// Nil for a window that was not there, or went into or out of full screen since: its frame then
     /// was a different kind of frame.

@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import XCTest
 @testable import CommandoControlHost
@@ -116,10 +117,46 @@ final class WindowPolicyTests: XCTestCase {
 
         // It was staged already when the viewer switched back to a virtual display.
         let owed = WindowOrigin(display: "builtIn", frame: CGRect(x: 7, y: 60, width: 300, height: 200), fullScreen: true)
-        notes.correct(1, to: owed)
+        notes.correct(1, pid: 9, to: owed)
         XCTAssertEqual(notes.origin(of: 1, pid: 9, fullScreen: false), owed)
         notes.forget(1)
         XCTAssertNil(notes.origin(of: 1, pid: 9, fullScreen: false))
+    }
+
+    private func snapshot(_ id: CGWindowID, _ frame: CGRect, canResize: Bool = true, minimized: Bool = false, fullScreen: Bool = false) -> WindowSnapshot {
+        WindowSnapshot(
+            id: id, node: AXNode(element: AXUIElementCreateSystemWide()), title: "", frame: frame, kind: .standard,
+            canResize: canResize, minimized: minimized, fullScreen: fullScreen
+        )
+    }
+
+    func testWindowsMacOSMovedAreFound() {
+        let displays = [places(mainMoved: false)[1]]
+        let frame = CGRect(x: 100, y: 50, width: 600, height: 400), origin = WindowOrigin(display: "builtIn", frame: frame)
+        var notes = WindowNotes()
+        for id in 1...5 { notes.add(CGWindowID(id), pid: 9, origin: origin) }
+        notes.add(6, pid: 9, origin: WindowOrigin(display: "external", frame: frame))
+        notes.add(7, pid: 9, origin: WindowOrigin(display: "builtIn", frame: frame, fullScreen: true))
+
+        XCTAssertNil(notes.stray(snapshot(1, frame.offsetBy(dx: 2, dy: 0)), pid: 9, displays: displays), "in its place")
+        XCTAssertEqual(notes.stray(snapshot(2, frame.offsetBy(dx: 80, dy: 0)), pid: 9, displays: displays), origin)
+        XCTAssertEqual(notes.stray(snapshot(2, CGRect(x: 100, y: 50, width: 600, height: 300)), pid: 9, displays: displays), origin, "made smaller to fit")
+        XCTAssertNil(notes.stray(snapshot(2, CGRect(x: 100, y: 50, width: 600, height: 300), canResize: false), pid: 9, displays: displays))
+        XCTAssertNil(notes.stray(snapshot(3, .zero, fullScreen: true), pid: 9, displays: displays))
+        XCTAssertNil(notes.stray(snapshot(6, frame.offsetBy(dx: 80, dy: 0)), pid: 9, displays: displays), "its display is away")
+        XCTAssertNil(notes.stray(snapshot(7, frame), pid: 9, displays: displays), "it was full screen")
+        XCTAssertNil(notes.stray(snapshot(8, frame), pid: 9, displays: displays), "it opened later")
+        XCTAssertNil(notes.stray(snapshot(2, .zero), pid: 8, displays: displays), "another process got the same id")
+        // Minimizing it was the user's decision, not macOS's.
+        XCTAssertEqual(notes.stray(snapshot(4, frame.offsetBy(dx: 80, dy: 0), minimized: true), pid: 9, displays: displays)?.minimized, true)
+
+        // The user dragged it elsewhere during the session.
+        notes.forget(5)
+        XCTAssertNil(notes.stray(snapshot(5, frame.offsetBy(dx: 80, dy: 0)), pid: 9, displays: displays))
+        // The display was lost and made anew: by then macOS had moved the window.
+        notes.add(2, pid: 9, origin: WindowOrigin(display: "builtIn", frame: .zero))
+        XCTAssertEqual(notes.origin(of: 2, pid: 9, fullScreen: false), origin)
+        XCTAssertEqual(notes.pids, [9])
     }
 
     func testRestoreOrder() {
