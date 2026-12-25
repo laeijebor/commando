@@ -56,31 +56,51 @@ final class ClipboardSync {
     /// The app that copied may take its time to deliver, so reading happens here.
     private let reader = DispatchQueue(label: "co.commando.control-host.clipboard", qos: .userInitiated)
 
-    init(options: HostOptions) {
-        pasteboard = options.sandboxPIDs == nil ? .general : NSPasteboard(name: .init("co.commando.control-host.\(options.port)"))
+    /// An app may add the marker just after the password, which is no change of its own.
+    private let markerDelay: TimeInterval
+
+    init(options: HostOptions, markerDelay: TimeInterval = 0.05) {
+        self.markerDelay = markerDelay
+        pasteboard = Self.pasteboard(options)
         gate = ClipboardGate(changeCount: pasteboard.changeCount)
+    }
+
+    static func pasteboard(_ options: HostOptions) -> NSPasteboard {
+        options.sandboxPIDs == nil ? .general : NSPasteboard(name: .init("co.commando.control-host.\(options.port)"))
     }
 
     /// There is no notification for pasteboard changes; comparing a number is all this costs.
     func poll() {
-        guard isEnabled, gate.isNews(pasteboard.changeCount) else { return }
-        let types = pasteboard.types?.map(\.rawValue) ?? []
-        guard !ClipboardRules.isSecret(types), !ClipboardRules.isFromOtherDevice(types) else { return }
-        read(isRequested: false)
+        let changeCount = pasteboard.changeCount
+        guard isEnabled, gate.isNews(changeCount) else { return }
+        read(changeCount, isRequested: false)
     }
 
-    func send() {
-        if ClipboardRules.isSecret(pasteboard.types?.map(\.rawValue) ?? []) {
-            onMessage?(.notice(Notice(level: .info, code: "clipboard.secret", message: "The Mac's clipboard holds a password, so it was not sent.")))
-            return
-        }
-        read(isRequested: true)
-    }
+    func send() { read(pasteboard.changeCount, isRequested: true) }
 
-    private func read(isRequested: Bool) {
+    /// Reading may start late and take long, so what was read only counts when nothing was copied
+    /// since `changeCount`. Everything but that number is read on `reader`: AppKit's list of types
+    /// does not survive two threads at once.
+    private func read(_ changeCount: Int, isRequested: Bool) {
         nonisolated(unsafe) let pasteboard = pasteboard
-        reader.async {
-            let found = Self.content(of: pasteboard)
+        reader.async { [markerDelay] in
+            var types = Self.types(on: pasteboard)
+            guard isRequested || !ClipboardRules.isFromOtherDevice(types) else { return }
+            var found = ClipboardContent()
+            if !ClipboardRules.isSecret(types) {
+                found = Self.content(of: pasteboard)
+                Thread.sleep(forTimeInterval: markerDelay)
+                types = Self.types(on: pasteboard)
+            }
+            guard pasteboard.changeCount == changeCount else {
+                // `poll` finds the newer content by itself.
+                if isRequested { DispatchQueue.main.async { self.send() } }
+                return
+            }
+            guard !ClipboardRules.isSecret(types) else {
+                if isRequested { DispatchQueue.main.async { self.onMessage?(.notice(Self.secret)) } }
+                return
+            }
             let (content, isTrimmed) = ClipboardRules.trimmed(found)
             DispatchQueue.main.async {
                 if isTrimmed { self.onMessage?(.notice(Self.tooLarge)) }
@@ -90,7 +110,10 @@ final class ClipboardSync {
         }
     }
 
+    private static let secret = Notice(level: .info, code: "clipboard.secret", message: "The Mac's clipboard holds a password, so it was not sent.")
     private static let tooLarge = Notice(level: .warning, code: "clipboard.tooLarge", message: "The clipboard is larger than 8 MB, so not all of it was sent.")
+
+    nonisolated private static func types(on pasteboard: NSPasteboard) -> [String] { pasteboard.types?.map(\.rawValue) ?? [] }
 
     nonisolated private static func content(of pasteboard: NSPasteboard) -> ClipboardContent {
         let text = pasteboard.string(forType: .string)

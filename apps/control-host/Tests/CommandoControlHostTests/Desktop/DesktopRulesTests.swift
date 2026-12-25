@@ -29,6 +29,74 @@ final class DesktopRulesTests: XCTestCase {
         XCTAssertEqual(ClipboardRules.trimmed(content, limit: 2).content, ClipboardContent())
     }
 
+    /// Something slow to deliver keeps the reader busy, and a password is copied meanwhile.
+    @MainActor
+    func testPasswordCopiedWhileWaitingToReadStaysOnTheMac() async throws {
+        final class Slow: NSObject, NSPasteboardItemDataProvider {
+            let isAsked = DispatchSemaphore(value: 0), mayDeliver = DispatchSemaphore(value: 0)
+            func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+                isAsked.signal()
+                mayDeliver.wait()
+                item.setString("slow", forType: type)
+            }
+        }
+        let options = HostOptions(port: .random(in: 100_000...999_999), sandboxPIDs: [])
+        let pasteboard = ClipboardSync.pasteboard(options), sync = ClipboardSync(options: options), slow = Slow()
+        defer { pasteboard.releaseGlobally() }
+        var sent: [ClipboardContent] = [], notices: [String] = []
+        sync.onMessage = { message in
+            if case .clipboard(let content) = message { sent.append(content) }
+            if case .notice(let notice) = message { notices.append(notice.code) }
+        }
+        func copy(_ text: String, marker: String? = nil) {
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            if let marker { item.setString("", forType: .init(marker)) }
+            pasteboard.writeObjects([item])
+        }
+        func settle() async { for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(10)) } }
+
+        sync.isEnabled = true
+        pasteboard.clearContents()
+        let promise = NSPasteboardItem()
+        promise.setDataProvider(slow, forTypes: [.string])
+        pasteboard.writeObjects([promise])
+        sync.poll()
+        XCTAssertEqual(slow.isAsked.wait(timeout: .now() + 5), .success)
+        copy("harmless")
+        sync.poll()
+        sync.send()
+        copy("hunter2", marker: "org.nspasteboard.ConcealedType")
+        slow.mayDeliver.signal()
+        await settle()
+        XCTAssertFalse(sent.contains { $0.text == "hunter2" })
+        XCTAssertEqual(notices, ["clipboard.secret"])
+
+        copy("after")
+        sync.poll()
+        await settle()
+        XCTAssertEqual(sent.last?.text, "after")
+    }
+
+    /// The same item gets its text and then its marker, which leaves the change count as it was.
+    @MainActor
+    func testPasswordMarkedJustAfterItWasCopiedStaysOnTheMac() async throws {
+        let options = HostOptions(port: .random(in: 100_000...999_999), sandboxPIDs: [])
+        let pasteboard = ClipboardSync.pasteboard(options), sync = ClipboardSync(options: options, markerDelay: 0.4)
+        defer { pasteboard.releaseGlobally() }
+        var sent: [HostMessage] = []
+        sync.onMessage = { sent.append($0) }
+        sync.isEnabled = true
+        pasteboard.clearContents()
+        pasteboard.setString("hunter2", forType: .string)
+        sync.poll()
+        try await Task.sleep(for: .milliseconds(50))
+        pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType"))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(sent, [])
+    }
+
     // MARK: Apps
 
     func testDockOrder() {
