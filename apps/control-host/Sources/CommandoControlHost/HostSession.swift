@@ -52,8 +52,11 @@ final class HostSession {
 
     private let cursor: CursorTracker
     private let power = PowerAssertions()
-    private let curtain = Curtain()
-    private var hasCurtainFailed = false
+    private lazy var curtain = Curtain { [weak self] in
+        Log.note("Esc at the Mac")
+        self?.endOnMac()
+    }
+    private var curtainObstacle: Curtain.Obstacle?
     private let mute: OutputMute
     private var isLocked = ScreenLock.isLocked
     private var sentState: HostState?
@@ -277,7 +280,7 @@ final class HostSession {
         // By what is, not by what an earlier step planned: it may not have come this far. And before
         // the stream, which may fail to start.
         if plan.muteMac != mute.isWanted { updateMute(plan.muteMac) }
-        if plan.curtain != curtain.isClosed { updateCurtain(plan.curtain) }
+        updateCurtain(plan.curtain)
         if changes.contains(.format) { format = nil }
         if changes.contains(.bitrate) { pipeline.setMaxBitrate(plan.video.maxBitrate) }
 
@@ -345,7 +348,7 @@ final class HostSession {
             try? await Task.sleep(for: .milliseconds(300))
             hasWork = true
         }
-        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+        if curtain.isClosed { updateCurtain(true) }
     }
 
     /// The physical display to show; the main one if the chosen one is gone.
@@ -379,7 +382,7 @@ final class HostSession {
     private func screensChanged() {
         // While nobody watches there is no hurry, and a viewer that returns triggers this check too.
         if streamed != nil { work() }
-        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+        if curtain.isClosed { updateCurtain(true) }
     }
 
     private func virtualDisplayLost() {
@@ -485,11 +488,24 @@ final class HostSession {
     }
 
     private func updateCurtain(_ isWanted: Bool) {
-        guard isWanted else { return curtain.open() }
-        let isClosed = curtain.close(except: virtualDisplay?.id)
+        // The lock screen gives nothing away, and nobody at the Mac could press Esc there: macOS
+        // hides the keyboard from everyone else while a password is being typed.
+        guard isWanted, !isLocked, restoration == nil else {
+            curtainObstacle = nil
+            if curtain.isClosed { curtain.open() }
+            return
+        }
+        let obstacle = curtain.close(streamed: streamed?.id, virtual: virtualDisplay?.id, deviceName: deviceName)
         // Every step tries again, but the viewer only needs to hear it once.
-        if !isClosed, !hasCurtainFailed { notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.") }
-        hasCurtainFailed = !isClosed
+        if obstacle != curtainObstacle {
+            switch obstacle {
+            case .cannotHearEscape:
+                notify(.warning, "curtain.failed", "The Mac's displays stay on: without the Accessibility permission, someone at the Mac could not end the session.")
+            case .displayRefused: notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.")
+            case nil: break
+            }
+        }
+        curtainObstacle = obstacle
     }
 
     // MARK: - State
@@ -503,12 +519,13 @@ final class HostSession {
             socket = nil
             run(.dropped(nil))
         }
-        if curtain.isClosed { curtain.close(except: virtualDisplay?.id) }
+        if curtain.isClosed { updateCurtain(true) }
         refreshState()
     }
 
     private func lockChanged(_ isLocked: Bool) {
         self.isLocked = isLocked
+        updateCurtain(applied?.curtain ?? false)
         refreshState()
     }
 
