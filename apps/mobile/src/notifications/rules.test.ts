@@ -149,4 +149,22 @@ describe('registering the device with a host', () => {
     expect(url).toBe(`${HOST.baseUrl}/api/push/devices/ios-abc/test`)
     expect(init.method).toBe('POST')
   })
+
+  it("shows the host's reason when a test notification is rejected", async () => {
+    ;(globalThis.fetch as jest.Mock)
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: false, accepted: 0, rejected: 1, reason: 'InvalidCredentials: Could not find APNs credentials.',
+      }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, accepted: 0, rejected: 1 }), { status: 202 }))
+
+    expect(await usePushStore.getState().sendTest(HOST)).toEqual({
+      ok: false,
+      message: 'The test notification was not sent. InvalidCredentials: Could not find APNs credentials.',
+    })
+    // A host from before it gave reasons.
+    expect(await usePushStore.getState().sendTest(HOST)).toEqual({
+      ok: false,
+      message: 'Expo rejected the test notification',
+    })
+  })
 })

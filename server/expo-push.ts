@@ -20,6 +20,8 @@ export type ExpoPushOutcome = {
   rejected: number
   /** Expo tokens the service reported as no longer registered. */
   unregisteredTokens: string[]
+  /** Why the first rejected notification was rejected, in Expo's words where it gave any. */
+  reason?: string
 }
 
 export type ExpoPushSenderOptions = {
@@ -73,6 +75,12 @@ function parseTickets(value: unknown): Ticket[] | null {
   })
 }
 
+/** Expo's own sentence names the cause; its short code alone does not. Never carries a device's token. */
+function rejectionReason(ticket: Ticket): string {
+  const parts = [ticket.error, ticket.message].filter((part) => part)
+  return (parts.join(': ') || 'unknown error').replace(/Expo(?:nent)?PushToken\[[^\]]*\]/g, 'ExponentPushToken[…]')
+}
+
 /**
  * Posts notifications to Expo's push service. Failures are logged and swallowed:
  * a notification that cannot be delivered must never take the daemon down.
@@ -81,6 +89,8 @@ export class ExpoPushSender {
   private readonly fetch: Fetch
   private readonly accessToken: string | undefined
   private readonly logger: Pick<Console, 'warn'>
+  /** The last rejection logged. A missing push key rejects everything, so it is logged once, not per push. */
+  private loggedRejection: string | null = null
 
   constructor(private readonly options: ExpoPushSenderOptions = {}) {
     this.fetch = options.fetch ?? ((input, init) => fetch(input, init))
@@ -118,17 +128,20 @@ export class ExpoPushSender {
       })
       if (!response.ok) {
         outcome.rejected += batch.length
+        outcome.reason ??= `Expo answered ${response.status}`
         this.logger.warn(`[commando] Expo push request failed with ${response.status}`)
         return
       }
       tickets = parseTickets(await response.json())
     } catch (error) {
       outcome.rejected += batch.length
+      outcome.reason ??= 'Expo could not be reached'
       this.logger.warn('[commando] Expo push request failed', error)
       return
     }
     if (!tickets) {
       outcome.rejected += batch.length
+      outcome.reason ??= 'Expo sent an answer Commando did not understand'
       this.logger.warn('[commando] Expo push response was not understood')
       return
     }
@@ -136,16 +149,21 @@ export class ExpoPushSender {
       const ticket = tickets?.[index]
       if (ticket?.status === 'ok') {
         outcome.accepted += 1
+        this.loggedRejection = null
         return
       }
       outcome.rejected += 1
       if (!ticket) {
+        outcome.reason ??= 'Expo sent no answer for the notification'
         this.logger.warn('[commando] Expo push response carried no ticket for a notification')
         return
       }
-      this.logger.warn(
-        `[commando] Expo push rejected a notification: ${ticket.error ?? ticket.message ?? 'unknown error'}`,
-      )
+      const reason = rejectionReason(ticket)
+      outcome.reason ??= reason
+      if (reason !== this.loggedRejection) {
+        this.loggedRejection = reason
+        this.logger.warn(`[commando] Expo push rejected a notification: ${reason}`)
+      }
       if (ticket.error === 'DeviceNotRegistered' && !outcome.unregisteredTokens.includes(message.to)) {
         outcome.unregisteredTokens.push(message.to)
       }

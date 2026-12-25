@@ -363,6 +363,14 @@ The app registers one device per install with every host it knows:
 A push token needs a real device and an EAS project id; on the simulator, or
 without one, the Settings screen says so instead of failing silently.
 
+Expo also needs an Apple push key for the bundle id. Local Xcode builds never
+create one, so add it once per Expo project: run `npx eas-cli credentials -p ios`
+here (with dependencies installed), sign in to the Apple team that signs the app,
+then choose *Push Notifications* → *Set up your project to use Push
+Notifications*. Without it a phone still registers, but Expo rejects every push
+with `InvalidCredentials`; "Send test notification" in Settings shows the reason,
+and the daemon logs it. The app does not need a rebuild afterwards.
+
 ## Shared protocol
 
 `@commando/protocol` resolves to `<repo>/shared/protocol.ts` and
