@@ -64,6 +64,7 @@ export type ControlHubOptions = {
   quitTimeoutMs?: number
   /** `process.kill`; signal 0 asks whether the process exists. */
   kill?: (pid: number, signal: NodeJS.Signals | 0) => void
+  log?: (message: string) => void
 }
 
 /**
@@ -173,6 +174,7 @@ export class ControlHub {
       heartbeat: this.watch(viewer, request.socket),
     }
     this.session = session
+    this.log(`phone connected${session.deviceName ? `: ${session.deviceName}` : ''}`)
     viewer.on('message', (data, binary) => this.fromViewer(session, data as Buffer, binary))
     viewer.on('close', (code, reason) => this.end(session, undefined, code === 1006
       ? { code: CONTROL_CLOSE.goingAway, reason: 'The phone lost its connection' } : { code, reason: reason.toString() }))
@@ -306,7 +308,7 @@ export class ControlHub {
     this.stopping = (async () => {
       for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
         if (await this.exited(helper)) break
-        console.warn(`[control] the helper (pid ${helper.pid}) did not quit; sending ${signal}`)
+        this.log(`the helper (pid ${helper.pid}) did not quit; sending ${signal}`)
         try { this.kill(helper.pid, signal) } catch { break }
       }
       helper.socket.terminate()
@@ -347,9 +349,16 @@ export class ControlHub {
     clearInterval(session.heartbeat)
     session.queue = []
     if (this.session === session) this.session = undefined
+    const { code, reason } = viewerClose ?? helperClose ?? { code: 1005, reason: '' }
+    this.log(`${session.deviceName ?? 'phone'} left after ${Math.round((Date.now() - session.startedAt) / 1000)} s (${code}${reason ? ` ${reason}` : ''})`)
     if (viewerClose) closeSocket(session.viewer, viewerClose)
     if (session.helper && helperClose) closeSocket(session.helper, helperClose)
     this.retireOutdatedHelper()
+  }
+
+  private log(message: string): void {
+    if (this.options.log) this.options.log(message)
+    else console.log(`[control] ${message}`)
   }
 
   private get supported(): boolean { return (this.options.platform ?? process.platform) === 'darwin' }

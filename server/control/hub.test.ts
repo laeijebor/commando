@@ -110,6 +110,7 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
     startTimeoutMs: options.startTimeoutMs ?? 10_000,
     heartbeatMs: options.heartbeatMs,
     quitTimeoutMs: options.quitTimeoutMs ?? 200,
+    log: () => {},
     kill: (pid, signal) => {
       const helper = helpers.find((entry) => entry.options.pid === pid)
       if (!helper?.alive) throw new Error('ESRCH')
