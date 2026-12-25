@@ -319,9 +319,10 @@ final class HostSession {
                     guard restoration == nil else { return }
                     let display = try await VirtualDisplay(
                         geometry: geometry, refreshRate: refreshRate, serial: UInt32(options.port), isMain: !options.isSandboxed,
+                        isWanted: { [weak self] in self?.isRestoring == false },
                         onLost: { [weak self] in self?.virtualDisplayLost() }
                     )
-                    // The session ended meanwhile, and may not have waited for this.
+                    // The session ended meanwhile.
                     guard restoration == nil else { return display.restoreArrangement() }
                     virtualDisplay = display
                     // Otherwise it stays on a display the viewer does not see.

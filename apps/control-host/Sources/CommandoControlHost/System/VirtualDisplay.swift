@@ -12,15 +12,21 @@ final class VirtualDisplay {
     /// Make it the Mac's main display, so new windows, alerts and Spotlight open on it.
     private let isMain: Bool
     private var claim = MainDisplayClaim()
-    private var isLeaving = false
+    private let isWanted: @MainActor () -> Bool
     private let display: CGVirtualDisplay
     /// Where the other displays were, to put them back before this one goes.
     private var originalOrigins: [CGDirectDisplayID: CGPoint] = [:]
 
     /// - Parameter serial: macOS remembers arrangement and wallpaper per serial number, so it has
     ///   to be the same every time, but different for two helpers running side by side.
-    init(geometry: DisplayGeometry, refreshRate: Int, serial: UInt32, isMain: Bool, onLost: @escaping @MainActor () -> Void) async throws {
+    /// - Parameter isWanted: Once this says no, the display no longer takes any place, also while it
+    ///   is still being made: it would become the main one of a Mac that has just been put back.
+    init(
+        geometry: DisplayGeometry, refreshRate: Int, serial: UInt32, isMain: Bool,
+        isWanted: @escaping @MainActor () -> Bool, onLost: @escaping @MainActor () -> Void
+    ) async throws {
         self.isMain = isMain
+        self.isWanted = isWanted
         originalOrigins = Self.others(than: kCGNullDirectDisplay).reduce(into: [:]) { $0[$1] = CGDisplayBounds($1).origin }
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.queue = .main
@@ -40,19 +46,23 @@ final class VirtualDisplay {
         try await resize(to: geometry, refreshRate: refreshRate)
     }
 
-    /// Changes the size in place: windows and the display's identity survive.
+    /// Changes the size in place: windows and the display's identity survive. Returns early when the
+    /// display is no longer wanted.
     func resize(to geometry: DisplayGeometry, refreshRate: Int) async throws {
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = 1
         settings.modes = [CGVirtualDisplayMode(width: UInt32(geometry.width), height: UInt32(geometry.height), refreshRate: Double(refreshRate))]
         guard display.apply(settings) else { throw Failure.refused }
-        // It comes up at 1x; the Retina mode of the same size appears a moment later.
-        guard let mode = await Self.wait(for: { Self.retinaMode(of: self.id, geometry) }) else { throw Failure.noRetinaMode }
-        for _ in 0..<3 {
-            // It would take the main display's place again.
-            guard !isLeaving else { return }
-            guard arrange(mode) else { continue }
-            if await Self.wait(upTo: 1, for: { self.isShowing(geometry) && self.hasPlace ? true : nil }) != nil { break }
+        let placement = DisplayPlacement(
+            isWanted: isWanted,
+            mode: { Self.retinaMode(of: self.id, geometry) },
+            arrange: arrange,
+            isInPlace: { self.isShowing(geometry) && self.hasPlace }
+        )
+        switch await placement.run() {
+        case .unwanted: return
+        case .noMode: throw Failure.noRetinaMode
+        case .arranged: break
         }
         claim.tried(succeeded: hasPlace, among: Self.others(than: id))
         // Usable even when macOS insists on another main display.
@@ -67,7 +77,6 @@ final class VirtualDisplay {
 
     /// Puts the other displays back where they were. Call before letting go of this object.
     func restoreArrangement() {
-        isLeaving = true
         guard isMain, let main = originalOrigins.first(where: { $0.value == .zero })?.key, CGDisplayIsOnline(main) != 0 else { return }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }
@@ -119,10 +128,38 @@ final class VirtualDisplay {
         let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
         return modes.first { $0.width == geometry.width && $0.height == geometry.height && $0.pixelWidth == geometry.pixelWidth }
     }
+}
 
-    private static func wait<Value>(upTo seconds: Double = 3, for value: () -> Value?) async -> Value? {
+/// How a virtual display gets its size and its place. Both take macOS a moment, and it may refuse.
+@MainActor
+struct DisplayPlacement<Mode> {
+    enum Outcome {
+        /// Tried at least; macOS may have decided otherwise.
+        case arranged
+        case noMode, unwanted
+    }
+
+    /// Asked before every change, because the session may end during any wait.
+    var isWanted: () -> Bool
+    /// It comes up at 1x; the Retina mode of the same size appears a moment later.
+    var mode: () -> Mode?
+    var arrange: (Mode) -> Bool
+    var isInPlace: () -> Bool
+
+    func run() async -> Outcome {
+        let mode = await wait(upTo: 3, for: mode)
+        for _ in 0..<3 {
+            guard isWanted() else { return .unwanted }
+            guard let mode else { return .noMode }
+            guard arrange(mode) else { continue }
+            if await wait(upTo: 1, for: { isInPlace() ? true : nil }) != nil { break }
+        }
+        return isWanted() ? .arranged : .unwanted
+    }
+
+    private func wait<Value>(upTo seconds: Double, for value: () -> Value?) async -> Value? {
         let deadline = Date(timeIntervalSinceNow: seconds)
-        while Date() < deadline {
+        while isWanted(), Date() < deadline {
             if let value = value() { return value }
             try? await Task.sleep(for: .milliseconds(10))
         }
