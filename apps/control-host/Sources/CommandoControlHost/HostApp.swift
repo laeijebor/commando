@@ -158,6 +158,9 @@ final class HostApp: NSObject, NSApplicationDelegate {
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(1) }
         Task {
             await session?.end()
+            // It may have been started for nothing else than what the one before it left behind.
+            await recovery?.value
+            await link.flush()
             exit(0)
         }
     }

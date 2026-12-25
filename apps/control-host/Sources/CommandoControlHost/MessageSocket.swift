@@ -49,11 +49,11 @@ final class MessageSocket: @unchecked Sendable {
         connection.start(queue: queue)
     }
 
-    func send(_ text: String) {
-        send(Data(text.utf8), opcode: .text, completion: nil)
+    /// `completion` runs once the bytes are handed to the network stack.
+    func send(_ text: String, completion: (() -> Void)? = nil) {
+        send(Data(text.utf8), opcode: .text, completion: completion)
     }
 
-    /// `completion` runs once the bytes are handed to the network stack.
     func send(_ data: Data, completion: (() -> Void)? = nil) {
         send(data, opcode: .binary, completion: completion)
     }

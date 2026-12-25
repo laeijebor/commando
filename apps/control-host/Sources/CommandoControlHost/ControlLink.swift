@@ -68,9 +68,15 @@ final class ControlLink {
         sendStatus()
     }
 
-    private func sendStatus() {
-        guard isConnected, let status, let data = try? JSONEncoder().encode(status) else { return }
-        socket?.send(String(decoding: data, as: UTF8.self))
+    /// Returns once the daemon has been told the last status. It takes a helper that goes away with
+    /// a session for one that left the Mac's windows where they were.
+    func flush() async {
+        await withCheckedContinuation { continuation in sendStatus { continuation.resume() } }
+    }
+
+    private func sendStatus(completion: @escaping () -> Void = {}) {
+        guard isConnected, let socket, let status, let data = try? JSONEncoder().encode(status) else { return completion() }
+        socket.send(String(decoding: data, as: UTF8.self), completion: completion)
     }
 
     private func opened() {
