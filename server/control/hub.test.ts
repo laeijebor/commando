@@ -91,6 +91,8 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
   const helpers: FakeHelper[] = []
   const state = { installed: options.installed ?? true, version: '1' as string | null }
   const signals: Array<[number, string]> = []
+  /** Every time the daemon asked whether a helper's process still exists. */
+  const checks: number[] = []
   const connections = new Set<Socket>()
   let port = 0
   const startHelper = async (version = options.helperVersion ?? state.version ?? '1') => {
@@ -115,7 +117,8 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
     kill: (pid, signal) => {
       const helper = helpers.find((entry) => entry.options.pid === pid)
       if (!helper?.alive) throw new Error('ESRCH')
-      if (signal !== 0) { signals.push([pid, signal]); helper.crash() }
+      if (signal === 0) checks.push(pid)
+      else { signals.push([pid, signal]); helper.crash() }
     },
   })
   const server: Server = createServer((_request, response) => { response.writeHead(404); response.end() })
@@ -127,7 +130,7 @@ async function setup(options: Partial<Pick<ControlHubOptions, 'platform' | 'star
   port = (server.address() as AddressInfo).port
   cleanup.push(() => new Promise<void>((resolve) => { hub.close(); for (const socket of connections) socket.destroy(); server.close(() => resolve()) }))
   const viewer = (token: string | undefined = OWNER, path = '/ws/control') => connect(port, path, token)
-  return { hub, pairing, settings, helpers, launch, state, signals, port, viewer, startHelper }
+  return { hub, pairing, settings, helpers, launch, state, signals, checks, port, viewer, startHelper }
 }
 
 /** A phone connected through a running helper. */
@@ -342,7 +345,11 @@ describe('when the helper is not there', () => {
   it('leaves the Mac alone when the daemon itself is stopping', async () => {
     const daemon = await live()
     await busy(daemon)
+    daemon.checks.length = 0
     daemon.hub.close()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    // Not even waiting for it to exit: that would hold up the restart.
+    expect(daemon.checks).toEqual([])
     daemon.helper.crash()
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(daemon.launch).not.toHaveBeenCalled()

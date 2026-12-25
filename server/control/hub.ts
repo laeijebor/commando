@@ -265,6 +265,8 @@ export class ControlHub {
    * a new one puts them back, first thing. That one reports no session, so this happens once.
    */
   private async recover(helper: Helper): Promise<void> {
+    // The next daemon takes over from here; waiting would only hold up this one's exit.
+    if (this.closed) return
     // When only its connection dropped it comes back by itself.
     if (!await this.exited(helper) || this.closed || this.helper) return
     try {
