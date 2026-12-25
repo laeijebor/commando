@@ -106,7 +106,7 @@ enum WindowMover {
         }
         let isMinimized = window.bool(kAXMinimizedAttribute)
         if origin.minimized {
-            minimize(window, patience: 3)
+            minimize(window, patience: 1.5)
         } else if isMinimized {
             window.set(kAXMinimizedAttribute, false)
             // Some apps ignore a new frame while minimized.

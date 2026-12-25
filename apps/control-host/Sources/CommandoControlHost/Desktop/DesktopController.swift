@@ -24,6 +24,7 @@ final class DesktopController: DesktopControlling {
     private var isTrusted = false
     /// Switching between `fit` and `mirror` puts windows back, which takes a moment.
     private var transition: Task<Void, Never>?
+    private var pendingTransitions = 0
     private var focusCheck: Task<Void, Never>?
     private var sentFocus: FocusState?
     private static var sessions = 0
@@ -114,14 +115,18 @@ final class DesktopController: DesktopControlling {
             return
         }
         let earlier = transition
+        pendingTransitions += 1
         transition = Task {
+            defer {
+                pendingTransitions -= 1
+                if pendingTransitions == 0 { transition = nil }
+            }
             await earlier?.value
             guard isRunning else { return }
             await stager.stop()
             guard isRunning else { return }
             stager.start(display: self.display, fillWindows: settings.fillWindows, hideDock: hidesDock)
-            transition = nil
-            stageFront()
+            for access in accesses.values where isFront(access) { stageFront(of: access) }
         }
     }
 
@@ -314,7 +319,7 @@ final class DesktopController: DesktopControlling {
         Task {
             for delay in [0, 300, 700, 1500, 3000] {
                 if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-                guard isRunning, transition == nil, isFront(access) else { return }
+                guard isRunning, isFront(access) else { return }
                 if await stager.stageFront(of: access) { return }
             }
         }
