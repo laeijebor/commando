@@ -32,9 +32,7 @@ struct SessionPlan: Equatable, Sendable {
         static let bitrate = Changes(rawValue: 1 << 2)
         static let streams = Changes(rawValue: 1 << 3)
         static let audio = Changes(rawValue: 1 << 4)
-        static let mute = Changes(rawValue: 1 << 5)
-        static let curtain = Changes(rawValue: 1 << 6)
-        static let all: Changes = [.display, .format, .bitrate, .streams, .audio, .mute, .curtain]
+        static let all: Changes = [.display, .format, .bitrate, .streams, .audio]
     }
 
     init(viewport: Viewport, settings: StreamSettings, codecs: [VideoCodec], sandboxed: Bool) {
@@ -53,6 +51,7 @@ struct SessionPlan: Equatable, Sendable {
         curtain = settings.curtain && !sandboxed
     }
 
+    /// Muting and the curtain are not in here: the session compares those with the Mac itself.
     func changes(from old: SessionPlan?) -> Changes {
         guard let old else { return .all }
         var changes: Changes = []
@@ -61,8 +60,6 @@ struct SessionPlan: Equatable, Sendable {
         if video.maxBitrate != old.video.maxBitrate { changes.insert(.bitrate) }
         if streams != old.streams { changes.insert(.streams) }
         if audio != old.audio { changes.insert(.audio) }
-        if muteMac != old.muteMac { changes.insert(.mute) }
-        if curtain != old.curtain { changes.insert(.curtain) }
         return changes
     }
 }

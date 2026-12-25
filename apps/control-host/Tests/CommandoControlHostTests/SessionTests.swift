@@ -25,9 +25,7 @@ final class SessionPlanTests: XCTestCase {
         XCTAssertEqual(changes { $0.maxBitrate = 5_000_000 }, .bitrate)
         XCTAssertEqual(changes { $0.maxFps = 30 }, .format)
         XCTAssertEqual(changes { $0.maxFps = 120 }, [.format, .display])
-        XCTAssertEqual(changes { $0.curtain = true }, .curtain)
-        XCTAssertEqual(changes { $0.audio = true }, [.audio, .mute])
-        XCTAssertEqual(changes { $0.audio = true; $0.muteMac = false }, .audio)
+        XCTAssertEqual(changes { $0.audio = true }, .audio)
         XCTAssertEqual(changes { $0.paused = true }, .streams)
         // These belong to the desktop controller.
         XCTAssertEqual(changes { $0.fillWindows = false; $0.syncClipboard = false; $0.lockOnEnd = true }, [])

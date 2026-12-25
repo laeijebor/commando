@@ -53,6 +53,7 @@ final class HostSession {
     private let cursor: CursorTracker
     private let power = PowerAssertions()
     private let curtain = Curtain()
+    private var hasCurtainFailed = false
     private let mute: OutputMute
     private var isLocked = ScreenLock.isLocked
     private var sentState: HostState?
@@ -273,6 +274,10 @@ final class HostSession {
             followDisplay()
         }
         guard restoration == nil, let streamed else { return }
+        // By what is, not by what an earlier step planned: it may not have come this far. And before
+        // the stream, which may fail to start.
+        if plan.muteMac != mute.isWanted { updateMute(plan.muteMac) }
+        if plan.curtain != curtain.isClosed { updateCurtain(plan.curtain) }
         if changes.contains(.format) { format = nil }
         if changes.contains(.bitrate) { pipeline.setMaxBitrate(plan.video.maxBitrate) }
 
@@ -295,8 +300,6 @@ final class HostSession {
         if hasSound, audio == nil { await startAudio(streamed) }
         if !hasSound { await stopAudio() }
 
-        if changes.contains(.mute) { updateMute(plan.muteMac) }
-        if changes.contains(.curtain) { updateCurtain(plan.curtain) }
         refreshState()
     }
 
@@ -482,8 +485,11 @@ final class HostSession {
     }
 
     private func updateCurtain(_ isWanted: Bool) {
-        guard isWanted else { if curtain.isClosed { curtain.open() }; return }
-        if !curtain.close(except: virtualDisplay?.id) { notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.") }
+        guard isWanted else { return curtain.open() }
+        let isClosed = curtain.close(except: virtualDisplay?.id)
+        // Every step tries again, but the viewer only needs to hear it once.
+        if !isClosed, !hasCurtainFailed { notify(.warning, "curtain.failed", "The Mac's displays could not be blacked out.") }
+        hasCurtainFailed = !isClosed
     }
 
     // MARK: - State
