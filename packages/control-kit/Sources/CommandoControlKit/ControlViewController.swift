@@ -548,6 +548,7 @@ public final class ControlViewController: UIViewController {
     private func updateStatus() {
         guard let chrome else { return }
         updateIdleTimer()
+        systemKeyboard.isSecure = session.hostState?.secureInput == true
         let permissions = session.hostState?.permissions ?? session.host?.permissions
         let locked = session.hostState?.locked == true
         let content: StatusCover.Content?

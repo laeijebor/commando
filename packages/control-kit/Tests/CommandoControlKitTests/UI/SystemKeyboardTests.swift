@@ -71,6 +71,48 @@ final class SystemKeyboardTests: XCTestCase {
         XCTAssertEqual(keyboard.text, "")
     }
 
+    func testNothingTypedIntoAPasswordFieldIsSuggestedOrCorrected() {
+        type("milk")
+        keyboard.isSecure = true
+        XCTAssertEqual(keyboard.text, "")
+        XCTAssertTrue(keyboard.isSecureTextEntry)
+        XCTAssertEqual(keyboard.autocorrectionType, .no)
+        XCTAssertEqual(keyboard.spellCheckingType, .no)
+        sent = []
+        type("teh1")
+        keyboard.deleteBackward()
+        let delete = [true, false].map { ClientMessage.key(KeyEvent(code: MacKey.delete.rawValue, down: $0)) }
+        XCTAssertEqual(sent, [.text("t"), .text("e"), .text("h"), .text("1")] + delete)
+        keyboard.isSecure = false
+        XCTAssertEqual(keyboard.text, "", "A password is not left for the next field")
+        XCTAssertFalse(keyboard.isSecureTextEntry)
+        XCTAssertEqual(keyboard.autocorrectionType, .default)
+        XCTAssertEqual(keyboard.spellCheckingType, .default)
+    }
+
+    func testAWordBeingComposedDoesNotEndUpInAPasswordField() async throws {
+        keyboard.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        keyboard.isSecure = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(keyboard.text, "")
+        XCTAssertNil(keyboard.markedTextRange)
+        type("a")
+        XCTAssertEqual(sent, [.text("a")])
+    }
+
+    func testThePasswordStateOfTheMacReachesTheKeyboard() async throws {
+        let controller = ControlViewController(session: session)
+        controller.loadViewIfNeeded()
+        let keyboard = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? SystemKeyboard }.first)
+        let permissions = Permissions(screenRecording: true, accessibility: true)
+        for secure in [true, false] {
+            session.hostState = HostState(locked: false, secureInput: secure, curtain: false, macMuted: false, permissions: permissions)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(keyboard.isSecureTextEntry, secure)
+        }
+    }
+
     func testMovingThePointerKeepsTheText() {
         type("milk")
         session.pointer.move(to: CGPoint(x: 30, y: 40))

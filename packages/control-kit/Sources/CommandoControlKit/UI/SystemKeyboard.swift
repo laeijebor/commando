@@ -14,6 +14,18 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
     /// The text was to be forgotten while a word was still being composed.
     private var isForgettingDue = false
     private var place: FocusState?
+    /// Typing goes into a password field on the Mac: iOS must not learn, suggest or correct it.
+    var isSecure = false {
+        didSet {
+            guard isSecure != oldValue else { return }
+            // A word still being composed was meant for another field.
+            clear()
+            isSecureTextEntry = isSecure
+            autocorrectionType = isSecure ? .no : .default
+            spellCheckingType = isSecure ? .no : .default
+            if isFirstResponder { reloadInputViews() }
+        }
+    }
     /// iOS showed or put away the keyboard for this view.
     var onActiveChange: (Bool) -> Void = { _ in }
 
@@ -65,10 +77,15 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
     /// What was typed before is no longer beside the Mac's caret.
     func forgetText() {
         isForgettingDue = markedTextRange != nil
-        guard !isForgettingDue else { return }
+        if !isForgettingDue { clear() }
+    }
+
+    private func clear() {
         isResetting = true
+        unmarkText()
         text = ""
         isResetting = false
+        isForgettingDue = false
         mirror.reset()
     }
 

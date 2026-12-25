@@ -35,7 +35,8 @@ public final class HardwareKeyboard {
         handle(presses) { key, capsLock in
             guard let event = state.press(key, capsLock: capsLock) else { return }
             send(event)
-            if key.modifier == nil { startRepeating(key) } else { stopRepeating() }
+            // A modifier joins the repeats of the key already held.
+            if key.modifier == nil { startRepeating(key) }
         }
     }
 
