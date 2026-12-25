@@ -26,6 +26,8 @@ final class WindowStager {
         var isOversized = false
         /// The viewer asked for this one to fill the display, whatever the setting says.
         var alwaysFills = false
+        /// Minimized from where it came from; layouts leave it there.
+        var isAway = false
     }
 
     /// The set of staged or oversized windows changed.
@@ -34,7 +36,8 @@ final class WindowStager {
     private let url: URL
     private var journal: SessionJournal
     private var display = StreamedDisplay(id: 0, mode: .mirror, bounds: .zero)
-    private var displayUUID: String?
+    /// Set while a virtual display is streamed: windows must not go back there.
+    private var virtualUUID: String?
     private var usable = CGRect.zero
     private var fillWindows = true
     private var isActive = false
@@ -43,7 +46,7 @@ final class WindowStager {
     private var staged: [CGWindowID: Staged] = [:]
     /// Each window's moves happen one after the other.
     private var moves: [CGWindowID: Task<Void, Never>] = [:]
-    /// The window the viewer sent back. It stays there until something else comes to the front.
+    /// The window the viewer sent away. It stays there until something else comes to the front.
     private var released: CGWindowID?
     private var minimizedBefore: Set<CGWindowID> = []
 
@@ -66,9 +69,9 @@ final class WindowStager {
 
     private func adopt(_ display: StreamedDisplay) {
         self.display = display
-        displayUUID = Displays.uuid(of: display.id)
-        // A session that began before the helper knew the Mac's own main display.
-        if display.mode == .fit, journal.home == displayUUID { journal.home = Displays.all.first { $0.uuid != displayUUID }?.uuid }
+        virtualUUID = display.mode == .fit ? Displays.uuid(of: display.id) : nil
+        // The virtual display already was the main one when this object was made.
+        if journal.home == virtualUUID { journal.home = Displays.all.first { $0.uuid != virtualUUID }?.uuid }
         usable = Displays.usableArea(of: display.id, bounds: display.bounds)
     }
 
@@ -97,6 +100,22 @@ final class WindowStager {
     private func layOutAgain() {
         layout += 1
         for id in staged.keys { move(id) { await self.settle(id) } }
+        // macOS rearranges windows itself for a while after a display changed.
+        check(Array(staged.keys), after: [800, 1200])
+    }
+
+    /// Brings back windows that something else moved off the display.
+    private func check(_ ids: [CGWindowID], after delays: [Int]) {
+        Task {
+            for delay in delays {
+                try? await Task.sleep(for: .milliseconds(delay))
+                for id in ids {
+                    guard isActive else { return }
+                    guard let window = staged[id], !window.isAway, let frame = await window.access.run({ _ in window.node.frame }) else { continue }
+                    if DesktopGeometry.overlap(frame, display.bounds) == 0 { move(id) { await self.settle(id) } }
+                }
+            }
+        }
     }
 
     /// Noted on the first look at each app, because by the time a window is staged it no longer is.
@@ -113,12 +132,15 @@ final class WindowStager {
 
     // MARK: Staging
 
-    func stageFront(of access: AppAccess) {
-        guard isStaging else { return }
-        Task {
-            guard let front = await access.run({ $0.frontWindow() }) else { return }
-            stage(front.window, listed: front.listed, of: access, because: .front)
-        }
+    /// The viewer picked an app, so its window may come even if it was sent away before.
+    func welcomeBack() { released = nil }
+
+    /// False when the app has no window in front, or does not answer.
+    func stageFront(of access: AppAccess) async -> Bool {
+        guard isStaging else { return true }
+        guard let front = await access.run({ $0.frontWindow() }) else { return false }
+        stage(front.window, listed: front.listed, of: access, because: .front)
+        return true
     }
 
     func stage(_ window: WindowSnapshot, listed: Set<CGWindowID>, of access: AppAccess, because reason: Reason) {
@@ -132,6 +154,7 @@ final class WindowStager {
             staged[window.id]?.frame = window.frame
             // Where the user put it on the display is up to them.
             let isHere = DesktopGeometry.overlap(window.frame, display.bounds) > 0
+            staged[window.id]?.isAway = false
             if !isHere || reason == .fill { move(window.id) { await self.settle(window.id) } }
             return
         }
@@ -141,7 +164,7 @@ final class WindowStager {
             ?? StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
             ?? WindowOrigin.of(
                 frame: window.frame, fullScreen: window.fullScreen,
-                minimized: window.minimized || minimizedBefore.contains(window.id), displays: Displays.all, streamed: displayUUID
+                minimized: window.minimized || minimizedBefore.contains(window.id), displays: Displays.all, streamed: virtualUUID
             )
         staged[window.id] = Staged(
             access: access, node: window.node, kind: window.kind, canResize: window.canResize, origin: origin,
@@ -153,20 +176,9 @@ final class WindowStager {
         move(window.id) {
             if isFullScreen { await self.leaveFullScreen(window.id) }
             await self.settle(window.id)
-            if isFullScreen { self.keepInPlace(window.id) }
-        }
-    }
-
-    /// An app that has just left full screen gives the window its old frame once the animation is
-    /// over, seconds after it said it was done.
-    private func keepInPlace(_ id: CGWindowID) {
-        Task {
-            for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard isActive, let window = staged[id] else { return }
-                guard let frame = await window.access.run({ _ in window.node.frame }) else { continue }
-                if DesktopGeometry.overlap(frame, display.bounds) == 0 { move(id) { await self.settle(id) } }
-            }
+            // An app that has just left full screen gives the window its old frame once the
+            // animation is over, seconds after it said it was done.
+            if isFullScreen { self.check([window.id], after: Array(repeating: 500, count: 10)) }
         }
     }
 
@@ -178,7 +190,7 @@ final class WindowStager {
     private func leaveFullScreen(_ id: CGWindowID) async {
         guard let window = staged[id], let frame = await window.access.run({ _ in WindowMover.leaveFullScreen(window.node) }) else { return }
         guard var origin = staged[id]?.origin else { return }
-        origin = WindowOrigin.of(frame: frame, fullScreen: origin.fullScreen, minimized: origin.minimized, displays: Displays.all, streamed: displayUUID)
+        origin = WindowOrigin.of(frame: frame, fullScreen: origin.fullScreen, minimized: origin.minimized, displays: Displays.all, streamed: virtualUUID)
         staged[id]?.origin = origin
         staged[id]?.natural = frame.size
         guard let index = journal.windows.firstIndex(where: { $0.id == id }) else { return }
@@ -188,7 +200,7 @@ final class WindowStager {
 
     /// Puts a staged window in its place, again if the display changed meanwhile.
     private func settle(_ id: CGWindowID) async {
-        while isActive, let window = staged[id] {
+        while isActive, let window = staged[id], !window.isAway {
             let round = layout
             let area = usable
             let placement = Placement.staged(kind: window.kind, canResize: window.canResize, fill: fillWindows || window.alwaysFills, in: area)
@@ -228,7 +240,9 @@ final class WindowStager {
     func minimize(_ window: WindowSnapshot, of access: AppAccess) async {
         let isStaged = staged[window.id] != nil
         guard await access.run({ _ in WindowMover.minimize(window.node, patience: isStaged ? 0.6 : 2) }) == false, let known = staged[window.id],
-              let placement = known.origin.placement(displays: Displays.all, home: journal.home, streamed: displayUUID, canResize: known.canResize) else { return }
+              let placement = known.origin.placement(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: known.canResize) else { return }
+        staged[window.id]?.isAway = true
+        released = window.id
         await move(window.id) {
             let frame = await access.run { access in
                 let frame = WindowMover.place(window.node, placement, natural: known.origin.frame.size, app: access.app)
@@ -242,7 +256,7 @@ final class WindowStager {
     private func putBack(_ id: CGWindowID) async {
         guard let window = staged[id] else { return }
         // Without a placement there is no other display to go to, as on a Mac without a screen.
-        if let placement = window.origin.placement(displays: Displays.all, home: journal.home, streamed: displayUUID, canResize: window.canResize) {
+        if let placement = window.origin.placement(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: window.canResize) {
             let done = await window.access.run { WindowMover.restore(window.node, to: placement, origin: window.origin, app: $0.app) }
             // An app that hangs keeps its entry in the journal and gets another try later.
             guard done == true else { return }

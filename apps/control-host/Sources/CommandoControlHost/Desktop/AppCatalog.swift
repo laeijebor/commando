@@ -67,25 +67,43 @@ final class AppCatalog {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             refresh = nil
-            await look()
-            publish()
+            look()
+            publishSoon()
         }
     }
 
-    private func look() async {
+    private func look() {
         let pids = dirty
         dirty = []
-        // What is quick shows at once; a slow app is added when it answers.
+        // A slow app holds up nothing; its windows are added when it answers.
         for pid in pids {
             guard let access = accesses[pid] else { continue }
             Task {
-                let found = await access.run { ($0.windows(), $0.frontWindow()?.window.id) }
-                guard isRunning, let found, accesses[pid] === access else { return }
-                if windows[pid] == nil { onFirstLook?(found.0) }
-                windows[pid] = found.0
-                if frontPID == pid { focusedWindow = found.1 }
-                publish()
+                let found = await access.run { ($0.windows(), $0.frontWindow()?.window.id, $0.isWorthAnotherLook) }
+                guard isRunning, accesses[pid] === access else { return }
+                if let found {
+                    if windows[pid] == nil { onFirstLook?(found.0) }
+                    windows[pid] = found.0
+                    if frontPID == pid { focusedWindow = found.1 }
+                    publishSoon()
+                    guard found.2 else { return }
+                }
+                // Busy or hanging. Nothing would announce that it recovered.
+                try? await Task.sleep(for: .seconds(found == nil ? 5 : 2))
+                changed(pid)
             }
+        }
+    }
+
+    private var publishing: Task<Void, Never>?
+
+    /// Apps answer one by one; the viewer gets what arrived within a moment as one list.
+    private func publishSoon() {
+        guard publishing == nil else { return }
+        publishing = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            publishing = nil
+            publish()
         }
     }
 

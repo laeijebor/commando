@@ -43,7 +43,7 @@ final class SystemActions {
 
     private func press(_ shortcut: SystemShortcut) {
         let keys = shortcut.keys
-        tap?(keys.code, KeyMapping.modifiers(CGEventFlags(rawValue: keys.flags)))
+        tap?(keys.code, keys.modifiers)
     }
 
     /// Launchpad became the Apps app in macOS 26.

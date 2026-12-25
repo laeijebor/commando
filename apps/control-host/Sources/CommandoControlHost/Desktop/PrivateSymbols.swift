@@ -1,4 +1,5 @@
-import CoreFoundation
+import CommandoControlProtocol
+import CoreGraphics
 import Foundation
 
 /// Functions macOS exports without a public header. Each is looked up by name, so a macOS version
@@ -44,7 +45,17 @@ enum DockControl {
 enum SystemShortcut: Int32 {
     case nextWindow = 27, spotlight = 64, spaceLeft = 79, spaceRight = 81
 
-    struct Keys: Equatable { var code: UInt16; var flags: UInt64 }
+    struct Keys: Equatable {
+        var code: UInt16
+        var flags: UInt64
+
+        /// What to hold with the key. macOS lists Fn for the arrow keys because their events always
+        /// carry it; really holding it would turn ← into Home.
+        var modifiers: Modifiers {
+            let modifiers = KeyMapping.modifiers(CGEventFlags(rawValue: flags))
+            return KeyMapping.flags(forKey: code, []).contains(.maskSecondaryFn) ? modifiers.subtracting(.function) : modifiers
+        }
+    }
 
     private typealias Value = @convention(c) (Int32, UnsafeMutablePointer<UInt16>?, UnsafeMutablePointer<UInt16>, UnsafeMutablePointer<UInt64>) -> Int32
     private typealias Enabled = @convention(c) (Int32) -> DarwinBoolean

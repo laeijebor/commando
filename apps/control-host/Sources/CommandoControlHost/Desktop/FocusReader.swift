@@ -58,14 +58,27 @@ extension AppAccess {
         if let position = AXNode.point(values[kAXPositionAttribute]), let size = AXNode.size(values[kAXSizeAttribute]) {
             focus.frame = CGRect(origin: position, size: size)
         }
-        if let range = values[kAXSelectedTextRangeAttribute] {
-            var bounds: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(element.element, kAXBoundsForRangeParameterizedAttribute as CFString, range, &bounds) == .success,
-               let bounds, CFGetTypeID(bounds) == AXValueGetTypeID() {
-                var rect = CGRect.zero
-                if AXValueGetValue(bounds as! AXValue, .cgRect, &rect), rect.height > 0 { focus.caret = rect }
-            }
+        if let value = values[kAXSelectedTextRangeAttribute], CFGetTypeID(value) == AXValueGetTypeID() {
+            var range = CFRange()
+            if AXValueGetValue(value as! AXValue, .cfRange, &range) { focus.caret = caret(at: range, in: element) }
         }
         return focus
+    }
+
+    private func caret(at selection: CFRange, in element: AXNode) -> CGRect? {
+        if let bounds = bounds(of: selection, in: element) { return bounds }
+        // Web pages give an empty selection no size; the character before it has one.
+        guard selection.length == 0, selection.location > 0, let before = bounds(of: CFRange(location: selection.location - 1, length: 1), in: element) else { return nil }
+        return CGRect(x: before.maxX, y: before.minY, width: 0, height: before.height)
+    }
+
+    private func bounds(of range: CFRange, in element: AXNode) -> CGRect? {
+        var range = range
+        var value: CFTypeRef?
+        guard let parameter = AXValueCreate(.cfRange, &range),
+              AXUIElementCopyParameterizedAttributeValue(element.element, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        return AXValueGetValue(value as! AXValue, .cgRect, &rect) && rect.height > 0 ? rect : nil
     }
 }

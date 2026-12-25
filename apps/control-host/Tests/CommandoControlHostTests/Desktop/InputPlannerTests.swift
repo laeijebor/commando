@@ -151,6 +151,15 @@ final class InputPlannerTests: XCTestCase {
         XCTAssertEqual(KeyMapping.modifiers(CGEventFlags(rawValue: 0x840000)), [.control, .function])
     }
 
+    func testSystemShortcutsHoldTheRightModifiers() {
+        // "Move left a space" as macOS lists it: ⌃← with the Fn flag every arrow key has.
+        var planner = planner()
+        let keys = SystemShortcut.Keys(code: 123, flags: 0x840000)
+        XCTAssertEqual(keys.modifiers, .control)
+        XCTAssertEqual(codes(planner.key(KeyEvent(code: keys.code, down: true, modifiers: keys.modifiers))), ["m59", "+123"])
+        XCTAssertEqual(SystemShortcut.Keys(code: 12, flags: 0x800000).modifiers, .function)
+    }
+
     // MARK: Text
 
     func testTextIsSplitWithoutBreakingEmoji() {

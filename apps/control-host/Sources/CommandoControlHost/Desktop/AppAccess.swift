@@ -35,8 +35,11 @@ final class AppAccess: @unchecked Sendable {
     // Only touched on `queue`.
     private var observer: AXObserver?
     private var known: [CGWindowID: AXNode] = [:]
-    /// Windows the WindowServer lists but the app does not offer to Accessibility.
-    private var unreachable: Set<CGWindowID> = []
+    /// How often a window the WindowServer lists could not be found through Accessibility. Some
+    /// never can.
+    private var misses: [CGWindowID: Int] = [:]
+    /// The last `windows()` ran out of time.
+    private(set) var isWorthAnotherLook = false
     // Only touched on the main thread.
     @MainActor private var source: CFRunLoopSource?
     @MainActor private var isInvalid = false
@@ -140,7 +143,8 @@ final class AppAccess: @unchecked Sendable {
         for node in nodes { if let id = node.windowID { remember(node, id); listed.insert(id) } }
 
         let elsewhere = WindowServer.windowsOnSpaces(pid: pid).subtracting(listed)
-        findWindows(elsewhere.subtracting(known.keys).subtracting(unreachable))
+        findWindows(elsewhere.subtracting(known.keys).filter { misses[$0, default: 0] < 3 })
+        isWorthAnotherLook = elsewhere.subtracting(known.keys).contains { misses[$0, default: 0] < 3 }
         return known.keys.filter { listed.contains($0) || elsewhere.contains($0) }.sorted()
             .compactMap { id in known[id].flatMap(snapshot) }
             .filter { $0.kind != .ignored }
@@ -174,7 +178,7 @@ final class AppAccess: @unchecked Sendable {
     /// early; the limits are for apps that never give theirs up.
     private func findWindows(_ wanted: Set<CGWindowID>) {
         var missing = wanted
-        let deadline = Date(timeIntervalSinceNow: 0.5)
+        let deadline = Date(timeIntervalSinceNow: 1.5)
         var number: UInt64 = 0
         while !missing.isEmpty, number < 1000, Date() < deadline {
             if let node = AXNode.numbered(number, pid: pid), let id = node.windowID, missing.contains(id), node.string(kAXRoleAttribute) == kAXWindowRole {
@@ -183,7 +187,7 @@ final class AppAccess: @unchecked Sendable {
             }
             number += 1
         }
-        unreachable.formUnion(missing)
+        for id in missing { misses[id, default: 0] += 1 }
     }
 }
 

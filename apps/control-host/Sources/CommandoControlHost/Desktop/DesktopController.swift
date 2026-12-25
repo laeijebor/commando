@@ -293,7 +293,7 @@ final class DesktopController: DesktopControlling {
         case .ready, .frontWindow:
             catalog.changed(access.pid)
             guard isFront(access) else { return }
-            stager.stageFront(of: access)
+            stageFront(of: access)
             checkFocus()
         case .windows: catalog.changed(access.pid)
         case .focus: if isFront(access) { checkFocus() }
@@ -303,9 +303,20 @@ final class DesktopController: DesktopControlling {
     private func stageFront() {
         guard transition == nil else { return }
         if options.sandboxPIDs != nil {
-            for access in accesses.values { stager.stageFront(of: access) }
+            for access in accesses.values { stageFront(of: access) }
         } else if let front {
-            stager.stageFront(of: front)
+            stageFront(of: front)
+        }
+    }
+
+    /// An app that is launching or busy may have nothing to show yet.
+    private func stageFront(of access: AppAccess) {
+        Task {
+            for delay in [0, 300, 700, 1500, 3000] {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard isRunning, transition == nil, isFront(access) else { return }
+                if await stager.stageFront(of: access) { return }
+            }
         }
     }
 
@@ -334,9 +345,15 @@ final class DesktopController: DesktopControlling {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] _, error in
-            guard let error else { return }
             DispatchQueue.main.async {
-                self?.send(.notice(Notice(level: .warning, code: "app.failed", message: "The app could not be opened: \(error.localizedDescription)")))
+                guard let self, self.isRunning else { return }
+                if let error {
+                    self.send(.notice(Notice(level: .warning, code: "app.failed", message: "The app could not be opened: \(error.localizedDescription)")))
+                    return
+                }
+                // It may have been in front all along, with its window sent away.
+                self.stager.welcomeBack()
+                self.stageFront()
             }
         }
     }

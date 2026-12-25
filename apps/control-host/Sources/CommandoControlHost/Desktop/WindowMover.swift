@@ -97,7 +97,7 @@ enum WindowMover {
         if isFullScreen { _ = leaveFullScreen(window) }
         guard var frame = place(window, placement, natural: origin.frame.size, app: app) else { return window.isGone }
         if isFullScreen {
-            // The end of the animation can still move it (see `WindowStager.keepInPlace`).
+            // The end of the animation can still move it (see `WindowStager.stage`).
             for _ in 0..<12 {
                 usleep(250_000)
                 guard let now = window.frame, !DesktopGeometry.isClose(now, frame) else { continue }
