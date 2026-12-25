@@ -9,6 +9,11 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
     private let modifiers: ModifierController
     private var mirror = TypingMirror()
     private var isResetting = false
+    /// The messages being sent repeat this keyboard's own text.
+    private var isRepeating = false
+    /// The text was to be forgotten while a word was still being composed.
+    private var isForgettingDue = false
+    private var place: FocusState?
     /// iOS showed or put away the keyboard for this view.
     var onActiveChange: (Bool) -> Void = { _ in }
 
@@ -29,13 +34,38 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
         keyboardAppearance = .dark
         inputAssistantItem.leadingBarButtonGroups = []
         inputAssistantItem.trailingBarButtonGroups = []
+        session.willSend = { [weak self] in self?.heard($0) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// The Mac's focus moved, so what was typed before is no longer beside the caret.
+    /// The Mac's caret moves with every character typed here, so that alone says nothing: autocorrect
+    /// still has to know the word. Clicks and keys that move it come past `heard`.
+    func focusMoved(to focus: FocusState?) {
+        var place = focus
+        place?.caretX = nil
+        place?.caretY = nil
+        guard place != self.place else { return }
+        self.place = place
+        forgetText()
+    }
+
+    private func heard(_ message: ClientMessage) {
+        guard !isRepeating else { return }
+        switch message {
+        case let .pointer(event) where event.kind == .down: forgetText()
+        case let .key(event) where event.down: forgetText()
+        case let .app(request) where request.verb != .refresh: forgetText()
+        // What was typed while there was no connection never reached the Mac.
+        case .text, .action, .window, .hello: forgetText()
+        default: break
+        }
+    }
+
+    /// What was typed before is no longer beside the Mac's caret.
     func forgetText() {
-        guard markedTextRange == nil else { return }
+        isForgettingDue = markedTextRange != nil
+        guard !isForgettingDue else { return }
         isResetting = true
         text = ""
         isResetting = false
@@ -89,6 +119,8 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
         // Marked text is still being composed, e.g. pinyin; it arrives when it is chosen.
         guard !isResetting, markedTextRange == nil, let selection = selectedTextRange else { return }
         let before = text(in: textRange(from: beginningOfDocument, to: selection.end) ?? selection) ?? ""
+        isRepeating = true
+        defer { isRepeating = false }
         for edit in mirror.update(text: text, caret: before.count) {
             switch edit {
             case let .move(count):
@@ -100,6 +132,8 @@ final class SystemKeyboard: UITextView, UITextViewDelegate {
             }
         }
         if !modifiers.held.isEmpty { modifiers.consume() }
+        // Not from within UIKit's own change to the text.
+        if isForgettingDue { DispatchQueue.main.async { [weak self] in self?.forgetText() } }
     }
 
     /// A key the user meant, modifiers included.

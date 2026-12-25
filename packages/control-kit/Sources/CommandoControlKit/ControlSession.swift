@@ -87,6 +87,8 @@ public final class ControlSession: ObservableObject {
     /// The one the Mac knows about.
     private var sharedViewport: Viewport?
     private var isOpen = false
+    /// Hears everything the user does, whichever control it comes from.
+    var willSend: ((ClientMessage) -> Void)?
     private var saidHello = false
     private var attempt = 0
     /// The Mac has answered since `connect()`, so further tries only ask to resume.
@@ -184,6 +186,7 @@ public final class ControlSession: ObservableObject {
     /// Sent as given; nothing is added. Dropped while there is no connection, because late input
     /// would land on something else.
     public func send(_ message: ClientMessage) {
+        willSend?(message)
         #if DEBUG
         if let debugSink { debugSink(message); return }
         #endif

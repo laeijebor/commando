@@ -526,8 +526,7 @@ public final class ControlViewController: UIViewController {
     }
 
     private func focusChanged(_ focus: FocusState?) {
-        // Typing continues in a new place, so what the iOS keyboard remembers no longer applies.
-        if systemKeyboard.isFirstResponder { systemKeyboard.forgetText() }
+        systemKeyboard.focusMoved(to: focus)
         revealCaret()
     }
 
