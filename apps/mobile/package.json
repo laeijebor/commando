@@ -60,6 +60,8 @@
     "moduleNameMapper": {
       "^@commando/protocol$": "<rootDir>/../../shared/protocol.ts",
       "^@commando/tmux-create$": "<rootDir>/../../shared/tmux-create.ts",
+      "^@commando/cursor-cloud-agents$": "<rootDir>/../../shared/cursor-cloud-agents.ts",
+      "^@commando/session-naming$": "<rootDir>/../../shared/session-naming.ts",
       "^@commando/agent-chat$": "<rootDir>/../../shared/agent-chat.ts",
       "^@commando/chat-timeline$": "<rootDir>/../../shared/chat-timeline.ts",
       "^@commando/chat-composer$": "<rootDir>/../../shared/chat-composer.ts",

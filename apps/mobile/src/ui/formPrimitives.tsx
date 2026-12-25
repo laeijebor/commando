@@ -90,7 +90,7 @@ export function ValueRow({
   )
   if (!onPress) return body
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityValue={{ text: value }} onPress={onPress}>
       {body}
     </Pressable>
   )

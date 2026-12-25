@@ -10,6 +10,8 @@ import type {
   StartSessionCreationRequest,
   TmuxCreateResponse,
 } from '@commando/tmux-create'
+import { CURSOR_CLOUD_ENVIRONMENTS_ROUTE, type CursorCloudEnvironmentsResponse } from '@commando/cursor-cloud-agents'
+import { MAX_NAMING_TIMEOUT_SECONDS, SESSION_NAMING_ROUTES, type SuggestSessionNameRequest, type SuggestSessionNameResponse } from '@commando/session-naming'
 import { TMUX_CREATE_ROUTES, parseSessionCreation, parseTmuxCreateResponse, requireSessionAgentLaunch } from '@commando/tmux-create'
 
 import type { PrDetail } from '../pane/prs'
@@ -129,6 +131,13 @@ export async function fetchModelCatalogs(host: Host): Promise<ModelCatalogs> {
   return body.catalogs ?? {}
 }
 
+/** `GET /api/cursor-cloud-environments` — the named environments a Cursor cloud chat can start in. */
+export async function fetchCursorCloudEnvironments(host: Host, refresh: boolean): Promise<CursorCloudEnvironmentsResponse> {
+  const body = await json<CursorCloudEnvironmentsResponse>(host, `${CURSOR_CLOUD_ENVIRONMENTS_ROUTE}${query({ refresh: refresh ? '1' : undefined })}`, 'Environment lookup failed', 20_000)
+  if (!Array.isArray(body.environments)) throw new Error('Invalid environment response')
+  return body
+}
+
 /** `GET /api/git/repo?path=…` — whether a directory is a checkout, and which one. */
 export function fetchRepoInfo(host: Host, directory: string): Promise<GitRepoInfo> {
   return json<GitRepoInfo>(host, `/api/git/repo${query({ path: directory })}`, 'Repository probe failed')
@@ -181,8 +190,8 @@ export function screenshotImageSource(
   return Object.keys(headers).length ? { uri, headers } : { uri }
 }
 
-async function post<T>(host: Host, path: string, body: unknown, fallback: string, timeoutMs = 20_000): Promise<T> {
-  const response = await daemonFetch(host, path, { method: 'POST', body, timeoutMs })
+async function post<T>(host: Host, path: string, body: unknown, fallback: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<T> {
+  const response = await daemonFetch(host, path, { method: 'POST', body, timeoutMs, ...(signal ? { signal } : {}) })
   if (!response.ok) {
     throw new DaemonHttpError(response.status, await errorMessage(response, `${fallback} (${response.status})`))
   }
@@ -197,6 +206,13 @@ export function runInPane(host: Host, paneId: string, command: string): Promise<
     { command },
     'Launching the agent failed',
   )
+}
+
+/** `POST /api/session-names` — a name for the session from its opening prompt; null when no model gave one in time. */
+export async function suggestSessionName(host: Host, input: SuggestSessionNameRequest, signal: AbortSignal): Promise<string | null> {
+  // The daemon gives up first, after the wait chosen in Settings.
+  const { name } = await post<Partial<SuggestSessionNameResponse>>(host, SESSION_NAMING_ROUTES.suggest, input, 'Naming the session failed', (MAX_NAMING_TIMEOUT_SECONDS + 5) * 1000, signal)
+  return typeof name === 'string' && name ? name : null
 }
 
 /** A synchronous create waits for the whole worktree checkout, which takes minutes on a large repository. */

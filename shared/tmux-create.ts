@@ -1,4 +1,4 @@
-import type { ChatImageRef, ChatModelOption, ChatProvider } from './agent-chat.js'
+import type { ChatEffort, ChatImageRef, ChatModelOption, ChatProvider } from './agent-chat.js'
 export const TMUX_CREATE_ROUTES = {
   session: '/api/tmux/sessions',
   window: '/api/tmux/windows',
@@ -51,6 +51,8 @@ export type SessionAgentLaunch = {
   model?: string
   /** Chat providers only: start in fast mode (the host keeps it only on a model that offers it). */
   fast?: true
+  /** Chat providers only: how hard the model works; absent leaves it to the agent's own default. */
+  effort?: ChatEffort
   /** Chat providers only: images or videos (uploaded to /api/chat/images) sent with the opening prompt. */
   images?: ChatImageRef[]
   /** Chat providers only. */
@@ -149,6 +151,64 @@ export const SESSION_AGENT_CHOICES = [
   { value: 'cursor', label: 'Cursor' },
 ] as const
 
+/** `none` starts the session with an empty pane that offers to launch something later. */
+export type StartWith = SessionAgentProvider | 'shell' | 'none'
+
+/** One row of the New session Agent menu: a provider, and for Claude and GPT the profile (login) it starts with. */
+export type AgentOption = {
+  provider: StartWith
+  configDir?: string
+  label: string
+  /** The profile's name, shown beside the label. */
+  tag?: string
+  group: 'Chat' | 'Terminal' | 'Other'
+}
+
+const CHAT_AGENTS: readonly { provider: StartWith; label: string }[] = [
+  { provider: 'codex-chat', label: 'Codex chat' },
+  { provider: 'muse-chat', label: 'Muse chat' },
+  { provider: 'cursor-chat', label: 'Cursor chat' },
+  { provider: 'deepseek-chat', label: 'DeepSeek chat' },
+]
+const TERMINAL_AGENTS: readonly { provider: StartWith; label: string }[] = [
+  { provider: 'codex', label: 'Codex' },
+  { provider: 'opencode', label: 'OpenCode' },
+  { provider: 'cursor', label: 'Cursor' },
+]
+
+/**
+ * What the desktop and the phone both offer to start with. Claude rows list every profile,
+ * the way `claudep` / `claudew` aliases pick a login.
+ */
+export function agentOptions(profiles: readonly ClaudeProfile[] | null): AgentOption[] {
+  const claude = (provider: 'claude-chat' | 'gpt-chat' | 'claude', label: string, group: AgentOption['group']): AgentOption[] => profiles?.length
+    ? profiles.map((profile) => ({ provider, configDir: profile.configDir, label, tag: claudeProfileLabel(profile), group }))
+    : [{ provider, label, group }]
+  return [
+    ...claude('claude-chat', 'Claude chat', 'Chat'),
+    ...CHAT_AGENTS.map((chat) => ({ ...chat, group: 'Chat' as const })),
+    ...claude('gpt-chat', 'GPT chat', 'Chat'),
+    ...claude('claude', 'Claude terminal', 'Terminal'),
+    ...TERMINAL_AGENTS.map((terminal) => ({ ...terminal, group: 'Terminal' as const })),
+    { provider: 'shell', label: 'Shell', group: 'Other' },
+    { provider: 'none', label: 'Nothing', group: 'Other' },
+  ]
+}
+
+export function usesClaudeProfile(provider: StartWith): provider is 'claude-chat' | 'gpt-chat' | 'claude' {
+  return chatUsesClaudeProfile(provider) || provider === 'claude'
+}
+
+/** Whether the agent starts with an opening prompt (OpenCode is started without one). */
+export function takesPrompt(provider: StartWith): boolean {
+  return provider !== 'none' && provider !== 'shell' && provider !== 'opencode'
+}
+
+/** Only chats can be sent attached images. */
+export function takesImages(provider: StartWith): boolean {
+  return isChatLaunchProvider(provider)
+}
+
 export const SESSION_AGENT_EXECUTABLES: Record<SessionAgentProvider, string> = {
   'claude-chat': 'commando-agent', 'codex-chat': 'commando-agent', 'muse-chat': 'commando-agent', 'cursor-chat': 'commando-agent', 'deepseek-chat': 'commando-agent', 'gpt-chat': 'commando-agent', claude: 'claude', codex: 'codex', opencode: 'opencode', cursor: 'agent',
 }
@@ -162,6 +222,7 @@ export function sessionAgentArgv(launch: SessionAgentLaunch): string[] {
       chatHostProvider(launch.provider),
       ...(chatUsesClaudeProfile(launch.provider) && launch.configDir ? ['--config-dir', launch.configDir] : []),
       ...(launch.model ? ['--model', launch.model] : []),
+      ...(launch.effort ? ['--effort', launch.effort] : []),
       ...(launch.fast ? ['--fast'] : []),
       '--permission-mode', launch.permissionMode ?? (launch.provider === 'cursor-chat' ? 'bypassPermissions' : 'default'),
       ...((chatUsesClaudeProfile(launch.provider) || launch.provider === 'cursor-chat') && launch.readableDir ? ['--readable-dir', launch.readableDir] : []),

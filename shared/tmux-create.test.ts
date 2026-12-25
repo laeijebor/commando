@@ -32,6 +32,7 @@ describe('interactive agent arguments', () => {
   it('starts a chat in fast mode only when asked', () => {
     expect(sessionAgentArgv({ provider: 'claude-chat', model: 'opus', fast: true })).toEqual(['commando-agent', 'claude', '--model', 'opus', '--fast', '--permission-mode', 'default'])
     expect(sessionAgentArgv({ provider: 'codex-chat' })).not.toContain('--fast')
+    expect(sessionAgentArgv({ provider: 'cursor-chat', effort: 'high' })).toEqual(['commando-agent', 'cursor', '--effort', 'high', '--permission-mode', 'bypassPermissions'])
   })
   it('round-trips image ids and names through --image, splitting at the first colon', () => {
     const id = `${'c'.repeat(64)}.png`

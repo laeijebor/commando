@@ -1,7 +1,7 @@
-import { chatPermissionModes, type ChatLaunchProvider, type ChatPermissionMode } from '@commando/tmux-create'
+import { isCursorEnvironmentName } from '@commando/cursor-cloud-agents'
+import { agentOptions, chatPermissionModes, isChatLaunchProvider, type ChatPermissionMode, type ChatLaunchProvider, type StartWith } from '@commando/tmux-create'
 
 import { readPreference, writePreference } from '../prefs'
-import { AGENT_CHOICES, type AgentChoice } from './model'
 
 /**
  * The desktop keeps the create dialog's directory history and its per-repo
@@ -75,20 +75,26 @@ export const LAUNCH_KEY = 'commando.tmux-create.launch-by-repo'
 const LAST_LAUNCH = '*'
 
 export type LaunchPrefs = {
-  startWith?: AgentChoice
+  startWith?: StartWith
   /** Each chat provider keeps its own permission mode. */
   permissions?: Partial<Record<ChatLaunchProvider, ChatPermissionMode>>
   /** The Claude profile (config dir) Claude chats and terminals start with. */
   configDir?: string
+  /** GPT chats remember their own profile, else they follow Claude's. */
+  gptConfigDir?: string
   /** Keyed by `modelCatalogKey`, so each Claude login keeps its own pick. */
   models?: Record<string, string>
   fast?: boolean
+  cursorRuntime?: 'local' | 'cloud'
+  /** A Cursor cloud environment belongs to its repository, so it is never the last one used anywhere. */
+  cursorEnvironment?: string | undefined
 }
 
 export type LaunchStore = Record<string, LaunchPrefs>
 
-const AGENT_VALUES = new Set<string>(AGENT_CHOICES.map((choice) => choice.value))
-const CHAT_PROVIDERS: readonly ChatLaunchProvider[] = ['claude-chat', 'codex-chat', 'muse-chat', 'cursor-chat', 'deepseek-chat']
+const START_WITH = agentOptions(null).map((option) => option.provider)
+const START_WITH_VALUES = new Set<string>(START_WITH)
+const CHAT_PROVIDERS = START_WITH.filter(isChatLaunchProvider)
 
 function stringRecord(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -107,11 +113,14 @@ function parseLaunch(value: unknown): LaunchPrefs | null {
   }))
   const models = stringRecord(record.models)
   return {
-    ...(typeof record.startWith === 'string' && AGENT_VALUES.has(record.startWith) ? { startWith: record.startWith as AgentChoice } : {}),
+    ...(typeof record.startWith === 'string' && START_WITH_VALUES.has(record.startWith) ? { startWith: record.startWith as StartWith } : {}),
     ...(Object.keys(permissions).length ? { permissions } : {}),
     ...(typeof record.configDir === 'string' && record.configDir.startsWith('/') ? { configDir: record.configDir } : {}),
+    ...(typeof record.gptConfigDir === 'string' && record.gptConfigDir.startsWith('/') ? { gptConfigDir: record.gptConfigDir } : {}),
     ...(models ? { models } : {}),
     ...(typeof record.fast === 'boolean' ? { fast: record.fast } : {}),
+    ...(record.cursorRuntime === 'local' || record.cursorRuntime === 'cloud' ? { cursorRuntime: record.cursorRuntime } : {}),
+    ...(isCursorEnvironmentName(record.cursorEnvironment) ? { cursorEnvironment: record.cursorEnvironment } : {}),
   }
 }
 
@@ -143,7 +152,8 @@ export function resolveLaunch(store: LaunchStore, repoKey: string | undefined): 
 /** Records a launch under the repository and as the last one used anywhere. */
 export async function rememberLaunch(repoKey: string | undefined, launch: LaunchPrefs): Promise<LaunchStore> {
   const store = await loadLaunchStore()
-  const next: LaunchStore = { ...store, [LAST_LAUNCH]: merge(store[LAST_LAUNCH], launch) }
+  const { cursorEnvironment: _repoOnly, ...anywhere } = launch
+  const next: LaunchStore = { ...store, [LAST_LAUNCH]: merge(store[LAST_LAUNCH], anywhere) }
   if (repoKey) next[repoKey] = merge(store[repoKey], launch)
   await writePreference(LAUNCH_KEY, JSON.stringify(next))
   return next

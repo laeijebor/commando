@@ -772,12 +772,14 @@ describe('models', () => {
   it('offers fast mode beside a model that has it, and starts the chat fast', async () => {
     window.localStorage.clear()
     window.localStorage.setItem('commando.chat-launch.by-repo', JSON.stringify({ '*': { configDir: '/Users/dev/.claudep', permissionMode: 'default' } }))
-    const fastCatalogs = { 'claude:/Users/dev/.claudep': { models: [{ value: 'default', displayName: 'Default (recommended)' }, { value: 'opus', displayName: 'Opus 5.5', supportsFast: true }], updatedAt: 1 } }
+    const fastCatalogs = { 'claude:/Users/dev/.claudep': { models: [{ value: 'default', displayName: 'Default (recommended)' }, { value: 'opus', displayName: 'Opus 5.5', supportsFast: true, efforts: ['high' as const] }], updatedAt: 1 } }
     const onCreateSession = vi.fn(respond)
     render(<TmuxCreateControls variant="dialog" onCreateSession={onCreateSession} loadModelCatalogs={async () => fastCatalogs} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Model: Default model' }))
     expect(screen.queryByRole('button', { name: 'Fast mode' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Opus 5.5/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reasoning effort: Default' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }))
     const toggle = screen.getByRole('button', { name: 'Fast mode' })
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(toggle)
@@ -785,7 +787,7 @@ describe('models', () => {
     fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'work' } })
     fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
     await waitFor(() => expect(onCreateSession).toHaveBeenCalledOnce())
-    expect(onCreateSession.mock.calls[0]![0].agent).toMatchObject({ provider: 'claude-chat', model: 'opus', fast: true })
+    expect(onCreateSession.mock.calls[0]![0].agent).toMatchObject({ provider: 'claude-chat', model: 'opus', effort: 'high', fast: true })
     // The form resets to fast off for the next session.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Fast mode' })).toHaveAttribute('aria-pressed', 'false'))
     // Terminal Claude shares the model list but can't start fast, so neither shows nor sends it.

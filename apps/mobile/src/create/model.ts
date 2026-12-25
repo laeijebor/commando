@@ -1,7 +1,7 @@
 import type { CommandoSnapshot } from '@commando/protocol'
-import type { ChatImageRef } from '@commando/agent-chat'
-import type { CreateTmuxSessionRequest, GitRepoInfo, SessionAgentProvider, ChatLaunchProvider, ChatPermissionMode } from '@commando/tmux-create'
-import { chatLaunchPermission, defaultWorktreePath, modelProvider, sanitizeBranchName, SESSION_AGENT_CHOICES, isChatLaunchProvider, chatPermissionModes } from '@commando/tmux-create'
+import type { ChatEffort, ChatImageRef } from '@commando/agent-chat'
+import type { ChatLaunchProvider, ChatPermissionMode, CreateTmuxSessionRequest, GitRepoInfo, SessionAgentLaunch, StartWith } from '@commando/tmux-create'
+import { chatLaunchPermission, chatPermissionModes, CURSOR_CLOUD_PERMISSION_MODES, defaultWorktreePath, isChatLaunchProvider, modelProvider, sanitizeBranchName, takesPrompt, usesClaudeProfile } from '@commando/tmux-create'
 
 /**
  * Everything screen 07 computes, kept away from the view so the branch name,
@@ -10,20 +10,7 @@ import { chatLaunchPermission, defaultWorktreePath, modelProvider, sanitizeBranc
  * `shared/tmux-create.ts`, never a copy.
  */
 
-export type AgentChoice = SessionAgentProvider | 'shell'
-export const DEFAULT_AGENT_CHOICE: AgentChoice = 'claude-chat'
-
-export const AGENT_CHOICES: readonly { value: AgentChoice; label: string }[] = SESSION_AGENT_CHOICES
-
-/** Claude chats and Claude in a terminal both pick a login (profile). */
-export function usesClaudeProfile(agent: AgentChoice): agent is 'claude-chat' | 'claude' {
-  return agent === 'claude-chat' || agent === 'claude'
-}
-
-/** Only chats are sent images with the opening prompt. */
-export function takesImages(agent: AgentChoice): agent is ChatLaunchProvider {
-  return isChatLaunchProvider(agent)
-}
+export const DEFAULT_START_WITH: StartWith = 'claude-chat'
 
 /** A chat's permission mode before one is remembered: Cursor runs unattended, the rest ask. */
 export function defaultPermission(provider: ChatLaunchProvider, remembered?: ChatPermissionMode): ChatPermissionMode {
@@ -102,20 +89,25 @@ export function baseLabel(repo: GitRepoInfo | null): string {
 
 export type SessionFormState = {
   name: string
+  /** The daemon picks the name (`name` is then a hint) and names an unnamed branch after it. */
+  autoName?: boolean
   directory: string
   worktreeEnabled: boolean
   branch: string
   worktreePath: string
   prepareCommand: string
   prepareEnabled: boolean
-  agent?: AgentChoice
+  agent?: StartWith
   prompt?: string
   permissionMode?: ChatPermissionMode
   /** The Claude profile Claude starts with; without one the daemon uses the default. */
   configDir?: string
   /** A picker value; `default` (or none) leaves the choice to the agent. */
   model?: string
+  effort?: ChatEffort
   fast?: boolean
+  /** Cursor chat only: run in Cursor's cloud, which never takes a local worktree. */
+  cursorCloud?: SessionAgentLaunch['cursorCloud']
   images?: readonly ChatImageRef[]
 }
 
@@ -128,25 +120,30 @@ export function buildSessionRequest(
   form: SessionFormState,
   repo: GitRepoInfo | null,
 ): CreateTmuxSessionRequest {
-  const request: CreateTmuxSessionRequest = { name: form.name.trim() }
+  const request: CreateTmuxSessionRequest = { name: form.name.trim(), ...(form.autoName ? { autoName: true } : {}) }
   const agent = form.agent
-  if (agent && agent !== 'shell') {
+  const cursorCloud = agent === 'cursor-chat' ? form.cursorCloud : undefined
+  if (agent === 'none') {
+    request.empty = true
+  } else if (agent && agent !== 'shell') {
     const chat = isChatLaunchProvider(agent)
     const permissionMode = form.permissionMode ?? 'default'
-    if (chat && !chatPermissionModes(agent).some((mode) => mode.value === permissionMode)) throw new Error('Choose a supported permission mode for this chat provider')
+    if (chat && !(cursorCloud ? CURSOR_CLOUD_PERMISSION_MODES : chatPermissionModes(agent)).some((mode) => mode.value === permissionMode)) throw new Error('Choose a supported permission mode for this chat provider')
     request.agent = {
       provider: agent,
+      ...(cursorCloud ? { cursorCloud } : {}),
       ...(chat ? chatLaunchPermission(agent, permissionMode) : {}),
       ...(usesClaudeProfile(agent) && form.configDir ? { configDir: form.configDir } : {}),
-      ...(agent !== 'opencode' && form.prompt?.trim() ? { prompt: form.prompt } : {}),
+      ...(takesPrompt(agent) && form.prompt?.trim() ? { prompt: form.prompt } : {}),
       ...(chat && form.images?.length ? { images: [...form.images] } : {}),
       ...(modelProvider(agent) && form.model && form.model !== 'default' ? { model: form.model } : {}),
+      ...(chat && form.effort ? { effort: form.effort } : {}),
       ...(chat && form.fast ? { fast: true as const } : {}),
     }
   }
   const cwd = form.directory.trim()
   if (cwd) request.cwd = cwd
-  const wantsWorktree = form.worktreeEnabled && Boolean(repo?.isRepo && repo.mainRoot)
+  const wantsWorktree = form.worktreeEnabled && !cursorCloud && Boolean(repo?.isRepo && repo.mainRoot)
   if (!wantsWorktree) return request
   const branch = form.branch.trim()
   const path = form.worktreePath.trim()

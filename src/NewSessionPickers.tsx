@@ -1,7 +1,8 @@
 import { ChevronDown, Clock, Shield, Zap } from 'lucide-react'
 import { useState } from 'react'
 import type { CursorCloudEnvironment } from '../shared/cursor-cloud-agents'
-import type { ChatModelOption } from '../shared/agent-chat'
+import { EFFORT_LABELS } from '../shared/chat-composer'
+import type { ChatEffort, ChatModelOption } from '../shared/agent-chat'
 import type { ChatPermissionMode } from '../shared/tmux-create'
 import { MenuOption, SectionLabel } from './chat/ComposerControls'
 import { cn } from './chat/cn'
@@ -110,6 +111,32 @@ export function NewSessionModelPicker({ models, selected, updatedAt, disabled, o
           <Clock aria-hidden="true" />
           {updatedAt ? `From this agent's last chat, ${relativeAge(updatedAt)}` : 'The full list appears after the first chat with this agent'}
         </p>
+      </PopoverPopup>
+    </Popover>
+  )
+}
+
+export function NewSessionEffortPicker({ levels, selected, disabled, onPick }: {
+  levels: ChatEffort[]
+  selected: ChatEffort | undefined
+  disabled: boolean
+  onPick: (value: ChatEffort | undefined) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const label = selected ? EFFORT_LABELS[selected] : 'Effort'
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger disabled={disabled} className={cn(PILL, open && 'is-open')} aria-label={`Reasoning effort: ${selected ? label : 'Default'}`}>
+        {label}<ChevronDown aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverPopup className="w-[180px]" side="bottom" aria-label="Reasoning effort">
+        <SectionLabel>Reasoning effort</SectionLabel>
+        <div role="menu" aria-label="Reasoning effort">
+          {[undefined, ...levels].map((level) => (
+            <MenuOption key={level ?? 'default'} checked={level === selected} label={level ? EFFORT_LABELS[level] : 'Default'}
+              onSelect={() => { setOpen(false); onPick(level) }} />
+          ))}
+        </div>
       </PopoverPopup>
     </Popover>
   )
