@@ -48,7 +48,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 printf 'install helper from %s\\n' "\${root##*/}" >>"$TEST_CALLS"
 [[ ! -f "$root/apps/control-host/broken" ]] || { echo 'error: does not compile' >&2; exit 1; }
-mkdir -p "$HOME/.commando/apps/Commando Control Host.app" "$root/apps/control-host/.build"
+mkdir -p "$HOME/.commando/apps/Commando Control Host.app" "$root/apps/control-host/.build" "$root/dist/Commando Control Host.app"
 cp "$root/apps/control-host/main.swift" "$HOME/.commando/apps/Commando Control Host.app/"
 `)
   const git = async (...args: string[]) => (await run('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', ...args])).stdout.trim()
@@ -87,7 +87,7 @@ describe('desktop-release.sh rebuild and the remote control app', () => {
     ])
     expect(await stamp()).toBe(first)
     expect(await readFile(join(app, 'main.swift'), 'utf8')).toBe('one')
-    expect(await exists(join(home, '.commando/releases', first, 'apps/control-host/.build'))).toBe(false)
+    for (const leftover of ['apps/control-host/.build', 'dist/Commando Control Host.app']) expect(await exists(join(home, '.commando/releases', first, leftover)), leftover).toBe(false)
 
     await commit({ 'server/index.ts': 'unrelated' })
     expect((await rebuild()).calls.join('\n')).not.toContain('install helper')

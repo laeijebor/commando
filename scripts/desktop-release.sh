@@ -205,8 +205,8 @@ update_control_host() {
         log "The remote control app could not be built; Commando itself is up to date"
         notify "Commando is updated, but its remote control app is not. Log: $rebuild_log"
     fi
-    # As for the desktop app: large, and only needed for this build.
-    rm -rf "$release_dir/apps/control-host/.build" "$release_dir/packages/control-kit/.build"
+    # As for the desktop app: large, and only needed for this build. dist/ is served over HTTP.
+    rm -rf "$release_dir/apps/control-host/.build" "$release_dir/packages/control-kit/.build" "$release_dir/dist/Commando Control Host.app"
 }
 
 # The commit a rebuild installs: local main, which agents integrate finished work into.
