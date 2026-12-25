@@ -2,7 +2,7 @@ import { ActionSheetIOS } from 'react-native'
 import * as SecureStore from 'expo-secure-store'
 import type { CreateTmuxSessionRequest, ModelCatalogs } from '@commando/tmux-create'
 import { TmuxAgentLaunchCompatibilityError } from '@commando/tmux-create'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import NewSessionScreen from '../../app/(host)/[hostId]/new-session'
 import { useHostsStore } from '../hosts/store'
 import { ThemeProvider } from '../theme'
@@ -13,7 +13,8 @@ import { LAUNCH_KEY, loadDirectoryHistory, rememberDirectory } from './prefs'
 
 const mockRouter = { replace: jest.fn(), back: jest.fn() }
 let mockParams: Record<string, string> = { hostId: 'host-1' }
-jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useRouter: () => mockRouter, useIsFocused: () => true }))
+let mockFocused = true
+jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockParams, useRouter: () => mockRouter, useIsFocused: () => mockFocused }))
 let mockSnapshot: unknown = null
 jest.mock('../daemon/useDaemonConnection', () => ({ useDaemonConnection: () => ({ snapshot: mockSnapshot }) }))
 jest.mock('../daemon/sessionCreations', () => ({ whenSessionCreated: jest.fn() }))
@@ -46,6 +47,7 @@ beforeEach(() => {
   store.clear()
   mockParams = { hostId: 'host-1' }
   mockSnapshot = null
+  mockFocused = true
   ;(loadDirectoryHistory as jest.Mock).mockResolvedValue([])
   ;(createTmuxSession as jest.Mock).mockImplementation(async (_host: unknown, input: CreateTmuxSessionRequest) => ({ created, ...(input.agent ? { agentLaunch: { version: 1, provider: input.agent.provider, paneId: created.paneId, mode: 'interactive-pty', state: 'initiated' } } : {}) }))
   ;(startSessionCreation as jest.Mock).mockImplementation(async (host: unknown, input: CreateTmuxSessionRequest) => ({ id: 'c1', name: input.name, cwd: input.cwd ?? '', stage: 'done', startedAt: 0, result: await (createTmuxSession as jest.Mock)(host, input) }))
@@ -80,6 +82,16 @@ async function pick(row: string, option: string) {
 
 function expectRow(row: string, value: string) {
   expect(screen.getByRole('button', { name: row }).props.accessibilityValue).toEqual({ text: value })
+}
+
+async function rerender() {
+  screen.rerender(<ThemeProvider><NewSessionScreen /></ThemeProvider>)
+  await act(async () => undefined)
+}
+
+/** The check of a new directory waits for typing to pause. */
+async function repoChecked() {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Create' }).props.accessibilityState.disabled).toBe(false))
 }
 
 async function create() {
@@ -339,10 +351,31 @@ it('treats a new "+" as a fresh request after a create that was not opened', asy
   await act(async () => undefined)
   expect(screen.queryByText(/preferences could not be saved/u)).toBeNull()
   expect(screen.getByLabelText('Directory').props.value).toBe('/code/other')
+  await repoChecked()
   ;(rememberDirectory as jest.Mock).mockResolvedValue([])
   await create()
   expect(createTmuxSession).toHaveBeenCalledTimes(2)
   expect(lastRequest().cwd).toBe('/code/other')
+})
+
+it('starts a newly chosen repository on what was last used anywhere, not on what was picked for another', async () => {
+  store.set(LAUNCH_KEY, JSON.stringify({
+    '*': { startWith: 'claude-chat', permissions: { 'claude-chat': 'default' } },
+    '/code/app': { permissions: { 'claude-chat': 'bypassPermissions' } },
+  }))
+  mockParams = { hostId: 'host-1', repo: '/code/app', at: '1' }
+  await openScreen()
+  expectRow('Permissions', 'Bypass permissions')
+  mockParams = { hostId: 'host-1', repo: '/code/new', at: '2' }
+  await rerender()
+  await repoChecked()
+  const label = screen.getByRole('button', { name: 'Permissions' }).props.accessibilityValue.text as string
+  expect(label).not.toBe('Bypass permissions')
+  // What was picked and then left behind does not survive a second "+" either.
+  await pick('Permissions', 'Plan mode')
+  mockParams = { hostId: 'host-1', repo: '/code/new', at: '3' }
+  await rerender()
+  expectRow('Permissions', label)
 })
 
 it('defaults to the last directory used, not the first repository a pane is in', async () => {
@@ -393,6 +426,19 @@ describe('a session without a name', () => {
     expect(mockRouter.back).toHaveBeenCalledTimes(1)
     expect(actionDisabled('Create')).toBe(false)
   })
+
+  it('creates nothing when the screen is left while it is being named', async () => {
+    ;(suggestSessionName as jest.Mock).mockImplementationOnce((_host: unknown, _input: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))))
+    await openScreen('')
+    fireEvent.changeText(screen.getByLabelText('Opening prompt'), 'Later')
+    await create()
+    mockFocused = false
+    await rerender()
+    expect(createTmuxSession).not.toHaveBeenCalled()
+    expect(mockRouter.back).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Opening prompt').props.value).toBe('Later')
+    expect(actionDisabled('Create')).toBe(false)
+  })
 })
 
 it('starts a session with nothing in it', async () => {
@@ -424,6 +470,34 @@ describe('Cursor cloud', () => {
     await create()
     expect(lastRequest()).toEqual({ name: 'cursor', cwd: '/code/app', agent: { provider: 'cursor-chat', permissionMode: 'bypassPermissions', cursorCloud: { repoUrl: github.repoUrl, ref: 'main', environment: 'staging' } } })
     expect(JSON.parse(store.get(LAUNCH_KEY) ?? '{}')['/code/app']).toMatchObject({ cursorRuntime: 'cloud', cursorEnvironment: 'staging' })
+  })
+
+  it('waits for the newly chosen repository to be checked, so it never starts against the last one', async () => {
+    await openCloud()
+    let answer: (info: unknown) => void = () => undefined
+    ;(fetchRepoInfo as jest.Mock).mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    mockParams = { hostId: 'host-1', repo: '/code/other', at: '2' }
+    await rerender()
+    await pick('Agent', 'Cursor chat')
+    expect(screen.queryByRole('tab', { name: 'Cursor cloud' })).toBeNull()
+    await create()
+    expect(startSessionCreation).not.toHaveBeenCalled()
+    await waitFor(() => expect(fetchRepoInfo).toHaveBeenLastCalledWith(expect.any(Object), '/code/other'))
+    await act(async () => answer({ isRepo: true, mainRoot: '/code/other', root: '/code/other', github: { ...github, repoUrl: 'https://github.com/leo/other' } }))
+    await act(async () => { fireEvent.press(screen.getByRole('tab', { name: 'Cursor cloud' })) })
+    await create()
+    expect(lastRequest()).toMatchObject({ cwd: '/code/other', agent: { cursorCloud: { repoUrl: 'https://github.com/leo/other' } } })
+  })
+
+  it('does not turn a cloud start into a local one when the repository cannot be checked', async () => {
+    store.set(LAUNCH_KEY, JSON.stringify({ '/code/app': { startWith: 'cursor-chat', cursorRuntime: 'cloud' } }))
+    ;(fetchRepoInfo as jest.Mock).mockRejectedValueOnce(new Error('offline'))
+    await openScreen()
+    fireEvent.press(await screen.findByRole('button', { name: 'Try again' }))
+    expect(startSessionCreation).not.toHaveBeenCalled()
+    await repoChecked()
+    await create()
+    expect(lastRequest()).toMatchObject({ agent: { cursorCloud: { repoUrl: github.repoUrl } } })
   })
 
   it('offers Cursor’s own two modes, and says why there are no environments', async () => {

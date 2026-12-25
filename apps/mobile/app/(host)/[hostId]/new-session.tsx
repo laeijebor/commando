@@ -62,6 +62,7 @@ import { Meta, SectionHeader, Segmented } from '../../../src/ui/primitives'
 import { routeParams } from '../../../src/layout/routeParams'
 
 const REPO_PROBE_DEBOUNCE_MS = 200
+const REPO_PROBE_TIMEOUT_MS = 10_000
 
 const CURSOR_RUNTIMES = [
   { value: 'local', label: 'This Mac' },
@@ -93,7 +94,11 @@ export default function NewSessionScreen(): React.JSX.Element {
   const [prepareByRepo, setPrepareByRepo] = useState<Record<string, string>>({})
   /** Kept after closing, so the sheet slides away with its rows. */
   const [picker, setPicker] = useState<{ kind: PickerKind; open: boolean }>({ kind: 'agent', open: false })
-  const [repo, setRepo] = useState<GitRepoInfo | null>(null)
+  /** The last answer to "is this a checkout?", with the directory it is about. */
+  const [repoProbe, setRepoProbe] = useState<{ hostId: string; directory: string; info: GitRepoInfo; failed?: boolean } | null>(null)
+  const [probeRetry, setProbeRetry] = useState(0)
+  /** Counts repositories chosen outright (the picker, or a "+"), as opposed to typed. */
+  const [repoChoice, setRepoChoice] = useState(0)
   const [worktreeEnabled, setWorktreeEnabled] = useState(true)
   const [branchEdit, setBranchEdit] = useState<string | null>(null)
   const [pathEdit, setPathEdit] = useState<string | null>(null)
@@ -120,19 +125,24 @@ export default function NewSessionScreen(): React.JSX.Element {
   const [prompt, setPrompt] = useState('')
   const [notify, setNotify] = useState(true)
   const [busy, setBusy] = useState(false)
-  /** Set while a model names the session: Skip stops the wait, Cancel drops the request. */
-  const [naming, setNaming] = useState<{ skip: () => void; cancel: () => void } | null>(null)
+  /** Set while a model names the session: Skip stops the wait, `cancelNaming` drops the request. */
+  const [naming, setNaming] = useState<{ skip: () => void } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attachError, setAttachError] = useState<string | null>(null)
   const uploads = useAttachmentUploads(host, setAttachError)
   const probeVersion = useRef(0)
   const createdTarget = useRef<TmuxCreatedTarget | null>(null)
+  const cancelNaming = useRef<(() => void) | null>(null)
   const attachButton = useRef<View>(null)
 
   const repos = useMemo(
     () => repoOptions(state.snapshot, directoryHistory),
     [state.snapshot, directoryHistory],
   )
+  // An answer about another directory says nothing about this one.
+  const probe = repoProbe && repoProbe.hostId === host?.id && repoProbe.directory === directory ? repoProbe : null
+  const repo = probe?.info ?? null
+  const checkingRepo = Boolean(host && directory.startsWith('/') && !probe)
   const branch = effectiveBranch(name, branchEdit)
   const defaultPath = previewWorktreePath(repo, branch)
   const worktreePath = pathEdit ?? defaultPath
@@ -145,6 +155,8 @@ export default function NewSessionScreen(): React.JSX.Element {
   const chat = isChatLaunchProvider(agent) ? agent : null
   const github = repo?.github
   const cursorCloud = agent === 'cursor-chat' && cursorRuntime === 'cloud' && Boolean(github)
+  // The cloud was asked for, but whether this repository can start there is unknown.
+  const cloudUnknown = agent === 'cursor-chat' && cursorRuntime === 'cloud' && Boolean(probe?.failed)
   const permissionOptions = cursorCloud ? CURSOR_CLOUD_PERMISSION_MODES : chat ? chatPermissionModes(chat) : []
   const localPermission = chat ? defaultPermission(chat, permissions[chat]) : 'default'
   // Cursor's cloud either plans or runs unattended.
@@ -205,23 +217,35 @@ export default function NewSessionScreen(): React.JSX.Element {
     createdTarget.current = null
     setError(null)
   }, [])
-  useEffect(() => { if (!focused) forgetCreated() }, [focused, forgetCreated])
+  // Naming can take a while; a session nobody is waiting for any more must not be created.
+  useEffect(() => {
+    if (focused) return
+    cancelNaming.current?.()
+    forgetCreated()
+  }, [focused, forgetCreated])
 
   // A "+" beside a repository asks for a session there, even when the screen is already open.
   useEffect(() => {
     if (!repoParam) return
+    cancelNaming.current?.()
     forgetCreated()
     setDirectory(repoParam)
     setPathEdit(null)
+    setRepoChoice((count) => count + 1)
   }, [repoParam, requestedAt, forgetCreated])
 
-  // Remembered settings apply on the first read, then whenever the directory reaches a repository
-  // (or folder) with its own record. Typing a path through others keeps what was picked here.
-  const launchApplied = useRef(false)
+  // Remembered settings apply on the first read, whenever a repository is chosen outright, and when
+  // a typed path reaches a repository (or folder) with its own record. Typing a path through others
+  // keeps what was picked here.
+  const launchApplied = useRef<{ key: string | undefined; choice: number } | null>(null)
   useEffect(() => {
     if (!launchStore) return
-    if (launchApplied.current && !(repoKey && launchStore[repoKey])) return
-    launchApplied.current = true
+    const last = launchApplied.current
+    const chosen = last?.choice !== repoChoice
+    // Until the check answers, a typed path's repository is unknown.
+    if (!chosen && checkingRepo) return
+    launchApplied.current = { key: repoKey, choice: repoChoice }
+    if (!chosen && (last?.key === repoKey || !(repoKey && launchStore[repoKey]))) return
     setAgent(launch.startWith ?? DEFAULT_START_WITH)
     setPermissions(launch.permissions ?? {})
     setProfilePick((launch.startWith === 'gpt-chat' ? launch.gptConfigDir : undefined) ?? launch.configDir)
@@ -230,9 +254,10 @@ export default function NewSessionScreen(): React.JSX.Element {
     // A model or effort picked for one repository is not a choice for the next.
     setModelPick(null)
     setEffortPick(undefined)
+    setEnvironmentPick(null)
     // Only a new repository (or the first read) re-applies what was remembered.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [launchStore === null, repoKey])
+  }, [launchStore === null, repoKey, repoChoice, checkingRepo])
 
   // Nothing is selected on the first render, so the newest remembered
   // directory (or the first repo a pane is sitting in) becomes the default,
@@ -281,22 +306,23 @@ export default function NewSessionScreen(): React.JSX.Element {
   // Only the daemon can say whether a directory is a checkout, so the worktree
   // block stays hidden until `GET /api/git/repo` says it is.
   useEffect(() => {
-    if (!host || !directory.startsWith('/')) {
-      setRepo(null)
-      return
-    }
     const version = ++probeVersion.current
+    if (!host || !directory.startsWith('/')) return
+    const settle = (info: GitRepoInfo, failed = false) => {
+      if (version !== probeVersion.current) return
+      clearTimeout(deadline)
+      setRepoProbe({ hostId: host.id, directory, info, failed })
+    }
     const timer = setTimeout(() => {
-      fetchRepoInfo(host, directory)
-        .then((info) => {
-          if (version === probeVersion.current) setRepo(info)
-        })
-        .catch(() => {
-          if (version === probeVersion.current) setRepo({ isRepo: false })
-        })
+      fetchRepoInfo(host, directory).then(settle, () => settle({ isRepo: false }, true))
     }, REPO_PROBE_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [host, directory])
+    // Create waits for the answer, but not for ever; one that arrives later is still taken.
+    const deadline = setTimeout(() => settle({ isRepo: false }, true), REPO_PROBE_TIMEOUT_MS)
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(deadline)
+    }
+  }, [host, directory, probeRetry])
 
   // Preparation commands are remembered per repository, the way the desktop
   // create dialog remembers them.
@@ -308,6 +334,7 @@ export default function NewSessionScreen(): React.JSX.Element {
   const chooseRepo = useCallback((option: RepoOption) => {
     setDirectory(option.root)
     setPathEdit(null)
+    setRepoChoice((count) => count + 1)
   }, [])
 
   /** After a create the screen is ready for the next session; it stays mounted as a hidden tab. */
@@ -444,7 +471,8 @@ export default function NewSessionScreen(): React.JSX.Element {
     if (!host) return ''
     const controller = new AbortController()
     let cancelled = false
-    setNaming({ skip: () => controller.abort(), cancel: () => { cancelled = true; controller.abort() } })
+    cancelNaming.current = () => { cancelled = true; controller.abort() }
+    setNaming({ skip: () => controller.abort() })
     try {
       const suggested = await suggestSessionName(host, {
         prompt,
@@ -460,6 +488,7 @@ export default function NewSessionScreen(): React.JSX.Element {
       if (!controller.signal.aborted) console.warn('Naming the session failed', cause)
       return cancelled ? null : ''
     } finally {
+      cancelNaming.current = null
       setNaming(null)
     }
   }
@@ -540,7 +569,7 @@ export default function NewSessionScreen(): React.JSX.Element {
     }
   }
 
-  const ready = createdTarget.current || ((name.trim() || autoName) && !environmentPending)
+  const ready = createdTarget.current || ((name.trim() || autoName) && !environmentPending && !checkingRepo && !cloudUnknown)
 
   return (
     <CreateSheet
@@ -549,7 +578,7 @@ export default function NewSessionScreen(): React.JSX.Element {
       busy={busy && !naming}
       onAction={naming ? naming.skip : () => void submit()}
       onCancel={() => {
-        naming?.cancel()
+        cancelNaming.current?.()
         router.back()
       }}
       subtitle={host ? `on ${host.name}` : undefined}
@@ -624,7 +653,10 @@ export default function NewSessionScreen(): React.JSX.Element {
           <ValueRow label="Environment" onPress={openPicker('environment')} value={environment ? `${environment}${environmentPending ? ' · checking' : ''}` : 'Cursor default'} />
         ) : null}
       </RowGroup>
-      {agent === 'cursor-chat' && github ? <Segmented onChange={setCursorRuntime} options={CURSOR_RUNTIMES} value={cursorRuntime} /> : null}
+      {agent === 'cursor-chat' && (github || cloudUnknown) ? <Segmented onChange={setCursorRuntime} options={CURSOR_RUNTIMES} value={cursorRuntime} /> : null}
+      {cloudUnknown ? (
+        <Meta>This directory could not be checked, so it can't start in Cursor's cloud. <Text accessibilityRole="button" onPress={() => { setRepoProbe(null); setProbeRetry((count) => count + 1) }} style={{ color: theme.accent }}>Try again</Text></Meta>
+      ) : null}
       {cursorCloud && environmentProblem ? (
         <Meta>{environmentProblem} <Text accessibilityRole="button" onPress={() => setEnvironmentRefresh((count) => count + 1)} style={{ color: theme.accent }}>Try again</Text></Meta>
       ) : null}
@@ -703,7 +735,7 @@ export default function NewSessionScreen(): React.JSX.Element {
           </RowGroup>
         </>
       ) : repo && !repo.isRepo ? (
-        <Meta>{directory} is not a git checkout, so no worktree can be created.</Meta>
+        cloudUnknown ? null : <Meta>{directory} {probe?.failed ? 'could not be checked' : 'is not a git checkout'}, so no worktree can be created.</Meta>
       ) : null}
 
       <RowGroup>
