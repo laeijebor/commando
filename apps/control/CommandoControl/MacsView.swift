@@ -11,6 +11,7 @@ struct MacsView: View {
             List {
                 ForEach(store.macs) { mac in
                     Button { ControlPresenter.connect(to: mac) } label: { MacRow(mac: mac) }
+                        .buttonStyle(.plain)
                 }
                 .onDelete { offsets in
                     do { try store.remove(at: offsets) } catch { failure = error.localizedDescription }
