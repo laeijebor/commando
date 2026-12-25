@@ -71,6 +71,19 @@ final class SessionJournalTests: XCTestCase {
         XCTAssertEqual(SessionJournal.load(from: url), SessionJournal(home: "builtIn", showDock: true, windows: [window]))
     }
 
+    func testAPermitEndsWithTheJournalItNeeds() {
+        let turn = Permit(), session = JournalKeeper(url)
+        let both = Permit(needing: turn, session.permit)
+        XCTAssertTrue(both.isValid)
+        let next = JournalKeeper(url)
+        XCTAssertFalse(both.isValid, "a new session took the journal over")
+        let again = Permit(needing: turn, next.permit)
+        XCTAssertTrue(again.isValid)
+        turn.revoke()
+        XCTAssertFalse(again.isValid)
+        XCTAssertTrue(next.permit.isValid)
+    }
+
     func testNothingMovesOnceThePermitRanOut() {
         let permit = Permit()
         permit.revoke()

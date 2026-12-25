@@ -78,8 +78,12 @@ struct SessionJournal: Codable, Equatable {
 final class Permit: @unchecked Sendable {
     private let lock = NSLock()
     private var isRevoked = false
+    private let others: [Permit]
 
-    var isValid: Bool { lock.withLock { !isRevoked } }
+    /// Ends with any of the others too.
+    init(needing others: Permit...) { self.others = others }
+
+    var isValid: Bool { lock.withLock { !isRevoked } && others.allSatisfy(\.isValid) }
     func revoke() { lock.withLock { isRevoked = true } }
 }
 

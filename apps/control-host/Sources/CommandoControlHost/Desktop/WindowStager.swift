@@ -573,13 +573,15 @@ final class WindowStager {
                 let url = SessionJournal.url(port: options.port)
                 guard turn.isValid, current != nil || !JournalKeeper.isKept(url) else { return }
                 let keeper = current ?? JournalKeeper(url)
+                // A session that starts now takes the journal over, and the windows with it.
+                let permit = Permit(needing: turn, keeper.permit)
                 let (strays, frames) = await strays(from: notes, owed: Set(keeper.journal.windows.map(\.id)), seen: seen)
                 seen = frames
-                if turn.isValid, !strays.isEmpty {
+                if permit.isValid, !strays.isEmpty {
                     Log.note("putting back \(strays.count) windows that macOS moved")
                     // From here on they are like any window the session moved, also after a crash.
                     keeper.update { journal in strays.forEach { journal.record($0) } }
-                    await putBack(whatIsIn: keeper, only: Set(strays.map(\.id)), options: options, permit: turn)
+                    await putBack(whatIsIn: keeper, only: Set(strays.map(\.id)), options: options, permit: permit)
                 }
                 if current == nil { keeper.close() }
             }
