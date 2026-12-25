@@ -20,6 +20,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
     private var signals: [DispatchSourceSignal] = []
     private var timer: Timer?
     private var recovery: Task<Void, Never>?
+    private var isRecovering = false
     private var isQuitting = false
 
     init(arguments: Arguments, lock: InstanceLock) {
@@ -33,9 +34,12 @@ final class HostApp: NSObject, NSApplicationDelegate {
         handleSignals()
         VideoEncoder.preload()
         // Leftovers of a helper that crashed come first; a viewer waits for them.
+        isRecovering = DesktopController.needsRecovery(options: arguments.options)
         recovery = Task {
             mute.restore()
-            if DesktopController.needsRecovery(options: arguments.options) { await DesktopController.recover(options: arguments.options) }
+            if isRecovering { await DesktopController.recover(options: arguments.options) }
+            isRecovering = false
+            reportStatus()
         }
         permissions.onChange = { [weak self] in
             self?.session?.permissionsChanged()
@@ -70,7 +74,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
             guard !isQuitting, let socket = link.makeSocket(session: id) else { return }
             open(socket, deviceName: deviceName)
         case .requestPermission(let kind): permissions.request(kind)
-        case .quit: quit()
+        case .quit: quit(waitsForWindows: true)
         }
     }
 
@@ -115,18 +119,23 @@ final class HostApp: NSObject, NSApplicationDelegate {
         reportStatus()
     }
 
+    /// The Mac is not back to how it was, or not completely.
+    private var isBusy: Bool { session != nil || isRecovering || DesktopController.owesWindows }
+
+    /// The daemon leaves a busy helper alone, and starts another one when it goes away all the same.
     private func reportStatus() {
         link.report(ControlLink.Status(
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev", pid: getpid(),
             permissions: .init(screenRecording: permissions.current.screenRecording, accessibility: permissions.current.accessibility),
-            session: session != nil
+            session: isBusy
         ))
     }
 
     private func everyTwoSeconds() {
         permissions.poll()
+        reportStatus()
         let isAlone = arguments.loopbackPort == nil && !link.isConnected && link.lastConnected.timeIntervalSinceNow < -Self.loneliness
-        if isAlone, session == nil { quit() }
+        if isAlone, !isBusy { quit() }
     }
 
     // MARK: - Leaving
@@ -149,20 +158,24 @@ final class HostApp: NSObject, NSApplicationDelegate {
 
     /// Puts the Mac back, then exits. Not `NSApp.terminate`: it blocks the main queue while it
     /// waits for us, and everything there is to put back runs on that queue.
-    private func quit() {
+    private func quit(waitsForWindows: Bool = false) {
         guard !isQuitting else { return }
         isQuitting = true
         Log.note("quitting")
-        // An app that hangs must not keep the helper, and with it a logout, waiting for ever. By
-        // then only windows can be left (see `Restoration`), and the next launch puts those back.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(1) }
-        Task {
-            await session?.end()
-            // It may have been started for nothing else than what the one before it left behind.
-            await recovery?.value
-            await link.flush()
-            exit(0)
-        }
+        let departure = Departure(
+            putBack: { [self] in
+                await session?.end()
+                // It may have been started for nothing else than what the one before it left behind.
+                await recovery?.value
+            },
+            owesWindows: { DesktopController.owesWindows },
+            report: { [self] in
+                reportStatus()
+                await link.flush()
+            },
+            exit: { exit($0) }
+        )
+        Task { await departure.run(waitsForWindows: waitsForWindows) }
     }
 
     /// Logging out, shutting down, or "Quit & Reopen" in System Settings.
