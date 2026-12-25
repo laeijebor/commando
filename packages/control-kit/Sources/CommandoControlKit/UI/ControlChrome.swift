@@ -88,7 +88,9 @@ final class ControlChrome {
         deck.frame = layout.dockFloats
             ? CGRect(x: layout.dock.minX, y: deck.superview?.bounds.maxY ?? 0, width: layout.dock.width, height: 0)
             : CGRect(x: layout.dock.minX, y: layout.dock.minY, width: layout.dock.width, height: max(0, (deck.superview?.bounds.maxY ?? 0) - layout.dock.minY))
-        if layout.posture == .flat, !layout.dockFloats {
+        // Under the notch of a phone on its side too, but not over a bar beside the controls.
+        let besideBar = layout.sessionBar.map { $0.maxY > layout.dock.minY } ?? false
+        if layout.posture == .flat, !layout.dockFloats, !besideBar {
             deck.frame.origin.x = 0
             deck.frame.size.width = deck.superview?.bounds.width ?? layout.dock.width
         }

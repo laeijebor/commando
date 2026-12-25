@@ -126,9 +126,9 @@ struct ControlLayout: Equatable {
         }
 
         posture = .flat
-        let sheetWidth = min(size.width, 600)
+        let sheetWidth = min(content.width, 600)
         let sheetHeight = min(size.height - safe.top - 24, max(430, size.height * 0.6), 560)
-        sheet = CGRect(x: (size.width - sheetWidth) / 2, y: size.height - sheetHeight, width: sheetWidth, height: sheetHeight)
+        sheet = CGRect(x: content.midX - sheetWidth / 2, y: size.height - sheetHeight, width: sheetWidth, height: sheetHeight)
 
         if environment.panel == .hidden, environment.systemKeyboardHeight == 0 {
             let handleHeight = max(safe.bottom, 16)

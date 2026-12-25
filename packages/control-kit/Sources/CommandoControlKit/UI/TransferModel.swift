@@ -86,7 +86,7 @@ final class TransferModel: ObservableObject {
             recent = try await session.recentFiles()
             problem = nil
         } catch {
-            problem = error.localizedDescription
+            problem = Self.describe(error)
         }
     }
 
@@ -132,7 +132,7 @@ final class TransferModel: ObservableObject {
                 announce("\(saved) is in Downloads")
                 await loadRecent()
             } catch {
-                set(upload.id, .failed(error.localizedDescription))
+                set(upload.id, .failed(Self.describe(error)))
             }
             if removing { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         }
@@ -144,6 +144,11 @@ final class TransferModel: ObservableObject {
         if let name { uploads[index].name = name }
     }
 
+    /// URLSession's own wording is about protocols and policies, not about the Mac.
+    private static func describe(_ error: Error) -> String {
+        error is URLError ? "The Mac did not answer. Try again." : error.localizedDescription
+    }
+
     /// Fetches a file from the Mac; the caller shares it and then removes it.
     func fetch(_ file: ControlSession.RemoteFile) async -> URL? {
         fetching = file.id
@@ -151,7 +156,7 @@ final class TransferModel: ObservableObject {
         do {
             return try await session.download(file.name)
         } catch {
-            problem = error.localizedDescription
+            problem = Self.describe(error)
             return nil
         }
     }

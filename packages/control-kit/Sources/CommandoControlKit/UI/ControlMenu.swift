@@ -67,9 +67,10 @@ private extension EnvironmentValues {
 
 private struct ControlMenu: View {
     @ObservedObject var model: ControlMenuModel
-    @ObservedObject var session: ControlSession
-    @ObservedObject var preferences: ControlPreferences
-    @ObservedObject var transfers: TransferModel
+    // Observed by the pages that show them: the session changes every second.
+    let session: ControlSession
+    let preferences: ControlPreferences
+    let transfers: TransferModel
     let theme: ControlTheme
 
     var body: some View {
@@ -273,7 +274,7 @@ private struct PicturePage: View {
         Columns(wide: wide) {
             Choice(title: "Text size", values: TextSize.allCases, selection: $session.settings.textSize, name: Self.name) { size in
                 VStack(spacing: 0) {
-                    Text("Aa").font(.system(size: 13 + 8 / size.factor, weight: .medium)).frame(height: 25)
+                    Text("Aa").font(.system(size: 18 / size.factor, weight: .medium)).frame(height: 25)
                     Text(Self.name(size)).font(.system(size: 11))
                 }
                 .padding(.vertical, 4)
@@ -384,21 +385,21 @@ private struct ActionsPage: View {
     /// Sound, playback and brightness, laid out like the keys they stand for.
     private var transport: some View {
         let groups: [[SystemAction]] = [[.previousTrack, .playPause, .nextTrack], [.mute, .volumeDown, .volumeUp], [.brightnessDown, .brightnessUp]]
-        return HStack(spacing: wide ? 14 : 8) {
+        // One row of equal keys; only the corners and gaps tell the groups apart.
+        return HStack(spacing: 1) {
             ForEach(groups, id: \.self) { group in
-                HStack(spacing: 1) {
-                    ForEach(group, id: \.self) { action in
-                        Button { session.send(.action(action)) } label: {
-                            Image(systemName: action.symbol).font(.system(size: 16)).foregroundColor(palette.text)
-                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(PressStyle())
-                        .accessibilityLabel(action.title)
-                        .accessibilityIdentifier("control.action.\(action.rawValue)")
+                ForEach(group, id: \.self) { action in
+                    let left: CGFloat = action == group.first ? 10 : 0, right: CGFloat = action == group.last ? 10 : 0
+                    Button { session.send(.action(action)) } label: {
+                        Image(systemName: action.symbol).font(.system(size: 16)).foregroundColor(palette.text)
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }
+                    .buttonStyle(PressStyle())
+                    .background(palette.quiet, in: UnevenRoundedRectangle(topLeadingRadius: left, bottomLeadingRadius: left, bottomTrailingRadius: right, topTrailingRadius: right, style: .continuous))
+                    .accessibilityLabel(action.title)
+                    .accessibilityIdentifier("control.action.\(action.rawValue)")
                 }
-                .background(palette.quiet, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .layoutPriority(Double(group.count))
+                if group != groups.last { Color.clear.frame(width: wide ? 12 : 6, height: 1) }
             }
         }
     }
@@ -482,6 +483,8 @@ private struct TransferPage: View {
         Columns(wide: wide) {
             VStack(alignment: .leading, spacing: 8) {
                 Heading(text: "Clipboard")
+                Text("Paste puts what you copied on this device on the Mac's clipboard.")
+                    .font(.system(size: 13)).foregroundColor(palette.muted).fixedSize(horizontal: false, vertical: true)
                 PasteToMac(theme: palette.theme) { transfers.sendClipboard($0) }.frame(height: 44)
                 BigButton(title: "Copy from the Mac", symbol: "arrow.down.doc", identifier: "control.clipboard.fetch", action: transfers.copyMacClipboard)
                 if let text = session.macClipboard?.text, !text.isEmpty {
@@ -635,19 +638,23 @@ private struct ShortcutsPage: View {
                 ScrollView { form.padding(16) }.frame(width: 290)
             }
         } else {
-            VStack(spacing: 0) {
-                ScrollView { form.padding(16) }.frame(maxHeight: 250)
-                Rectangle().fill(palette.border.opacity(0.5)).frame(height: 1)
-                list
-            }
+            list
         }
     }
 
     private var list: some View {
         List {
+            // One scrolling page where there is no room for the form beside the list.
+            if !wide {
+                form
+                    .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 14, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparatorTint(palette.border.opacity(0.45))
+            }
             ForEach(preferences.shortcuts) { shortcut in
                 HStack(spacing: 12) {
-                    Image(systemName: shortcut.symbol).font(.system(size: 15)).foregroundColor(palette.soft).frame(width: 22)
+                    Image(systemName: shortcut.symbol).font(.system(size: 15)).foregroundColor(palette.soft).frame(width: 22).accessibilityHidden(true)
                     Text(shortcut.title).foregroundColor(palette.text).lineLimit(1)
                     if let app = shortcut.bundleId {
                         Text(session.apps.first { $0.bundleId == app }?.name ?? app).font(.system(size: 12)).foregroundColor(palette.muted).lineLimit(1)

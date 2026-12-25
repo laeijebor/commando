@@ -34,6 +34,7 @@ public final class ControlViewController: UIViewController {
     private var environment: ControlLayout.Environment?
     private var layout: ControlLayout?
     private var hasHinge: Bool?
+    private var hasAppeared = false
     /// The panel on a flat phone, where the Mac may have the whole screen.
     private var flatPanel = ControlPanel.hidden
     private var hardwareKeyboardAttached = false
@@ -110,6 +111,7 @@ public final class ControlViewController: UIViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
         becomeFirstResponder()
         scheduleViewport()
         showDock()
@@ -327,14 +329,17 @@ public final class ControlViewController: UIViewController {
     /// goes for the first size too: around the Duo's camera it changes as the status bar appears.
     private func scheduleViewport() {
         viewportTimer?.cancel()
-        guard hasStarted || view.window != nil else { return }
+        // Before that iOS knows neither the hinge nor the camera.
+        guard hasAppeared else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if hasStarted { sendViewport() } else { start() }
         }
         viewportTimer = item
+        // The camera's area arrives with a layout of its own, which ends the wait; the two seconds
+        // only count when an app hides the status bar and it never comes.
         let isWaitingForCamera = hasHinge == true && environment?.occlusions.isEmpty != false
-        DispatchQueue.main.asyncAfter(deadline: .now() + (hasStarted ? 0.4 : isWaitingForCamera ? 0.6 : 0.05), execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hasStarted ? 0.4 : isWaitingForCamera ? 2 : 0.05), execute: item)
     }
 
     private func sendViewport() {
@@ -446,7 +451,7 @@ public final class ControlViewController: UIViewController {
         host.view.backgroundColor = theme.deck
         host.view.clipsToBounds = true
         host.view.layer.cornerCurve = .continuous
-        host.view.accessibilityViewIsModal = layout.posture == .flat
+        host.view.accessibilityViewIsModal = true
         menuHost = host
         addChild(host)
         view.addSubview(host.view)
