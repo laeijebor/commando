@@ -3,8 +3,23 @@ import CommandoControlKit
 import Foundation
 
 /// `-controlURL <url> -controlToken <token>` connects at launch, for end-to-end tests.
+/// `-controlPreview` shows the interface with the kit's stand-in Mac.
+@MainActor
 enum LaunchOptions {
-    static var endpoint: ControlEndpoint? {
+    private static var isApplied = false
+
+    /// Once per launch: the list appears again each time a session closes.
+    static func apply() {
+        guard !isApplied else { return }
+        isApplied = true
+        if ProcessInfo.processInfo.arguments.contains("-controlPreview") {
+            ControlPresenter.present(ControlPreviewHost.makeViewController())
+        } else if let endpoint {
+            ControlPresenter.connect(to: endpoint, name: endpoint.baseURL.host ?? "Mac")
+        }
+    }
+
+    private static var endpoint: ControlEndpoint? {
         guard let url = value(of: "-controlURL").flatMap(daemonOrigin), let token = value(of: "-controlToken") else { return nil }
         return ControlEndpoint(baseURL: url, headers: ["Authorization": "Bearer \(token)"])
     }

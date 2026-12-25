@@ -31,3 +31,5 @@ Debug builds connect straight away when started with an address and a token:
 ```sh
 xcrun simctl launch <udid> com.commando.control -controlURL http://127.0.0.1:4410 -controlToken <token>
 ```
+
+`-controlPreview` instead shows the interface with the kit's stand-in Mac.

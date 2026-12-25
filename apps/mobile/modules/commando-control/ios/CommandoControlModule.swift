@@ -5,6 +5,14 @@ public final class CommandoControlModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CommandoControl")
 
+    Constant("hasPreview") {
+      #if DEBUG
+      true
+      #else
+      false
+      #endif
+    }
+
     View(CommandoControlView.self) {
       Events("onClose", "onPhase")
 
@@ -19,6 +27,9 @@ public final class CommandoControlModule: Module {
       }
       Prop("theme") { (view: CommandoControlView, colors: ThemeColors?) in
         view.theme = colors?.theme ?? .commando
+      }
+      Prop("preview") { (view: CommandoControlView, preview: Bool?) in
+        view.preview = preview ?? false
       }
 
       OnViewDidUpdateProps { (view: CommandoControlView) in

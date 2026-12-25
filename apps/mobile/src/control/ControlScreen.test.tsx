@@ -20,6 +20,7 @@ jest.mock('expo-router', () => ({
 let mockNative: ControlViewProps | null = null
 let mockMounts = 0
 let mockAvailable = true
+let mockPreview = false
 jest.mock('../../modules/commando-control', () => {
   const { useEffect } = jest.requireActual('react')
   function ControlView(props: ControlViewProps) {
@@ -30,7 +31,10 @@ jest.mock('../../modules/commando-control', () => {
     }, [])
     return null
   }
-  return { get ControlView() { return mockAvailable ? ControlView : null } }
+  return {
+    get ControlView() { return mockAvailable ? ControlView : null },
+    get hasControlPreview() { return mockPreview },
+  }
 })
 
 import { ControlScreen } from './ControlScreen'
@@ -58,6 +62,7 @@ beforeEach(() => {
   mockNative = null
   mockMounts = 0
   mockAvailable = true
+  mockPreview = false
   answer(READY)
   useHostsStore.setState({ hosts: [tokenHost], cookies: {}, reachability: {} })
 })
@@ -162,4 +167,16 @@ it('explains the demo host', async () => {
   await settle()
   expect(screen.getByText('Nothing to control in the demo')).toBeTruthy()
   expect(mockNative).toBeNull()
+})
+
+it('shows the stand-in Mac for the demo host in a debug build, without asking a daemon', async () => {
+  mockPreview = true
+  useHostsStore.setState({ hosts: [demoHost()] })
+  mockHostId = demoHost().id
+  render(tree())
+  await settle()
+  expect(mockNative).toMatchObject({ preview: true, headers: {} })
+  expect(fetchMock).not.toHaveBeenCalled()
+  act(() => mockNative!.onClose())
+  expect(mockRouter.back).toHaveBeenCalled()
 })

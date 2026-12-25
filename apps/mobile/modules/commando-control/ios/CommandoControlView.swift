@@ -21,16 +21,23 @@ public final class CommandoControlView: ExpoView {
   var headers: [String: String] = [:]
   var hostName: String?
   var theme = ControlTheme.commando
+  /// Show the kit's stand-in Mac. Only debug builds have it.
+  var preview = false
+
+  private enum Source: Equatable {
+    case mac(ControlEndpoint)
+    case preview
+  }
 
   private var controller: ControlViewController?
   /// What JavaScript asked for when `controller` was made.
-  private var endpoint: ControlEndpoint?
+  private var source: Source?
   private var phaseObserver: AnyCancellable?
 
   func propsChanged() {
     guard let baseURL else { return }
-    let wanted = ControlEndpoint(baseURL: baseURL, headers: headers)
-    if wanted != endpoint {
+    let wanted = preview ? Source.preview : .mac(ControlEndpoint(baseURL: baseURL, headers: headers))
+    if wanted != source {
       close()
       open(wanted)
     }
@@ -51,8 +58,8 @@ public final class CommandoControlView: ExpoView {
     if superview == nil { close() }
   }
 
-  private func open(_ endpoint: ControlEndpoint) {
-    let controller = ControlViewController(session: ControlSession(endpoint: endpoint.withSessionCookie()))
+  private func open(_ source: Source) {
+    guard let controller = Self.makeController(for: source) else { return }
     controller.modalPresentationStyle = .fullScreen
     controller.modalTransitionStyle = .crossDissolve
     controller.overrideUserInterfaceStyle = .dark
@@ -62,7 +69,20 @@ public final class CommandoControlView: ExpoView {
       self?.onPhase(phase.event)
     }
     self.controller = controller
-    self.endpoint = endpoint
+    self.source = source
+  }
+
+  private static func makeController(for source: Source) -> ControlViewController? {
+    switch source {
+    case .mac(let endpoint):
+      return ControlViewController(session: ControlSession(endpoint: endpoint.withSessionCookie()))
+    case .preview:
+      #if DEBUG
+      return ControlPreviewHost.makeViewController()
+      #else
+      return nil
+      #endif
+    }
   }
 
   private func presentIfNeeded() {
@@ -83,7 +103,7 @@ public final class CommandoControlView: ExpoView {
     guard let controller else { return }
     phaseObserver = nil
     self.controller = nil
-    endpoint = nil
+    source = nil
     controller.session.disconnect()
     controller.presentingViewController?.dismiss(animated: true)
   }

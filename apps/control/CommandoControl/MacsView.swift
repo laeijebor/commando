@@ -30,11 +30,7 @@ struct MacsView: View {
             }
         }
         #if DEBUG
-        .task {
-            if let endpoint = LaunchOptions.endpoint {
-                ControlPresenter.connect(to: endpoint, name: endpoint.baseURL.host ?? "Mac")
-            }
-        }
+        .task { LaunchOptions.apply() }
         #endif
     }
 

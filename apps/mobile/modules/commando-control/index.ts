@@ -23,13 +23,20 @@ export type ControlViewProps = {
   /** Shown until the Mac tells its own name. */
   hostName: string
   theme: ControlTheme
+  /** Show the kit's stand-in Mac instead of connecting. Needs `hasControlPreview`. */
+  preview?: boolean
   /** The user closed the session. The owner unmounts the view, which removes the screen. */
   onClose: () => void
   onPhase?: (event: { nativeEvent: ControlPhaseEvent }) => void
 }
 
+const nativeModule = requireOptionalNativeModule<{ hasPreview: boolean }>('CommandoControl')
+
 /** False in an app built without the module, such as an older development client running this JavaScript. */
-export const isControlAvailable = requireOptionalNativeModule('CommandoControl') !== null
+export const isControlAvailable = nativeModule !== null
+
+/** Whether this build can show the interface with a stand-in Mac. Only debug builds can. */
+export const hasControlPreview = nativeModule?.hasPreview === true
 
 /**
  * Covers the whole screen with the remote-control interface for as long as it is mounted.

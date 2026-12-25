@@ -13,11 +13,13 @@ const load = (): typeof import('../../modules/commando-control') => {
 
 it('never asks React Native for the view in a build that lacks it', () => {
   mockNative.mockReturnValue(null)
-  expect(load()).toMatchObject({ isControlAvailable: false, ControlView: null })
+  expect(load()).toMatchObject({ isControlAvailable: false, hasControlPreview: false, ControlView: null })
   expect(mockRequireView).not.toHaveBeenCalled()
 })
 
 it('offers the view once the build has the module', () => {
-  mockNative.mockReturnValue({})
-  expect(load()).toMatchObject({ isControlAvailable: true, ControlView: 'CommandoControl' })
+  mockNative.mockReturnValue({ hasPreview: false })
+  expect(load()).toMatchObject({ isControlAvailable: true, hasControlPreview: false, ControlView: 'CommandoControl' })
+  mockNative.mockReturnValue({ hasPreview: true })
+  expect(load()).toMatchObject({ hasControlPreview: true })
 })

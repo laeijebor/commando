@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { useIsFocused, useRouter } from 'expo-router'
 import Feather from '@expo/vector-icons/Feather'
 
-import { ControlView, type ControlTheme } from '../../modules/commando-control'
+import { ControlView, hasControlPreview, type ControlTheme } from '../../modules/commando-control'
 import { isDemoHost } from '../demo/flags'
 import { usePollingQuery } from '../daemon/usePollingQuery'
 import { reportTokenRejected, socketAuthHeaders } from '../hosts/access'
@@ -17,6 +17,7 @@ import { describeAvailability, fetchControlAvailability } from './status'
 
 /** How often a blocked screen looks again, so fixing it on the Mac continues here by itself. */
 const RECHECK_MS = 3_000
+const NO_HEADERS = {}
 
 /**
  * The remote-control route. The interface itself is native and covers this
@@ -47,17 +48,23 @@ export function ControlScreen(): React.JSX.Element {
       />
     )
   }
-  if (isDemoHost(host)) {
+  if (isDemoHost(host) && !hasControlPreview) {
     return <Explanation body="The demo host has no Mac behind it. Add your own Mac to control it from here." onBack={leave} title="Nothing to control in the demo" />
   }
-  return focused ? <LiveControl host={host} onLeave={leave} view={ControlView} /> : <Blank />
+  if (!focused) return <Blank />
+  if (isDemoHost(host)) return <PreviewControl host={host} onLeave={leave} view={ControlView} />
+  return <LiveControl host={host} onLeave={leave} view={ControlView} />
 }
 
-function LiveControl({ host, onLeave, view: NativeControl }: {
-  host: Host
-  onLeave: () => void
-  view: NonNullable<typeof ControlView>
-}): React.JSX.Element {
+type NativeControlProps = { host: Host; onLeave: () => void; view: NonNullable<typeof ControlView> }
+
+/** The demo host in a debug build: the real interface over the kit's stand-in Mac. */
+function PreviewControl({ host, onLeave, view: NativeControl }: NativeControlProps): React.JSX.Element {
+  const theme = useTheme()
+  return <Blank><NativeControl baseUrl={host.baseUrl} headers={NO_HEADERS} hostName={host.name} onClose={onLeave} preview theme={controlTheme(theme)} /></Blank>
+}
+
+function LiveControl({ host, onLeave, view: NativeControl }: NativeControlProps): React.JSX.Element {
   const theme = useTheme()
   const cookie = useHostsStore((state) => state.cookies[host.id])
   // Once started, the session belongs to the native screen: later status checks must not end it.

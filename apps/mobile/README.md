@@ -179,6 +179,8 @@ around it.
   cookie. The module takes that cookie from the system cookie jar, which
   survives a restart of the app.
 - `ControlView` is null in a build without the module, and the screen asks for an update.
+- The demo host opens the interface over the kit's stand-in Mac in debug builds
+  (`hasControlPreview`); a release build has no preview and says so.
 
 ## The terminal page
 
