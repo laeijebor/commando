@@ -98,6 +98,8 @@ final class WindowStager {
                         guard let windows = await access.run({ look($0)() }), !isLate else { return }
                         for window in windows { self.note(window, of: access.pid, displays) }
                     }
+                    guard let hidden = await access.run({ $0.hidden }), !isLate else { return }
+                    for id in hidden { self.note(hidden: id, of: access.pid, displays) }
                 }
             }
             for look in looks { await look.value }
@@ -115,6 +117,14 @@ final class WindowStager {
         } else if let owed = journal.windows.first(where: { $0.id == window.id && $0.pid == pid }), owed.isUntouched(now: window.frame, displays: displays) {
             notes.correct(window.id, pid: pid, to: owed.origin)
         }
+    }
+
+    /// If the viewer opens its app it is a window like any other, and has to find its way back.
+    private func note(hidden id: CGWindowID, of pid: pid_t, _ displays: [DisplayPlace]) {
+        guard let frame = WindowServer.frame(of: id) else { return }
+        notes.add(id, pid: pid, origin: WindowOrigin.of(
+            frame: frame, fullScreen: WindowServer.isFullScreen(id), minimized: false, displays: displays, streamed: nil, home: journal.home
+        ))
     }
 
     func start(display: StreamedDisplay, fillWindows: Bool, hideDock: Bool) {

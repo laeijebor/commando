@@ -205,6 +205,11 @@ final class WindowPolicyTests: XCTestCase {
         XCTAssertEqual(SplitView.notice(app: "Notes").message, "Notes is in Split View on your Mac, so it stays there. To see it, set Show to “The Mac's display” in the menu.")
     }
 
+    func testAWindowThatCannotBeReachedIsMentioned() {
+        XCTAssertEqual(HiddenWindow.notice(app: "Notes").message, "Notes has a window on your Mac that cannot be brought here, so it stays where it is. To see it, set Show to “The Mac's display” in the menu.")
+        XCTAssertEqual(HiddenWindow.notice(app: nil).message.prefix(8), "This app")
+    }
+
     // MARK: Areas
 
     func testUsableAreaTakesInsetsFromTheScreen() {

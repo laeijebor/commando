@@ -282,6 +282,12 @@ enum SplitView {
     }
 }
 
+enum HiddenWindow {
+    static func notice(app: String?) -> Notice {
+        Notice(level: .info, code: "window.hidden", message: "\(app ?? "This app") has a window on your Mac that cannot be brought here, so it stays where it is. To see it, set Show to “The Mac's display” in the menu.")
+    }
+}
+
 enum StagingRules {
     /// Every tab of a native tab group is a window of its own, and only the front one is listed by
     /// its app. A window that appears exactly where an unlisted staged window of the same app was

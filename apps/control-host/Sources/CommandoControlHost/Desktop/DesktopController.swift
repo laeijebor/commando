@@ -30,6 +30,8 @@ final class DesktopController: DesktopControlling {
     private var pendingTransitions = 0
     private var focusCheck: Task<Void, Never>?
     private var sentFocus: FocusState?
+    /// Apps the viewer has heard about that keep a window back, until it opens them again.
+    private var toldAboutHidden: Set<pid_t> = []
 
     /// Create it while the Mac's own main display still is the main one: windows that open during
     /// the session go there at the end.
@@ -402,6 +404,8 @@ final class DesktopController: DesktopControlling {
                 guard isRunning, isFront(access) else { return }
                 if await stager.stageFront(of: access) { return }
             }
+            guard await access.run({ !$0.hidden.isEmpty }) == true, isRunning, isFront(access), toldAboutHidden.insert(access.pid).inserted else { return }
+            send(.notice(HiddenWindow.notice(app: NSRunningApplication(processIdentifier: access.pid)?.localizedName)))
         }
     }
 
@@ -422,6 +426,7 @@ final class DesktopController: DesktopControlling {
     /// Opening an app through Launch Services is what clicking it in the Dock does: it comes to
     /// the front even though this helper is in the background, and opens a window if it has none.
     private func open(_ bundleId: String, running: NSRunningApplication?) {
+        if let running { toldAboutHidden.remove(running.processIdentifier) }
         guard options.sandboxPIDs == nil else { stageFront(); return }
         guard let url = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
             running?.activate()

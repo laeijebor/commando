@@ -42,6 +42,10 @@ final class AppAccess: @unchecked Sendable {
     private var misses: [CGWindowID: Int] = [:]
     /// The last `windows()` ran out of time.
     private(set) var isWorthAnotherLook = false
+    /// Windows the app did not own up to in the last `windows()`. Apps built with the macOS 26 SDK
+    /// or later say nothing about one that has been in Stage Manager's strip since it opened, until
+    /// it comes to the front or something happens to it.
+    private(set) var hidden: Set<CGWindowID> = []
     // Only touched on the main thread.
     @MainActor private var source: CFRunLoopSource?
     @MainActor private var isInvalid = false
@@ -104,6 +108,7 @@ final class AppAccess: @unchecked Sendable {
             let access = Unmanaged<AppAccess>.fromOpaque(context).takeUnretainedValue()
             // The observer's source is on the main run loop.
             MainActor.assumeIsolated { access.onEvent?(access, event) }
+            if event != .focus { access.queue.async { access.meet(AXNode(element: element)) } }
         }
         if AXObserverCreate(pid, callback, &created) == .success, let created {
             let context = Unmanaged.passUnretained(self).toOpaque()
@@ -125,6 +130,13 @@ final class AppAccess: @unchecked Sendable {
         // An app that is still launching does not answer yet.
         guard retries > 0 else { return }
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.startObserving(retries: retries - 1, delay: delay * 2) }
+    }
+
+    /// A hidden window shows itself with the first event about it.
+    private func meet(_ node: AXNode) {
+        guard let id = node.windowID, known[id] == nil, node.string(kAXRoleAttribute) == kAXWindowRole else { return }
+        remember(node, id)
+        DispatchQueue.main.async { self.onEvent?(self, .windows) }
     }
 
     /// Must be called before letting go of this object: the observer points at it unretained.
@@ -160,7 +172,8 @@ final class AppAccess: @unchecked Sendable {
 
         let elsewhere = WindowServer.windowsOnSpaces(pid: pid).subtracting(listed)
         findWindows(elsewhere.subtracting(known.keys).filter { misses[$0, default: 0] < 3 })
-        isWorthAnotherLook = elsewhere.subtracting(known.keys).contains { misses[$0, default: 0] < 3 }
+        hidden = elsewhere.subtracting(known.keys)
+        isWorthAnotherLook = hidden.contains { misses[$0, default: 0] < 3 }
         return known.keys.filter { listed.contains($0) || elsewhere.contains($0) }.sorted()
             .compactMap { id in known[id].flatMap(snapshot) }
             .filter { $0.kind != .ignored }
@@ -207,13 +220,38 @@ final class AppAccess: @unchecked Sendable {
     }
 }
 
-/// Never ask it where a window is: with Stage Manager on it answers with the thumbnail at the edge
-/// of the screen. Accessibility knows the real frame.
+/// Its public window list is no help with where a window is: with Stage Manager on it answers with
+/// the thumbnail at the edge of the screen.
 enum WindowServer {
     private static let connection = PrivateSymbols.find("CGSMainConnectionID", as: (@convention(c) () -> Int32).self)
     private static let spaces = PrivateSymbols.find("CGSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
 
     private static let managedSpaces = PrivateSymbols.find("CGSCopyManagedDisplaySpaces", as: (@convention(c) (Int32) -> Unmanaged<CFArray>?).self)
+
+    private static let bounds = PrivateSymbols.find("CGSGetWindowBounds", as: (@convention(c) (Int32, CGWindowID, UnsafeMutablePointer<CGRect>) -> CGError).self)
+    private static let spaceType = PrivateSymbols.find("CGSSpaceGetType", as: (@convention(c) (Int32, UInt64) -> Int32).self)
+
+    /// Where a window really is, the same as Accessibility says, also for one in Stage Manager's
+    /// strip.
+    static func frame(of id: CGWindowID) -> CGRect? {
+        var frame = CGRect.zero
+        guard let connection, let bounds, bounds(connection(), id, &frame) == .success, !frame.isEmpty else { return nil }
+        return frame
+    }
+
+    /// False for a window that is on every Space, some of which may be full screen ones.
+    static func isFullScreen(_ id: CGWindowID) -> Bool {
+        guard let connection, let spaceType else { return false }
+        let fullScreen: Int32 = 4
+        let spaces = spaces(of: id)
+        return !spaces.isEmpty && spaces.allSatisfy { spaceType(connection(), $0) == fullScreen }
+    }
+
+    private static func spaces(of id: CGWindowID) -> [UInt64] {
+        guard let connection, let spaces else { return [] }
+        let everySpace: Int32 = 7
+        return spaces(connection(), everySpace, [id] as CFArray)?.takeRetainedValue() as? [UInt64] ?? []
+    }
 
     /// Whether the window shares a full screen Space with another one. False when this macOS does
     /// not say.
@@ -232,15 +270,10 @@ enum WindowServer {
     /// Windows of a process that are on some Space, showing or not. Closed windows an app keeps
     /// around and the background tabs of a tab group are on none.
     static func windowsOnSpaces(pid: pid_t) -> Set<CGWindowID> {
-        guard let connection, let spaces,
-              let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
         let candidates = list.filter {
             $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowAlpha as String] as? Double ?? 0 > 0
         }.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
-        let everySpace: Int32 = 7
-        return Set(candidates.filter { id in
-            let found = spaces(connection(), everySpace, [id] as CFArray)?.takeRetainedValue()
-            return found.map { CFArrayGetCount($0) > 0 } ?? false
-        })
+        return Set(candidates.filter { !spaces(of: $0).isEmpty })
     }
 }
