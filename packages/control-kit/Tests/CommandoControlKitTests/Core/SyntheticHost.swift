@@ -47,12 +47,18 @@ final class SyntheticHost: @unchecked Sendable {
 
     var received: [ClientMessage] { queue.sync { _received } }
     var connections: Int { queue.sync { _connections } }
+    /// Closes every new connection after greeting it, like a helper that fails while starting.
+    var closesAfterHello: (code: UInt16, reason: String)? { get { queue.sync { _closesAfterHello } } set { queue.sync { _closesAfterHello = newValue } } }
+    /// Closes every new connection without a greeting, like a daemon that refuses it.
+    var refusal: (code: UInt16, reason: String)? { get { queue.sync { _refusal } } set { queue.sync { _refusal = newValue } } }
+    private var _closesAfterHello: (code: UInt16, reason: String)?
+    private var _refusal: (code: UInt16, reason: String)?
     /// The sequence of the last video packet handed to the socket.
     var lastSequence: UInt32 { queue.sync { _sent } }
 
     // MARK: Server
 
-    func start(port: UInt16 = 0) async throws -> UInt16 {
+    func start() async throws -> UInt16 {
         let webSocket = NWProtocolWebSocket.Options()
         webSocket.autoReplyPing = true
         webSocket.maximumMessageSize = 64 << 20
@@ -64,9 +70,10 @@ final class SyntheticHost: @unchecked Sendable {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let parameters = NWParameters(tls: nil, tcp: tcp)
-        parameters.allowLocalEndpointReuse = true
+        // Only loopback: a port that another local server holds there would be reached instead.
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
-        let listener = try NWListener(using: parameters, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port)!)
+        let listener = try NWListener(using: parameters)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
         return try await withCheckedThrowingContinuation { continuation in
@@ -116,7 +123,9 @@ final class SyntheticHost: @unchecked Sendable {
         _received.append(message)
         switch message {
         case .hello:
+            if let _refusal { return close(code: _refusal.code, reason: _refusal.reason) }
             write(.hello(HostHello(hostName: "Synthetic Mac", systemVersion: "26.7", permissions: Permissions(screenRecording: true, accessibility: true), displays: [])))
+            if let _closesAfterHello { return close(code: _closesAfterHello.code, reason: _closesAfterHello.reason) }
             announceDisplay()
             write(.cursor(CursorState(x: 100, y: 80, visible: true)))
             if options.streams { startStreaming() }

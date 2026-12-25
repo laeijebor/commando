@@ -79,7 +79,9 @@ public final class ControlSession: ObservableObject {
     public var debugSink: ((ClientMessage) -> Void)?
     #endif
 
-    private let policy = ReconnectPolicy()
+    var policy = ReconnectPolicy()
+    /// Tells the daemon a phone that comes back from another one that wants to take over.
+    private let clientId = UUID().uuidString
     private var socket: ControlSocket?
     private var viewport: Viewport?
     /// The one the Mac knows about.
@@ -87,7 +89,15 @@ public final class ControlSession: ObservableObject {
     private var isOpen = false
     private var saidHello = false
     private var attempt = 0
-    /// When the connection was last live; nil before the first time.
+    /// The Mac has answered since `connect()`, so further tries only ask to resume.
+    private var wasGreeted = false
+    /// This connection has shown a picture, or had lasted long enough when a pause ended.
+    private var hasWorked = false
+    /// Since when this connection has been live but paused, when no picture is due.
+    private var pausedSince: TimeInterval?
+    /// How long a paused connection has to last to count as working.
+    var pausedProof: TimeInterval = 5
+    /// When a working connection was last lost; nil before the first time.
     private var lastLive: TimeInterval?
     private var retry: DispatchWorkItem?
     private var heartbeat: Timer?
@@ -135,6 +145,7 @@ public final class ControlSession: ObservableObject {
         }
         attempt = 0
         lastLive = nil
+        wasGreeted = false
         phase = .connecting
         observeLifecycle()
         openSocket()
@@ -201,7 +212,21 @@ public final class ControlSession: ObservableObject {
     private func settingsChanged() {
         send(.settings(effectiveSettings))
         audio.setEnabled(phase == .live && effectiveSettings.audio && !effectiveSettings.paused)
+        trackPause()
     }
+
+    private func trackPause() {
+        if phase == .live, effectiveSettings.paused {
+            if pausedSince == nil { pausedSince = Self.now }
+        } else {
+            hasWorked = isProven
+            pausedSince = nil
+        }
+    }
+
+    /// Whether this connection got further than a greeting. A Mac that says hello and then fails
+    /// would otherwise look like a fresh start every time, and be tried for ever.
+    var isProven: Bool { hasWorked || pausedSince.map { Self.now - $0 >= pausedProof } ?? false }
 
     private var effectiveSettings: StreamSettings {
         var value = settings
@@ -214,15 +239,21 @@ public final class ControlSession: ObservableObject {
         retry = nil
         isOpen = false
         saidHello = false
+        hasWorked = false
+        pausedSince = nil
         lastHeard = Self.now
         probeDeadline = nil
         let video = video, audio = audio
         video.reset()
         audio.reset()
 
+        // Asking to resume lets the daemon refuse when another phone took over in the meantime.
+        var query = [URLQueryItem(name: "client", value: clientId)]
+        if wasGreeted { query.append(URLQueryItem(name: "resume", value: "1")) }
+
         let link = Link(session: self)
         let socket = ControlSocket(
-            endpoint: endpoint,
+            request: endpoint.request(path: "/ws/control", query: query, socket: true),
             onOpen: { link.onMain { $0.socketOpened() } },
             onText: { text in
                 // Unknown types come from a newer Mac and are skipped.
@@ -293,7 +324,7 @@ public final class ControlSession: ObservableObject {
     }
 
     private func reconnect(orFail failure: ControlFailure) {
-        if phase == .live { lastLive = Self.now; attempt = 0 }
+        if isProven { lastLive = Self.now; attempt = 0 }
         attempt += 1
         saidHello = false
         isOpen = false
@@ -304,7 +335,8 @@ public final class ControlSession: ObservableObject {
         statistics = StreamStatistics()
         let elapsed = lastLive.map { Self.now - $0 } ?? 0
         guard policy.shouldRetry(attempt: attempt, wasLive: lastLive != nil, elapsed: elapsed) else { return stop(.failed(failure)) }
-        if lastLive != nil { phase = .reconnecting(attempt: attempt) }
+        let next: ControlPhase = lastLive == nil ? .connecting : .reconnecting(attempt: attempt)
+        if phase != next { phase = next }
         // iOS closes sockets in the background; coming back to the front reconnects.
         guard !isInBackground else { return }
         let work = DispatchWorkItem { [weak self] in self?.openSocket() }
@@ -389,8 +421,9 @@ public final class ControlSession: ObservableObject {
         switch message {
         case .hello(let hello):
             host = hello
-            attempt = 0
+            wasGreeted = true
             phase = .live
+            trackPause()
             audio.setEnabled(effectiveSettings.audio && !effectiveSettings.paused)
         case .display(let state):
             let old = display
@@ -414,6 +447,8 @@ public final class ControlSession: ObservableObject {
     }
 
     private func epochShown(_ epoch: UInt16) {
+        // A picture may still arrive just after its connection was lost.
+        if phase == .live { hasWorked = true }
         if !hasPicture { hasPicture = true }
         if let display, display.epoch == epoch, shownDisplay != display { shownDisplay = display }
     }

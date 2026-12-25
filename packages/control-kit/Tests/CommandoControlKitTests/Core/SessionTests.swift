@@ -210,6 +210,98 @@ final class SessionTests: XCTestCase {
         try await eventually("a second connection") { host.connections == 2 && session.phase == .live }
     }
 
+    func testAMacThatGreetsAndThenFailsIsNotTriedForEver() async throws {
+        host = SyntheticHost(.init(streams: false))
+        host.closesAfterHello = (4500, "The encoder failed.")
+        let port = try await host.start()
+        session = ControlSession(endpoint: ControlEndpoint(baseURL: URL(string: "http://127.0.0.1:\(port)")!, headers: [:]))
+        var phases: [ControlPhase] = []
+        let watching = session.$phase.sink { phases.append($0) }
+        defer { watching.cancel() }
+        session.setViewport(viewport)
+        session.connect()
+        try await eventually("the failure") { session.phase == .failed(.hostUnavailable("The encoder failed.")) }
+        XCTAssertEqual(phases, [.idle] + Array(repeating: [.connecting, .live], count: 4).joined() + [.failed(.hostUnavailable("The encoder failed."))])
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(host.connections, 4)
+        // The user's own retry gets all the tries again.
+        host.closesAfterHello = nil
+        session.connect()
+        try await eventually("live") { session.phase == .live }
+    }
+
+    func testOnlyAPictureStartsTheTriesOver() async throws {
+        try await start()
+        var retries: [Int] = []
+        let watching = session.$phase.sink { if case .reconnecting(let attempt) = $0 { retries.append(attempt) } }
+        defer { watching.cancel() }
+        for round in 1...3 {
+            try await eventually("a picture in round \(round)") { session.phase == .live && session.isProven }
+            host.drop()
+            try await eventually("the drop") { retries.count == round }
+        }
+        XCTAssertEqual(retries, [1, 1, 1])
+        try await eventually("a picture") { session.phase == .live && session.isProven }
+
+        // The Mac still answers but fails each time: the time to give up runs from the last picture.
+        session.policy.resumeWindow = 3
+        host.closesAfterHello = (4500, "The encoder failed.")
+        host.drop()
+        try await eventually("the failure") { session.phase == .failed(.hostUnavailable("The encoder failed.")) }
+        XCTAssertEqual(retries.dropFirst(3), Array(1...(retries.count - 3))[...])
+        XCTAssertGreaterThan(retries.count, 5)
+    }
+
+    func testAPausedConnectionProvesItselfByLasting() async throws {
+        try await start(.init(streams: false), settings: StreamSettings(paused: true))
+        session.pausedProof = 0.3
+        try await eventually("live") { session.phase == .live }
+        XCTAssertFalse(session.isProven)
+        try await eventually("proof") { session.isProven }
+        session.settings.paused = false
+        XCTAssertTrue(session.isProven, "The end of the pause does not undo it")
+        session.settings.paused = true
+        session.pausedProof = 60
+        host.drop()
+        try await eventually("reconnecting") { session.phase == .reconnecting(attempt: 1) }
+        // Without the pause a picture is due, and time alone proves nothing.
+        try await eventually("live again") { session.phase == .live }
+        session.settings.paused = false
+        session.pausedProof = 0.3
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(session.isProven)
+    }
+
+    func testAReturningPhoneAsksToResumeAndAcceptsARefusal() async throws {
+        host = SyntheticHost()
+        let recorder = RequestRecorder(target: try await host.start())
+        let port = try await recorder.start()
+        defer { recorder.stop() }
+        session = ControlSession(endpoint: ControlEndpoint(baseURL: URL(string: "http://127.0.0.1:\(port)")!, headers: [:]))
+        session.setViewport(viewport)
+        session.connect()
+        try await eventually("a picture") { session.isProven }
+        host.drop()
+        try await eventually("the return") { host.connections == 2 && session.phase == .live && session.isProven }
+
+        host.refusal = (4409, "Another device took over")
+        host.drop()
+        try await eventually("the refusal") { session.phase == .failed(.takenOver) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(host.connections, 3, "No more tries of its own")
+
+        host.refusal = nil
+        session.connect() // "Take over"
+        try await eventually("live") { session.phase == .live }
+        let queries = recorder.paths.map { URLComponents(string: $0)?.queryItems ?? [] }
+        XCTAssertEqual(recorder.paths.count, 4)
+        XCTAssertTrue(recorder.paths.allSatisfy { $0.hasPrefix("/ws/control?") })
+        XCTAssertEqual(queries.map { $0.first { $0.name == "resume" }?.value }, [nil, "1", "1", nil])
+        let clients = Set(queries.map { $0.first { $0.name == "client" }?.value })
+        XCTAssertEqual(clients.count, 1)
+        XCTAssertNotNil(clients.first.flatMap { $0 }.flatMap(UUID.init))
+    }
+
     func testFinalCloseCodesDoNotReconnect() async throws {
         for (code, failure) in [(4403, ControlFailure.disabled), (4409, .takenOver), (4410, .endedOnMac), (4503, .hostUnavailable("The helper is not installed."))] {
             try await start(.init(streams: false))
@@ -292,6 +384,51 @@ final class SessionTests: XCTestCase {
     }
 }
 
+/// Sits between the client and the host and notes the path each connection asks for, which
+/// Network's WebSocket server does not tell.
+final class RequestRecorder: @unchecked Sendable {
+    private let target: NWEndpoint.Port
+    private let queue = DispatchQueue(label: "request-recorder")
+    private var listener: NWListener?
+    private var _paths: [String] = []
+    var paths: [String] { queue.sync { _paths } }
+
+    init(target: UInt16) { self.target = NWEndpoint.Port(rawValue: target)! }
+
+    func start() async throws -> UInt16 {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        listener.newConnectionHandler = { [weak self] client in
+            guard let self else { return }
+            let host = NWConnection(host: "127.0.0.1", port: self.target, using: .tcp)
+            for connection in [client, host] { connection.start(queue: self.queue) }
+            self.pipe(client, to: host, isRequest: true)
+            self.pipe(host, to: client, isRequest: false)
+        }
+        return await withCheckedContinuation { continuation in
+            listener.stateUpdateHandler = { state in
+                guard case .ready = state else { return }
+                listener.stateUpdateHandler = nil
+                continuation.resume(returning: listener.port!.rawValue)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener?.cancel() }
+
+    private func pipe(_ source: NWConnection, to target: NWConnection, isRequest: Bool) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, done, error in
+            if isRequest, let line = data.map({ String(decoding: $0, as: UTF8.self) })?.split(separator: " "), line.count > 1 { self?._paths.append(String(line[1])) }
+            let ended = done || error != nil
+            target.send(content: data, completion: .contentProcessed { _ in if ended { source.cancel(); target.cancel() } })
+            if !ended { self?.pipe(source, to: target, isRequest: false) }
+        }
+    }
+}
+
 /// Just enough HTTP/1.1 to answer one request per connection.
 final class TinyHTTPServer: @unchecked Sendable {
     struct Request { var method = "", path = "", headers: [String: String] = [:], body = Data() }
@@ -304,7 +441,9 @@ final class TinyHTTPServer: @unchecked Sendable {
     init(_ respond: @escaping (Request) -> (Int, Data)) { self.respond = respond }
 
     func start() async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }

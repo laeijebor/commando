@@ -28,7 +28,7 @@ final class ControlSocket: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     private static let busyThreshold = 6
 
     init(
-        endpoint: ControlEndpoint,
+        request: URLRequest,
         onOpen: @escaping @Sendable () -> Void,
         onText: @escaping @Sendable (String) -> Void,
         onData: @escaping @Sendable (Data) -> Void,
@@ -46,7 +46,7 @@ final class ControlSocket: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
         callbacks.underlyingQueue = queue
         callbacks.maxConcurrentOperationCount = 1
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: callbacks)
-        task = session.webSocketTask(with: endpoint.request(path: "/ws/control", socket: true))
+        task = session.webSocketTask(with: request)
         task.maximumMessageSize = Self.maximumMessageSize
     }
 
