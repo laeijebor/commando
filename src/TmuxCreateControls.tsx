@@ -43,7 +43,8 @@ import {
   type AgentOption,
   type StartWith,
 } from './newSessionAgents'
-import { AgentPicker, NewSessionEnvironmentPicker, NewSessionFastToggle, NewSessionModelPicker, NewSessionPermissionPicker } from './NewSessionPickers'
+import type { ChatEffort } from '../shared/agent-chat'
+import { AgentPicker, NewSessionEffortPicker, NewSessionEnvironmentPicker, NewSessionFastToggle, NewSessionModelPicker, NewSessionPermissionPicker } from './NewSessionPickers'
 import { isAttachableFile, useOpeningAttachments, type AttachmentUploads } from './useOpeningAttachments'
 import type { SessionNamingApi } from './sessionNamingApi'
 import { cachedClaudeProfiles, rememberClaudeProfiles } from './claudeProfileCache'
@@ -291,6 +292,7 @@ export function TmuxCreateControls({
   const [chatLaunch, setChatLaunch] = useState<ChatLaunchPreference>(() => loadChatLaunch(undefined, 'claude-chat', host))
   const [modelCatalogs, setModelCatalogs] = useState<ModelCatalogs | null>(null)
   const [modelPick, setModelPick] = useState<{ key: string; value: string } | null>(null)
+  const [effortPick, setEffortPick] = useState<ChatEffort>()
   const [fastPick, setFastPick] = useState(false)
   const [namingInfo, setNamingInfo] = useState<SessionNamingResponse | null>(null)
   /** Set while a model names the session; pressing create again skips the wait. */
@@ -406,6 +408,7 @@ export function TmuxCreateControls({
     setClaudeProfile(rememberedProfile(repoKey, startWith, host))
     // A model picked for one repository is not a choice for the next.
     setModelPick(null)
+    setEffortPick(undefined)
   }, [repoKey])
   useEffect(() => {
     setChatLaunch(loadChatLaunch(repoKey, preferenceProvider, host))
@@ -482,7 +485,10 @@ export function TmuxCreateControls({
   const selectedModel = models.find((model) => model.value === wantedModel)?.value
     ?? (!listKnown && wantedModel ? wantedModel : models[0]?.value ?? 'default')
   // Only chats take fast mode; terminal Claude and Codex share the catalog but not the flag.
-  const fastAvailable = isChatLaunchProvider(agentProvider) && Boolean(models.find((model) => model.value === selectedModel)?.supportsFast)
+  const chatModel = isChatLaunchProvider(agentProvider) ? models.find((model) => model.value === selectedModel) : undefined
+  const efforts = chatModel?.efforts ?? []
+  const effort = effortPick && efforts.includes(effortPick) ? effortPick : undefined
+  const fastAvailable = Boolean(chatModel?.supportsFast)
   const fast = fastAvailable && fastPick
   const modelChoicesShown = !listKnown && wantedModel && !models.some((model) => model.value === wantedModel)
     ? [...models, { value: wantedModel, displayName: wantedModel }]
@@ -603,6 +609,7 @@ export function TmuxCreateControls({
   }
 
   const pickAgent = (option: AgentOption) => {
+    setEffortPick(undefined)
     setAgentProvider(option.provider)
     if (option.configDir) setClaudeProfile(option.configDir)
   }
@@ -613,6 +620,7 @@ export function TmuxCreateControls({
     setWindowName('')
     setOpeningPrompt('')
     attachments.clear()
+    setEffortPick(undefined)
     setFastPick(false)
     setBranch('')
     setBranchEdited(false)
@@ -687,6 +695,7 @@ export function TmuxCreateControls({
           ...(promptAccepted && openingPrompt.trim() ? { prompt: openingPrompt } : {}),
           ...(imagesAccepted && attachments.refs.length ? { images: attachments.refs } : {}),
           ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           ...(fast ? { fast: true as const } : {}),
           ...(isChatLaunchProvider(agentProvider) && agentProvider !== 'claude-chat' ? chatLaunchPermission(agentProvider, permissionMode) : {}),
           ...(agentProvider === 'claude-chat' ? { permissionMode: chatLaunch.permissionMode } : {}),
@@ -870,7 +879,7 @@ export function TmuxCreateControls({
             selected={selectedModel}
             updatedAt={modelEntry?.updatedAt}
             disabled={unavailable}
-            onPick={(value) => { if (catalogKey) setModelPick({ key: catalogKey, value }) }}
+            onPick={(value) => { setEffortPick(undefined); if (catalogKey) setModelPick({ key: catalogKey, value }) }}
           />
         ) : null}
         {cursorCloud && repo?.github ? <NewSessionEnvironmentPicker
@@ -886,6 +895,9 @@ export function TmuxCreateControls({
             setChatLaunch((current) => ({ ...current, cursorEnvironment }))
           }}
         /> : null}
+        {efforts.length ? (
+          <NewSessionEffortPicker levels={efforts} selected={effort} disabled={unavailable} onPick={setEffortPick} />
+        ) : null}
         {fastAvailable ? (
           <NewSessionFastToggle on={fast} disabled={unavailable} onToggle={() => setFastPick(!fast)} />
         ) : null}

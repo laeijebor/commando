@@ -1,7 +1,6 @@
 import { SNAPSHOT } from '../testing/fixtures'
 import {
-  AGENT_CHOICES,
-  DEFAULT_AGENT_CHOICE,
+  DEFAULT_START_WITH,
   baseLabel,
   buildSessionRequest,
   defaultPermission,
@@ -69,6 +68,7 @@ describe('the create form model', () => {
     const configDir = '/Users/leo/.claudep'
     expect(buildSessionRequest({ ...FORM, agent: 'claude-chat', configDir }, null).agent).toEqual({ provider: 'claude-chat', permissionMode: 'default', configDir })
     expect(buildSessionRequest({ ...FORM, agent: 'claude', configDir }, null).agent).toEqual({ provider: 'claude', configDir })
+    expect(buildSessionRequest({ ...FORM, agent: 'gpt-chat', configDir }, null).agent).toEqual({ provider: 'gpt-chat', permissionMode: 'default', configDir })
     expect(buildSessionRequest({ ...FORM, agent: 'codex-chat', configDir }, null).agent).not.toHaveProperty('configDir')
     expect(buildSessionRequest({ ...FORM, agent: 'claude-chat' }, null).agent).not.toHaveProperty('configDir')
   })
@@ -81,9 +81,8 @@ describe('the create form model', () => {
     expect(request.worktree).toEqual({ branch: 'companion-app', path: '/Volumes/work/companion' })
   })
 
-  it('keeps Claude chat as the mobile default and offers Cursor', () => {
-    expect(DEFAULT_AGENT_CHOICE).toBe('claude-chat')
-    expect(AGENT_CHOICES).toContainEqual({ value: 'cursor', label: 'Cursor' })
+  it('keeps Claude chat as the mobile default', () => {
+    expect(DEFAULT_START_WITH).toBe('claude-chat')
   })
 
   it('sends an interactive agent launch with an intact multiline prompt', () => {
@@ -109,7 +108,6 @@ describe('the create form model', () => {
 it.each(['claude-chat', 'codex-chat', 'muse-chat'] as const)('mirrors the desktop chat launch body for %s', (provider) => {
   const prompt = "Read the spec\nthen ship"
   expect(buildSessionRequest({ ...FORM, agent: provider, prompt, permissionMode: 'default' }, REPO).agent).toEqual({ provider, prompt, permissionMode: 'default' })
-  expect(AGENT_CHOICES.some((choice) => choice.value === provider)).toBe(true)
 })
 it('allows provider-supported permission modes and rejects incompatible selections', () => {
   expect(buildSessionRequest({ ...FORM, agent: 'codex-chat', permissionMode: 'plan' }, REPO).agent).toEqual({ provider: 'codex-chat', permissionMode: 'plan' })
@@ -118,10 +116,10 @@ it('allows provider-supported permission modes and rejects incompatible selectio
 
 it('sends the model, fast mode and images only where the agent takes them', () => {
   const images = [{ id: `${'a'.repeat(64)}.png`, name: 'shot.png' }]
-  const extras = { model: 'opus', fast: true, images }
+  const extras = { model: 'opus', effort: 'high' as const, fast: true, images }
   expect(buildSessionRequest({ ...FORM, agent: 'claude-chat', ...extras }, null).agent)
-    .toEqual({ provider: 'claude-chat', permissionMode: 'default', model: 'opus', fast: true, images })
-  // Terminal Claude and Codex take a model but neither fast mode nor images.
+    .toEqual({ provider: 'claude-chat', permissionMode: 'default', model: 'opus', effort: 'high', fast: true, images })
+  // Terminal Claude and Codex take a model but neither effort, fast mode nor images.
   expect(buildSessionRequest({ ...FORM, agent: 'claude', ...extras }, null).agent).toEqual({ provider: 'claude', model: 'opus' })
   expect(buildSessionRequest({ ...FORM, agent: 'cursor', ...extras }, null).agent).toEqual({ provider: 'cursor' })
   expect(buildSessionRequest({ ...FORM, agent: 'codex-chat', model: 'default', fast: false }, null).agent).toEqual({ provider: 'codex-chat', permissionMode: 'default' })
@@ -137,4 +135,19 @@ it('starts each chat on its remembered permission, else its own default', () => 
   expect(defaultPermission('cursor-chat')).toBe('bypassPermissions')
   expect(defaultPermission('codex-chat', 'plan')).toBe('plan')
   expect(defaultPermission('muse-chat', 'plan')).toBe('default')
+})
+
+it('starts an empty session, and lets the daemon name one from its prompt', () => {
+  expect(buildSessionRequest({ ...FORM, agent: 'none', prompt: 'ignored' }, null)).toEqual({ name: 'Companion App', cwd: FORM.directory, empty: true })
+  const unnamed = { ...FORM, name: '', autoName: true, branch: '', worktreePath: previewWorktreePath(REPO, ''), prepareEnabled: false }
+  expect(buildSessionRequest({ ...unnamed, agent: 'claude-chat', prompt: 'Fix it' }, REPO))
+    .toEqual({ name: '', autoName: true, cwd: FORM.directory, agent: { provider: 'claude-chat', permissionMode: 'default', prompt: 'Fix it' }, worktree: { branch: '' } })
+})
+
+it('runs only a Cursor chat in Cursor cloud, without a local worktree', () => {
+  const cursorCloud = { repoUrl: 'https://github.com/leo/commando', ref: 'main' }
+  expect(buildSessionRequest({ ...FORM, agent: 'cursor-chat', permissionMode: 'plan', cursorCloud }, REPO))
+    .toEqual({ name: 'Companion App', cwd: FORM.directory, agent: { provider: 'cursor-chat', permissionMode: 'plan', cursorCloud } })
+  expect(() => buildSessionRequest({ ...FORM, agent: 'cursor-chat', permissionMode: 'default', cursorCloud }, REPO)).toThrow('supported permission mode')
+  expect(buildSessionRequest({ ...FORM, agent: 'codex-chat', cursorCloud }, REPO).agent).not.toHaveProperty('cursorCloud')
 })

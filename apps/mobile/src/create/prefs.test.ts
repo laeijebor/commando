@@ -34,4 +34,15 @@ describe('remembered launch settings', () => {
     store.set(LAUNCH_KEY, 'not json')
     expect(await loadLaunchStore()).toEqual({})
   })
+
+  it('remembers a GPT profile beside Claude’s, and a Cursor environment only for its repository', async () => {
+    await rememberLaunch('/code/app', { startWith: 'gpt-chat', permissions: { 'gpt-chat': 'plan' }, configDir: '/h/.claudep', gptConfigDir: '/h/.claudew' })
+    await rememberLaunch('/code/app', { cursorRuntime: 'cloud', cursorEnvironment: 'staging' })
+    const saved = await loadLaunchStore()
+    expect(resolveLaunch(saved, '/code/app')).toEqual({ startWith: 'gpt-chat', permissions: { 'gpt-chat': 'plan' }, configDir: '/h/.claudep', gptConfigDir: '/h/.claudew', cursorRuntime: 'cloud', cursorEnvironment: 'staging' })
+    expect(resolveLaunch(saved, '/code/new')).not.toHaveProperty('cursorEnvironment')
+    // Going back to the repository's default forgets the name.
+    await rememberLaunch('/code/app', { cursorEnvironment: undefined })
+    expect(resolveLaunch(await loadLaunchStore(), '/code/app')).not.toHaveProperty('cursorEnvironment')
+  })
 })

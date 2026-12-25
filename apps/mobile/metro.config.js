@@ -30,6 +30,8 @@ config.resolver.extraNodeModules = {
   '@commando/control': path.join(repoRoot, 'shared', 'control.ts'),
   '@commando/protocol': path.join(repoRoot, 'shared', 'protocol.ts'),
   '@commando/tmux-create': path.join(repoRoot, 'shared', 'tmux-create.ts'),
+  '@commando/cursor-cloud-agents': path.join(repoRoot, 'shared', 'cursor-cloud-agents.ts'),
+  '@commando/session-naming': path.join(repoRoot, 'shared', 'session-naming.ts'),
   '@commando/agent-chat': path.join(repoRoot, 'shared', 'agent-chat.ts'),
   '@commando/chat-timeline': path.join(repoRoot, 'shared', 'chat-timeline.ts'),
   '@commando/chat-composer': path.join(repoRoot, 'shared', 'chat-composer.ts'),
