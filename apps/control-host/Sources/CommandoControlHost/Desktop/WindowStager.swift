@@ -552,12 +552,12 @@ final class WindowStager {
         await Self.putBack(notes, options: options, gone: lastVirtualUUID, keeper: keeper.permit.isValid ? keeper : nil)
     }
 
-    /// The Mac was unlocked. A session that is running by now has moved windows of its own.
+    /// The Mac was unlocked. A session that is running by now shows the Mac's own displays, or it
+    /// would have taken the notes over: these windows are none of its own, and share its journal.
     static func putBackWaiting(options: HostOptions) async {
         guard let notes = waiting, !ScreenLock.isLocked else { return }
         waiting = nil
-        guard !JournalKeeper.isKept(SessionJournal.url(port: options.port)) else { return }
-        await putBack(notes, options: options, gone: nil, keeper: nil)
+        await putBack(notes, options: options, gone: nil, keeper: JournalKeeper.current(SessionJournal.url(port: options.port)))
     }
 
     private static func putBack(_ notes: WindowNotes, options: HostOptions, gone: String?, keeper current: JournalKeeper?) async {

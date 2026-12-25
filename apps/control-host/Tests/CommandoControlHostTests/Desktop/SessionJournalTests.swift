@@ -77,6 +77,7 @@ final class SessionJournalTests: XCTestCase {
         XCTAssertTrue(both.isValid)
         let next = JournalKeeper(url)
         XCTAssertFalse(both.isValid, "a new session took the journal over")
+        XCTAssertTrue(JournalKeeper.current(url) === next)
         let again = Permit(needing: turn, next.permit)
         XCTAssertTrue(again.isValid)
         turn.revoke()

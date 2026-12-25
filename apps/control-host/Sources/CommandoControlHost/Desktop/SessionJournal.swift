@@ -105,7 +105,9 @@ final class JournalKeeper {
         Self.holders[url] = Holder(keeper: self)
     }
 
-    static func isKept(_ url: URL) -> Bool { holders[url]?.keeper?.permit.isValid ?? false }
+    /// The one that has it right now.
+    static func current(_ url: URL) -> JournalKeeper? { holders[url]?.keeper.flatMap { $0.permit.isValid ? $0 : nil } }
+    static func isKept(_ url: URL) -> Bool { current(url) != nil }
 
     func update(_ change: (inout SessionJournal) -> Void) {
         guard permit.isValid else { return }
