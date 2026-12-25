@@ -303,6 +303,51 @@ describe('when the helper is not there', () => {
     expect(await daemon.helpers[1].command(0)).toEqual(helper.commands[0])
   })
 
+  /** Has the daemon know that the helper has the Mac set up for a phone. */
+  async function busy(daemon: Awaited<ReturnType<typeof live>>): Promise<void> {
+    daemon.helper.status({ session: true, permissions: { screenRecording: true, accessibility: true } })
+    await vi.waitFor(() => expect(daemon.hub.status().permissions).toEqual({ screenRecording: true, accessibility: true }))
+  }
+
+  it('starts one that died during a session again, once, so windows are put back', async () => {
+    const daemon = await live()
+    await busy(daemon)
+    daemon.helper.crash()
+    await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
+    await vi.waitFor(() => expect(daemon.hub.status().helper.running).toBe(true))
+    // The new one has no session, so its end is nothing to recover from.
+    daemon.helpers[1].crash()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(daemon.launch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a second one when only the connection dropped', async () => {
+    const daemon = await live()
+    await busy(daemon)
+    daemon.helper.control.socket.terminate()
+    await vi.waitFor(() => expect(daemon.hub.status().helper.running).toBe(false))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(daemon.launch).not.toHaveBeenCalled()
+  })
+
+  it('puts windows back with a new one, and quits that, when turning control off had to kill it', async () => {
+    const daemon = await live({ quits: false })
+    await busy(daemon)
+    daemon.hub.setEnabled(false)
+    await vi.waitFor(() => expect(daemon.helpers).toHaveLength(2))
+    expect(daemon.signals[0]).toEqual([1000, 'SIGTERM'])
+    expect(await daemon.helpers[1].command(0)).toEqual({ type: 'quit' })
+  })
+
+  it('leaves the Mac alone when the daemon itself is stopping', async () => {
+    const daemon = await live()
+    await busy(daemon)
+    daemon.hub.close()
+    daemon.helper.crash()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(daemon.launch).not.toHaveBeenCalled()
+  })
+
   it('swaps an idle helper for the installed version, but never during a session', async () => {
     const { hub, phone, helper, state, helpers, viewer } = await live()
     helper.status({ session: true })

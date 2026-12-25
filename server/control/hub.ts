@@ -79,6 +79,7 @@ export class ControlHub {
   private readonly startTimeoutMs: number
   private helper: Helper | undefined
   private session: Session | undefined
+  private closed = false
   private starting: Promise<Helper> | undefined
   private stopping: Promise<void> | undefined
   private helperArrived: ((helper: Helper) => void) | undefined
@@ -122,6 +123,7 @@ export class ControlHub {
   }
 
   close(): void {
+    this.closed = true
     if (this.session) this.end(this.session, { code: CONTROL_CLOSE.restarting, reason: 'Commando is restarting' })
     // The helper outlives the daemon for a while and connects to the next one.
     this.helper?.socket.terminate()
@@ -247,12 +249,30 @@ export class ControlHub {
       this.retireOutdatedHelper()
       if (!helper.stopping) this.helperArrived?.(helper)
     })
-    socket.on('close', () => {
-      if (!helper || this.helper !== helper) return
-      this.helper = undefined
-      // It went away between `open` and dialling in: start it again within the same deadline.
-      if (!helper.stopping && this.session && !this.session.helper) void this.open(this.session)
-    })
+    socket.on('close', () => { if (helper) this.lost(helper) })
+  }
+
+  private lost(helper: Helper): void {
+    if (this.helper !== helper) return
+    this.helper = undefined
+    // It went away between `open` and dialling in: start it again within the same deadline.
+    if (!helper.stopping && this.session && !this.session.helper) void this.open(this.session)
+    else if (helper.busy) void this.recover(helper)
+  }
+
+  /**
+   * A helper that is gone in the middle of a session left windows where the phone had them, and only
+   * a new one puts them back, first thing. That one reports no session, so this happens once.
+   */
+  private async recover(helper: Helper): Promise<void> {
+    // When only its connection dropped it comes back by itself.
+    if (!await this.exited(helper) || this.closed || this.helper) return
+    try {
+      const fresh = await this.readyHelper()
+      if (!this.options.settings.enabled && !this.session) await this.stop(fresh)
+    } catch (error) {
+      this.log(`the helper could not be started to put windows back: ${(error as Error).message}`)
+    }
   }
 
   /** The socket the helper opens for one session. */
@@ -318,7 +338,7 @@ export class ControlHub {
         try { this.kill(helper.pid, signal) } catch { break }
       }
       helper.socket.terminate()
-      if (this.helper === helper) this.helper = undefined
+      this.lost(helper)
     })()
     await this.stopping
   }
