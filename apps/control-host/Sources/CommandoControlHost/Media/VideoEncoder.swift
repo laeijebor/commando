@@ -5,7 +5,7 @@ import VideoToolbox
 
 /// Hardware HEVC or H.264 tuned for latency: no reordering, no periodic keyframes, one frame in
 /// means one frame out.
-final class VideoEncoder {
+final class VideoEncoder: @unchecked Sendable {
     struct Output {
         var keyframe: Bool
         /// The packed parameter sets; present on keyframes.
@@ -15,28 +15,48 @@ final class VideoEncoder {
     enum Failure: Error { case unavailable(OSStatus) }
 
     let codec: VideoCodec
+    let request: Request
     private let session: VTCompressionSession
     private var bitrate = 0
 
-    /// The first of `codecs` this Mac can encode at that size.
-    static func make(codecs: [VideoCodec], width: Int, height: Int, fps: Int, bitrate: Int) throws -> VideoEncoder {
+    struct Request: Equatable, Sendable {
+        /// In order of preference.
+        var codecs: [VideoCodec]
+        var width: Int
+        var height: Int
+        var fps: Int
+    }
+
+    /// The first codec this Mac can encode at that size. Starting the hardware takes a few hundred
+    /// milliseconds, so do it off the main thread, and before the first picture is there.
+    static func make(_ request: Request) throws -> VideoEncoder {
         var failure: Error = Failure.unavailable(kVTCouldNotFindVideoEncoderErr)
-        for codec in codecs + (codecs.contains(.h264) ? [] : [.h264]) {
+        for codec in request.codecs + (request.codecs.contains(.h264) ? [] : [.h264]) {
             // Low-latency rate control needs a hardware encoder; without one, real time has to do.
             for lowLatency in [true, false] {
-                do { return try VideoEncoder(codec: codec, width: width, height: height, fps: fps, bitrate: bitrate, lowLatency: lowLatency) }
-                catch let error { failure = error }
+                do {
+                    let encoder = try VideoEncoder(request, codec: codec, lowLatency: lowLatency)
+                    encoder.warmUp()
+                    return encoder
+                } catch let error { failure = error }
             }
         }
         throw failure
     }
 
-    private init(codec: VideoCodec, width: Int, height: Int, fps: Int, bitrate: Int, lowLatency: Bool) throws {
+    /// The first encoder of a process takes several times as long to start as the next ones, and
+    /// longer still while displays change. Call it at launch.
+    static func preload() {
+        Task.detached(priority: .utility) { _ = try? make(Request(codecs: [.hevc], width: 1280, height: 720, fps: 60)) }
+    }
+
+    private init(_ request: Request, codec: VideoCodec, lowLatency: Bool) throws {
         self.codec = codec
+        self.request = request
         var created: VTCompressionSession?
         let specification = lowLatency ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary : nil
         let status = VTCompressionSessionCreate(
-            allocator: nil, width: Int32(width), height: Int32(height),
+            allocator: nil, width: Int32(request.width), height: Int32(request.height),
             codecType: codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
             encoderSpecification: specification, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &created
@@ -46,18 +66,28 @@ final class VideoEncoder {
         set(kVTCompressionPropertyKey_RealTime, true)
         set(kVTCompressionPropertyKey_AllowFrameReordering, false)
         set(kVTCompressionPropertyKey_ProfileLevel, codec == .hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, request.fps)
         // TCP loses nothing, so a keyframe is only ever needed on request.
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, Int(Int32.max))
         set(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
         set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB)
         set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-        setBitrate(bitrate)
+        setBitrate(RateController.startBitrate)
         let prepared = VTCompressionSessionPrepareToEncodeFrames(session)
         guard prepared == noErr else { VTCompressionSessionInvalidate(session); throw Failure.unavailable(prepared) }
     }
 
     deinit { VTCompressionSessionInvalidate(session) }
+
+    /// The first picture takes ten times as long as the others, so spend that on an empty one.
+    private func warmUp() {
+        var picture: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        CVPixelBufferCreate(nil, request.width, request.height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes, &picture)
+        guard let picture else { return }
+        encode(picture, at: .zero, keyframe: true) { _ in }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+    }
 
     func setBitrate(_ value: Int) {
         guard value != bitrate else { return }

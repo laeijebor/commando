@@ -151,3 +151,24 @@ final class RateControllerTests: XCTestCase {
         XCTAssertEqual(controller.bytesInFlight, 0)
     }
 }
+
+extension RateControllerTests {
+    /// The viewer's decoder takes a moment to start, which looks like a slow link.
+    func testALargeFrameThatArrivesQuicklyUndoesAMistakenCut() {
+        var controller = RateController(maxBitrate: 20_000_000, fps: 60)
+        controller.sent(sequence: 1, bytes: 100_000, at: 0)
+        controller.acknowledged(sequence: 1, queued: 0, at: 0.005)
+        controller.sent(sequence: 2, bytes: 90_000, at: 0.02)
+        controller.acknowledged(sequence: 2, queued: 0, at: 0.32)
+        XCTAssertLessThan(controller.bitrate, 4_000_000)
+        // Nearly nothing moves after that, apart from one sharpened picture.
+        controller.sent(sequence: 3, bytes: 80_000, at: 0.5)
+        controller.acknowledged(sequence: 3, queued: 0, at: 0.51)
+        for tick in 0..<240 {
+            let at = 1 + Double(tick) / 60, sequence = UInt32(4 + tick)
+            controller.sent(sequence: sequence, bytes: 500, at: at)
+            controller.acknowledged(sequence: sequence, queued: 0, at: at + 0.005)
+        }
+        XCTAssertGreaterThan(controller.bitrate, 12_000_000)
+    }
+}

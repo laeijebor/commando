@@ -22,6 +22,8 @@ do {
     fail((error as? Arguments.Invalid)?.message ?? "\(error)", 64)
 }
 
+Log.printsToo = arguments.printsStats
+
 // Another helper already serves this daemon, which is all the daemon wanted.
 guard let lock = InstanceLock(port: arguments.options.port) else { exit(0) }
 

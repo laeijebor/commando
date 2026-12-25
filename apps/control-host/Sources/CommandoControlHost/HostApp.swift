@@ -27,6 +27,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         handleSignals()
+        VideoEncoder.preload()
         // Leftovers of a helper that crashed come first; a viewer waits for them.
         recovery = Task {
             if OutputMute.needsRecovery(port: arguments.options.port) { OutputMute(port: arguments.options.port).recover() }
@@ -42,7 +43,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
             do {
                 loopback = try LoopbackServer(port: port) { [weak self] in self?.open($0, deviceName: "Loopback") }
             } catch {
-                FileHandle.standardError.write(Data("Cannot listen on port \(port): \(error)\n".utf8))
+                Log.print("Cannot listen on port \(port): \(error)")
                 exit(1)
             }
         } else {
@@ -63,7 +64,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
             guard !isQuitting, let socket = link.makeSocket(session: id) else { return }
             open(socket, deviceName: deviceName)
         case .requestPermission(let kind): permissions.request(kind)
-        case .quit: NSApp.terminate(nil)
+        case .quit: quit()
         }
     }
 
@@ -119,7 +120,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
     private func everyTwoSeconds() {
         permissions.poll()
         let isAlone = arguments.loopbackPort == nil && !link.isConnected && link.lastConnected.timeIntervalSinceNow < -Self.loneliness
-        if isAlone, session == nil { NSApp.terminate(nil) }
+        if isAlone, session == nil { quit() }
     }
 
     // MARK: - Leaving
@@ -132,7 +133,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
                     if self?.isQuitting == true { exit(1) }
-                    NSApp.terminate(nil)
+                    self?.quit()
                 }
             }
             source.resume()
@@ -140,17 +141,25 @@ final class HostApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let session else { return .terminateNow }
-        guard !isQuitting else { return .terminateLater }
+    /// Puts the Mac back, then exits. Not `NSApp.terminate`: it blocks the main queue while it
+    /// waits for us, and everything there is to put back runs on that queue.
+    private func quit() {
+        guard !isQuitting else { return }
         isQuitting = true
+        Log.note("quitting")
         // An app that hangs must not keep the helper, and with it a logout, waiting for ever.
         // What it leaves behind is journaled and put back at the next launch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { exit(1) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(1) }
         Task {
-            await session.end()
-            NSApp.reply(toApplicationShouldTerminate: true)
+            await session?.end()
+            exit(0)
         }
+    }
+
+    /// Logging out, shutting down, or "Quit & Reopen" in System Settings.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard session != nil else { return .terminateNow }
+        quit()
         return .terminateLater
     }
 
@@ -158,22 +167,21 @@ final class HostApp: NSObject, NSApplicationDelegate {
     /// waits for this one's lock.
     private func relaunch() {
         guard !isQuitting else { return }
-        let launched: () -> Void = { NSApp.terminate(nil) }
         let rest = Array(CommandLine.arguments.dropFirst())
         guard Bundle.main.bundleURL.pathExtension == "app" else {
             let process = Process()
             process.executableURL = Bundle.main.executableURL
             process.arguments = rest
-            if (try? process.run()) != nil { launched() }
+            if (try? process.run()) != nil { quit() }
             return
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.arguments = rest
         configuration.createsNewApplicationInstance = true
         configuration.activates = false
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] app, _ in
             guard app != nil else { return }
-            DispatchQueue.main.async { launched() }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.quit() } }
         }
     }
 }

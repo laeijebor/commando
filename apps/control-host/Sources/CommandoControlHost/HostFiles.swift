@@ -15,7 +15,7 @@ final class InstanceLock {
     private let descriptor: Int32
 
     /// Waits a moment, because a relaunching helper overlaps with the one it replaces.
-    init?(port: Int, patience: TimeInterval = 4) {
+    init?(port: Int, patience: TimeInterval = 12) {
         let url = HostFiles.url(".lock", port: port)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)

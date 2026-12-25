@@ -44,6 +44,8 @@ struct RateController: Equatable {
     private var isStalled = false
     /// Whether the link's limit has been met. Until then the bitrate climbs fast.
     private var hasCut = false
+    /// The speed at which the last large frame got through, a lower bound for what the link can do.
+    private var proven: Double?
     private var raisedAt: TimeInterval = 0
     private var sentSinceRaise = 0
 
@@ -126,6 +128,8 @@ struct RateController: Equatable {
 
         guard excess > Self.tolerance else {
             late = nil
+            // Below a few milliseconds the clock decides more than the link.
+            if frame.pipe >= 30_000 { proven = Double(frame.pipe * 8) / max(excess, 0.005) }
             raise(at: now)
             return
         }
@@ -151,6 +155,7 @@ struct RateController: Equatable {
         setBitrate(max(min(linkRate * 0.85, Double(bitrate) * 0.95), Double(bitrate) * 0.4))
         isDraining = !frames.isEmpty
         hasCut = true
+        proven = nil
         late = nil
         raisedAt = now + 0.5
         sentSinceRaise = 0
@@ -159,8 +164,11 @@ struct RateController: Equatable {
     private mutating func raise(at now: TimeInterval) {
         let elapsed = now - raisedAt
         guard elapsed >= 0.5 else { return }
-        // Only climb while the picture uses what it has: an idle screen proves nothing.
-        if Double(sentSinceRaise * 8) > Double(bitrate) * elapsed * 0.4 {
+        // Only climb while the picture uses what it has, because an idle screen proves nothing, or
+        // when a single large frame has shown that there is plenty of room.
+        if let proven, proven > Double(bitrate) * 2 {
+            setBitrate(Double(bitrate) * 1.3)
+        } else if Double(sentSinceRaise * 8) > Double(bitrate) * elapsed * 0.4 {
             setBitrate(Double(bitrate) * (hasCut ? 1.05 : 1.3))
         }
         raisedAt = now

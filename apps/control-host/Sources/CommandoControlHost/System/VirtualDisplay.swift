@@ -47,10 +47,14 @@ final class VirtualDisplay {
         // It comes up at 1x; the Retina mode of the same size appears a moment later.
         guard let mode = await Self.wait(for: { Self.retinaMode(of: self.id, geometry) }) else { throw Failure.noRetinaMode }
         for _ in 0..<3 {
-            if arrange(mode), await Self.wait(upTo: 1, for: { self.isShowing(geometry) ? true : nil }) != nil { return }
+            if arrange(mode), await Self.wait(upTo: 1, for: { self.isShowing(geometry) && self.isInPlace ? true : nil }) != nil { return }
         }
-        throw Failure.noRetinaMode
+        // Usable even when macOS insists on another main display.
+        guard isShowing(geometry) else { throw Failure.noRetinaMode }
     }
+
+    /// Whether it is the main display, if it should be.
+    var isInPlace: Bool { !isMain || CGMainDisplayID() == id }
 
     /// Puts the other displays back where they were. Call before letting go of this object.
     func restoreArrangement() {
@@ -70,7 +74,6 @@ final class VirtualDisplay {
         guard let mode = CGDisplayCopyDisplayMode(id) else { return false }
         return mode.pixelWidth == geometry.pixelWidth && mode.pixelHeight == geometry.pixelHeight
             && CGDisplayBounds(id).size == CGSize(width: geometry.width, height: geometry.height)
-            && (!isMain || CGMainDisplayID() == id)
     }
 
     /// `.forAppOnly` makes macOS undo all of this by itself when the helper dies.

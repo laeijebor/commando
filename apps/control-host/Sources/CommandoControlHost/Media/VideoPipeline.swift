@@ -5,19 +5,10 @@ import Foundation
 /// Turns pictures of the display into packets for the viewer: always the newest picture, only when
 /// the link has room for it, and a sharp one once the screen holds still. Everything runs on `queue`.
 final class VideoPipeline: @unchecked Sendable {
-    struct Format: Equatable, Sendable {
-        var epoch: UInt16
-        var width: Int
-        var height: Int
-        var codecs: [VideoCodec]
-        var maxFps: Int
-        var maxBitrate: Int
-    }
-
     let queue = DispatchQueue(label: "dev.commando.control-host.video", qos: .userInteractive)
     private let stats: StreamStats?
 
-    private var format: Format?
+    private var epoch: UInt16 = 0
     private var encoder: VideoEncoder?
     private var rate = RateController(maxBitrate: RateController.startBitrate, fps: 60)
     private var socket: MessageSocket?
@@ -43,33 +34,29 @@ final class VideoPipeline: @unchecked Sendable {
 
     // MARK: - Control
 
-    /// Starts a new epoch. Returns the codec that will be used.
-    func configure(_ format: Format) async throws -> VideoCodec {
-        try await withCheckedThrowingContinuation { done in
+    /// Starts a new epoch. Returns once no packet of the old one will follow.
+    func start(epoch: UInt16, encoder: VideoEncoder, maxBitrate: Int) async {
+        await withCheckedContinuation { done in
             queue.async { [self] in
-                done.resume(with: Result {
-                    rate.setLimits(maxBitrate: format.maxBitrate, fps: format.maxFps)
-                    let encoder = try VideoEncoder.make(codecs: format.codecs, width: format.width, height: format.height, fps: format.maxFps, bitrate: rate.bitrate)
-                    self.format = format
-                    self.encoder = encoder
-                    // Pictures of the previous size would be stretched into the new one.
-                    latest = nil
-                    needsKeyframe = true
-                    isRefining = false
-                    encoding = 0
-                    return encoder.codec
-                })
+                self.epoch = epoch
+                self.encoder = encoder
+                rate.setLimits(maxBitrate: maxBitrate, fps: encoder.request.fps)
+                encoder.setBitrate(rate.bitrate)
+                // Pictures of the previous size would be stretched into the new one.
+                latest = nil
+                needsKeyframe = true
+                isRefining = false
+                encoding = 0
+                done.resume()
             }
         }
     }
 
     func setMaxBitrate(_ bitrate: Int) {
         queue.async { [self] in
-            guard var format else { return }
-            format.maxBitrate = bitrate
-            self.format = format
-            rate.setLimits(maxBitrate: bitrate, fps: format.maxFps)
-            encoder?.setBitrate(rate.bitrate)
+            guard let encoder else { return }
+            rate.setLimits(maxBitrate: bitrate, fps: encoder.request.fps)
+            encoder.setBitrate(rate.bitrate)
         }
     }
 
@@ -113,8 +100,8 @@ final class VideoPipeline: @unchecked Sendable {
     /// Audio shares the socket, and must not pile up behind video that does not get through.
     func sendAudio(_ make: @escaping (_ epoch: UInt16) -> Data) {
         queue.async { [self] in
-            guard let socket, let format, !rate.isBlocked(at: Self.now) else { return }
-            socket.send(make(format.epoch))
+            guard let socket, epoch != 0, !rate.isBlocked(at: Self.now) else { return }
+            socket.send(make(epoch))
         }
     }
 
@@ -122,7 +109,7 @@ final class VideoPipeline: @unchecked Sendable {
 
     /// Call on `queue`.
     func submit(_ buffer: CVPixelBuffer, time: CMTime) {
-        guard let format, CVPixelBufferGetWidth(buffer) == format.width, CVPixelBufferGetHeight(buffer) == format.height else { return }
+        guard let size = encoder?.request, CVPixelBufferGetWidth(buffer) == size.width, CVPixelBufferGetHeight(buffer) == size.height else { return }
         latest = Picture(buffer: buffer, time: time, arrivedAt: Self.now)
         stats?.captured(dropped: !isLatestSent)
         isLatestSent = false
@@ -140,7 +127,7 @@ final class VideoPipeline: @unchecked Sendable {
     }
 
     private func encode(_ picture: Picture, keyframe: Bool, quality: Int?) {
-        guard let encoder, let format else { return }
+        guard let encoder else { return }
         if keyframe { needsKeyframe = false; lastKeyframeAt = Self.now }
         // A repeated picture needs a new time, and the encoder wants them strictly increasing.
         let time = max(picture.time, lastTime + CMTime(value: 1, timescale: 1_000_000))
@@ -156,12 +143,12 @@ final class VideoPipeline: @unchecked Sendable {
                 self.encoding -= 1
                 self.isRefining = false
                 if let output {
-                    self.send(output, epoch: format.epoch, time: time, arrivedAt: quality == nil ? picture.arrivedAt : startedAt, startedAt: startedAt)
+                    self.send(output, time: time, arrivedAt: quality == nil ? picture.arrivedAt : startedAt, startedAt: startedAt)
                 } else if quality == nil {
                     // The encoder skips pictures to stay on its bitrate. Try the newest one again.
                     if keyframe { self.needsKeyframe = true }
                     self.isLatestSent = false
-                    self.queue.asyncAfter(deadline: .now() + 1 / Double(format.maxFps)) { self.pump() }
+                    self.queue.asyncAfter(deadline: .now() + 1 / Double(encoder.request.fps)) { self.pump() }
                     return
                 }
                 self.pump()
@@ -169,7 +156,7 @@ final class VideoPipeline: @unchecked Sendable {
         }
     }
 
-    private func send(_ output: VideoEncoder.Output, epoch: UInt16, time: CMTime, arrivedAt: TimeInterval, startedAt: TimeInterval) {
+    private func send(_ output: VideoEncoder.Output, time: CMTime, arrivedAt: TimeInterval, startedAt: TimeInterval) {
         guard let socket else { return }
         sequence &+= 1
         let packet = MediaPacket(
@@ -236,11 +223,11 @@ final class StreamStats {
             return String(format: "%.1f/%.1f/%.1f", sorted[sorted.count / 2], sorted[sorted.count * 95 / 100], sorted.last ?? 0)
         }
         let line = String(
-            format: "video %.0f fps captured, %d replaced, %.0f fps sent, %.1f Mbit/s of %.1f, rtt %.1f ms, encode %@ ms, capture to wire %@ ms (p50/p95/max)\n",
+            format: "video %.0f fps captured, %d replaced, %.0f fps sent, %.1f Mbit/s of %.1f, rtt %.1f ms, encode %@ ms, capture to wire %@ ms (p50/p95/max)",
             Double(pictures) / elapsed, dropped, Double(self.total.count) / elapsed, Double(self.bytes * 8) / elapsed / 1e6,
             Double(bitrate) / 1e6, (roundTrip ?? 0) * 1000, percentiles(self.encode), percentiles(self.total)
         )
-        FileHandle.standardError.write(Data(line.utf8))
+        Log.print(line)
         startedAt = VideoPipeline.now
         pictures = 0; dropped = 0; self.bytes = 0; self.encode = []; self.total = []
     }

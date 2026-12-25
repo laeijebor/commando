@@ -39,6 +39,7 @@ final class Probe: @unchecked Sendable {
     var audioConverter: AVAudioConverter?
     var connectedAt = 0.0
     var waitsForPicture = true
+    let decoding = DispatchQueue(label: "decoding")
 
     init(url: URL) { self.url = url }
 
@@ -103,16 +104,21 @@ final class Probe: @unchecked Sendable {
         if let lastSequence, packet.sequence != lastSequence &+ 1 { log("gap: \(lastSequence) then \(packet.sequence)") }
         lastSequence = packet.sequence
         guard packet.epoch == epoch else { late += 1; return }
+        if waitsForPicture {
+            waitsForPicture = false
+            log(String(format: "first packet %.0f ms after connecting", (ProcessInfo.processInfo.systemUptime - connectedAt) * 1000))
+        }
         frames += 1
         bytes += data.count
         transit.append((now - Double(packet.timestamp) / 1e6) * 1000)
         if packet.keyframe { keyframes += 1 }
+        // Not here: starting a decoder takes long enough to look like a slow network.
+        decoding.async { [self] in show(packet) }
+    }
+
+    private func show(_ packet: MediaPacket) {
         if let config = packet.config, let sets = MediaPacket.unpackParameterSets(config) { startDecoder(sets) }
         decode(packet)
-        if waitsForPicture, picture != nil {
-            waitsForPicture = false
-            log(String(format: "first picture %.0f ms after connecting", (ProcessInfo.processInfo.systemUptime - connectedAt) * 1000))
-        }
     }
 
     private func startDecoder(_ sets: [Data]) {

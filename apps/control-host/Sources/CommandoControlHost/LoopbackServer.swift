@@ -16,9 +16,9 @@ final class LoopbackServer {
         }
         listener.stateUpdateHandler = { state in
             switch state {
-            case .ready: FileHandle.standardError.write(Data("Serving ws://127.0.0.1:\(port)/\n".utf8))
+            case .ready: Log.print("Serving ws://127.0.0.1:\(port)/")
             case .failed(let error):
-                FileHandle.standardError.write(Data("Cannot listen on port \(port): \(error)\n".utf8))
+                Log.print("Cannot listen on port \(port): \(error)")
                 exit(1)
             default: break
             }

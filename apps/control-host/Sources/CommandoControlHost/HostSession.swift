@@ -45,6 +45,7 @@ final class HostSession {
     /// The socket that got the current state and receives packets.
     private weak var streamingSocket: MessageSocket?
     private let pipeline: VideoPipeline
+    private var upcomingEncoder: (request: VideoEncoder.Request, encoder: Task<VideoEncoder, Error>)?
     private var capture: ScreenCapture?
     private var audio: AudioStream?
     private var captureFailures = 0
@@ -164,13 +165,14 @@ final class HostSession {
         // Folding or rotating sends a burst of sizes, and each new display takes a moment.
         viewportSettles?.cancel()
         viewportSettles = Task {
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(150))
             if !Task.isCancelled { replan() }
         }
     }
 
     private func run(_ event: SessionMachine.Event) {
         let effects = machine.handle(event, now: VideoPipeline.now)
+        if !effects.isEmpty { Log.note("\(event) -> \(machine.phase)") }
         for effect in effects {
             switch effect {
             case .close(let code):
@@ -210,6 +212,7 @@ final class HostSession {
         // Counts as user activity, which a test must not fake.
         if !options.isSandboxed { power.wakeDisplay() }
         // Before the virtual display exists, so it can remember which display was the main one.
+        Log.note("setting up")
         let desktop = DesktopController(options: options)
         desktop.onMessage = { [weak self] in self?.send($0) }
         self.desktop = desktop
@@ -256,11 +259,17 @@ final class HostSession {
         let changes = plan.changes(from: applied)
         applied = plan
 
-        // A resize can move the origin of a virtual display, a physical one can be unplugged.
         if changes.contains(.display) || !isDisplayCurrent(plan.display) {
             await stopCapture()
-            await moveDisplay(to: plan.display)
+            if case .fit(let geometry, _) = plan.display {
+                let size = Self.limited(width: geometry.pixelWidth, height: geometry.pixelHeight, mode: .fit, codecs: plan.video.codecs)
+                let request = VideoEncoder.Request(codecs: plan.video.codecs, width: size.width, height: size.height, fps: plan.video.maxFps)
+                upcomingEncoder = (request, Self.makeEncoder(request))
+            }
+            await Log.timed("display") { await moveDisplay(to: plan.display) }
             format = nil
+        } else {
+            followDisplay()
         }
         guard restoration == nil, let streamed else { return }
         if changes.contains(.format) { format = nil }
@@ -268,7 +277,7 @@ final class HostSession {
 
         if format == nil {
             await stopCapture()
-            guard await prepareStream(of: streamed, plan.video) else { return }
+            guard await Log.timed("encoder", { await prepareStream(of: streamed, plan.video) }) else { return }
         }
         if isLive, let socket, socket !== streamingSocket, let format {
             streamingSocket = socket
@@ -279,7 +288,7 @@ final class HostSession {
         }
 
         let isStreaming = plan.streams && isLive
-        if isStreaming, capture == nil { await startCapture(streamed) }
+        if isStreaming, capture == nil { await Log.timed("capture") { await startCapture(streamed) } }
         if !isStreaming { await stopCapture() }
         let hasSound = plan.audio && isLive
         if hasSound, audio == nil { await startAudio(streamed) }
@@ -306,8 +315,12 @@ final class HostSession {
                         CGDisplayMoveCursorToPoint(id, CGPoint(x: geometry.width / 2, y: geometry.height / 2))
                     }
                 }
+                if virtualDisplay?.isInPlace == false {
+                    notify(.info, "display.notMain", "macOS kept another display as the main one, so some windows may open there.")
+                }
                 next = virtualDisplay.map { StreamedDisplay(id: $0.id, mode: .fit, bounds: CGDisplayBounds($0.id)) }
             } catch {
+                Log.note("virtual display \(geometry.width)x\(geometry.height) failed: \(error)")
                 notify(.warning, "display.fallback", "macOS did not accept a display of this size, so you see the Mac's own display.")
             }
         }
@@ -339,13 +352,24 @@ final class HostSession {
         return VirtualDisplay.others(than: main).first ?? main
     }
 
+    /// Whether the display we stream still is what we told the viewer. A physical one may have been
+    /// unplugged or switched to another resolution.
     private func isDisplayCurrent(_ plan: SessionPlan.Display) -> Bool {
-        guard let streamed else { return false }
-        if streamed.mode == .mirror, streamed.id != mirrored(plan) { return false }
-        guard streamed.bounds == CGDisplayBounds(streamed.id) else { return false }
-        guard streamed.mode == .mirror, let format else { return true }
+        guard let streamed, streamed.bounds.size == CGDisplayBounds(streamed.id).size else { return false }
+        if streamed.mode == .fit { return virtualDisplay?.isInPlace == true }
+        guard streamed.id == mirrored(plan) else { return false }
+        guard let format else { return true }
         let size = Self.encodedSize(of: streamed, codecs: codecs)
         return size.width == format.pixelWidth && size.height == format.pixelHeight
+    }
+
+    /// The same display in another place, because one next to it came, went or changed size.
+    private func followDisplay() {
+        guard var display = streamed, display.bounds != CGDisplayBounds(display.id) else { return }
+        display.bounds = CGDisplayBounds(display.id)
+        streamed = display
+        desktop?.update(display: display)
+        cursor.update(bounds: display.bounds)
     }
 
     private func screensChanged() {
@@ -365,24 +389,32 @@ final class HostSession {
 
     private func prepareStream(of display: StreamedDisplay, _ video: SessionPlan.Video) async -> Bool {
         let size = Self.encodedSize(of: display, codecs: video.codecs)
-        let epoch = machine.nextEpoch()
+        let request = VideoEncoder.Request(codecs: video.codecs, width: size.width, height: size.height, fps: video.maxFps)
         do {
-            let codec = try await pipeline.configure(VideoPipeline.Format(
-                epoch: epoch, width: size.width, height: size.height, codecs: video.codecs, maxFps: video.maxFps, maxBitrate: video.maxBitrate
-            ))
+            // Usually started while the display was being set up.
+            let early = upcomingEncoder?.request == request ? upcomingEncoder?.encoder : nil
+            upcomingEncoder = nil
+            let encoder = try await (early ?? Self.makeEncoder(request)).value
+            let epoch = machine.nextEpoch()
+            await pipeline.start(epoch: epoch, encoder: encoder, maxBitrate: video.maxBitrate)
             let state = DisplayState(
                 mode: display.mode, width: display.bounds.width, height: display.bounds.height,
-                pixelWidth: size.width, pixelHeight: size.height, codec: codec, epoch: epoch
+                pixelWidth: size.width, pixelHeight: size.height, codec: encoder.codec, epoch: epoch
             )
             format = state
             // A viewer that is already attached; others hear it when they attach.
             if let streamingSocket, streamingSocket === socket { Self.send(.display(state), on: streamingSocket) }
             return true
         } catch {
+            Log.note("encoder failed: \(error)")
             notify(.error, "stream.failed", "This Mac could not start its video encoder.")
             socket?.close(ControlProtocol.CloseCode.hostFailed, reason: "No video encoder")
             return false
         }
+    }
+
+    private static func makeEncoder(_ request: VideoEncoder.Request) -> Task<VideoEncoder, Error> {
+        Task.detached(priority: .userInitiated) { try VideoEncoder.make(request) }
     }
 
     private func startCapture(_ display: StreamedDisplay) async {
@@ -410,6 +442,7 @@ final class HostSession {
         // "Stop sharing" in the menu bar.
         if (error as? SCStreamError)?.code == .userStopped { return endOnMac() }
         captureFailures += 1
+        Log.note("capture stopped: \(error)")
         if captureFailures == 3 { notify(.warning, "capture.failed", "The Mac's screen cannot be captured right now. Trying again.") }
         Task {
             try? await Task.sleep(for: .seconds(min(captureFailures, 5)))
@@ -431,6 +464,7 @@ final class HostSession {
         self.audio = audio
         do { try await audio?.start(display: display.id) } catch {
             self.audio = nil
+            Log.note("audio failed: \(error)")
             notify(.warning, "audio.failed", "The Mac's sound cannot be captured right now.")
         }
     }
@@ -517,7 +551,7 @@ final class HostSession {
             cursor.stop()
             await stopCapture()
             await stopAudio()
-            await desktop?.stop()
+            await Log.timed("putting the desktop back") { await desktop?.stop() }
             desktop = nil
             virtualDisplay?.restoreArrangement()
             virtualDisplay = nil
@@ -528,6 +562,7 @@ final class HostSession {
             power.release()
             timer?.invalidate()
             for (center, token) in observers { center.removeObserver(token) }
+            Log.note("restored")
             onEnded?()
         }
     }
@@ -551,10 +586,16 @@ final class HostSession {
     /// The display's own pixels, scaled down when a phone could not use or decode that many.
     private static func encodedSize(of display: StreamedDisplay, codecs: [VideoCodec]) -> (width: Int, height: Int) {
         let mode = CGDisplayCopyDisplayMode(display.id)
-        let width = Double(mode?.pixelWidth ?? Int(display.bounds.width)), height = Double(mode?.pixelHeight ?? Int(display.bounds.height))
-        let limit = codecs.first == .hevc ? (display.mode == .fit ? DisplayGeometry.maximumPixels : 3840) : 4096
-        let scale = min(1, limit / max(width, height, 1))
-        func even(_ value: Double) -> Int { max(2, Int((value * scale / 2).rounded()) * 2) }
+        return limited(
+            width: mode?.pixelWidth ?? Int(display.bounds.width), height: mode?.pixelHeight ?? Int(display.bounds.height),
+            mode: display.mode, codecs: codecs
+        )
+    }
+
+    private static func limited(width: Int, height: Int, mode: DisplayMode, codecs: [VideoCodec]) -> (width: Int, height: Int) {
+        let limit = codecs.first == .hevc ? (mode == .fit ? DisplayGeometry.maximumPixels : 3840) : 4096
+        let scale = min(1, limit / Double(max(width, height, 1)))
+        func even(_ value: Int) -> Int { max(2, Int((Double(value) * scale / 2).rounded()) * 2) }
         return (even(width), even(height))
     }
 }

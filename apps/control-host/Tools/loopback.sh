@@ -38,7 +38,14 @@ host_pid=""
 stop() {
   trap - EXIT INT TERM
   # The helper first: it puts the demo's windows back.
-  if [ -n "$host_pid" ]; then kill "$host_pid" 2>/dev/null || true; wait "$host_pid" 2>/dev/null || true; fi
+  if [ -n "$host_pid" ]; then
+    kill "$host_pid" 2>/dev/null || true
+    # It gives up by itself after 10 seconds. A build that hangs must not keep its display.
+    (sleep 12 && kill -9 "$host_pid" 2>/dev/null) &
+    guard_pid=$!
+    wait "$host_pid" 2>/dev/null || true
+    kill "$guard_pid" 2>/dev/null || true
+  fi
   kill "$demo_pid" 2>/dev/null || true
 }
 trap stop EXIT INT TERM
