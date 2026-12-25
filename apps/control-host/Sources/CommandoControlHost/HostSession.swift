@@ -255,7 +255,8 @@ final class HostSession {
     }
 
     private func step() async {
-        guard let plan = wanted else { return }
+        // Without Screen Recording there is nothing to show, so leave the Mac's windows alone too.
+        guard let plan = wanted, streamed != nil || permissions.current.screenRecording else { return }
         let changes = plan.changes(from: applied)
         applied = plan
 

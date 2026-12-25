@@ -2,11 +2,12 @@ import Foundation
 
 /// Decides when the next frame may be encoded and at what bitrate, from the viewer's acks alone.
 ///
-/// A frame that takes clearly longer than the quietest round trip met a queue. When frames keep
-/// coming late, the speed they arrive at is the speed of the slowest link on the way, so the
-/// bitrate drops just below it and nothing is sent until the queue has drained. The first frame
-/// after that has the road to itself; if even that one is late, the route itself got longer and
-/// the cut is taken back. Otherwise the bitrate climbs slowly.
+/// A frame that takes clearly longer than the quietest round trip met a queue. The slowest link on
+/// the way carries one frame after the other, so the time it spent on each late one is known, and
+/// with it its speed. When that is less than the bitrate, the bitrate drops just below it and
+/// nothing is sent until the queue has drained. The first frame after that has the road to itself;
+/// if even that one is late, the route itself got longer and the cut is taken back. Otherwise the
+/// bitrate climbs slowly.
 ///
 /// Frames are held back *before* encoding, so the decoder never misses a reference and nothing
 /// piles up in the daemon or the network. Times are seconds on any monotonic clock.
@@ -22,11 +23,11 @@ struct RateController: Equatable {
         var sequence: UInt32
         var sentAt: TimeInterval
         var bytes: Int
-        /// This frame and everything unacknowledged ahead of it.
-        var pipe: Int
+        /// Nothing else was on its way when it was sent.
+        var isAlone: Bool
     }
-    /// An unbroken run of late frames.
-    private struct Late: Equatable { var since: TimeInterval; var bytes = 0 }
+    /// An unbroken run of late frames: what the link carried, and how long it was busy with that.
+    private struct Late: Equatable { var bytes = 0; var busy: TimeInterval = 0 }
     private struct Cut: Equatable { var at: TimeInterval; var from: Int }
 
     private(set) var bitrate: Int
@@ -37,14 +38,15 @@ struct RateController: Equatable {
     private var fps: Int
     private var frames: [Frame] = []
     private var base = BaseDelay()
-    private var late: Late?
+    private var late = Late()
+    private var lastArrival: TimeInterval = 0
     /// The last cut, until a frame that met no queue has shown whether it was right.
     private var unconfirmedCut: Cut?
     private var isDraining = false
     private var isStalled = false
     /// Whether the link's limit has been met. Until then the bitrate climbs fast.
     private var hasCut = false
-    /// The speed at which the last large frame got through, a lower bound for what the link can do.
+    /// The speed at which the last large frame got through. The link can do at least that.
     private var proven: Double?
     private var raisedAt: TimeInterval = 0
     private var sentSinceRaise = 0
@@ -74,7 +76,9 @@ struct RateController: Equatable {
         // With nothing on the way there is no ack to wait for, so holding back would hang.
         guard let oldest = frames.first else { return true }
         let roundTrip = base.value ?? 0.05
-        if !isStalled, now - oldest.sentAt > max(1, 4 * roundTrip) {
+        // A large picture may take its time on a slow link.
+        let ownTime = Double(oldest.bytes * 8) / Double(bitrate)
+        if !isStalled, now - oldest.sentAt > max(1, 4 * roundTrip) + ownTime {
             isStalled = true
             hasCut = true
             raisedAt = now + 1
@@ -97,7 +101,7 @@ struct RateController: Equatable {
         if frames.isEmpty, now - raisedAt > 1 { raisedAt = now - 0.25; sentSinceRaise = 0 }
         bytesInFlight += bytes
         sentSinceRaise += bytes
-        frames.append(Frame(sequence: sequence, sentAt: now, bytes: bytes, pipe: bytesInFlight))
+        frames.append(Frame(sequence: sequence, sentAt: now, bytes: bytes, isAlone: frames.isEmpty))
     }
 
     mutating func acknowledged(sequence: UInt32, queued: Int, at now: TimeInterval) {
@@ -111,41 +115,46 @@ struct RateController: Equatable {
         isStalled = false
         if frames.isEmpty { isDraining = false }
 
-        let delay = max(now - frame.sentAt, 0)
+        let delay = max(now - frame.sentAt, 0.001)
+        // Counts the whole round trip as sending time, so it can only be too low.
+        let speed = Double(frame.bytes * 8) / delay
+        if frame.bytes >= 30_000 { proven = speed }
+        guard let quietest = base.value else {
+            // The first frame is a large one and already says a lot about the link.
+            base.add(delay, at: now)
+            lastArrival = now
+            if frame.bytes >= 30_000, speed < Double(bitrate) { setBitrate(speed) }
+            return
+        }
         base.add(delay, at: now)
-        let excess = delay - (base.value ?? delay)
+        let excess = delay - quietest
+        let busy = now - max(frame.sentAt + quietest, lastArrival)
+        lastArrival = now
 
-        if let cut = unconfirmedCut, frame.sentAt >= cut.at, frame.pipe == frame.bytes {
+        if let cut = unconfirmedCut, frame.sentAt >= cut.at, frame.isAlone {
             unconfirmedCut = nil
             let ownTime = Double(frame.bytes * 8) / Double(bitrate)
             if excess - ownTime > Self.tolerance {
                 base.reset(to: delay - ownTime, at: now)
                 setBitrate(Double(cut.from))
-                late = nil
+                late = Late()
                 return
             }
         }
 
         guard excess > Self.tolerance else {
-            late = nil
-            // Below a few milliseconds the clock decides more than the link.
-            if frame.pipe >= 30_000 { proven = Double(frame.pipe * 8) / max(excess, 0.005) }
+            late = Late()
             raise(at: now)
             return
         }
-        // One frame that carried enough data measures the link by itself. Small ones only count
-        // as a run, because a radio hiccup holds up a few at once.
-        let ownRate = Double(frame.pipe * 8) / excess
-        if Double(frame.pipe * 8) > Double(bitrate) * 0.05, ownRate < Double(bitrate) {
-            cut(to: ownRate, at: now)
-        } else if var run = late {
-            run.bytes += arrived
-            late = run
-            let duration = now - run.since
-            if duration > 0.06 { cut(to: Double(run.bytes * 8) / duration, at: now) }
-        } else {
-            late = Late(since: now)
-        }
+        late.bytes += arrived
+        late.busy += max(busy, 0)
+        // A radio hiccup holds up a few frames for less than this. And when next to nothing was
+        // sent, something other than our data was in the way.
+        guard late.busy > 0.1, Double(late.bytes * 8) > Double(bitrate) * 0.05 else { return }
+        let linkRate = Double(late.bytes * 8) / late.busy
+        // A burst that is still on its way through a fast link needs no cut.
+        if linkRate * 0.9 < Double(bitrate) { cut(to: linkRate, at: now) }
     }
 
     private mutating func cut(to linkRate: Double, at now: TimeInterval) {
@@ -156,7 +165,7 @@ struct RateController: Equatable {
         isDraining = !frames.isEmpty
         hasCut = true
         proven = nil
-        late = nil
+        late = Late()
         raisedAt = now + 0.5
         sentSinceRaise = 0
     }

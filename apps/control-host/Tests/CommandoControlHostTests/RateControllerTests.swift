@@ -23,7 +23,8 @@ final class RateControllerTests: XCTestCase {
         var sentFrames = 0
 
         /// 60 pictures per second, each as large as the bitrate allows times `load`.
-        mutating func play(seconds: Double, load: Double = 1, jitter: (Int) -> Double = { _ in 0 }) {
+        /// `burst` makes every so many pictures ten times as large, as when a window opens.
+        mutating func play(seconds: Double, load: Double = 1, burst: Int = .max, jitter: (Int) -> Double = { _ in 0 }) {
             delays = []
             sentFrames = 0
             for tick in 0..<Int(seconds * 60) {
@@ -35,7 +36,7 @@ final class RateControllerTests: XCTestCase {
                 guard controller.canSend(at: now) else { continue }
                 sequence &+= 1
                 let wobble = 0.8 + 0.4 * Double((tick * 7919) % 100) / 100
-                let bytes = Int(Double(controller.bitrate) / 8 / 60 * load * wobble)
+                let bytes = Int(Double(controller.bitrate) / 8 / 60 * load * wobble) * (tick % burst == burst - 1 ? 10 : 1)
                 controller.sent(sequence: sequence, bytes: bytes, at: now)
                 let arrival = max(link.arrival(of: bytes, sentAt: now) + jitter(tick), acks.last?.at ?? 0)
                 acks.append((arrival, sequence))
@@ -66,6 +67,24 @@ final class RateControllerTests: XCTestCase {
             XCTAssertGreaterThan(Double(run.controller.bitrate), speed * 0.55, "\(speed)")
             XCTAssertLessThan(run.typicalDelay, roundTrip + 0.12, "\(speed)")
         }
+    }
+
+    func testBurstsDoNotSinkTheBitrateFarBelowTheLink() {
+        var run = Run(controller: RateController(maxBitrate: 20_000_000, fps: 60), link: Link(bitsPerSecond: 1_500_000, roundTrip: 0.06))
+        run.play(seconds: 10, load: 0.6, burst: 45)
+        for _ in 0..<10 {
+            run.play(seconds: 2, load: 0.6, burst: 45)
+            XCTAssertGreaterThan(run.controller.bitrate, 600_000)
+            XCTAssertLessThan(run.controller.bitrate, 3_000_000)
+        }
+    }
+
+    func testTheFirstLargeFrameSetsTheStartingBitrate() {
+        var controller = RateController(maxBitrate: 20_000_000, fps: 60)
+        controller.sent(sequence: 1, bytes: 120_000, at: 0)
+        controller.acknowledged(sequence: 1, queued: 0, at: 0.7)
+        XCTAssertLessThan(controller.bitrate, 1_500_000)
+        XCTAssertGreaterThan(controller.bitrate, 1_200_000)
     }
 
     func testCutsQuicklyWhenTheLinkSlowsAndRecoversSlowly() {

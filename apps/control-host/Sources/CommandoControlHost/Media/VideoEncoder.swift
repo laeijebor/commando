@@ -18,6 +18,7 @@ final class VideoEncoder: @unchecked Sendable {
     let request: Request
     private let session: VTCompressionSession
     private var bitrate = 0
+    private var quality: Int?
 
     struct Request: Equatable, Sendable {
         /// In order of preference.
@@ -92,26 +93,24 @@ final class VideoEncoder: @unchecked Sendable {
     func setBitrate(_ value: Int) {
         guard value != bitrate else { return }
         bitrate = value
-        set(kVTCompressionPropertyKey_AverageBitRate, value)
+        if quality == nil { set(kVTCompressionPropertyKey_AverageBitRate, value) }
     }
 
-    /// `quality` is the coarsest quantizer allowed for this one picture (lower is sharper), whatever
-    /// the bitrate says. Nothing else may be encoding at the time: the limit belongs to the session.
+    /// With a `quality`, the bitrate does not count and the picture gets sharper than the one before
+    /// it, at least as sharp as that quantizer (51 leaves the pace to the encoder). Nothing else may
+    /// be encoding when it changes: the limits belong to the session.
     /// `completion` runs on a VideoToolbox thread, in order, with nil when the picture was dropped.
     func encode(_ picture: CVPixelBuffer, at time: CMTime, keyframe: Bool, quality: Int? = nil, completion: @escaping (Output?) -> Void) {
-        if let quality {
-            set(kVTCompressionPropertyKey_MaxAllowedFrameQP, quality)
-            set(kVTCompressionPropertyKey_AverageBitRate, 400_000_000)
+        if quality != self.quality {
+            self.quality = quality
+            set(kVTCompressionPropertyKey_MaxAllowedFrameQP, quality ?? 51)
+            set(kVTCompressionPropertyKey_AverageBitRate, quality == nil ? bitrate : 400_000_000)
         }
         let options = keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: picture, presentationTimeStamp: time, duration: .invalid,
             frameProperties: options, infoFlagsOut: nil
-        ) { [self] status, _, sample in
-            if quality != nil {
-                set(kVTCompressionPropertyKey_MaxAllowedFrameQP, 51)
-                set(kVTCompressionPropertyKey_AverageBitRate, bitrate)
-            }
+        ) { status, _, sample in
             completion(status == noErr ? sample.flatMap(Self.output) : nil)
         }
         if status != noErr { completion(nil) }

@@ -23,9 +23,9 @@ final class VideoPipeline: @unchecked Sendable {
     private var lastKeyframeAt: TimeInterval = 0
     private var encoding = 0
 
-    /// How long the screen must hold still before it is worth sharpening.
-    private static let stillness: TimeInterval = 0.12
     private var refinements = 0
+    private var skippedRefinements = 0
+    private var isRefinementScheduled = false
     private var isRefining = false
 
     init(printsStats: Bool) { stats = printsStats ? StreamStats() : nil }
@@ -114,7 +114,7 @@ final class VideoPipeline: @unchecked Sendable {
         stats?.captured(dropped: !isLatestSent)
         isLatestSent = false
         pump()
-        scheduleRefinement()
+        scheduleRefinement(after: stillness)
     }
 
     /// Encodes the newest picture if the viewer has not got it and the link has room.
@@ -123,6 +123,7 @@ final class VideoPipeline: @unchecked Sendable {
               rate.canSend(at: Self.now) else { return }
         isLatestSent = true
         refinements = 0
+        skippedRefinements = 0
         encode(latest, keyframe: needsKeyframe, quality: nil)
     }
 
@@ -144,14 +145,20 @@ final class VideoPipeline: @unchecked Sendable {
                 self.isRefining = false
                 if let output {
                     self.send(output, time: time, arrivedAt: quality == nil ? picture.arrivedAt : startedAt, startedAt: startedAt)
+                    self.pump()
                 } else if quality == nil {
                     // The encoder skips pictures to stay on its bitrate. Try the newest one again.
                     if keyframe { self.needsKeyframe = true }
                     self.isLatestSent = false
                     self.queue.asyncAfter(deadline: .now() + 1 / Double(encoder.request.fps)) { self.pump() }
-                    return
+                } else {
+                    // It counts pictures rather than time, up to 31 after a large one. The link is
+                    // free, so offer the same step until it goes through.
+                    self.skippedRefinements += 1
+                    if self.skippedRefinements < 300 { self.refinements -= 1 }
+                    self.pump()
+                    self.refine()
                 }
-                self.pump()
             }
         }
     }
@@ -180,16 +187,27 @@ final class VideoPipeline: @unchecked Sendable {
     // Under motion the encoder trades sharpness for speed. Once the picture holds still, the same
     // picture goes out again at a finer quality, in steps, so new motion never waits long.
 
-    private var refinementSteps: [Int] { rate.bitrate >= 6_000_000 ? [28, 20] : [36, 32, 28, 24, 20] }
+    private var refinementSteps: [Int] { rate.bitrate >= 6_000_000 ? [28, 20] : Array(repeating: 51, count: 8) }
 
-    private func scheduleRefinement() {
-        queue.asyncAfter(deadline: .now() + Self.stillness + 0.005) { [weak self] in self?.refine() }
+    /// How long the screen must hold still before it is worth sharpening. A step is some 50 kB, and
+    /// new motion has to wait for it, so a slow link asks for more certainty.
+    private var stillness: TimeInterval { min(max(400_000 / Double(rate.bitrate), 0.12), 1) }
+
+    private func scheduleRefinement(after delay: TimeInterval) {
+        guard !isRefinementScheduled else { return }
+        isRefinementScheduled = true
+        queue.asyncAfter(deadline: .now() + delay + 0.005) { [weak self] in
+            self?.isRefinementScheduled = false
+            self?.refine()
+        }
     }
 
     private func refine() {
         let steps = refinementSteps
         guard let latest, socket != nil, isLatestSent, !needsKeyframe, encoding == 0, refinements < steps.count,
-              rate.framesInFlight == 0, Self.now - latest.arrivedAt >= Self.stillness else { return }
+              rate.framesInFlight == 0 else { return }
+        let wait = latest.arrivedAt + stillness - Self.now
+        guard wait <= 0 else { return scheduleRefinement(after: wait) }
         let step = steps[refinements]
         refinements += 1
         encode(latest, keyframe: false, quality: step)
