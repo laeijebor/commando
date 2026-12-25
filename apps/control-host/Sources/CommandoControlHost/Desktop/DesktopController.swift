@@ -66,15 +66,26 @@ final class DesktopController: DesktopControlling {
     static func recover(options: HostOptions) async {
         AppAccess.setTimeout()
         await WindowStager.putBackLeftovers(options: options)
+        if needsRecovery(options: options) { retryLeftovers(options: options) }
     }
 
-    /// Windows of apps that were hanging when the session ended.
+    private static var retries: Task<Void, Never>?
+    private static var displayWatch: NSObjectProtocol?
+
+    /// Windows of apps that were hanging, for a while, and windows whose display is unplugged or
+    /// shut, whenever a display comes or goes.
     private static func retryLeftovers(options: HostOptions) {
-        Task {
+        if displayWatch == nil {
+            displayWatch = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { if sessions == 0, needsRecovery(options: options) { retryLeftovers(options: options) } }
+            }
+        }
+        retries?.cancel()
+        retries = Task {
             for delay in [3, 10, 30] {
                 try? await Task.sleep(for: .seconds(delay))
-                guard sessions == 0, needsRecovery(options: options) else { return }
-                await recover(options: options)
+                guard !Task.isCancelled, sessions == 0, needsRecovery(options: options) else { return }
+                await WindowStager.putBackLeftovers(options: options)
             }
         }
     }

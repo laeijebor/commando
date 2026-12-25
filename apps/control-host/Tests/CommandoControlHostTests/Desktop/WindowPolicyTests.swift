@@ -61,25 +61,42 @@ final class WindowPolicyTests: XCTestCase {
     }
 
     func testFrameSurvivesTheMainDisplaySwitching() {
-        let origin = WindowOrigin.of(frame: CGRect(x: -1412, y: 50, width: 600, height: 400), fullScreen: false, minimized: false, displays: places(mainMoved: true), streamed: "virtual")
+        let origin = WindowOrigin.of(frame: CGRect(x: -1412, y: 50, width: 600, height: 400), fullScreen: false, minimized: false, displays: places(mainMoved: true), streamed: "virtual", home: "builtIn")
         XCTAssertEqual(origin.display, "builtIn")
         XCTAssertEqual(origin.frame.origin, CGPoint(x: 100, y: 50))
-        let back = origin.placement(displays: places(mainMoved: false), home: "builtIn", streamed: "virtual", canResize: true)
-        XCTAssertEqual(back?.rule, .exact(CGRect(x: 100, y: 50, width: 600, height: 400)))
+        let back = origin.wayBack(displays: places(mainMoved: false), home: "builtIn", streamed: "virtual", canResize: true)
+        XCTAssertEqual(back, .home(Placement(rule: .exact(CGRect(x: 100, y: 50, width: 600, height: 400)), canResize: true)))
     }
 
     func testWindowOpenedDuringTheSessionGoesToTheMainDisplay() {
         let displays = places(mainMoved: true)
-        let origin = WindowOrigin.of(frame: CGRect(x: 20, y: 40, width: 500, height: 300), fullScreen: false, minimized: false, displays: displays, streamed: "virtual")
+        let origin = WindowOrigin.of(frame: CGRect(x: 20, y: 40, width: 500, height: 300), fullScreen: false, minimized: false, displays: displays, streamed: "virtual", home: "builtIn")
         XCTAssertNil(origin.display)
-        XCTAssertEqual(origin.placement(displays: displays, home: "builtIn", streamed: "virtual", canResize: true)?.rule, .centre(displays[1].usable))
+        XCTAssertEqual(origin.wayBack(displays: displays, home: "builtIn", streamed: "virtual", canResize: true), .home(Placement(rule: .centre(displays[1].usable), canResize: true)))
     }
 
-    func testUnpluggedDisplayFallsBack() {
+    func testWindowOfADisplayThatIsAwayWaitsForIt() {
         let origin = WindowOrigin(display: "gone", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         let displays = places(mainMoved: true)
-        XCTAssertEqual(origin.placement(displays: displays, home: "gone", streamed: "virtual", canResize: true)?.rule, .centre(displays[1].usable))
-        XCTAssertNil(origin.placement(displays: [displays[0]], home: "gone", streamed: "virtual", canResize: true))
+        XCTAssertEqual(origin.wayBack(displays: displays, home: "gone", streamed: "virtual", canResize: true), .meanwhile(Placement(rule: .centre(displays[1].usable), canResize: true)))
+        // Lid shut: only the virtual display is left.
+        XCTAssertEqual(origin.wayBack(displays: [displays[0]], home: "gone", streamed: "virtual", canResize: true), .nowhere)
+        XCTAssertEqual(WindowOrigin(display: nil, frame: .zero).wayBack(displays: [displays[0]], home: "gone", streamed: "virtual", canResize: true), .nowhere)
+    }
+
+    func testWindowOnADisplayThatIsStillWakingIsNotTakenForANewOne() {
+        // On an external display to the right, which has not come back yet.
+        let frame = CGRect(x: 1700, y: 100, width: 600, height: 400)
+        let builtIn = places(mainMoved: false)[1]
+        let origin = WindowOrigin.of(frame: frame, fullScreen: false, minimized: false, displays: [builtIn], streamed: "virtual", home: "builtIn")
+        XCTAssertEqual(origin, WindowOrigin(display: "builtIn", frame: frame))
+        let external = DisplayPlace(uuid: "external", bounds: CGRect(x: 1512, y: 0, width: 1920, height: 1080), usable: CGRect(x: 1512, y: 30, width: 1920, height: 1050))
+        XCTAssertEqual(origin.wayBack(displays: [builtIn, external], home: "builtIn", streamed: nil, canResize: true), .home(Placement(rule: .exact(frame), canResize: true)))
+        // Without that display it would be out of sight there.
+        XCTAssertEqual(origin.wayBack(displays: [builtIn], home: "builtIn", streamed: nil, canResize: true), .meanwhile(Placement(rule: .centre(builtIn.usable), canResize: true)))
+        // No display is awake yet: it belongs to the main one.
+        let early = WindowOrigin.of(frame: CGRect(x: 10, y: 40, width: 600, height: 400), fullScreen: false, minimized: false, displays: [], streamed: nil, home: "builtIn")
+        XCTAssertEqual(early, WindowOrigin(display: "builtIn", frame: CGRect(x: 10, y: 40, width: 600, height: 400)))
     }
 
     func testRestoreOrder() {

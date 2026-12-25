@@ -40,6 +40,11 @@ enum DesktopGeometry {
         abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }
 
+    /// How far apart two rectangles are; 0 when they touch.
+    static func distance(_ a: CGRect, _ b: CGRect) -> Double {
+        hypot(max(0, a.minX - b.maxX, b.minX - a.maxX), max(0, a.minY - b.maxY, b.minY - a.maxY))
+    }
+
     static func overlap(_ a: CGRect, _ b: CGRect) -> Double {
         let shared = a.intersection(b)
         return shared.isNull ? 0 : shared.width * shared.height

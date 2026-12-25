@@ -80,27 +80,50 @@ struct WindowOrigin: Codable, Equatable, Sendable {
     var fullScreen = false
     var minimized = false
 
-    static func of(frame: CGRect, fullScreen: Bool, minimized: Bool, displays: [DisplayPlace], streamed: String?) -> WindowOrigin {
-        let home = displays.max { DesktopGeometry.overlap($0.bounds, frame) < DesktopGeometry.overlap($1.bounds, frame) }
-        guard let home, DesktopGeometry.overlap(home.bounds, frame) > 0 else {
-            return WindowOrigin(display: nil, frame: frame, fullScreen: fullScreen, minimized: minimized)
+    /// `home` is the Mac's own main display.
+    static func of(frame: CGRect, fullScreen: Bool, minimized: Bool, displays: [DisplayPlace], streamed: String?, home: String?) -> WindowOrigin {
+        func origin(_ display: String?, at corner: CGPoint) -> WindowOrigin {
+            WindowOrigin(display: display, frame: frame.offsetBy(dx: -corner.x, dy: -corner.y), fullScreen: fullScreen, minimized: minimized)
         }
-        return WindowOrigin(
-            display: home.uuid == streamed ? nil : home.uuid,
-            frame: frame.offsetBy(dx: -home.bounds.minX, dy: -home.bounds.minY),
-            fullScreen: fullScreen, minimized: minimized
-        )
+        let best = displays.max { DesktopGeometry.overlap($0.bounds, frame) < DesktopGeometry.overlap($1.bounds, frame) }
+        if let best, DesktopGeometry.overlap(best.bounds, frame) > 0 {
+            return origin(best.uuid == streamed ? nil : best.uuid, at: best.bounds.origin)
+        }
+        // On no display at all: the one it belongs to is still waking up. It did not open during
+        // the session, so its place is noted from the display next to it.
+        let others = displays.filter { $0.uuid != streamed }
+        let nearest = others.min { DesktopGeometry.distance($0.bounds, frame) < DesktopGeometry.distance($1.bounds, frame) }
+        return origin(nearest?.uuid ?? home, at: nearest?.bounds.origin ?? .zero)
     }
 
-    /// Where to put the window back. A window without a display to return to, because it opened
-    /// during the session or its display was unplugged, is centred on the Mac's own main one.
-    func placement(displays: [DisplayPlace], home: String?, streamed: String?, canResize: Bool) -> Placement? {
-        if let place = displays.first(where: { $0.uuid == display }) {
-            return Placement(rule: .exact(frame.offsetBy(dx: place.bounds.minX, dy: place.bounds.minY)), canResize: canResize)
+    enum WayBack: Equatable, Sendable {
+        /// Where it belongs, and the end of it.
+        case home(Placement)
+        /// Its display is unplugged or its lid is shut. This will do until that is back.
+        case meanwhile(Placement)
+        /// There is no display but the streamed one.
+        case nowhere
+
+        var placement: Placement? {
+            switch self {
+            case .home(let placement), .meanwhile(let placement): placement
+            case .nowhere: nil
+            }
         }
+    }
+
+    /// Where to put the window back. One that opened during the session goes to the middle of the
+    /// Mac's own main display.
+    func wayBack(displays: [DisplayPlace], home: String?, streamed: String?, canResize: Bool) -> WayBack {
         let others = displays.filter { $0.uuid != streamed }
-        guard let place = others.first(where: { $0.uuid == home }) ?? others.first else { return nil }
-        return Placement(rule: .centre(place.usable), canResize: canResize)
+        if let place = others.first(where: { $0.uuid == display }) {
+            let target = frame.offsetBy(dx: place.bounds.minX, dy: place.bounds.minY)
+            // Out of sight when it was next to a display that is gone now.
+            if others.contains(where: { DesktopGeometry.overlap($0.bounds, target) > 0 }) { return .home(Placement(rule: .exact(target), canResize: canResize)) }
+        }
+        guard let place = others.first(where: { $0.uuid == home }) ?? others.first else { return .nowhere }
+        let middle = Placement(rule: .centre(place.usable), canResize: canResize)
+        return display == nil ? .home(middle) : .meanwhile(middle)
     }
 
     /// Plain windows first: they are instant. Minimizing animates, and each window going back to

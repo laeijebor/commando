@@ -15,11 +15,13 @@ enum Displays {
         return DesktopGeometry.usableArea(bounds: bounds, screenFrame: screen?.frame, visibleFrame: screen?.visibleFrame)
     }
 
+    /// Every connected display, asleep or not: one that sleeps keeps its place and its windows.
+    /// One that mirrors another has no place of its own.
     static var all: [DisplayPlace] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
-        return ids.prefix(Int(count)).compactMap { id in
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).filter { CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }.compactMap { id in
             let bounds = CGDisplayBounds(id)
             return uuid(of: id).map { DisplayPlace(uuid: $0, bounds: bounds, usable: usableArea(of: id, bounds: bounds)) }
         }

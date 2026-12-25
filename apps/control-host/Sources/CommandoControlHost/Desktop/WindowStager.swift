@@ -164,7 +164,7 @@ final class WindowStager {
             ?? StagingRules.tabSibling(pid: access.pid, frame: window.frame, listed: listed, staged: summaries)?.origin
             ?? WindowOrigin.of(
                 frame: window.frame, fullScreen: window.fullScreen,
-                minimized: window.minimized || minimizedBefore.contains(window.id), displays: Displays.all, streamed: virtualUUID
+                minimized: window.minimized || minimizedBefore.contains(window.id), displays: Displays.all, streamed: virtualUUID, home: journal.home
             )
         staged[window.id] = Staged(
             access: access, node: window.node, kind: window.kind, canResize: window.canResize, origin: origin,
@@ -190,7 +190,7 @@ final class WindowStager {
     private func leaveFullScreen(_ id: CGWindowID) async {
         guard let window = staged[id], let frame = await window.access.run({ _ in WindowMover.leaveFullScreen(window.node) }) else { return }
         guard var origin = staged[id]?.origin else { return }
-        origin = WindowOrigin.of(frame: frame, fullScreen: origin.fullScreen, minimized: origin.minimized, displays: Displays.all, streamed: virtualUUID)
+        origin = WindowOrigin.of(frame: frame, fullScreen: origin.fullScreen, minimized: origin.minimized, displays: Displays.all, streamed: virtualUUID, home: journal.home)
         staged[id]?.origin = origin
         staged[id]?.natural = frame.size
         guard let index = journal.windows.firstIndex(where: { $0.id == id }) else { return }
@@ -226,13 +226,14 @@ final class WindowStager {
 
     // MARK: Putting back
 
-    /// The viewer sends one window back. False when it was never moved.
+    /// The viewer sends one window back. False when it was never moved, or has nowhere to go.
     func release(_ id: CGWindowID) async -> Bool {
         guard staged[id] != nil else { return false }
         released = id
         await move(id) { await self.putBack(id) }.value
         onChange?()
-        return true
+        if staged[id] != nil { released = nil }
+        return staged[id] == nil
     }
 
     /// A virtual display that is not the main one has no Dock to minimize into, and there macOS
@@ -240,7 +241,7 @@ final class WindowStager {
     func minimize(_ window: WindowSnapshot, of access: AppAccess) async {
         let isStaged = staged[window.id] != nil
         guard await access.run({ _ in WindowMover.minimize(window.node, patience: isStaged ? 0.6 : 2) }) == false, let known = staged[window.id],
-              let placement = known.origin.placement(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: known.canResize) else { return }
+              let placement = known.origin.wayBack(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: known.canResize).placement else { return }
         staged[window.id]?.isAway = true
         released = window.id
         await move(window.id) {
@@ -255,14 +256,18 @@ final class WindowStager {
 
     private func putBack(_ id: CGWindowID) async {
         guard let window = staged[id] else { return }
-        // Without a placement there is no other display to go to, as on a Mac without a screen.
-        if let placement = window.origin.placement(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: window.canResize) {
-            let done = await window.access.run { WindowMover.restore(window.node, to: placement, origin: window.origin, app: $0.app) }
-            // An app that hangs keeps its entry in the journal and gets another try later.
-            guard done == true else { return }
-        }
+        let way = window.origin.wayBack(displays: Displays.all, home: journal.home, streamed: virtualUUID, canResize: window.canResize)
+        // As on a Mac without a screen, or with its lid shut.
+        guard let placement = way.placement else { return }
+        var origin = window.origin
+        if case .meanwhile = way { origin.fullScreen = false }
+        let done = await window.access.run { [origin] in WindowMover.restore(window.node, to: placement, origin: origin, app: $0.app) }
+        // An app that hangs keeps its entry in the journal and gets another try later.
+        guard done == true else { return }
         staged[id] = nil
         moves[id] = nil
+        // So does a window that still has to go back to a display that is away.
+        guard case .home = way else { return }
         journal.windows.removeAll { $0.id == id }
         save()
     }
@@ -328,7 +333,7 @@ final class WindowStager {
     static func hasLeftovers(options: HostOptions) -> Bool { !SessionJournal.load(from: SessionJournal.url(port: options.port)).isEmpty }
 
     /// Puts back what the journal still lists: after a crash everything, after a normal session
-    /// only windows whose app was hanging.
+    /// only windows whose app was hanging or whose display is away.
     static func putBackLeftovers(options: HostOptions) async {
         let url = SessionJournal.url(port: options.port)
         let journal = SessionJournal.load(from: url)
@@ -341,15 +346,14 @@ final class WindowStager {
         var remaining: [SessionJournal.Window] = []
         for (pid, group) in Dictionary(grouping: windows, by: \.pid) {
             let access = AppAccess(pid: pid)
-            let answered: Bool? = await access.run { access in
-                for window in group.sorted(by: { $0.origin.restoreStage < $1.origin.restoreStage }) {
-                    guard let found = access.window(window.id),
-                          let placement = window.origin.placement(displays: displays, home: journal.home, streamed: nil, canResize: found.canResize) else { continue }
-                    _ = WindowMover.restore(found.node, to: placement, origin: window.origin, app: access.app)
+            let waiting: [SessionJournal.Window]? = await access.run { access in
+                group.sorted { $0.origin.restoreStage < $1.origin.restoreStage }.filter { window in
+                    guard let found = access.window(window.id) else { return false }
+                    guard case .home(let placement) = window.origin.wayBack(displays: displays, home: journal.home, streamed: nil, canResize: found.canResize) else { return true }
+                    return !WindowMover.restore(found.node, to: placement, origin: window.origin, app: access.app)
                 }
-                return true
             }
-            if answered == nil { remaining += group }
+            remaining += waiting ?? group
         }
         SessionJournal(home: journal.home, windows: remaining).save(to: url)
     }
