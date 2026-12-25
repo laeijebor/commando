@@ -10,6 +10,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
     private let arguments: Arguments
     private let lock: InstanceLock
     private let permissions = PermissionMonitor()
+    private let mute: OutputMute
     private let link: ControlLink
     #if DEVELOPMENT
     private var loopback: LoopbackServer?
@@ -24,6 +25,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
     init(arguments: Arguments, lock: InstanceLock) {
         self.arguments = arguments
         self.lock = lock
+        mute = OutputMute(journal: HostFiles.url("-audio.json", port: arguments.options.port), outputs: SystemSoundOutputs())
         link = ControlLink(options: arguments.options)
     }
 
@@ -32,7 +34,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
         VideoEncoder.preload()
         // Leftovers of a helper that crashed come first; a viewer waits for them.
         recovery = Task {
-            if OutputMute.needsRecovery(port: arguments.options.port) { OutputMute(port: arguments.options.port).recover() }
+            mute.restore()
             if DesktopController.needsRecovery(options: arguments.options) { await DesktopController.recover(options: arguments.options) }
         }
         permissions.onChange = { [weak self] in
@@ -79,7 +81,7 @@ final class HostApp: NSObject, NSApplicationDelegate {
             session.attach(socket, deviceName: deviceName)
         } else {
             let previous = session, recovery = recovery
-            let session = HostSession(options: arguments.options, permissions: permissions, deviceName: deviceName, printsStats: arguments.printsStats)
+            let session = HostSession(options: arguments.options, permissions: permissions, mute: mute, deviceName: deviceName, printsStats: arguments.printsStats)
             // The new session dials at once, or the daemon gives up on it, but leaves the Mac alone
             // until the one before has put it back.
             session.waitsFor = Task {

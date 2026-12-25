@@ -57,13 +57,13 @@ final class HostSession {
     private var isLocked = ScreenLock.isLocked
     private var sentState: HostState?
 
-    init(options: HostOptions, permissions: PermissionMonitor, deviceName: String, printsStats: Bool) {
+    init(options: HostOptions, permissions: PermissionMonitor, mute: OutputMute, deviceName: String, printsStats: Bool) {
         self.options = options
         self.permissions = permissions
         self.deviceName = deviceName
         pipeline = VideoPipeline(printsStats: printsStats)
         cursor = CursorTracker(isSandboxed: options.isSandboxed)
-        mute = OutputMute(port: options.port)
+        self.mute = mute
         cursor.onChange = { [weak self] in self?.send(.cursor($0)) }
 
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.everySecond() } }
