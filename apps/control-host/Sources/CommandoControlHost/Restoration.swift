@@ -18,6 +18,8 @@ struct Restoration {
     var stopStreams: () async -> Void
     var putWindowsBack: () async -> Void
     var removeDisplay: () -> Void
+    /// The windows macOS moved by itself, which it may do once more when the display goes.
+    var putStraysBack: () async -> Void
 
     func run() async {
         letGo()
@@ -29,6 +31,7 @@ struct Restoration {
         await Self.limited(to: 3, "display change", settle)
         await Self.limited(to: 20, "putting the desktop back", putWindowsBack)
         removeDisplay()
+        await Self.limited(to: 6, "putting strays back", putStraysBack)
         await Self.limited(to: 2, "stopping the streams") { await streams.value }
     }
 

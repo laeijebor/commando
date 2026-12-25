@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class RestorationTests: XCTestCase {
-    private enum Step: String, CaseIterable { case letGo, lock, openCurtain, unmute, settle, stopStreams, putWindowsBack, removeDisplay }
+    private enum Step: String, CaseIterable { case letGo, lock, openCurtain, unmute, settle, stopStreams, putWindowsBack, removeDisplay, putStraysBack }
 
     /// A Mac on which some steps never return.
     private final class FakeMac {
@@ -16,7 +16,8 @@ final class RestorationTests: XCTestCase {
                 letGo: { self.log.append(.letGo) }, lock: locks ? { await self.wait(.lock) } : nil,
                 openCurtain: { self.log.append(.openCurtain) }, unmute: { self.log.append(.unmute) },
                 settle: { await self.wait(.settle) }, stopStreams: { await self.wait(.stopStreams) },
-                putWindowsBack: { await self.wait(.putWindowsBack) }, removeDisplay: { self.log.append(.removeDisplay) }
+                putWindowsBack: { await self.wait(.putWindowsBack) }, removeDisplay: { self.log.append(.removeDisplay) },
+                putStraysBack: { await self.wait(.putStraysBack) }
             ).run()
         }
 
@@ -38,6 +39,7 @@ final class RestorationTests: XCTestCase {
         XCTAssertEqual(Array(mac.log.prefix(4)), [.letGo, .lock, .openCurtain, .unmute])
         XCTAssertTrue(mac.isBefore(.settle, .putWindowsBack))
         XCTAssertTrue(mac.isBefore(.putWindowsBack, .removeDisplay))
+        XCTAssertTrue(mac.isBefore(.removeDisplay, .putStraysBack), "macOS moves windows once more when it goes")
     }
 
     func testLocksOnlyWhenAsked() async {
@@ -71,7 +73,16 @@ final class RestorationTests: XCTestCase {
         XCTAssertTrue(mac.isBefore(.lock, .openCurtain))
         mac.letAllReturn()
         await run.value
-        XCTAssertEqual(mac.log.last, .removeDisplay)
+        XCTAssertEqual(mac.log.suffix(2), [.removeDisplay, .putStraysBack])
+    }
+
+    func testStraysThatNeverComeBackDoNotKeepTheSessionOpen() async {
+        let mac = FakeMac()
+        mac.hangs = [.putStraysBack]
+        let started = Date()
+        await mac.run()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+        mac.letAllReturn()
     }
 
     func testLimitedReturnsOnceAndSaysWhetherItWasInTime() async {

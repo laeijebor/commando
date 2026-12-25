@@ -34,6 +34,8 @@ final class HostSession {
     private var wanted: SessionPlan?
     private var applied: SessionPlan?
     private var hasWork = false
+    /// It is known where windows were before a virtual display changed the arrangement.
+    private var hasNotes = false
     private var worker: Task<Void, Never>?
     private var restoration: Task<Void, Never>?
 
@@ -250,9 +252,16 @@ final class HostSession {
         hasWork = true
         guard worker == nil else { return }
         worker = Task {
-            while hasWork, restoration == nil {
-                hasWork = false
-                await step()
+            while restoration == nil {
+                if hasWork {
+                    hasWork = false
+                    await step()
+                } else if hasNotes, virtualDisplay == nil {
+                    // It is gone and no new one is coming. This takes a second or two, so the
+                    // viewer has got the new picture first.
+                    hasNotes = false
+                    await desktop?.putBackStrays()
+                } else { break }
             }
             worker = nil
         }
@@ -315,6 +324,7 @@ final class HostSession {
                 if let virtualDisplay {
                     try await virtualDisplay.resize(to: geometry, refreshRate: refreshRate)
                 } else {
+                    hasNotes = true
                     await desktop?.noteWindows()
                     guard restoration == nil else { return }
                     let display = try await VirtualDisplay(
@@ -599,7 +609,8 @@ final class HostSession {
             removeDisplay: { [self] in
                 virtualDisplay?.restoreArrangement()
                 virtualDisplay = nil
-            }
+            },
+            putStraysBack: { [self] in await Log.timed("strays") { await desktop?.putBackStrays() } }
         )
         restoration = Task {
             // Until the session before this one is done there is nothing of this one to put back.

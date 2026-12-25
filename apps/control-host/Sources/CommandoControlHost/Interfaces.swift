@@ -45,4 +45,7 @@ protocol DesktopControlling: AnyObject {
     func prepareToStop()
     /// Put every window and anything else changed back. Safe to call twice.
     func stop() async
+    /// Puts back the windows macOS itself moved since `noteWindows()`. Call once the virtual display
+    /// is gone for good, whether the session goes on or is over.
+    func putBackStrays() async
 }
