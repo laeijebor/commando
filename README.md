@@ -103,7 +103,7 @@ npm run hooks:install
 npm run control-host:build
 npm run control-host:install
 npm run control-host:test
-npm run control-kit:test
+npm run control-kit:test -- <simulator udid>
 npm run island:build
 npm run island:test
 npm run island:install

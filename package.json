@@ -22,7 +22,7 @@
     "control-host:build": "bash scripts/build-control-host.sh",
     "control-host:install": "bash scripts/install-control-host.sh",
     "control-host:test": "swift test --package-path apps/control-host",
-    "control-kit:test": "swift test --package-path packages/control-kit",
+    "control-kit:test": "bash scripts/test-control-kit.sh",
     "mobile:start": "cd apps/mobile && npx expo start",
     "mobile:typecheck": "cd apps/mobile && npx tsc --noEmit",
     "mobile:test": "cd apps/mobile && npx jest",
