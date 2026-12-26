@@ -230,10 +230,11 @@ final class HostSession {
         replan()
     }
 
-    /// Ends the session when macOS keeps every display off: there is nothing to show, and the lock
-    /// screen would ignore a password. Changing displays in that state only leaves things behind.
+    /// Whether macOS keeps its displays off. Then there is nothing to show, the lock screen would
+    /// ignore a password, and changing displays only leaves things behind, so a viewer is told and
+    /// the session ends. Without one it just waits: the viewer or the grace period settles it.
     private func endIfHeldOff() -> Bool {
-        guard DisplayPower.current(own: virtualDisplay?.id).isHeldOff else { return false }
+        guard DisplayPower.isHeldOff else { return false }
         guard isLive else { return true }
         Log.note("the displays are held off")
         socket?.close(ControlProtocol.CloseCode.hostUnavailable, reason: DisplayPower.explanation)
@@ -343,6 +344,7 @@ final class HostSession {
                 } else {
                     hasNotes = true
                     await desktop?.noteWindows()
+                    if !options.isSandboxed { await DisplayPower.waitUntilOn() }
                     guard restoration == nil else { return }
                     let display = try await VirtualDisplay(
                         geometry: geometry, refreshRate: refreshRate, serial: UInt32(options.port), isMain: !options.isSandboxed,

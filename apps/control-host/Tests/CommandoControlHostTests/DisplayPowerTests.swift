@@ -1,23 +1,13 @@
+import IOKit.pwr_mgt
 import XCTest
 @testable import CommandoControlHost
 
 final class DisplayPowerTests: XCTestCase {
-    private func isHeldOff(lidClosed: Bool, onBattery: Bool, displayOn: Bool) -> Bool {
-        DisplayPower(isLidClosed: lidClosed, isOnBattery: onBattery, isAnyDisplayOn: displayOn).isHeldOff
-    }
-
-    func testMacOSKeepsDisplaysOffWithTheLidClosedOnBattery() {
-        XCTAssertTrue(isHeldOff(lidClosed: true, onBattery: true, displayOn: false))
-    }
-
-    func testEverythingElseCanBeWoken() {
-        XCTAssertFalse(isHeldOff(lidClosed: false, onBattery: true, displayOn: false), "asleep, but the lid is open")
-        XCTAssertFalse(isHeldOff(lidClosed: true, onBattery: false, displayOn: false), "closed on the charger")
-        XCTAssertFalse(isHeldOff(lidClosed: false, onBattery: false, displayOn: false), "a Mac without a lid")
-    }
-
-    func testAMonitorThatIsAlreadyOnStaysOn() {
-        XCTAssertFalse(isHeldOff(lidClosed: true, onBattery: true, displayOn: true))
+    func testPowerdSaysWhenTheDisplaysAreOn() {
+        let session = [kIOPMAssertionNameKey: "Commando Control session"]
+        XCTAssertFalse(DisplayPower.holdsDisplayAssertion([[String: Any]]()))
+        XCTAssertFalse(DisplayPower.holdsDisplayAssertion([session, [:]]))
+        XCTAssertTrue(DisplayPower.holdsDisplayAssertion([session, [kIOPMAssertionNameKey: "Powerd - Prevent sleep while display is on"]]))
     }
 
     func testTheExplanationFitsInACloseReason() {
