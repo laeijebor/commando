@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, X } from 'lucide-react'
 import Markdown, { type ExtraProps } from 'react-markdown'
@@ -13,6 +13,7 @@ import { PrConflictPanel } from './PrConflictPanel'
 import { PrStackPanel } from './PrStackPanel'
 import { PrDiffPatch } from './PrDiffPatch'
 import { MarkdownPre } from './MarkdownCode'
+import { ImageViewer, type ViewableImage } from './chat/ChatImages'
 import type { PrSummary, PrsApiClient } from './prsApi'
 import './pr-quick-look.css'
 
@@ -22,6 +23,54 @@ type Snapshot<T> = { api: PrsApiClient; references: string; revision: string; va
 
 /** Loads a GitHub attachment through the daemon; set by the PR view. */
 const AssetLoader = createContext<((src: string) => Promise<string>) | null>(null)
+
+/** Whether the image sits in a link, which a click follows instead of enlarging the image. */
+const InsideLink = createContext(false)
+
+/** Set while an image viewer is open over the PR modal, so the modal leaves the keyboard to it. */
+const ViewerOpen = createContext<RefObject<boolean> | null>(null)
+
+/**
+ * An image that opens in the full-screen viewer. The `<img>` is itself the button: a wrapper would
+ * break `<picture>` sources and percentage widths.
+ */
+function EnlargeableImage({ src, alt, ...props }: ComponentProps<'img'>) {
+  const linked = useContext(InsideLink)
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const [viewing, setViewing] = useState<ViewableImage | null>(null)
+  const viewerOpen = useContext(ViewerOpen)
+  useEffect(() => {
+    if (!viewing || !viewerOpen) return
+    viewerOpen.current = true
+    return () => { viewerOpen.current = false }
+  }, [viewing, viewerOpen])
+  if (linked || !src || failedSrc === src) return <img src={src} alt={alt} {...props} />
+  const name = alt || 'Image'
+  // `currentSrc` is the `<picture>` source on show, which can differ from `src`.
+  const open = (image: HTMLImageElement) => setViewing({ src: image.currentSrc || src, name })
+  return (
+    <>
+      <img
+        src={src}
+        alt={alt}
+        {...props}
+        className="pr-quick-image"
+        role="button"
+        tabIndex={0}
+        aria-label={`Open ${name}`}
+        onError={() => setFailedSrc(src)}
+        // Prevents the default so an image in a `<summary>` doesn't also toggle it, and Space doesn't scroll.
+        onClick={(event) => { event.preventDefault(); open(event.currentTarget) }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          open(event.currentTarget)
+        }}
+      />
+      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+    </>
+  )
+}
 
 /**
  * Attachments on private repos (PR Lens diagrams, screenshots) only load with a
@@ -40,15 +89,15 @@ function MarkdownImage({ node: _node, src, ...props }: ComponentProps<'img'> & E
     )
     return () => { live = false }
   }, [asset, load])
-  if (!asset) return <img src={src} {...props} />
+  if (!asset) return <EnlargeableImage src={src} {...props} />
   const url = loaded?.src === asset ? loaded.url : undefined
   if (url === undefined) return <span className="pr-quick-image-loading" role="img" aria-label={props.alt}>Loading image…</span>
   // On failure, fall back to GitHub's own URL: public repos still load it.
-  return <img src={url ?? src} {...props} />
+  return <EnlargeableImage src={url ?? src} {...props} />
 }
 
 function MarkdownLink({ node: _node, ...props }: ComponentProps<'a'> & ExtraProps) {
-  return <a {...props} target="_blank" rel="noreferrer" />
+  return <InsideLink.Provider value><a {...props} target="_blank" rel="noreferrer" /></InsideLink.Provider>
 }
 
 const remarkPlugins = [remarkGfm]
@@ -117,12 +166,14 @@ type PrQuickLookProps = {
 
 export function PrQuickLook({ onClose, ...props }: PrQuickLookProps & { onClose(): void }) {
   const dialog = useRef<HTMLElement>(null)
+  const viewerOpen = useRef(false)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     dialog.current?.querySelector<HTMLButtonElement>('button')?.focus()
     const keydown = (event: KeyboardEvent) => {
+      if (viewerOpen.current) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -155,7 +206,9 @@ export function PrQuickLook({ onClose, ...props }: PrQuickLookProps & { onClose(
     <div className="pr-quick-backdrop" data-native-terminal-occluder=""
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section className="pr-quick-modal" ref={dialog} role="dialog" aria-modal="true" aria-label={`PR #${props.pr.number}: ${props.pr.title}`}>
-        <PrQuickLookView {...props} closeButton={<button type="button" className="icon-button" aria-label="Close PR quick look" onClick={onClose}><X /></button>} />
+        <ViewerOpen.Provider value={viewerOpen}>
+          <PrQuickLookView {...props} closeButton={<button type="button" className="icon-button" aria-label="Close PR quick look" onClick={onClose}><X /></button>} />
+        </ViewerOpen.Provider>
       </section>
     </div>, document.body,
   )
