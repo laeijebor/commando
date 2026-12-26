@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PrQuickLook } from './PrQuickLook'
@@ -93,11 +93,46 @@ describe('PR quick look', () => {
     const diagram = 'https://github.com/user-attachments/assets/ae328c6b-f0ea-4b47-8b77-ad5ae9424e6f'
     const missing = 'https://github.com/user-attachments/assets/ae328c6b-f0ea-4b47-8b77-000000000000'
     const { api } = setup({}, undefined, undefined, `![Architecture](${diagram})\n\n![Gone](${missing})\n\n![Badge](https://img.shields.io/badge/x)`)
-    await waitFor(() => expect(screen.getByRole('img', { name: 'Architecture' })).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+'), { timeout: 5000 })
-    await waitFor(() => expect(screen.getByRole('img', { name: 'Gone' })).toHaveAttribute('src', missing))
-    expect(screen.getByRole('img', { name: 'Badge' })).toHaveAttribute('src', 'https://img.shields.io/badge/x')
+    await waitFor(() => expect(screen.getByAltText('Architecture')).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+'), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByAltText('Gone')).toHaveAttribute('src', missing))
+    expect(screen.getByAltText('Badge')).toHaveAttribute('src', 'https://img.shields.io/badge/x')
     expect(api.asset).toHaveBeenCalledTimes(2)
   }, 10_000)
+
+  it('opens a description image full screen, and Escape closes only the viewer', async () => {
+    const { onClose } = setup({}, undefined, undefined, '![Board](https://example.com/board.png)')
+    const image = await screen.findByRole('button', { name: 'Open Board' })
+    image.focus()
+    fireEvent.click(image)
+    const viewer = await screen.findByRole('dialog', { name: 'Board' })
+    expect(within(viewer).getByAltText('Board')).toHaveAttribute('src', 'https://example.com/board.png')
+    await waitFor(() => expect(viewer).toContainElement(document.activeElement as HTMLElement))
+
+    // A zoom button that disables itself drops focus to the body; Escape must still go to the viewer.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Board' })).not.toBeInTheDocument())
+    expect(onClose).not.toHaveBeenCalled()
+    await waitFor(() => expect(image).toHaveFocus())
+    fireEvent.keyDown(image, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('opens an image in a conversation comment from the keyboard', async () => {
+    setup({}, undefined, [{ id: '1', author: 'reviewer', body: '![Shot](https://example.com/shot.png)', createdAt: '2026-01-01', kind: 'comment', path: '', url: pr.url }])
+    fireEvent.click(await screen.findByRole('tab', { name: /Conversation/ }))
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Open Shot' }), { key: 'Enter' })
+    expect(await screen.findByRole('dialog', { name: 'Shot' })).toBeInTheDocument()
+  })
+
+  it('leaves linked and broken images as plain images', async () => {
+    setup({}, undefined, undefined, '[![Badge](https://example.com/badge.svg)](https://example.com/build)\n\n![Broken](https://example.com/gone.png)')
+    const badge = await screen.findByRole('img', { name: 'Badge' })
+    expect(badge.closest('a')).toHaveAttribute('href', 'https://example.com/build')
+    fireEvent.error(screen.getByRole('button', { name: 'Open Broken' }))
+    expect(screen.getByRole('img', { name: 'Broken' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Open / })).not.toBeInTheDocument()
+  })
 
   it('keeps the modal on the Delta renderer outside the embedded panel container', async () => {
     const { api } = setup()
@@ -337,9 +372,8 @@ describe('PR quick look', () => {
     const diagram = 'https://github.com/user-attachments/assets/ae328c6b-f0ea-4b47-8b77-ad5ae9424e6f'
     const { rerender } = setup({}, undefined, undefined, `See [the docs](https://example.com/docs).\n\n![Architecture](${diagram})`)
     const link = await screen.findByRole('link', { name: 'the docs' })
-    // Wait past the "Loading image…" placeholder, which shares the image's role and name.
-    await waitFor(() => expect(screen.getByRole('img', { name: 'Architecture' })).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+'), { timeout: 5000 })
-    const image = screen.getByRole('img', { name: 'Architecture' })
+    await waitFor(() => expect(screen.getByAltText('Architecture')).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+'), { timeout: 5000 })
+    const image = screen.getByAltText('Architecture')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
     expect(link).not.toHaveAttribute('node')
@@ -347,7 +381,7 @@ describe('PR quick look', () => {
     rerender({ title: 'Renamed while the description is open' })
 
     expect(screen.getByRole('link', { name: 'the docs' })).toBe(link)
-    expect(screen.getByRole('img', { name: 'Architecture' })).toBe(image)
+    expect(screen.getByAltText('Architecture')).toBe(image)
   }, 10_000)
 
   it('renders GitHub HTML while removing scripts and unsafe link protocols', async () => {
