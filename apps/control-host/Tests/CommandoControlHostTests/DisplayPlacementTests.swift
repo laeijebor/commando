@@ -26,6 +26,16 @@ final class DisplayPlacementTests: XCTestCase {
         XCTAssertEqual(arranged.count, 3)
     }
 
+    /// Its displays are off: it blocks for ten seconds, and would again.
+    func testDoesNotTryAgainWhenMacOSIsStuck() async {
+        var stuck = placement(mode: { "2x" }, isAccepted: false, isInPlace: { false })
+        stuck.patience = 0.01
+        stuck.arrange = { self.arranged.append($0); Thread.sleep(forTimeInterval: 0.02); return false }
+        let outcome = await stuck.run()
+        XCTAssertEqual(outcome, .arranged)
+        XCTAssertEqual(arranged, ["2x"])
+    }
+
     /// The Mac is being put back while macOS is still making the display.
     func testNeverTakesAPlaceOnceUnwanted() async {
         let start = Date()

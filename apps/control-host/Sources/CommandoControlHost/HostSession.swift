@@ -204,6 +204,7 @@ final class HostSession {
     }
 
     private func begin() {
+        guard !endIfHeldOff() else { return }
         greet()
         guard let waitsFor else { return setUp() }
         Task {
@@ -227,6 +228,18 @@ final class HostSession {
         }
         self.desktop = desktop
         replan()
+    }
+
+    /// Ends the session when macOS keeps every display off: there is nothing to show, and the lock
+    /// screen would ignore a password. Changing displays in that state only leaves things behind.
+    private func endIfHeldOff() -> Bool {
+        guard DisplayPower.current(own: virtualDisplay?.id).isHeldOff else { return false }
+        guard isLive else { return true }
+        Log.note("the displays are held off")
+        socket?.close(ControlProtocol.CloseCode.hostUnavailable, reason: DisplayPower.explanation)
+        socket = nil
+        run(.endedOnMac)
+        return true
     }
 
     private func greet() {
@@ -273,7 +286,7 @@ final class HostSession {
 
     private func step() async {
         // Without Screen Recording there is nothing to show, so leave the Mac's windows alone too.
-        guard let plan = wanted, streamed != nil || permissions.current.screenRecording else { return }
+        guard let plan = wanted, streamed != nil || permissions.current.screenRecording, !endIfHeldOff() else { return }
         let changes = plan.changes(from: applied)
         applied = plan
 
@@ -547,6 +560,7 @@ final class HostSession {
             socket = nil
             run(.dropped(nil))
         }
+        guard !endIfHeldOff() else { return }
         if curtain.isClosed { updateCurtain(true) }
         refreshState()
     }
