@@ -204,6 +204,7 @@ final class HostSession {
     }
 
     private func begin() {
+        guard !endIfHeldOff() else { return }
         greet()
         guard let waitsFor else { return setUp() }
         Task {
@@ -227,6 +228,19 @@ final class HostSession {
         }
         self.desktop = desktop
         replan()
+    }
+
+    /// Whether macOS keeps its displays off. Then there is nothing to show, the lock screen would
+    /// ignore a password, and changing displays only leaves things behind, so a viewer is told and
+    /// the session ends. Without one it just waits: the viewer or the grace period settles it.
+    private func endIfHeldOff() -> Bool {
+        guard DisplayPower.isHeldOff else { return false }
+        guard isLive else { return true }
+        Log.note("the displays are held off")
+        socket?.close(ControlProtocol.CloseCode.hostUnavailable, reason: DisplayPower.explanation)
+        socket = nil
+        run(.endedOnMac)
+        return true
     }
 
     private func greet() {
@@ -273,7 +287,7 @@ final class HostSession {
 
     private func step() async {
         // Without Screen Recording there is nothing to show, so leave the Mac's windows alone too.
-        guard let plan = wanted, streamed != nil || permissions.current.screenRecording else { return }
+        guard let plan = wanted, streamed != nil || permissions.current.screenRecording, !endIfHeldOff() else { return }
         let changes = plan.changes(from: applied)
         applied = plan
 
@@ -330,6 +344,7 @@ final class HostSession {
                 } else {
                     hasNotes = true
                     await desktop?.noteWindows()
+                    if !options.isSandboxed { await DisplayPower.waitUntilOn() }
                     guard restoration == nil else { return }
                     let display = try await VirtualDisplay(
                         geometry: geometry, refreshRate: refreshRate, serial: UInt32(options.port), isMain: !options.isSandboxed,
@@ -547,6 +562,7 @@ final class HostSession {
             socket = nil
             run(.dropped(nil))
         }
+        guard !endIfHeldOff() else { return }
         if curtain.isClosed { updateCurtain(true) }
         refreshState()
     }

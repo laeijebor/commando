@@ -8,6 +8,8 @@ import VirtualDisplayBridge
 final class VirtualDisplay {
     enum Failure: Error { case refused, noRetinaMode }
 
+    nonisolated static let vendor: UInt32 = 0x434D
+
     let id: CGDirectDisplayID
     /// Make it the Mac's main display, so new windows, alerts and Spotlight open on it.
     private let isMain: Bool
@@ -15,7 +17,7 @@ final class VirtualDisplay {
     private let isWanted: @MainActor () -> Bool
     private let display: CGVirtualDisplay
     /// Where the other displays were, to put them back before this one goes.
-    private var originalOrigins: [CGDirectDisplayID: CGPoint] = [:]
+    private let originalOrigins: [CGDirectDisplayID: CGPoint]
 
     /// - Parameter serial: macOS remembers arrangement and wallpaper per serial number, so it has
     ///   to be the same every time, but different for two helpers running side by side.
@@ -27,11 +29,10 @@ final class VirtualDisplay {
     ) async throws {
         self.isMain = isMain
         self.isWanted = isWanted
-        originalOrigins = Self.others(than: kCGNullDirectDisplay).reduce(into: [:]) { $0[$1] = CGDisplayBounds($1).origin }
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.queue = .main
         descriptor.name = "Commando Control"
-        descriptor.vendorID = 0x434D
+        descriptor.vendorID = Self.vendor
         descriptor.productID = 0x4343
         descriptor.serialNum = serial
         // Fixed for the life of the display, so leave room for every size it may be resized to.
@@ -40,10 +41,24 @@ final class VirtualDisplay {
         // About 220 pixels per inch, like Apple's own Retina displays.
         descriptor.sizeInMillimeters = CGSize(width: Double(geometry.pixelWidth) / 8.7, height: Double(geometry.pixelHeight) / 8.7)
         descriptor.terminationHandler = { _, _ in MainActor.assumeIsolated { onLost() } }
-        guard let display = CGVirtualDisplay(descriptor: descriptor), display.displayID != kCGNullDirectDisplay else { throw Failure.refused }
-        self.display = display
+        (display, originalOrigins) = try await Self.create(descriptor, isWanted: isWanted)
         id = display.displayID
         try await resize(to: geometry, refreshRate: refreshRate)
+    }
+
+    /// macOS refuses a second display with the same serial number, and may take a moment to remove
+    /// the one of an earlier session: it does so only once the Mac's displays are on again. Until
+    /// then that one may be the main display, so where the others were is looked up every time.
+    private static func create(
+        _ descriptor: CGVirtualDisplayDescriptor, isWanted: @MainActor () -> Bool
+    ) async throws -> (CGVirtualDisplay, [CGDirectDisplayID: CGPoint]) {
+        for attempt in 0..<10 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(300)) }
+            guard isWanted() else { break }
+            let origins = others(than: kCGNullDirectDisplay).reduce(into: [:]) { $0[$1] = CGDisplayBounds($1).origin }
+            if let display = CGVirtualDisplay(descriptor: descriptor), display.displayID != kCGNullDirectDisplay { return (display, origins) }
+        }
+        throw Failure.refused
     }
 
     /// Changes the size in place: windows and the display's identity survive. Returns early when the
@@ -77,7 +92,10 @@ final class VirtualDisplay {
 
     /// Puts the other displays back where they were. Call before letting go of this object.
     func restoreArrangement() {
-        guard isMain, let main = originalOrigins.first(where: { $0.value == .zero })?.key, CGDisplayIsOnline(main) != 0 else { return }
+        // While the displays are held off this would only block for ten seconds. macOS arranges
+        // them anew by itself when it removes this one.
+        guard isMain, !DisplayPower.isHeldOff,
+              let main = originalOrigins.first(where: { $0.value == .zero })?.key, CGDisplayIsOnline(main) != 0 else { return }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }
         let online = Set(Self.others(than: id))
@@ -145,13 +163,20 @@ struct DisplayPlacement<Mode> {
     var mode: () -> Mode?
     var arrange: (Mode) -> Bool
     var isInPlace: () -> Bool
+    /// macOS answers at once, or gives up after ten seconds because its displays are off. Then it
+    /// would do the same again, and nothing else happens here meanwhile.
+    var patience: TimeInterval = 5
 
     func run() async -> Outcome {
         let mode = await wait(upTo: 3, for: mode)
         for _ in 0..<3 {
             guard isWanted() else { return .unwanted }
             guard let mode else { return .noMode }
-            guard arrange(mode) else { continue }
+            let start = Date()
+            guard arrange(mode) else {
+                if Date().timeIntervalSince(start) > patience { break }
+                continue
+            }
             if await wait(upTo: 1, for: { isInPlace() ? true : nil }) != nil { break }
         }
         return isWanted() ? .arranged : .unwanted
